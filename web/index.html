@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>BestPDF — Studio Reader</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Full-Window Drag & Drop PDF Overlay -->
+    <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+      <div class="drop-card">
+        <div class="drop-icon">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 16V4m0 0l-4.5 4.5M12 4l4.5 4.5"/>
+            <path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+          </svg>
+        </div>
+        <h3>Drop PDF to open</h3>
+        <p>Rendered natively by BestPDF C11 engine</p>
+      </div>
+    </div>
+
+    <!-- Command Palette / Quick Switcher (Cmd+K / Ctrl+K) -->
+    <div id="cmd-backdrop" class="cmd-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick Switcher">
+      <div class="cmd-modal">
+        <div class="cmd-input-row">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <circle cx="7" cy="7" r="4.8"/>
+            <path d="M10.7 10.7L14 14"/>
+          </svg>
+          <input id="cmd-input" type="text" placeholder="Jump to document, outline, :page, or command…" autocomplete="off" spellcheck="false">
+          <kbd class="kbd">ESC</kbd>
+        </div>
+        <div id="cmd-results" class="cmd-results"></div>
+        <div class="cmd-footer">
+          <span><kbd class="kbd">↑↓</kbd> navigate</span>
+          <span><kbd class="kbd">↵</kbd> open</span>
+          <span><kbd class="kbd">:42</kbd> jump to page</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Left Collapsible Sidebar (Docked on desktop, slide-over on compact screens) -->
+    <aside id="sidebar" class="sidebar" aria-label="Document navigation">
+      <div class="sidebar-header">
+        <div class="sidebar-tabs" role="tablist">
+          <button class="sidebar-tab active" data-tab="thumbs" role="tab" aria-selected="true" title="Page Thumbnails">Pages</button>
+          <button class="sidebar-tab" data-tab="outlines" role="tab" aria-selected="false" title="Table of Contents">Contents</button>
+          <button class="sidebar-tab" data-tab="notes" role="tab" aria-selected="false" title="Annotations &amp; Highlights">Notes</button>
+          <button class="sidebar-tab" data-tab="library" role="tab" aria-selected="false" title="Documents &amp; PDF Arena">Library</button>
+        </div>
+        <button id="btn-close-sidebar" class="icon-btn" title="Close sidebar ([)" aria-label="Close sidebar">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>
+          </svg>
+        </button>
+      </div>
+
+      <div id="pane-thumbs" class="sidebar-pane active">
+        <div id="thumbs-grid" class="thumbs-grid"></div>
+      </div>
+
+      <div id="pane-outlines" class="sidebar-pane">
+        <div id="doc-meta-card" class="doc-meta-card"></div>
+        <div id="outlines-list" class="outlines-list"></div>
+      </div>
+
+      <div id="pane-notes" class="sidebar-pane">
+        <div class="notes-pane-bar">
+          <span id="notes-count-label" class="pane-caption">0 annotations on this page</span>
+          <button id="btn-pane-add-note" class="mini-pill-btn">+ Sticky Note</button>
+        </div>
+        <div id="notes-list" class="notes-list"></div>
+      </div>
+
+      <div id="pane-library" class="sidebar-pane">
+        <label class="upload-drop-btn">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 10.5V2.5M4.75 5.75L8 2.5l3.25 3.25M2.5 11.5v1.25A1.25 1.25 0 003.75 14h8.5a1.25 1.25 0 001.25-1.25V11.5"/>
+          </svg>
+          <span>Open or Upload PDF…</span>
+          <input id="input-upload-pdf" type="file" accept=".pdf,application/pdf" hidden>
+        </label>
+        <div id="library-list" class="library-list"></div>
+      </div>
+    </aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Center Workspace -->
+    <main id="workspace" class="workspace">
+      <!-- Slim Unified Top Header -->
+      <header id="topbar" class="topbar">
+        <div class="tb-left">
+          <button id="btn-sidebar" class="icon-btn" title="Toggle sidebar ([)" aria-label="Toggle sidebar">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+              <path d="M6 2.5v11"/>
+            </svg>
+          </button>
+
+          <button id="btn-doc-switcher" class="doc-switcher" title="Switch document or jump (Ctrl+K)">
+            <span id="doc-badge" class="doc-badge hidden">ARENA</span>
+            <span id="doc-title" class="doc-title">Loading…</span>
+            <kbd class="kbd kbd-desktop">⌘K</kbd>
+          </button>
+        </div>
+
+        <div class="tb-center desktop-only">
+          <!-- Page Navigator -->
+          <div class="control-group">
+            <button id="btn-prev-page" class="icon-btn icon-btn-sm" title="Previous page (←)" aria-label="Previous page">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 3.5L5.5 8 10 12.5"/>
+              </svg>
+            </button>
+            <form id="page-jump-form" class="page-jump-form">
+              <input id="input-page-num" class="page-num-input" type="text" inputmode="numeric" value="1" aria-label="Current page">
+              <span id="label-page-total" class="page-total">/ 1</span>
+            </form>
+            <button id="btn-next-page" class="icon-btn icon-btn-sm" title="Next page (→)" aria-label="Next page">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 3.5L10.5 8 6 12.5"/>
+              </svg>
+            </button>
+          </div>
+
+          <span class="tb-divider"></span>
+
+          <!-- Zoom Controls -->
+          <div class="control-group">
+            <button id="btn-zoom-out" class="icon-btn icon-btn-sm" title="Zoom out (-)" aria-label="Zoom out">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M3.5 8h9"/>
+              </svg>
+            </button>
+            <button id="btn-zoom-reset" class="zoom-readout" title="Toggle Fit Width / Fit Page (0)">100%</button>
+            <button id="btn-zoom-in" class="icon-btn icon-btn-sm" title="Zoom in (+)" aria-label="Zoom in">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M8 3.5v9M3.5 8h9"/>
+              </svg>
+            </button>
+          </div>
+
+          <span class="tb-divider"></span>
+
+          <!-- Scroll vs Single-Page View -->
+          <button id="btn-view-mode" class="icon-btn" title="Toggle Continuous Scroll / Single Page" aria-label="Toggle view mode">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="1.8" width="9" height="5.2" rx="1"/>
+              <rect x="3.5" y="9" width="9" height="5.2" rx="1"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="tb-right">
+          <!-- Interaction Tools (Desktop) -->
+          <div class="tool-pill desktop-only" role="group" aria-label="Tools">
+            <button id="btn-tool-select" class="tool-seg active" data-tool="select" title="Select Text (V)">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <path d="M5.5 2.5h5M5.5 13.5h5M8 2.5v11"/>
+              </svg>
+            </button>
+            <button id="btn-tool-pan" class="tool-seg" data-tool="pan" title="Hand Pan (Space)">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6.5 8.5V3.5a1 1 0 012 0v3.5m0-2.5a1 1 0 012 0v3m0-1.5a1 1 0 012 0v4.2a3.8 3.8 0 01-3.8 3.8H7.2a3.2 3.2 0 01-2.6-1.4L2.9 9.7a1 1 0 011.5-1.3L6.5 10"/>
+              </svg>
+            </button>
+            <button id="btn-tool-highlight" class="tool-seg" data-tool="highlight" title="Highlight Area (H)">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10.5 2.5l3 3-6.6 6.6H3.9v-3l6.6-6.6zM2.5 14h11"/>
+              </svg>
+            </button>
+            <button id="btn-tool-note" class="tool-seg" data-tool="note" title="Add Sticky Note (N)">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3h10a1 1 0 011 1v7a1 1 0 01-1 1H6.5L3.5 14v-2H3a1 1 0 01-1-1V4a1 1 0 011-1z"/>
+              </svg>
+            </button>
+          </div>
+
+          <button id="btn-find" class="icon-btn" title="Find in PDF (Ctrl+F)" aria-label="Find in PDF">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <circle cx="7" cy="7" r="4.5"/>
+              <path d="M10.5 10.5L13.8 13.8"/>
+            </svg>
+          </button>
+
+          <button id="btn-theme" class="icon-btn desktop-only" title="Cycle reading theme (T): Light · Sepia · Dark · Night" aria-label="Switch reading theme">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="3"/>
+              <path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/>
+            </svg>
+          </button>
+
+          <button id="btn-zen" class="icon-btn desktop-only" title="Zen reading mode (Z)" aria-label="Zen mode">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 5.5V3a.5.5 0 01.5-.5h2.5M10.5 2.5H13a.5.5 0 01.5.5v2.5M13.5 10.5V13a.5.5 0 01-.5.5h-2.5M5.5 13.5H3a.5.5 0 01-.5-.5v-2.5"/>
+            </svg>
+          </button>
+
+          <button id="btn-smart-toggle" class="smart-toggle-btn" title="Toggle Smart Assistant (S)" aria-label="Smart Assistant">
+            <svg class="sparkle-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+              <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
+            </svg>
+            <span class="smart-btn-label">Smart</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Zen Mode Restore Pill (only visible in Zen mode) -->
+      <button id="btn-exit-zen" class="zen-restore-pill hidden" title="Exit Zen mode (Esc / Z)">
+        <span id="zen-page-label">1 / 12</span>
+        <span class="zen-sep">·</span>
+        <span>Show Controls</span>
+      </button>
+
+      <!-- Slim Top Shimmer Progress Bar -->
+      <div id="render-progress" class="render-progress"></div>
+
+      <!-- Floating Find-in-PDF Popover -->
+      <div id="find-bar" class="find-bar hidden" role="search">
+        <div class="find-row">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <circle cx="7" cy="7" r="4.5"/>
+            <path d="M10.5 10.5L13.8 13.8"/>
+          </svg>
+          <input id="input-find" type="search" placeholder="Find in document…" autocomplete="off">
+          <span id="find-status" class="find-status"></span>
+          <button id="btn-find-prev" class="icon-btn icon-btn-sm" title="Previous match (Shift+Enter)">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 10l4-4 4 4"/></svg>
+          </button>
+          <button id="btn-find-next" class="icon-btn icon-btn-sm" title="Next match (Enter)">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6l4 4 4-4"/></svg>
+          </button>
+          <button id="btn-find-close" class="icon-btn icon-btn-sm" title="Close (Esc)">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+        <div id="find-results-list" class="find-results-list hidden"></div>
+      </div>
+
+      <!-- Arena Monster Quick Presets (top-center, never overlapping page footer) -->
+      <div id="monster-bar" class="monster-bar hidden"></div>
+
+      <!-- Interactive Mode Banner (Crop / Highlight / Note) -->
+      <div id="mode-banner" class="mode-banner hidden">
+        <span id="mode-banner-text">Drag on the page to select a region</span>
+        <button id="btn-cancel-mode" class="mode-cancel-btn">Cancel</button>
+      </div>
+
+      <!-- Main PDF Stage -->
+      <div id="stage" class="stage" tabindex="0">
+        <!-- Continuous Scroll Container -->
+        <div id="scroll-container" class="scroll-container">
+          <div id="pages-stack" class="pages-stack"></div>
+        </div>
+
+        <!-- Deep-Zoom / Single-Page Canvas Container -->
+        <div id="single-container" class="single-container hidden">
+          <canvas id="pdf-canvas" class="pdf-canvas"></canvas>
+          <div id="single-text-layer" class="text-layer"></div>
+          <div id="single-overlay-layer" class="overlay-layer">
+            <div id="single-search-layer" class="overlay-bucket"></div>
+            <div id="single-annot-layer" class="overlay-bucket"></div>
+            <div id="crop-preview-box" class="crop-selection-box hidden"></div>
+            <div id="drag-rect-box" class="drag-rect-box hidden"></div>
+          </div>
+        </div>
+
+        <!-- Instant Multi-Page Scrubber Rail (for >= 15 page docs like 1,000-page manuals) -->
+        <div id="scrubber-rail" class="scrubber-rail hidden" aria-label="Fast page scrubber">
+          <div id="scrubber-track" class="scrubber-track">
+            <div id="scrubber-thumb" class="scrubber-thumb"></div>
+            <div id="scrubber-bubble" class="scrubber-bubble hidden">
+              <span id="scrubber-page" class="scrubber-page">Page 1 / 1000</span>
+              <span id="scrubber-chapter" class="scrubber-chapter"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Blueprint Mini-Map Navigator (CAD / Deep-Zoom Mode) -->
+        <div id="minimap" class="minimap hidden" aria-label="Blueprint mini-map navigator">
+          <div class="minimap-head">
+            <span id="minimap-sheet" class="minimap-sheet">A0 · 100%</span>
+            <div class="minimap-actions">
+              <button id="btn-minimap-fit" class="minimap-btn" title="Fit full sheet (0)">Fit</button>
+              <button id="btn-minimap-toggle" class="minimap-btn" title="Collapse mini-map" aria-label="Collapse mini-map">−</button>
+            </div>
+          </div>
+          <div id="minimap-body" class="minimap-body">
+            <img id="minimap-img" class="minimap-img" alt="Sheet overview" draggable="false">
+            <div id="minimap-rect" class="minimap-rect"></div>
+          </div>
+        </div>
+
+        <!-- Subtle Engine Latency & Zoom Telemetry Chip (bottom-right, completely off-page) -->
+        <div id="hud-chip" class="hud-chip">
+          <span id="hud-zoom" class="hud-zoom hidden">100%</span>
+          <span id="hud-render-ms" class="hud-ms" title="BestPDF C11 native render time">-</span>
+        </div>
+
+        <!-- Floating Text Selection Action Bar -->
+        <div id="selection-popover" class="selection-popover hidden" role="toolbar">
+          <button id="sel-btn-copy" class="sel-action" title="Copy selected text">Copy</button>
+          <span class="sel-div"></span>
+          <div class="sel-colors">
+            <button class="sel-dot" data-color="#fde047" style="background:#fde047" title="Highlight yellow"></button>
+            <button class="sel-dot" data-color="#86efac" style="background:#86efac" title="Highlight green"></button>
+            <button class="sel-dot" data-color="#93c5fd" style="background:#93c5fd" title="Highlight blue"></button>
+            <button class="sel-dot" data-color="#fda4af" style="background:#fda4af" title="Highlight pink"></button>
+          </div>
+          <span class="sel-div"></span>
+          <button id="sel-btn-note" class="sel-action">Note</button>
+          <button id="sel-btn-ask" class="sel-action sel-action-smart">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+              <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
+            </svg>
+            Ask Smart
+          </button>
+        </div>
+
+        <!-- Annotation Popover -->
+        <div id="annot-popover" class="annot-popover hidden" role="dialog"></div>
+      </div>
+
+      <!-- Mobile Docked Bottom Navigation Bar (in flex flow — NEVER overlaps page content!) -->
+      <nav id="mobile-bar" class="mobile-bar mobile-only" aria-label="Mobile reader controls">
+        <div class="mob-page-nav">
+          <button id="mob-prev" class="icon-btn" aria-label="Previous page">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg>
+          </button>
+          <button id="mob-page-pill" class="mob-page-pill" title="Jump to page">1 / 12</button>
+          <button id="mob-next" class="icon-btn" aria-label="Next page">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+          </button>
+        </div>
+        <div class="mob-actions">
+          <button id="mob-zoom" class="mob-chip-btn" title="Toggle Zoom / Fit">Fit</button>
+          <button id="mob-theme" class="icon-btn" aria-label="Cycle theme" title="Reading theme">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4"/></svg>
+          </button>
+          <button id="mob-note" class="icon-btn" aria-label="Add note" title="Add note">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h10a1 1 0 011 1v7a1 1 0 01-1 1H6.5L3.5 14v-2H3a1 1 0 01-1-1V4a1 1 0 011-1z"/></svg>
+          </button>
+        </div>
+      </nav>
+    </main>
+
+    <!-- Smart AI Assistant Panel (Right split-pane on desktop, push-up bottom sheet on mobile) -->
+    <aside id="smart-panel" class="smart-panel hidden" aria-label="Smart Assistant">
+      <div id="smart-resizer" class="smart-resizer" title="Drag to resize"></div>
+      <div id="smart-sheet-handle" class="smart-sheet-handle" title="Drag to resize sheet">
+        <span class="sheet-pill"></span>
+      </div>
+
+      <div id="smart-header" class="smart-header">
+        <div class="smart-title-wrap">
+          <svg class="sparkle-icon smart-brand-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round">
+            <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
+          </svg>
+          <h2 id="smart-title" class="smart-title">Smart</h2>
+          <span id="smart-status-pill" class="smart-status-pill hidden">Searching…</span>
+        </div>
+        <div class="smart-header-actions">
+          <button id="btn-smart-clear" class="icon-btn icon-btn-sm" title="New conversation" aria-label="New conversation">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 8a5 5 0 11-1.4-3.5M13 2.5v2.8h-2.8"/>
+            </svg>
+          </button>
+          <button id="btn-smart-settings" class="icon-btn icon-btn-sm" title="LLM &amp; RAG Settings" aria-label="Settings">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <circle cx="8" cy="8" r="2.2"/>
+              <path d="M8 2v1.3M8 12.7V14M2 8h1.3M12.7 8H14M3.8 3.8l.9.9M11.3 11.3l.9.9M12.2 3.8l-.9.9M4.7 11.3l-.9.9"/>
+            </svg>
+          </button>
+          <button id="btn-smart-close" class="icon-btn icon-btn-sm" title="Close Smart (S)" aria-label="Close">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <path d="M4 6l4 4 4-4"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- BYOK Settings Drawer -->
+      <div id="smart-settings-drawer" class="smart-settings hidden">
+        <label class="settings-toggle">
+          <input id="chk-byok-enabled" type="checkbox">
+          <span>Use custom OpenAI-compatible model (BYOK)</span>
+        </label>
+        <p class="settings-hint">Off uses instant on-device BM25 Local RAG with zero network calls.</p>
+        <div id="byok-fields" class="byok-fields hidden">
+          <label class="field-label">API Base URL
+            <input id="input-byok-url" type="url" placeholder="https://api.openai.com/v1">
+          </label>
+          <label class="field-label">Model
+            <input id="input-byok-model" type="text" placeholder="gpt-4o-mini">
+          </label>
+          <label class="field-label">API Key (local browser storage only)
+            <input id="input-byok-key" type="password" placeholder="sk-…">
+          </label>
+        </div>
+      </div>
+
+      <!-- Return to reading position bar -->
+      <div id="return-pos-bar" class="return-pos-bar hidden">
+        <button id="btn-return-pos" class="return-pos-btn">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 4L2.5 7.5 6 11M3 7.5h7a3 3 0 010 6H8"/>
+          </svg>
+          <span id="return-pos-label">Return to page 1</span>
+        </button>
+      </div>
+
+      <!-- Messages / Empty State -->
+      <div id="smart-body" class="smart-body">
+        <div id="smart-empty" class="smart-empty">
+          <p class="smart-empty-heading">What would you like to know about this page?</p>
+          <p id="smart-context-sub" class="smart-empty-sub">Grounded in full-document search with clickable page citations.</p>
+          <div class="smart-chips">
+            <button class="smart-chip" data-prompt="Summarize this section">Summarize this section</button>
+            <button class="smart-chip" data-prompt="Explain a concept on this page">Explain a concept</button>
+            <button class="smart-chip" data-prompt="What are the key arguments and equations?">Key arguments</button>
+          </div>
+        </div>
+        <div id="smart-messages" class="smart-messages"></div>
+      </div>
+
+      <!-- Context Attachment Chip (Cropped Region or Selected Text) -->
+      <div id="smart-context-bar" class="smart-context-bar hidden">
+        <div class="context-chip">
+          <span id="smart-context-text" class="context-chip-text">Selected excerpt (p. 1)</span>
+          <button id="btn-clear-context" class="context-clear-btn" aria-label="Remove context">✕</button>
+        </div>
+      </div>
+
+      <!-- Unified Editorial Composer Pill -->
+      <form id="smart-form" class="smart-composer-wrap">
+        <div class="smart-composer">
+          <button id="btn-region-crop" type="button" class="composer-attach-btn" title="Select a region on the PDF page as context" aria-label="Attach page region">
+            <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 2.5h6.5L14.5 5.5V14a1.5 1.5 0 01-1.5 1.5H5A1.5 1.5 0 013.5 14V4A1.5 1.5 0 015 2.5z"/>
+              <path d="M11 2.5v3.5h3.5"/>
+              <path d="M9 8v4M7 10h4"/>
+            </svg>
+          </button>
+          <span class="composer-divider"></span>
+          <input id="input-smart-ask" class="composer-input" type="text" placeholder="Ask about this PDF…" autocomplete="off">
+          <button id="btn-smart-send" type="submit" class="composer-send-btn" title="Send" aria-label="Send">
+            <svg id="icon-send-arrow" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 12.5V3.5M4.2 7.3L8 3.5l3.8 3.8"/>
+            </svg>
+            <span id="icon-send-stop" class="send-stop-sq hidden"></span>
+          </button>
+        </div>
+      </form>
+    </aside>
+
+    <!-- Toast Stack -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,453 @@
+{
+  "timestamp": "2026-12-17T15:58:49+00:00",
+  "platform": "linux",
+  "machine": "AMD Ryzen 9 5950X 16-Core Processor, 32 cores, 126 GB RAM",
+  "seed": 774099248,
+  "binary": "/home/no0bie/.kret/projects/bestpdf/engine/build/bestpdf_arena",
+  "motor": {
+    "nombre": "BestPDF",
+    "version": "0.1.0"
+  },
+  "timeout_s": 60.0,
+  "lado_px": 1000,
+  "sessions": [
+    {
+      "pdf": "fractal",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 7.9e-05,
+      "draw_s": 0.029349,
+      "total_s": 0.029428,
+      "real_s": 0.031737,
+      "cpu_s": 0.135911,
+      "peak_rss_mib": 54.012,
+      "doc_pages": 1,
+      "pt": [
+        5000.0,
+        5000.0
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": null,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_fractal_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_fractal_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "gigapixel",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 8.9e-05,
+      "draw_s": 1.925421,
+      "total_s": 1.92551,
+      "real_s": 1.927352,
+      "cpu_s": 21.183185,
+      "peak_rss_mib": 174.609,
+      "doc_pages": 1,
+      "pt": [
+        11121.84,
+        11121.84
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": null,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_gigapixel_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_gigapixel_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "abismo",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 7.9e-05,
+      "draw_s": 0.394253,
+      "total_s": 0.394332,
+      "real_s": 0.396527,
+      "cpu_s": 2.204593,
+      "peak_rss_mib": 159.965,
+      "doc_pages": 1,
+      "pt": [
+        1080000000.0,
+        1080000000.0
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": null,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_abismo_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_abismo_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "malla",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 9.4e-05,
+      "draw_s": 0.333087,
+      "total_s": 0.333181,
+      "real_s": 0.33655,
+      "cpu_s": 3.969934,
+      "peak_rss_mib": 107.648,
+      "doc_pages": 1,
+      "pt": [
+        4000.0,
+        4000.0
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": null,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_malla_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_malla_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "infinito",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 0.073963,
+      "draw_s": 0.02501,
+      "total_s": 0.098973,
+      "real_s": 0.10103,
+      "cpu_s": 0.190956,
+      "peak_rss_mib": 68.441,
+      "doc_pages": 1000000,
+      "pt": [
+        612.0,
+        792.0
+      ],
+      "px": [
+        773,
+        1000
+      ],
+      "uniform": false,
+      "mae": null,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_infinito_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_infinito_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "babel",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 8.8e-05,
+      "draw_s": 0.013443,
+      "total_s": 0.013531,
+      "real_s": 0.015184,
+      "cpu_s": 0.109002,
+      "peak_rss_mib": 43.047,
+      "doc_pages": 2,
+      "pt": [
+        600.0,
+        600.0
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": 0.0493,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_babel_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_babel_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "oraculo",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 8.6e-05,
+      "draw_s": 0.031122,
+      "total_s": 0.031208,
+      "real_s": 0.032997,
+      "cpu_s": 0.260528,
+      "peak_rss_mib": 63.375,
+      "doc_pages": 1,
+      "pt": [
+        1000.0,
+        1000.0
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": 0.0371,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_oraculo_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_oraculo_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "guiones",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 9e-05,
+      "draw_s": 0.012648,
+      "total_s": 0.012738,
+      "real_s": 0.014406,
+      "cpu_s": 0.021526,
+      "peak_rss_mib": 63.379,
+      "doc_pages": 1,
+      "pt": [
+        14400.0,
+        14400.0
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": 0.0001,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_guiones_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_guiones_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "ovillo",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 8e-05,
+      "draw_s": 0.083563,
+      "total_s": 0.083643,
+      "real_s": 0.085549,
+      "cpu_s": 0.579935,
+      "peak_rss_mib": 63.379,
+      "doc_pages": 1,
+      "pt": [
+        14400.0,
+        14400.0
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": 0.6064,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_ovillo_p1.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_ovillo_portada.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "infinito",
+      "session": "aleatoria",
+      "page": 982335,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 0.073636,
+      "draw_s": 0.12141,
+      "total_s": 0.195046,
+      "real_s": 0.197235,
+      "cpu_s": 0.919067,
+      "peak_rss_mib": 82.582,
+      "doc_pages": 1000000,
+      "pt": [
+        612.0,
+        792.0
+      ],
+      "px": [
+        773,
+        1000
+      ],
+      "uniform": false,
+      "mae": null,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_infinito_p982335.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_infinito_aleatoria.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "infinito",
+      "session": "honda",
+      "page": 999999,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 0.074731,
+      "draw_s": 0.119131,
+      "total_s": 0.193862,
+      "real_s": 0.19621,
+      "cpu_s": 0.93729,
+      "peak_rss_mib": 74.711,
+      "doc_pages": 1000000,
+      "pt": [
+        842.0,
+        595.0
+      ],
+      "px": [
+        1000,
+        707
+      ],
+      "uniform": false,
+      "mae": null,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_infinito_p999999.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_infinito_honda.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    },
+    {
+      "pdf": "babel",
+      "session": "zoom",
+      "page": 2,
+      "status": "PASS",
+      "returncode": 0,
+      "signal": null,
+      "open_s": 9.2e-05,
+      "draw_s": 0.016223,
+      "total_s": 0.016315,
+      "real_s": 0.018039,
+      "cpu_s": 0.144446,
+      "peak_rss_mib": 63.379,
+      "doc_pages": 2,
+      "pt": [
+        600.0,
+        600.0
+      ],
+      "px": [
+        1000,
+        1000
+      ],
+      "uniform": false,
+      "mae": 0.0669,
+      "mae_note": null,
+      "ppm_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_babel_p2.ppm",
+      "log_path": "/home/no0bie/.kret/projects/bestpdf/bench/out/bestpdf_babel_zoom.log",
+      "motor": {
+        "nombre": "BestPDF",
+        "version": "0.1.0"
+      },
+      "error": null,
+      "stderr": []
+    }
+  ],
+  "totals": {
+    "total_sessions": 12,
+    "run_sessions": 12,
+    "passed": 12,
+    "failed": 0,
+    "open_s": 0.223107,
+    "draw_s": 3.10466,
+    "total_s": 3.327767,
+    "real_s": 3.352816,
+    "cpu_s": 30.656373,
+    "max_peak_rss_mib": 174.609,
+    "mean_mae": 0.152
+  },
+  "baselines": {
+    "LaminaPDF (M1 Pro)": {
+      "total_s": 25.6,
+      "peak_rss_mib": 2758.0,
+      "note": "12/12 (real)"
+    },
+    "LaminaPDF (M5)": {
+      "total_s": 14.79,
+      "peak_rss_mib": 2758.0,
+      "note": "12/12 (total)"
+    },
+    "Quijote (M5)": {
+      "total_s": 5.99,
+      "peak_rss_mib": 172.0,
+      "note": "12/12 (total)"
+    }
+  }
+}
