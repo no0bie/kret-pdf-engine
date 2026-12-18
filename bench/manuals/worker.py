@@ -8,6 +8,20 @@ PAGES is a comma-separated list of 1-based page numbers.  For every page the
 worker writes OUTDIR/<page>.png and OUTDIR/<page>.txt and records timings in
 OUTDIR/result.json.  All PDF work goes through the public C API in
 include/kret_pdf_engine.h; only the Python standard library is used.
+
+Environment:
+    BP_MANUAL_RENDER_ONLY=1
+        Render-only mode, used for copy-restricted (copy:no) documents.
+        Opening, page geometry, the first render, OUTDIR/<page>.png and the
+        second timing render are unchanged, but bp_extract_text and
+        bp_search_text are never called and no OUTDIR/<page>.txt is written.
+        Every page entry then carries ``"text_skipped": true`` with
+        extract_ms, search_ms, search_hits, search_term, search_target_hits,
+        extract_rc and search_rc left null, while render_ms, repeat_ms and
+        repeat_rc stay measured for every rendered page.  result.json also
+        carries a top-level ``"text_skipped": true``.  Unset, empty or 0
+        selects the full benchmark (``"text_skipped": false`` on every page
+        and at the top level); any other value is rejected with exit code 2.
 """
 
 from __future__ import annotations
@@ -29,6 +43,8 @@ LONG_EDGE = 1200
 RENDER_BG_RGBA = 0xFFFFFFFF
 MAX_SEARCH_HITS = 1000
 OPEN_ERR_CAP = 1024
+# Set to "1" to benchmark copy:no documents render-only (see module docstring).
+RENDER_ONLY_ENV = "BP_MANUAL_RENDER_ONLY"
 
 _UINT_RE = re.compile(r"[0-9]+")
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
@@ -217,6 +233,24 @@ def parse_pages(raw: str) -> list[int]:
     return pages
 
 
+def render_only_requested(env=None) -> bool:
+    """Return True when the environment asks for render-only mode.
+
+    BP_MANUAL_RENDER_ONLY=1 turns the mode on; unset, empty or 0 keeps the
+    full benchmark.  Any other value raises ValueError rather than being
+    guessed at, so a typo cannot silently re-enable text extraction on a
+    copy:no document.
+    """
+    source = os.environ if env is None else env
+    raw = source.get(RENDER_ONLY_ENV)
+    value = "" if raw is None else raw.strip()
+    if value in ("", "0"):
+        return False
+    if value == "1":
+        return True
+    raise ValueError(f"{RENDER_ONLY_ENV} must be 1 (render-only) or 0/unset, got {raw!r}")
+
+
 # ---------------------------------------------------------------------------
 # Output encoders
 # ---------------------------------------------------------------------------
@@ -300,7 +334,7 @@ def choose_search_term(span_texts: list[str]):
 # Page operations
 # ---------------------------------------------------------------------------
 
-def new_page_entry(page: int) -> dict:
+def new_page_entry(page: int, text_skipped: bool = False) -> dict:
     # Required contract fields come first; the remaining keys are diagnostics.
     return {
         "page": page,
@@ -310,6 +344,7 @@ def new_page_entry(page: int) -> dict:
         "repeat_ms": None,
         "search_hits": None,
         "error": None,
+        "text_skipped": bool(text_skipped),
         "search_term": None,
         "search_target_hits": None,
         "render_w": None,
@@ -432,8 +467,14 @@ def search_page(lib: ctypes.CDLL, doc, page_idx: int, term: str, entry: dict) ->
 
 
 def run_first_pass(lib: ctypes.CDLL, doc, entries: list[dict], page_count: int,
-                   outdir: str, opts: BpRenderOpts) -> list[tuple[dict, int, int, int]]:
-    """Render/extract/search every requested page; return pages to revisit."""
+                   outdir: str, opts: BpRenderOpts,
+                   render_only: bool = False) -> list[tuple[dict, int, int, int]]:
+    """Render/extract/search every requested page; return pages to revisit.
+
+    With render_only=True only navigation and rendering happen: extraction,
+    the TXT file and search are skipped, so the entry keeps its null
+    extract/search fields and reports text_skipped=True.
+    """
     revisit: list[tuple[dict, int, int, int]] = []
 
     for entry in entries:
@@ -478,6 +519,13 @@ def run_first_pass(lib: ctypes.CDLL, doc, entries: list[dict], page_count: int,
                     add_error(entry, f"render failed (rc={rc})")
             finally:
                 rgba = None
+
+            if render_only:
+                # Copy:no document: the page is already rendered, PNG'd and
+                # queued for the second pass above.  Leave bp_extract_text,
+                # the TXT file and bp_search_text untouched; the entry's
+                # text_skipped flag says so.
+                continue
 
             # Text extraction and TXT output.
             span_texts: list[str] = []
@@ -536,9 +584,15 @@ def run_second_pass(lib: ctypes.CDLL, doc, revisit: list[tuple[dict, int, int, i
             add_error(entry, f"repeat render error: {type(exc).__name__}: {exc}")
 
 
-def run_benchmark(lib_path: str, pdf_path: str, pages: list[int], outdir: str) -> dict:
-    entries = [new_page_entry(page) for page in pages]
-    result = {"open_ms": None, "peak_mib": None, "pages": entries}
+def run_benchmark(lib_path: str, pdf_path: str, pages: list[int], outdir: str,
+                  render_only: bool = False) -> dict:
+    entries = [new_page_entry(page, text_skipped=render_only) for page in pages]
+    result = {
+        "open_ms": None,
+        "peak_mib": None,
+        "text_skipped": bool(render_only),
+        "pages": entries,
+    }
 
     try:
         lib = load_library(lib_path)
@@ -598,7 +652,7 @@ def run_benchmark(lib_path: str, pdf_path: str, pages: list[int], outdir: str) -
             bg_rgba=RENDER_BG_RGBA,
             font_dir=None,
         )
-        revisit = run_first_pass(lib, doc, entries, page_count, outdir, opts)
+        revisit = run_first_pass(lib, doc, entries, page_count, outdir, opts, render_only)
         run_second_pass(lib, doc, revisit, opts)
     finally:
         if doc:
@@ -614,6 +668,11 @@ def main(argv: list[str]) -> int:
         print("usage: python worker.py LIB PDF PAGES OUTDIR", file=sys.stderr)
         return 2
     lib_path, pdf_path, raw_pages, outdir = argv[1:5]
+    try:
+        render_only = render_only_requested()
+    except ValueError as exc:
+        print(f"worker.py: {exc}", file=sys.stderr)
+        return 2
     try:
         pages = parse_pages(raw_pages)
     except ValueError as exc:
@@ -637,13 +696,18 @@ def main(argv: list[str]) -> int:
                 pass  # A later write failure is reported in that page's error.
 
     try:
-        result = run_benchmark(lib_path, pdf_path, pages, outdir)
+        result = run_benchmark(lib_path, pdf_path, pages, outdir, render_only)
     except Exception as exc:
-        entries = [new_page_entry(page) for page in pages]
+        entries = [new_page_entry(page, text_skipped=render_only) for page in pages]
         message = f"worker failed: {type(exc).__name__}: {exc}"
         for entry in entries:
             entry["error"] = message
-        result = {"open_ms": None, "peak_mib": None, "pages": entries}
+        result = {
+            "open_ms": None,
+            "peak_mib": None,
+            "text_skipped": bool(render_only),
+            "pages": entries,
+        }
 
     result["peak_mib"] = peak_rss_mib()
     try:
