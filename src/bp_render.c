@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
+#include "bp_font.h"
 #include "bp_par_flate.h"
 #include <ctype.h>
 #include <limits.h>
@@ -314,6 +315,7 @@ typedef struct bp_gstate {
     char font_name[64];
     char base_font[128];
     const bp_val *font_res_dict;
+    bp_pdf_font *pdf_font;
     double font_size;
     bp_mat tm;
     bp_mat tlm;
@@ -2225,6 +2227,17 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes,
     }
 
     double adv = 0.0;
+    if (gs->pdf_font) {
+        bool stroke = gs->render_mode == 1 || gs->render_mode == 5;
+        bp_font_paint paint = {doc->fonts, gs->base_font, text_to_dev,
+            stroke ? gs->stroke_rgb : gs->fill_rgb,
+            gs->render_mode == 3 ? 0 : (stroke ? gs->stroke_alpha : gs->fill_alpha),
+            gs->bm, gs->clip_mask, surf};
+        bp_font_run(gs->pdf_font, bytes, len, gs->font_size, gs->char_space, gs->word_space,
+                    &paint, NULL, 0, &adv);
+        gs->tm = bp_mat_mul((bp_mat){1,0,0,1,adv * gs->h_scale / 100,0}, gs->tm);
+        return;
+    }
 
     if (gs->render_mode == 3) {
         bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
@@ -3721,6 +3734,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
                     gs->font_res_dict = resources;
                     bp_val *fdict = bp_res_lookup(&rc, doc, arena, resources, "Font", gs->font_name);
+                    gs->pdf_font = bp_pdf_font_get(doc, arena, fdict, true);
+                    strcpy(gs->base_font, "Helvetica");
                     if (fdict && fdict->type == BP_VAL_DICT) {
                         bp_val *bf = bp_dict_get_resolved(doc, arena, fdict, "BaseFont");
                         if (bf && bf->type == BP_VAL_NAME) {
@@ -4359,6 +4374,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
                 gs->font_res_dict = ctx->resources;
                 bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
+                gs->pdf_font = bp_pdf_font_get(ctx->doc, ctx->arena, fdict, true);
+                strcpy(gs->base_font, "Helvetica");
                 if (fdict && fdict->type == BP_VAL_DICT) {
                     bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
                     if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
@@ -5502,6 +5519,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     gs->font_name[cp] = '\0';
                     gs->font_res_dict = ctx->resources;
                     bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
+                    gs->pdf_font = bp_pdf_font_get(ctx->doc, ctx->arena, fdict, true);
+                    strcpy(gs->base_font, "Helvetica");
                     if (fdict && fdict->type == BP_VAL_DICT) {
                         bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
                         if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
@@ -6036,6 +6055,15 @@ static size_t bp_pdf_str_to_utf8(const uint8_t *src, size_t len, char *dst, size
     return out;
 }
 
+static size_t bp_extract_run(bp_gstate *gs, const uint8_t *s, size_t len, char *out,
+                             size_t cap, double fs, double *width) {
+    double dx = 0.5 * fs * len;
+    size_t n = gs->pdf_font ? bp_font_run(gs->pdf_font, s, len, fs, gs->char_space,
+        gs->word_space, NULL, out, cap, &dx) : bp_pdf_str_to_utf8(s, len, out, cap);
+    *width = dx * gs->h_scale / 100;
+    return n;
+}
+
 #define BP_TEXT_MAX_FORMS 256
 #define BP_TEXT_MAX_OPS   500000
 #define BP_TEXT_MAX_SPANS 20000
@@ -6124,6 +6152,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             gs->leading = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         } else if (strcmp(op, "Tf") == 0 && n_ops >= 2) {
             gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
+            const char *name = ops[n_ops - 2].kind == TOK_NAME ? bp_op_name(&tb, &ops[n_ops - 2]) : NULL;
+            bp_val *dict = bp_res_lookup(&rc, doc, arena, resources, "Font", name);
+            gs->pdf_font = bp_pdf_font_get(doc, arena, dict, false);
         } else if (strcmp(op, "Ts") == 0) {
             gs->text_rise = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         } else if (strcmp(op, "Td") == 0 && n_ops >= 2) {
@@ -6164,9 +6195,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
                 const uint8_t *s = tb.str_buf + ops[n_ops - 1].u.str.off;
                 size_t slen = ops[n_ops - 1].u.str.len;
-                size_t ulen = bp_pdf_str_to_utf8(s, slen, ubuf, sizeof(ubuf));
+                double w_text;
                 double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
-                double w_text = 0.5 * fs * (double)slen * (gs->h_scale / 100.0);
+                size_t ulen = bp_extract_run(gs, s, slen, ubuf, sizeof(ubuf), fs, &w_text);
                 bp_mat text_to_norm = bp_mat_mul(gs->tm, gs->ctm);
                 double nx0, ny0, nx1, ny1;
                 bp_mat_apply(text_to_norm, 0.0, gs->text_rise + fs * 0.85, &nx0, &ny0);
@@ -6188,8 +6219,8 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                     if (it->kind == TOK_STR) {
                         const uint8_t *s = tb.str_buf + it->u.str.off;
                         size_t slen = it->u.str.len;
-                        ulen += bp_pdf_str_to_utf8(s, slen, ubuf + ulen, sizeof(ubuf) - ulen);
-                        double w_text = 0.5 * fs * (double)slen * (gs->h_scale / 100.0);
+                        double w_text;
+                        ulen += bp_extract_run(gs, s, slen, ubuf + ulen, sizeof(ubuf) - ulen, fs, &w_text);
                         start_x += w_text;
                         bp_mat adv = {1.0, 0.0, 0.0, 1.0, w_text, 0.0};
                         gs->tm = bp_mat_mul(adv, gs->tm);
@@ -6198,6 +6229,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                             ubuf[ulen++] = ' ';
                         }
                         double tx = -(it->u.num / 1000.0) * fs * (gs->h_scale / 100.0);
+                        start_x += tx;
                         bp_mat adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
                         gs->tm = bp_mat_mul(adv, gs->tm);
                     }

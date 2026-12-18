@@ -94,11 +94,13 @@ typedef struct bp_arena_block {
 } bp_arena_block;
 
 typedef struct bp_arena {
+    struct bp_pdf_font *pdf_fonts;
     bp_arena_block *head;
     size_t default_cap;
 } bp_arena;
 
 static inline void bp_arena_init(bp_arena *a, size_t block_cap) {
+    a->pdf_fonts = NULL;
     a->head = NULL;
     a->default_cap = block_cap ? block_cap : (64 * 1024);
 }
@@ -129,7 +131,10 @@ static inline char *bp_arena_strdup(bp_arena *a, const char *s, size_t n) {
     return p;
 }
 
+void bp_pdf_fonts_free(struct bp_pdf_font *fonts);
 static inline void bp_arena_free(bp_arena *a) {
+    if (a->pdf_fonts) bp_pdf_fonts_free(a->pdf_fonts);
+    a->pdf_fonts = NULL;
     bp_arena_block *b = a->head;
     while (b) {
         bp_arena_block *next = b->next;

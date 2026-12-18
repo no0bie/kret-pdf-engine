@@ -8,6 +8,11 @@ find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 
 add_library(kret_pdf_engine
+    src/bp_font.c
+    src/bp_cmap.c
+    src/bp_widths.c
+    src/bp_encoding.c
+    src/bp_embedded.c
     src/bp_mesh_pat.c
     src/bp_par_flate.c
     src/bp_pdf.c
@@ -56,6 +61,14 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB Threads::Threads)
+option(KRET_PDF_FREETYPE "Use FreeType for embedded PDF font outlines when available" ON)
+if(KRET_PDF_FREETYPE)
+    find_package(Freetype QUIET)
+    if(Freetype_FOUND)
+        target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_FREETYPE)
+        target_link_libraries(kret_pdf_engine PRIVATE Freetype::Freetype)
+    endif()
+endif()
 if(NOT WIN32)
     target_link_libraries(kret_pdf_engine PRIVATE m)
 endif()
