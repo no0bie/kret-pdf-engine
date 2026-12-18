@@ -47,7 +47,7 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     /* Preserve the original built-in font fast path for plain labels. */
     if (render && !cid && !bp_dict_get(dict, "Widths") && !bp_dict_get(dict, "Encoding") &&
         !bp_dict_get(dict, "FontDescriptor") && !bp_dict_get(dict, "ToUnicode") &&
-        !named(bp_dict_get(dict, "BaseFont"), "Symbol")) return NULL;
+        named(bp_dict_get(dict, "BaseFont"), "Helvetica")) return NULL;
     bp_pdf_font *f = bp_arena_alloc(arena, sizeof(*f));
     if (!f) return NULL;
     memset(f, 0, sizeof(*f));

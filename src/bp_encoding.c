@@ -14,6 +14,11 @@ static uint32_t glyph(const char *s) {
         unsigned long c = strtoul(key + (!strncmp(key, "uni", 3) ? 3 : 1), &end, 16);
         if (!*end && c <= 0x10ffff) return (uint32_t)c;
     }
+    if (!strcmp(key, "f_i")) return 0xfb01;
+    if (!strcmp(key, "f_l")) return 0xfb02;
+    if (!strcmp(key, "f_f")) return 0xfb00;
+    if (!strcmp(key, "f_f_i")) return 0xfb03;
+    if (!strcmp(key, "f_f_l")) return 0xfb04;
     size_t lo = 0, hi = sizeof(names)/sizeof(names[0]);
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
@@ -32,7 +37,12 @@ void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[2
     const uint16_t *table = standard;
     if (!strcmp(name, "MacRomanEncoding")) table = macroman;
     else if (!strcmp(name, "WinAnsiEncoding")) table = winansi;
-    else if (bf && bf->type == BP_VAL_NAME && !strcmp(bf->u.str.s, "Symbol")) table = symbol;
+    else if (!*name && bf && bf->type == BP_VAL_NAME) {
+        const char *family = bf->u.str.s;
+        if (strspn(family, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == 6 && family[6] == '+') family += 7;
+        if (!strncmp(family, "Symbol", 6) && (strchr("-,", family[6]) || !strcmp(family + 6, "MT")))
+            table = symbol;
+    }
     for (int i = 0; i < 256; i++) out[i] = table[i];
     if (!enc || enc->type != BP_VAL_DICT) return;
     bp_val *diff = bp_dict_get_resolved(doc, arena, enc, "Differences");
