@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
 #include "bp_font.h"
+#include "bp_layout.h"
 #include "bp_par_flate.h"
 #include <ctype.h>
 #include <limits.h>
@@ -322,6 +323,13 @@ typedef struct bp_gstate {
 
     uint8_t *clip_mask;
     bool clip_owned;
+
+    /* Text clipping (rendering modes 4-7): glyph outlines shown in the current
+     * text object, accumulated in device space and intersected with clip_mask at
+     * ET. The accumulator is copy-on-write across q/Q; the stack entry whose
+     * text_clip_owned flag is set owns and frees it. */
+    bp_path *text_clip;
+    bool text_clip_owned;
 
     /* Text state */
     char font_name[64];
@@ -2388,6 +2396,78 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
     }
 }
 
+/* ==================== Text Rendering Mode Clipping (modes 4-7) ==================== */
+
+/* Appends src transformed by m to dst, preserving subpath closure and winding. */
+static void bp_text_clip_append(bp_path *dst, const bp_path *src, bp_mat m) {
+    if (!dst || !src || src->sub_len <= 0) return;
+    for (int si = 0; si < src->sub_len; si++) {
+        const bp_subpath *sub = &src->subs[si];
+        int cnt = BP_SUB_COUNT(sub);
+        if (cnt <= 0) continue;
+        const bp_pt *pts = &src->pts[sub->start];
+        double x, y;
+        bp_mat_apply(m, pts[0].x, pts[0].y, &x, &y);
+        bp_path_move(dst, x, y);
+        for (int i = 1; i < cnt; i++) {
+            bp_mat_apply(m, pts[i].x, pts[i].y, &x, &y);
+            bp_path_line(dst, x, y);
+        }
+        if (BP_SUB_CLOSED(sub)) bp_path_close(dst);
+    }
+}
+
+/* Drops the accumulator of this graphics state: freed when owned, otherwise it
+ * is the parent's path shared through q and is only unlinked. */
+static void bp_text_clip_reset(bp_gstate *gs) {
+    if (!gs) return;
+    if (gs->text_clip_owned && gs->text_clip) {
+        bp_path_free(gs->text_clip);
+        free(gs->text_clip);
+    }
+    gs->text_clip = NULL;
+    gs->text_clip_owned = false;
+}
+
+/* Returns an accumulator this graphics state may append to. A path shared with
+ * the parent through q is copied first so Q restores the parent's accumulation. */
+static bp_path *bp_text_clip_writable(bp_gstate *gs) {
+    if (gs->text_clip_owned && gs->text_clip) return gs->text_clip;
+    bp_path *np = (bp_path *)calloc(1, sizeof(*np));
+    if (!np) return NULL;
+    bp_path_init(np);
+    if (gs->text_clip) {
+        bp_mat id = bp_mat_identity();
+        bp_text_clip_append(np, gs->text_clip, id);
+    }
+    gs->text_clip = np;
+    gs->text_clip_owned = true;
+    return np;
+}
+
+/* Adds the user-space glyph outlines of one text-showing operation to the
+ * current text object's clip (device space, so later text matrices and CTMs mix
+ * correctly). Nothing is clipped until ET. */
+static void bp_text_clip_add(bp_gstate *gs, const bp_path *user_path) {
+    if (!gs || !user_path || user_path->sub_len <= 0) return;
+    bp_path *dst = bp_text_clip_writable(gs);
+    if (!dst) return;
+    bp_text_clip_append(dst, user_path, gs->ctm);
+}
+
+/* ET: intersects the accumulated glyph outlines with the existing clip mask,
+ * then clears the accumulator. All glyphs of the text object count as one path
+ * (nonzero winding), so they combine as a union. */
+static void bp_text_clip_end(bp_gstate *gs, int w, int h) {
+    if (!gs || !gs->text_clip) return;
+    if (gs->text_clip->sub_len > 0 && w > 0 && h > 0 &&
+        bp_gstate_ensure_clip_owned(gs, w, h)) {
+        bp_mat id = bp_mat_identity();
+        bp_rast_clip_path(gs->text_clip, id, false, gs->clip_mask, w, h);
+    }
+    bp_text_clip_reset(gs);
+}
+
 static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
     while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
     return (p + 2 <= end && p[0] == 'E' && p[1] == 'T' &&
@@ -2398,9 +2478,27 @@ static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
     /* Type 3 CharProcs can paint anywhere regardless of nominal font size. */
     if (gs->type3_font) return false;
     if (gs->font_size <= 0.0) return true;
-    double c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
-    double d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
+    /* Device-space vector spanning the glyph body: text-space +y (the glyph
+     * height) for horizontal writing, text-space +x (the column width) for
+     * vertical writing, where the pen advances along y instead. */
+    double c, d;
+    if (bp_font_vertical(gs->pdf_font)) {
+        c = gs->tm.a * gs->ctm.a + gs->tm.b * gs->ctm.c;
+        d = gs->tm.a * gs->ctm.b + gs->tm.b * gs->ctm.d;
+    } else {
+        c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
+        d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
+    }
     return (c * c + d * d) * (gs->font_size * gs->font_size) < 0.25;
+}
+
+static inline bool bp_text_skip_tiny(const bp_gstate *gs) {
+    /* The subpixel early-outs only hold for plain fill (0) and invisible (3)
+     * text. Stroked glyphs still paint with the line width however small the
+     * font is, and modes 4-7 must keep building the text clip path. Invalid
+     * modes are treated as fill, like the painting code does. */
+    int m = gs->render_mode;
+    return (m <= 0 || m == 3 || m > 7) && bp_text_is_subpixel(gs);
 }
 
 static void bp_show_type3(bp_doc *doc, bp_arena *arena, const bp_val *fallback_resources,
@@ -2412,12 +2510,29 @@ static int bp_exec_content_stream_glyph(bp_doc *doc, bp_arena *arena,
                                         bp_surface *surf, int num_threads, int depth,
                                         bp_t3_metrics *metrics);
 
-static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, const bp_val *resources,
+/* TJ array number: subtract num/1000 * Tfs from the current pen coordinate
+ * along the writing direction (ISO 32000-1, 9.4.3). Horizontal writing moves
+ * x and scales the move by Tz; vertical writing moves y by the same amount
+ * without Tz, since Tz only scales the glyph's horizontal coordinate. */
+static inline void bp_tj_adjust(bp_gstate *gs, double num) {
+    double d = -(num / 1000.0) * gs->font_size;
+    bp_mat m_adv = bp_font_vertical(gs->pdf_font)
+        ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, d}
+        : (bp_mat){1.0, 0.0, 0.0, 1.0, d * (gs->h_scale / 100.0), 0.0};
+    gs->tm = bp_mat_mul(m_adv, gs->tm);
+}
+
+static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                               const bp_val *resources, bp_mat base_ctm,
                                int num_threads, int depth,
                                bp_gstate *gs, const uint8_t *bytes, size_t len,
                                bp_surface *surf, const uint8_t *p_after, const uint8_t *end_buf) {
     if (!bytes || len == 0) return;
-    if (p_after && bp_text_is_subpixel(gs) && bp_next_op_is_ET(p_after, end_buf)) {
+    int mode = gs->render_mode;
+    if (mode < 0 || mode > 7) mode = 0; /* out-of-range Tr behaves as fill */
+    bool plain_mode = (mode == 0 || mode == 3);
+    /* The subpixel skip is only safe for plain fill / invisible text. */
+    if (p_after && plain_mode && bp_text_skip_tiny(gs) && bp_next_op_is_ET(p_after, end_buf)) {
         return;
     }
     if (gs->type3_font) {
@@ -2432,20 +2547,32 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, const bp_val *resou
         pthread_mutex_unlock(&doc->cache_mu);
         if (!doc->fonts) return;
     }
-    bp_mat text_to_dev;
+    /* Vertical writing mode (WMode 1 CMap): the pen advances along text-space
+     * y by the negative w1y displacement instead of along x. Tz and Ts sit
+     * between the glyph coordinates and Tm; text_to_user is [Th 0; 0 1; 0 Ts]
+     * followed by Tm without the CTM, text_to_dev adds the CTM. bp_font_run()
+     * returns the run's displacement along the writing direction and already
+     * includes Tc/Tw. */
+    const bool vertical = bp_font_vertical(gs->pdf_font);
+    bp_mat text_to_user;
     if (gs->h_scale == 100.0 && gs->text_rise == 0.0) {
-        text_to_dev = bp_mat_mul(gs->tm, gs->ctm);
+        text_to_user = gs->tm;
     } else {
         bp_mat trm_local = {
             gs->h_scale / 100.0, 0.0,
             0.0, 1.0,
             0.0, gs->text_rise
         };
-        text_to_dev = bp_mat_mul(bp_mat_mul(trm_local, gs->tm), gs->ctm);
+        text_to_user = bp_mat_mul(trm_local, gs->tm);
     }
+    bp_mat text_to_dev = bp_mat_mul(text_to_user, gs->ctm);
 
-    /* Fast device-bbox offscreen culling for standalone CAD/blueprint text labels */
-    if (p_after && bp_next_op_is_ET(p_after, end_buf)) {
+    /* Fast device-bbox offscreen culling for standalone CAD/blueprint text
+     * labels. The box is laid out along +x, so it only fits horizontal runs;
+     * vertical runs take the unculled path. Only plain fill is culled: a stroked
+     * glyph can reach the page from outside its nominal box through the line
+     * width. */
+    if (plain_mode && !vertical && p_after && bp_next_op_is_ET(p_after, end_buf)) {
         double fs = fabs(gs->font_size);
         if (fs > 0.0 && fs < 1e6) {
             double uw = (double)len * (fs * 1.25 + fabs(gs->char_space) + fabs(gs->word_space)) + fs;
@@ -2467,25 +2594,79 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, const bp_val *resou
         }
     }
 
+    if (!plain_mode) {
+        /* Text rendering modes 1, 2 (stroke; fill then stroke) and 4, 5, 6, 7
+         * (also add the glyphs to the text object's clip): embedded glyph
+         * outlines become ordinary user-space paths, painted with the current
+         * fill / stroke state (alpha, blend, soft mask, pattern, clip mask). */
+        bool do_fill = (mode == 2 || mode == 4 || mode == 6);
+        bool do_stroke = (mode == 1 || mode == 2 || mode == 5 || mode == 6);
+        bool do_clip = (mode >= 4);
+        bp_path gpath;
+        bp_path_init(&gpath);
+        double adv = 0.0;
+        bool have_outline = false;
+        if (gs->pdf_font) {
+            bp_font_paint paint;
+            memset(&paint, 0, sizeof(paint));
+            paint.cache = doc->fonts;
+            paint.base = gs->base_font;
+            paint.matrix = text_to_dev;
+            paint.blend = gs->bm;
+            paint.clip = gs->clip_mask;
+            paint.surface = surf;
+            paint.outline = &gpath;
+            paint.text_to_user = text_to_user;
+            paint.ctm = gs->ctm;
+            bp_font_run(gs->pdf_font, bytes, len, gs->font_size, gs->char_space, gs->word_space,
+                        &paint, NULL, 0, &adv);
+            have_outline = paint.outline_ok;
+        }
+        if (have_outline) {
+            if (do_clip) bp_text_clip_add(gs, &gpath);
+            if (do_fill) {
+                bp_paint_fill(doc, arena, rc, fc, resources, gs, &gpath, false, base_ctm,
+                              surf, num_threads, depth);
+            }
+            if (do_stroke) {
+                bp_paint_stroke(doc, arena, fc, resources, gs, &gpath, surf, num_threads, depth);
+            }
+            bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
+                                    : (bp_mat){1.0, 0.0, 0.0, 1.0, adv * (gs->h_scale / 100.0), 0.0};
+            gs->tm = bp_mat_mul(m_adv, gs->tm);
+            bp_path_free(&gpath);
+            return;
+        }
+        bp_path_free(&gpath);
+        /* Collection-font fallback (or an unresolved embedded glyph): keep the
+         * historical solid-colour painting below. Mode 7 paints nothing, like
+         * mode 3, and no clip is accumulated for these glyphs. */
+        if (mode == 7) mode = 3;
+    }
+
     double adv = 0.0;
     if (gs->pdf_font) {
-        bool stroke = gs->render_mode == 1 || gs->render_mode == 5;
+        bool stroke = mode == 1 || mode == 5;
         bp_font_paint paint = {doc->fonts, gs->base_font, text_to_dev,
             stroke ? gs->stroke_rgb : gs->fill_rgb,
-            gs->render_mode == 3 ? 0 : (stroke ? gs->stroke_alpha : gs->fill_alpha),
-            gs->bm, gs->clip_mask, surf};
+            mode == 3 ? 0 : (stroke ? gs->stroke_alpha : gs->fill_alpha),
+            gs->bm, gs->clip_mask, surf, NULL, {0,0,0,0,0,0}, {0,0,0,0,0,0}, false};
         bp_font_run(gs->pdf_font, bytes, len, gs->font_size, gs->char_space, gs->word_space,
                     &paint, NULL, 0, &adv);
-        gs->tm = bp_mat_mul((bp_mat){1,0,0,1,adv * gs->h_scale / 100,0}, gs->tm);
+        /* Horizontal: x displacement scaled by Tz. Vertical: y displacement
+         * by w1y + Tc + Tw, not touched by Tz. */
+        bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
+                                : (bp_mat){1.0, 0.0, 0.0, 1.0, adv * gs->h_scale / 100, 0.0};
+        gs->tm = bp_mat_mul(m_adv, gs->tm);
         return;
     }
 
-    if (gs->render_mode == 3) {
+    if (mode == 3) {
         bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
                           text_to_dev, gs->font_size,
                           0.0f, 0.0f, 0.0f, 0.0f, gs->bm,
                           gs->clip_mask, surf, &adv);
-    } else if (gs->render_mode == 1 || gs->render_mode == 5) {
+    } else if (mode == 1 || mode == 5) {
         bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
                           text_to_dev, gs->font_size,
                           gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
@@ -2743,7 +2924,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         gs->tlm = bp_mat_mul(t, gs->tlm);
         gs->tm = gs->tlm;
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
-            bp_draw_text_bytes(doc, arena, resources, num_threads, depth, gs,
+            bp_draw_text_bytes(doc, arena, rc, fc, resources, base_ctm, num_threads, depth, gs,
                                tb->str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, surf, NULL, NULL);
         }
@@ -2757,7 +2938,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             gs->tlm = bp_mat_mul(t, gs->tlm);
             gs->tm = gs->tlm;
             if (ops[n_ops - 1].kind == TOK_STR) {
-                bp_draw_text_bytes(doc, arena, resources, num_threads, depth, gs,
+                bp_draw_text_bytes(doc, arena, rc, fc, resources, base_ctm, num_threads, depth, gs,
                                    tb->str_buf + ops[n_ops - 1].u.str.off,
                                    ops[n_ops - 1].u.str.len, surf, NULL, NULL);
             }
@@ -2929,7 +3110,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                         uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
                         if (irgba) {
                             bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1};
-                            bp_render_image_xobject(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads);
+                            bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
+                                                         gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
                             float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
                                                              gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
                                                              num_threads, depth);
@@ -2938,7 +3120,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                             free(irgba);
                         }
                     } else {
-                        bp_render_image_xobject(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads);
+                        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
+                                                     gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
                     }
                 } else if (bp_val_is_name(sub, "Form")) {
                     if (bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm,
@@ -3396,6 +3579,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
          * only the CTM is replaced by the caller's glyph-space matrix. */
         gs_stack[0] = *seed_gs;
         gs_stack[0].clip_owned = false;        /* caller's clip mask is shared, never freed here */
+        gs_stack[0].text_clip = NULL;          /* a CharProc cannot add to the caller's text clip */
+        gs_stack[0].text_clip_owned = false;
         gs_stack[0].type3_budget = seed_gs->type3_budget;
     } else {
         bp_gstate_init_default(&gs_stack[0], base_ctm);
@@ -3845,6 +4030,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (gs_top + 1 < BP_MAX_GSTATE) {
                 gs_stack[gs_top + 1] = *gs;
                 gs_stack[gs_top + 1].clip_owned = false;
+                gs_stack[gs_top + 1].text_clip_owned = false;
                 gs_top++;
             }
             break;
@@ -3853,6 +4039,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 if (gs->clip_owned && gs->clip_mask) {
                     free(gs->clip_mask);
                 }
+                bp_text_clip_reset(gs);
                 gs_top--;
             }
             break;
@@ -3985,10 +4172,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
         /* ---- Hot Text Operators ---- */
         case BP_OP2('B', 'T'):
+            bp_text_clip_reset(gs); /* a new text object starts a new text clip path */
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
+            bp_text_clip_end(gs, surf->w, surf->h);
             break;
         case BP_OP2('T', 'd'):
             if (n_ops >= 2) {
@@ -4023,17 +4212,17 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP2('T', 'j'):
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
-                if (bp_text_is_subpixel(gs) && bp_next_op_is_ET(p, end)) {
+                if (bp_text_skip_tiny(gs) && bp_next_op_is_ET(p, end)) {
                     break;
                 }
-                bp_draw_text_bytes(doc, arena, resources, num_threads, depth, gs,
+                bp_draw_text_bytes(doc, arena, &rc, &fc, resources, base_ctm, num_threads, depth, gs,
                                    tb.str_buf + ops[n_ops - 1].u.str.off,
                                    ops[n_ops - 1].u.str.len, surf, p, end);
             }
             break;
         case BP_OP2('T', 'J'):
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
-                if (bp_text_is_subpixel(gs) && bp_next_op_is_ET(p, end)) {
+                if (bp_text_skip_tiny(gs) && bp_next_op_is_ET(p, end)) {
                     break;
                 }
                 size_t st = ops[n_ops - 1].u.arr.start;
@@ -4041,14 +4230,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 for (size_t k = 0; k < cnt; k++) {
                     bp_op_val *it = &tb.arr_buf[st + k];
                     if (it->kind == TOK_STR) {
-                        bp_draw_text_bytes(doc, arena, resources, num_threads, depth, gs,
+                        bp_draw_text_bytes(doc, arena, &rc, &fc, resources, base_ctm, num_threads, depth, gs,
                                            tb.str_buf + it->u.str.off,
                                            it->u.str.len, surf,
                                            (k + 1 == cnt) ? p : NULL, end);
                     } else if (it->kind == TOK_NUM) {
-                        double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
-                        bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
-                        gs->tm = bp_mat_mul(m_adv, gs->tm);
+                        bp_tj_adjust(gs, it->u.num);
                     }
                 }
             }
@@ -4078,6 +4265,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         if (gs_stack[gs_top].clip_owned && gs_stack[gs_top].clip_mask) {
             free(gs_stack[gs_top].clip_mask);
         }
+        bp_text_clip_reset(&gs_stack[gs_top]);
         gs_top--;
     }
 
@@ -4213,6 +4401,8 @@ static void bp_show_type3(bp_doc *doc, bp_arena *arena, const bp_val *fallback_r
                     seed.tm = bp_mat_identity();
                     seed.tlm = bp_mat_identity();
                     seed.clip_owned = false;          /* share caller's clip, never free it */
+                    seed.text_clip = NULL;            /* CharProc text clipping stays local to the glyph */
+                    seed.text_clip_owned = false;
                     seed.type3_font = NULL;           /* text inside a CharProc does not inherit this Type 3 font */
                     seed.type3_resources = NULL;
                     seed.pdf_font = NULL;
@@ -4699,12 +4889,14 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (ctx->gs_top + 1 < BP_MAX_GSTATE) {
             ctx->gs_stack[ctx->gs_top + 1] = *gs;
             ctx->gs_stack[ctx->gs_top + 1].clip_owned = false;
+            ctx->gs_stack[ctx->gs_top + 1].text_clip_owned = false;
             ctx->gs_top++;
         }
         return;
     case BP_OP1('Q'):
         if (ctx->gs_top > 0) {
             if (gs->clip_owned && gs->clip_mask) free(gs->clip_mask);
+            bp_text_clip_reset(gs);
             ctx->gs_top--;
         }
         return;
@@ -4752,10 +4944,12 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
         return;
     case BP_OP2('B', 'T'):
+        bp_text_clip_reset(gs); /* a new text object starts a new text clip path */
         gs->tm = bp_mat_identity();
         gs->tlm = bp_mat_identity();
         return;
     case BP_OP2('E', 'T'):
+        bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
         return;
     case BP_OP2('T', 'd'):
         if (n_ops >= 2) {
@@ -4788,8 +4982,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     case BP_OP2('T', 'j'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
             const uint8_t *pa = pp ? *pp : NULL;
-            if (pa && bp_text_is_subpixel(gs) && bp_next_op_is_ET(pa, end)) return;
-            bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+            if (pa && bp_text_skip_tiny(gs) && bp_next_op_is_ET(pa, end)) return;
+            bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
                                ctx->depth, gs, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, ctx->surf, pa, end);
         }
@@ -4797,19 +4991,17 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     case BP_OP2('T', 'J'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
             const uint8_t *pa = pp ? *pp : NULL;
-            if (pa && bp_text_is_subpixel(gs) && bp_next_op_is_ET(pa, end)) return;
+            if (pa && bp_text_skip_tiny(gs) && bp_next_op_is_ET(pa, end)) return;
             size_t st = ops[n_ops - 1].u.arr.start;
             size_t cnt = ops[n_ops - 1].u.arr.count;
             for (size_t k = 0; k < cnt; k++) {
                 bp_op_val *it = &ctx->tb.arr_buf[st + k];
                 if (it->kind == TOK_STR) {
-                    bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                    bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
                                        ctx->depth, gs, ctx->tb.str_buf + it->u.str.off,
                                        it->u.str.len, ctx->surf, (k + 1 == cnt) ? pa : NULL, end);
                 } else if (it->kind == TOK_NUM) {
-                    double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
-                    bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
-                    gs->tm = bp_mat_mul(m_adv, gs->tm);
+                    bp_tj_adjust(gs, it->u.num);
                 }
             }
         }
@@ -5368,6 +5560,10 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             const double *v = nums + cmd->arg_off;
             double fs = v[0];
             gs->font_size = fs;
+            /* Coalesced BT ... ET: begin the text object's clip accumulator here
+             * and apply it after the showing op, exactly as the BT / ET pair
+             * would have done before coalescing. */
+            bp_text_clip_reset(gs);
             if (gs->type3_font) {
                 /* Type 3 CharProcs can paint outside the nominal text box, so the
                  * font-size subpixel skips below are unsafe here; only a singular
@@ -5378,35 +5574,42 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         : (bp_mat){v[1], v[2], v[3], v[4], v[5], v[6]};
                     gs->tm = tm;
                     gs->tlm = tm;
-                    bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                    bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
                                        ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
                                        ctx->surf, k_et_bytes, k_et_bytes + 2);
                 }
+                bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
                 continue;
             }
+            /* The subpixel skips only describe plain fill/invisible text; stroked
+             * glyphs depend on the line width and clip modes need their outline
+             * path whatever the font size, so those modes always draw here. */
+            int rmode = gs->render_mode;
+            bool plain = (rmode == 0 || rmode == 3 || rmode < 0 || rmode > 7);
             if (fs > 0.0) {
                 if (cmd->op_code == BP_OP2('T', 'd')) {
-                    if (ctm_td_s2 * (fs * fs) >= 0.25) {
+                    if (!plain || ctm_td_s2 * (fs * fs) >= 0.25) {
                         bp_mat tm = {1.0, 0.0, 0.0, 1.0, v[1], v[2]};
                         gs->tm = tm;
                         gs->tlm = tm;
-                        bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                        bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
                                            ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
                                            ctx->surf, k_et_bytes, k_et_bytes + 2);
                     }
                 } else {
                     double tc = v[3] * gs->ctm.a + v[4] * gs->ctm.c;
                     double td = v[3] * gs->ctm.b + v[4] * gs->ctm.d;
-                    if ((tc * tc + td * td) * (fs * fs) >= 0.25) {
+                    if (!plain || (tc * tc + td * td) * (fs * fs) >= 0.25) {
                         bp_mat tm = {v[1], v[2], v[3], v[4], v[5], v[6]};
                         gs->tm = tm;
                         gs->tlm = tm;
-                        bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                        bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
                                            ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
                                            ctx->surf, k_et_bytes, k_et_bytes + 2);
                     }
                 }
             }
+            bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
             continue;
         }
         if (kind == BP_PBIN_POLY_FILL) {
@@ -5772,6 +5975,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             if (ctx->gs_top + 1 < BP_MAX_GSTATE) {
                 ctx->gs_stack[ctx->gs_top + 1] = *gs;
                 ctx->gs_stack[ctx->gs_top + 1].clip_owned = false;
+                ctx->gs_stack[ctx->gs_top + 1].text_clip_owned = false;
                 ctx->gs_top++;
                 gs = &ctx->gs_stack[ctx->gs_top];
             }
@@ -5779,6 +5983,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP1('Q'):
             if (ctx->gs_top > 0) {
                 if (gs->clip_owned && gs->clip_mask) free(gs->clip_mask);
+                bp_text_clip_reset(gs);
                 ctx->gs_top--;
                 BP_PBIN_REFRESH_GS();
             }
@@ -5903,10 +6108,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             break;
         case BP_OP2('B', 'T'):
+            bp_text_clip_reset(gs); /* a new text object starts a new text clip path */
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
+            bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
             break;
         case BP_OP2('T', 'd'):
             if (na >= 2) {
@@ -5933,8 +6140,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP2('T', 'J'):
             if (cmd->kind == BP_PBIN_STR || cmd->kind == BP_PBIN_STR_ARR) {
                 bool next_et = (ci + 1 < n_cmds && cmds[ci + 1].op_code == BP_OP2('E', 'T'));
-                if (next_et && bp_text_is_subpixel(gs)) break;
-                bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                if (next_et && bp_text_skip_tiny(gs)) break;
+                bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
                                    ctx->depth, gs, raw + cmd->str_off, cmd->str_len, ctx->surf,
                                    next_et ? k_et_bytes : NULL, next_et ? (k_et_bytes + 2) : NULL);
             }
@@ -6191,6 +6398,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
         if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
             free(ctx->gs_stack[ctx->gs_top].clip_mask);
         }
+        bp_text_clip_reset(&ctx->gs_stack[ctx->gs_top]);
         ctx->gs_top--;
     }
     bp_func_cache_destroy(&ctx->fc);
@@ -6204,8 +6412,8 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
 
 /* ==================== Public Render API ==================== */
 
-int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
-                   const bp_render_opts *opts, uint8_t *rgba_out) {
+int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
+                            const bp_render_opts *opts, uint8_t *rgba_out) {
     if (!doc || !rgba_out || wpx <= 0 || hpx <= 0) return -1;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
 
@@ -6454,12 +6662,76 @@ static size_t bp_pdf_str_to_utf8(const uint8_t *src, size_t len, char *dst, size
 }
 
 static size_t bp_extract_run(bp_gstate *gs, const uint8_t *s, size_t len, char *out,
-                             size_t cap, double fs, double *width) {
-    double dx = 0.5 * fs * len;
+                             size_t cap, double fs, double *advance) {
+    double d = 0.5 * fs * len;
+    bool vertical = bp_font_vertical(gs->pdf_font);
     size_t n = gs->pdf_font ? bp_font_run(gs->pdf_font, s, len, fs, gs->char_space,
-        gs->word_space, NULL, out, cap, &dx) : bp_pdf_str_to_utf8(s, len, out, cap);
-    *width = dx * gs->h_scale / 100;
+        gs->word_space, NULL, out, cap, &d) : bp_pdf_str_to_utf8(s, len, out, cap);
+    /* Displacement along the writing direction: horizontal advances along +x
+     * scaled by Tz; vertical advances along text-space y (normally negative:
+     * w1y*Tfs + Tc + Tw per glyph) and is not scaled by Tz. */
+    *advance = vertical ? d : d * gs->h_scale / 100;
     return n;
+}
+
+/* Push one span whose box is given in text-showing space: origin at the pen,
+ * coordinates already scaled to text-space units (x includes Tz, y includes
+ * Ts), mapped through text_to_norm = Tm x CTM. All four corners are mapped so
+ * rotated or sheared text and CTMs still yield a tight axis-aligned box. */
+static void bp_push_span_box(bp_span_vec *vec, const char *utf8, size_t ulen,
+                             const bp_mat *text_to_norm, double x0, double y0,
+                             double x1, double y1, double fs) {
+    if (!utf8 || ulen == 0) return;
+    double xs[4], ys[4];
+    bp_mat_apply(*text_to_norm, x0, y0, &xs[0], &ys[0]);
+    bp_mat_apply(*text_to_norm, x1, y0, &xs[1], &ys[1]);
+    bp_mat_apply(*text_to_norm, x1, y1, &xs[2], &ys[2]);
+    bp_mat_apply(*text_to_norm, x0, y1, &xs[3], &ys[3]);
+    double minx = xs[0], maxx = xs[0], miny = ys[0], maxy = ys[0];
+    for (int i = 1; i < 4; i++) {
+        if (xs[i] < minx) minx = xs[i];
+        if (xs[i] > maxx) maxx = xs[i];
+        if (ys[i] < miny) miny = ys[i];
+        if (ys[i] > maxy) maxy = ys[i];
+    }
+    bp_span_vec_push(vec, utf8, ulen, minx, miny, maxx, maxy, fs);
+}
+
+/* Box of a shown run in text-showing space, shared by Tj, ', ", TJ and the
+ * Form XObject path (all of which funnel into bp_extract_stream_text).
+ *   text_to_norm  Tm x CTM at the start of the show operation
+ *   vertical      WMode 1 writing (the pen moves along y)
+ *   lo, hi        extreme pen coordinates along the writing direction over
+ *                 the run: starts and ends of every shown string, including
+ *                 TJ numeric adjustments (lo <= 0 <= hi for a glyph run)
+ *   fs            absolute font size, rise  Ts, both in text-space units
+ * Horizontal glyphs sit on the baseline: y in [rise - 0.20 fs, rise + 0.85 fs].
+ * Vertical glyphs are centred on the column, x in [-0.50 fs, +0.50 fs], and
+ * each glyph cell hangs from its vertical origin at the pen: with the default
+ * /DW2 vy = 880 the cell spans [pen - 0.88 fs, pen + 0.12 fs] in y. The final
+ * pen sits one glyph step past the last glyph's origin, so the far edge of
+ * the last cell is at the end-of-run pen + 0.12 fs (downward writing) or the
+ * end-of-run pen - 0.88 fs (upward writing). */
+static void bp_push_run_box(bp_span_vec *vec, const char *utf8, size_t ulen,
+                            const bp_mat *text_to_norm, bool vertical, double lo, double hi,
+                            double fs, double rise) {
+    if (!utf8 || ulen == 0) return;
+    double x0, y0, x1, y1;
+    if (!vertical) {
+        x0 = lo < hi ? lo : hi;
+        x1 = lo < hi ? hi : lo;
+        y0 = rise - 0.20 * fs; y1 = rise + 0.85 * fs;
+    } else {
+        x0 = -0.50 * fs; x1 = 0.50 * fs;
+        if (hi <= 0.0) {           /* downward writing (w1y < 0): lo is the far pen */
+            y0 = lo + 0.12 * fs + rise;
+            y1 = hi + 0.12 * fs + rise;
+        } else {                   /* upward writing (w1y > 0): hi is the far pen */
+            y0 = lo - 0.88 * fs + rise;
+            y1 = hi - 0.88 * fs + rise;
+        }
+    }
+    bp_push_span_box(vec, utf8, ulen, text_to_norm, x0, y0, x1, y1, fs);
 }
 
 #define BP_TEXT_MAX_FORMS 256
@@ -6593,51 +6865,58 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
                 const uint8_t *s = tb.str_buf + ops[n_ops - 1].u.str.off;
                 size_t slen = ops[n_ops - 1].u.str.len;
-                double w_text;
+                double adv;
                 double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
-                size_t ulen = bp_extract_run(gs, s, slen, ubuf, sizeof(ubuf), fs, &w_text);
+                bool vertical = bp_font_vertical(gs->pdf_font);
+                size_t ulen = bp_extract_run(gs, s, slen, ubuf, sizeof(ubuf), fs, &adv);
                 bp_mat text_to_norm = bp_mat_mul(gs->tm, gs->ctm);
-                double nx0, ny0, nx1, ny1;
-                bp_mat_apply(text_to_norm, 0.0, gs->text_rise + fs * 0.85, &nx0, &ny0);
-                bp_mat_apply(text_to_norm, w_text, gs->text_rise - fs * 0.2, &nx1, &ny1);
-                bp_span_vec_push(vec, ubuf, ulen, nx0, ny0, nx1, ny1, fs * bp_mat_scale(gs->tm));
-                bp_mat adv = {1.0, 0.0, 0.0, 1.0, w_text, 0.0};
-                gs->tm = bp_mat_mul(adv, gs->tm);
+                bp_push_run_box(vec, ubuf, ulen, &text_to_norm, vertical,
+                                adv < 0.0 ? adv : 0.0, adv > 0.0 ? adv : 0.0,
+                                fs, gs->text_rise);
+                bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
+                                        : (bp_mat){1.0, 0.0, 0.0, 1.0, adv, 0.0};
+                gs->tm = bp_mat_mul(m_adv, gs->tm);
             }
         } else if (strcmp(op, "TJ") == 0) {
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
                 size_t st = ops[n_ops - 1].u.arr.start;
                 size_t cnt = ops[n_ops - 1].u.arr.count;
                 size_t ulen = 0;
-                double start_x = 0.0;
+                double pen = 0.0, pen_lo = 0.0, pen_hi = 0.0;
                 double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+                bool vertical = bp_font_vertical(gs->pdf_font);
                 bp_mat start_mat = bp_mat_mul(gs->tm, gs->ctm);
                 for (size_t k = 0; k < cnt; k++) {
                     bp_op_val *it = &tb.arr_buf[st + k];
                     if (it->kind == TOK_STR) {
                         const uint8_t *s = tb.str_buf + it->u.str.off;
                         size_t slen = it->u.str.len;
-                        double w_text;
-                        ulen += bp_extract_run(gs, s, slen, ubuf + ulen, sizeof(ubuf) - ulen, fs, &w_text);
-                        start_x += w_text;
-                        bp_mat adv = {1.0, 0.0, 0.0, 1.0, w_text, 0.0};
-                        gs->tm = bp_mat_mul(adv, gs->tm);
+                        double adv;
+                        ulen += bp_extract_run(gs, s, slen, ubuf + ulen, sizeof(ubuf) - ulen, fs, &adv);
+                        pen += adv;
+                        if (pen < pen_lo) pen_lo = pen;
+                        if (pen > pen_hi) pen_hi = pen;
+                        bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
+                                                : (bp_mat){1.0, 0.0, 0.0, 1.0, adv, 0.0};
+                        gs->tm = bp_mat_mul(m_adv, gs->tm);
                     } else if (it->kind == TOK_NUM) {
                         if (it->u.num < -150.0 && ulen + 2 < sizeof(ubuf)) {
                             ubuf[ulen++] = ' ';
                         }
-                        double tx = -(it->u.num / 1000.0) * fs * (gs->h_scale / 100.0);
-                        start_x += tx;
-                        bp_mat adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
+                        /* Same adjustment as bp_tj_adjust() in the renderers:
+                         * along y for vertical writing, Tz-scaled x otherwise. */
+                        double d = -(it->u.num / 1000.0) * fs;
+                        double tx = vertical ? 0.0 : d * (gs->h_scale / 100.0);
+                        double ty = vertical ? d : 0.0;
+                        pen += d;
+                        if (pen < pen_lo) pen_lo = pen;
+                        if (pen > pen_hi) pen_hi = pen;
+                        bp_mat adv = {1.0, 0.0, 0.0, 1.0, tx, ty};
                         gs->tm = bp_mat_mul(adv, gs->tm);
                     }
                 }
-                if (ulen > 0) {
-                    double nx0, ny0, nx1, ny1;
-                    bp_mat_apply(start_mat, 0.0, gs->text_rise + fs * 0.85, &nx0, &ny0);
-                    bp_mat_apply(start_mat, start_x, gs->text_rise - fs * 0.2, &nx1, &ny1);
-                    bp_span_vec_push(vec, ubuf, ulen, nx0, ny0, nx1, ny1, fs * bp_mat_scale(gs->tm));
-                }
+                bp_push_run_box(vec, ubuf, ulen, &start_mat, vertical, pen_lo, pen_hi,
+                                fs, gs->text_rise);
             }
         } else if (strcmp(op, "Do") == 0 && n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             if (tctx->forms_visited >= BP_TEXT_MAX_FORMS) {
@@ -6759,73 +7038,26 @@ void bp_free_text_spans(bp_text_span *spans, int count) {
     free(spans);
 }
 
-static const char *bp_strcasestr_ascii(const char *hay, const char *needle) {
-    if (!hay || !needle || !*needle) return hay;
-    size_t nlen = strlen(needle);
-    for (const char *p = hay; *p; p++) {
-        size_t i = 0;
-        while (i < nlen && p[i] &&
-               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
-            i++;
-        }
-        if (i == nlen) return p;
-    }
-    return NULL;
-}
-
+/* Public entry point. All matching now lives in bp_layout.c: bp_layout_search()
+ * orders each page's spans with bp_layout_order() and matches Unicode-aware
+ * queries across spans (split words, line/column/table-cell boundaries,
+ * dehyphenation). It never calls back into bp_search_text(), so this is a
+ * plain delegation with no recursion. bp_layout_search() scans every page
+ * with no hidden page-count or wall-clock cap; callers that need a bounded
+ * search use bp_layout_search_ex() and its coverage report.
+ *
+ * Return codes follow bp_layout.h and keep the old contract for callers that
+ * only distinguish success from bad arguments:
+ *   0   complete: every page was scanned and extracted (hits may still be
+ *       capped by max_hits)
+ *  -1   invalid arguments (the legacy code for this function)
+ *  -2   valid, incomplete: some page failed text extraction; *out_hits and
+ *       *out_count still hold everything found on the pages that worked
+ *  -3   allocation failure; any hits returned so far are still valid
+ * bp_free_search_hits() releases *out_hits on every code. */
 int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
                    int *out_count, int max_hits) {
-    if (!doc || !query || !*query || !out_hits || !out_count || max_hits <= 0) return -1;
-    *out_hits = NULL;
-    *out_count = 0;
-
-    int page_limit = doc->page_count;
-    if (page_limit > 5000) page_limit = 5000;
-
-    struct timespec ts0;
-    clock_gettime(CLOCK_MONOTONIC, &ts0);
-
-    bp_search_hit *hits = NULL;
-    int hit_len = 0, hit_cap = 0;
-
-    for (int p = 0; p < page_limit && hit_len < max_hits; p++) {
-        if ((p & 31) == 31) {
-            struct timespec ts1;
-            clock_gettime(CLOCK_MONOTONIC, &ts1);
-            double elapsed = (double)(ts1.tv_sec - ts0.tv_sec) + (double)(ts1.tv_nsec - ts0.tv_nsec) * 1e-9;
-            if (elapsed > 2.5) break;
-        }
-        bp_text_span *spans = NULL;
-        int n_spans = 0;
-        if (bp_extract_text(doc, p, &spans, &n_spans) != 0) continue;
-
-        for (int i = 0; i < n_spans && hit_len < max_hits; i++) {
-            const char *m = bp_strcasestr_ascii(spans[i].text, query);
-            if (m) {
-                if (hit_len >= hit_cap) {
-                    int nc = hit_cap ? hit_cap * 2 : 16;
-                    bp_search_hit *nh = (bp_search_hit *)realloc(hits, (size_t)nc * sizeof(bp_search_hit));
-                    if (!nh) break;
-                    hits = nh;
-                    hit_cap = nc;
-                }
-                bp_search_hit *h = &hits[hit_len++];
-                h->page_idx = p;
-                h->x0 = spans[i].x0;
-                h->y0 = spans[i].y0;
-                h->x1 = spans[i].x1;
-                h->y1 = spans[i].y1;
-                size_t offset = (size_t)(m - spans[i].text);
-                size_t start = offset > 40 ? offset - 40 : 0;
-                snprintf(h->snippet, sizeof(h->snippet), "%s", spans[i].text + start);
-            }
-        }
-        bp_free_text_spans(spans, n_spans);
-    }
-
-    *out_hits = hits;
-    *out_count = hit_len;
-    return 0;
+    return bp_layout_search(doc, query, out_hits, out_count, max_hits);
 }
 
 void bp_free_search_hits(bp_search_hit *hits) {

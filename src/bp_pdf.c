@@ -19,6 +19,7 @@
 
 #include "bp_internal.h"
 #include "bp_docfonts.h"
+#include "bp_pagecache.h"
 #include "bp_par_flate.h"
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -2608,6 +2609,10 @@ void bp_trim_caches(bp_doc *doc) {
     /* bp_docfonts_trim() takes doc->cache_mu itself, so it runs after the
      * unlock above. Programs still referenced by a live arena stay alive. */
     bp_docfonts_trim(doc);
+    /* The page cache has its own lock and an atomically attached slot (a
+     * concurrent lazy render may install one), so trim through the slot API
+     * rather than reading doc->pagecache directly. */
+    bp_pagecache_trim_slot(&doc->pagecache);
 #if defined(__linux__) && defined(__GLIBC__)
     (void)malloc_trim(0);
 #endif
@@ -2624,6 +2629,10 @@ void bp_close(bp_doc *doc) {
      * no-op when the cache was never created (including early bp_close() on
      * a partially opened bp_doc), and does not create one. */
     bp_docfonts_destroy(doc);
+    /* Free retained page images before the document goes away. The slot is
+     * detached atomically so a stale cache pointer can never be reached
+     * through the document afterwards. */
+    bp_pagecache_destroy_slot(&doc->pagecache);
     pthread_mutex_destroy(&doc->cache_mu);
 
     free(doc->tree_idx.page_objs);

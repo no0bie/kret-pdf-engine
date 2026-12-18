@@ -48,6 +48,44 @@ extern "C" {
 uint8_t *bp_jpx_decode(const uint8_t *data, size_t len, int width, int height,
                        int *components);
 
+/* Memory-saving decode for large scanned pages. Same image, same output
+ * encoding as bp_jpx_decode(), but when the full-resolution image is much
+ * larger than the destination needs, OpenJPEG is asked to decode natively at
+ * a coarser wavelet resolution (cp_reduce) instead of decoding every sample
+ * and scaling afterwards. The caller then receives a smaller interleaved
+ * 8-bit image, so peak decoder memory and CPU drop roughly in proportion to
+ * the pixel count: a reduction of r halves each side (4^r fewer pixels).
+ *
+ * target_max_dim : desired longest decoded side. <= 0 means full resolution;
+ *                  the call is then exactly equivalent to bp_jpx_decode()
+ *                  (same bytes, same result). For a positive value the
+ *                  decoder picks the smallest native reduction r >= 0 for
+ *                  which ceil(max(width, height) / 2^r) is still at least
+ *                  target_max_dim, so the decoded image never has fewer
+ *                  pixels along its longest side than requested (the result
+ *                  is between target_max_dim and 2 * target_max_dim on that
+ *                  side). r is bounded by the codestream's available
+ *                  resolutions and by keeping every side >= 1 pixel. If a
+ *                  reduced decode fails for any reason the next finer native
+ *                  resolution is tried, ending with the full-resolution
+ *                  decode, so the call only returns NULL when no resolution
+ *                  (including full) can be decoded.
+ * out_width, out_height : optional out parameters (either may be NULL), set
+ *                  to 0 on entry and on failure. On success they receive the
+ *                  decoded dimensions ceil(width / 2^r) and
+ *                  ceil(height / 2^r) for the reduction actually used, both
+ *                  equal to width,height when r == 0.
+ * components     : as for bp_jpx_decode().
+ *
+ * On success returns a malloc'd buffer of
+ * (*out_width) * (*out_height) * (*components) bytes, row-major, interleaved,
+ * laid out exactly like a full-resolution bp_jpx_decode() result at those
+ * dimensions; the caller releases it with free(). Input validation and the
+ * dimension / pixel bounds are the same as bp_jpx_decode(). */
+uint8_t *bp_jpx_decode_target(const uint8_t *data, size_t len, int width,
+                              int height, int target_max_dim, int *out_width,
+                              int *out_height, int *components);
+
 #ifdef __cplusplus
 }
 #endif

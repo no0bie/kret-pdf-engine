@@ -15,10 +15,11 @@ What it does, all from real sources in this checkout (never stubs or fakes):
        - Make, all optional features off (static + shared)
        - CMake, all optional features on  (static and shared, separate dirs)
        - CMake, all optional features off (static and shared, separate dirs)
-     "All on" requires the three optional libraries (freetype2, libopenjp2,
-     jbig2dec) to be discoverable; compile commands are inspected to prove the
-     expected BP_HAVE_* macros were active (on) or absent (off).  Fax/CCITT
-     decoding is native and self-contained, with no TIFF dependency or flag.
+     "All on" requires the four optional libraries (freetype2, libopenjp2,
+     jbig2dec, lcms2) to be discoverable; compile commands are inspected to
+     prove the expected BP_HAVE_* macros were active (on) or absent (off).
+     Fax/CCITT decoding is native and self-contained, with no TIFF dependency
+     or flag.
      Build failures are classified (configure / compile / link / artifact /
      feature mismatch) and the command, log and error lines are recorded.
   3. Static link probe: compile and run a public-API probe against every static
@@ -43,6 +44,15 @@ What it does, all from real sources in this checkout (never stubs or fakes):
      recorded as informational because optional codecs may be unavailable there
      by design.  KRET_PDF_LIB, KRET_MATRIX_CONFIG and KRET_MATRIX_FEATURES are
      also exported to each test.
+     For tests/manual_real.py, every printed corpus case is additionally
+     classified against Poppler pdfinfo's "Encrypted:" metadata for the PDF
+     that the case names in tests/manual_real.py CASES: failing cases on
+     encrypted documents (the engine has no password support) are recorded as
+     unsupported encrypted cases, separately from failing unencrypted cases.
+     This is reporting only: every failure stays a failure with its original
+     status, exit code, error lines and message, and is never hidden,
+     downgraded or rewritten.  Other script/C tests get a light output scan
+     that only notes encryption mentions.
   5. ASan/UBSan: build sanitized static libraries with Make for all-off and
      all-on (ordinary flags, no fuzzing), generate ordinary valid font fixture
      PDFs (embedded Type0/Identity-H TrueType from manual_fonts, a simple
@@ -84,22 +94,30 @@ DEFAULT_SCRATCH = Path(
     "e70fea9b-71ae-40d8-b0d5-a6090342252a/matrix"
 )
 
-FEATURES = ("freetype", "openjpeg", "jbig2dec")
-MAKE_VAR = {"freetype": "FREETYPE", "openjpeg": "OPENJPEG", "jbig2dec": "JBIG2DEC"}
+FEATURES = ("freetype", "openjpeg", "jbig2dec", "lcms2")
+MAKE_VAR = {
+    "freetype": "FREETYPE",
+    "openjpeg": "OPENJPEG",
+    "jbig2dec": "JBIG2DEC",
+    "lcms2": "LCMS2",
+}
 CMAKE_VAR = {
     "freetype": "KRET_PDF_FREETYPE",
     "openjpeg": "KRET_PDF_OPENJPEG",
     "jbig2dec": "KRET_PDF_JBIG2DEC",
+    "lcms2": "KRET_PDF_LCMS2",
 }
 PKG_NAME = {
     "freetype": "freetype2",
     "openjpeg": "libopenjp2",
     "jbig2dec": "jbig2dec",
+    "lcms2": "lcms2",
 }
 MACRO = {
     "freetype": "BP_HAVE_FREETYPE",
     "openjpeg": "BP_HAVE_OPENJPEG",
     "jbig2dec": "BP_HAVE_JBIG2DEC",
+    "lcms2": "BP_HAVE_LCMS2",
 }
 ALL_MACROS = set(MACRO.values())
 
@@ -741,6 +759,253 @@ def dlopen_checks(shared_configs) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- #
+# encryption classification: pdfinfo metadata for tests/manual_real.py cases
+# --------------------------------------------------------------------------- #
+
+PDFINFO_TIMEOUT = 30
+PDFINFO_CACHE: dict[str, dict] = {}
+MANUAL_REAL_CASE_RE = re.compile(r"^\[(PASS|FAIL)\]\s+(\S+)\b(.*)$")
+ENCRYPT_MENTION_RE = re.compile(
+    r"\bencrypt(?:ed|ion|s)?\b|/Encrypt\b|\bdecrypt(?:ed|ion|ing)?\b|\bpassword[- ]protected\b",
+    re.I,
+)
+
+
+def parse_pdfinfo_encrypted(stdout: str) -> tuple[bool | None, str | None]:
+    """Read pdfinfo's ``Encrypted:`` line: (True/False/None, raw value or None)."""
+    for line in stdout.splitlines():
+        if line.startswith("Encrypted:"):
+            value = line.split(":", 1)[1].strip()
+            if not value:
+                return None, None
+            lowered = value.lower()
+            if lowered == "no" or lowered.startswith("no "):
+                return False, value
+            if lowered == "yes" or lowered.startswith("yes ") or lowered.startswith("yes("):
+                return True, value
+            return None, value
+    return None, None
+
+
+def probe_pdfinfo_encryption(pdf: Path) -> dict:
+    """pdfinfo metadata for one corpus PDF (cached).  Read-only: it never
+    changes how a test result is judged."""
+    key = str(pdf)
+    if key in PDFINFO_CACHE:
+        return PDFINFO_CACHE[key]
+    exe = shutil.which("pdfinfo")
+    info: dict = {
+        "pdf": key, "exists": pdf.is_file(), "pdfinfo": exe,
+        "encrypted": None, "encryption": None, "pages": None, "error": None,
+    }
+    if not info["exists"]:
+        info["error"] = "PDF not found"
+    elif not exe:
+        info["error"] = "pdfinfo not installed"
+    else:
+        env = os.environ.copy()
+        env["LC_ALL"] = "C"
+        env["LANG"] = "C"
+        try:
+            proc = subprocess.run(
+                [exe, str(pdf)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=PDFINFO_TIMEOUT, env=env,
+            )
+        except subprocess.TimeoutExpired:
+            info["error"] = f"pdfinfo timed out after {PDFINFO_TIMEOUT}s"
+        except OSError as exc:
+            info["error"] = f"pdfinfo failed to start: {type(exc).__name__}: {exc}"
+        else:
+            so = (proc.stdout or b"").decode("utf-8", "replace")
+            se = (proc.stderr or b"").decode("utf-8", "replace")
+            enc, raw = parse_pdfinfo_encrypted(so)
+            info["encrypted"], info["encryption"] = enc, raw
+            m = re.search(r"^Pages:\s*(\d+)", so, re.MULTILINE)
+            if m:
+                info["pages"] = int(m.group(1))
+            if proc.returncode != 0:
+                detail = (se.strip() or so.strip() or "no output")[:240]
+                # pdfinfo can fail on a PDF that needs a user password; the
+                # Encrypted line it printed is still kept.
+                info["error"] = f"pdfinfo exited with code {proc.returncode}: {detail}"
+    PDFINFO_CACHE[key] = info
+    return info
+
+
+def manual_real_case_table(tests_dir: Path) -> tuple[dict[str, dict], str | None]:
+    """name -> corpus PDF for every case in tests/manual_real.py CASES."""
+    path = tests_dir / "manual_real.py"
+    try:
+        spec = importlib.util.spec_from_file_location("manual_real_for_matrix", str(path))
+        if spec is None or spec.loader is None:
+            return {}, "cannot load tests/manual_real.py"
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception as exc:  # noqa: BLE001
+        return {}, f"cannot read tests/manual_real.py CASES: {type(exc).__name__}: {exc}"
+    corpus_env = os.environ.get("KRET_PDF_CORPUS")
+    corpus = Path(corpus_env) if corpus_env else Path(getattr(mod, "DEFAULT_CORPUS", ""))
+    table: dict[str, dict] = {}
+    for case in getattr(mod, "CASES", ()):
+        try:
+            name = str(case["name"])
+            filename = str(case["filename"])
+            manifest = case.get("manifest")
+        except Exception:  # noqa: BLE001
+            continue
+        rel = f"technical/{filename}" if manifest is None else f"{manifest}/{filename}"
+        table[name] = {
+            "name": name,
+            "rel": rel,
+            "pdf": corpus / rel,
+            "kind": case.get("kind"),
+            "note": case.get("note"),
+        }
+    return table, None
+
+
+def scan_output_encryption(stdout: str, stderr: str) -> dict:
+    """Light output scan for non-manual_real runs: records encryption mentions
+    without judging or altering the run."""
+    mentions = []
+    for stream, text in (("stdout", stdout or ""), ("stderr", stderr or "")):
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if ENCRYPT_MENTION_RE.search(line):
+                mentions.append({"stream": stream, "line": lineno, "text": line.strip()[:300]})
+    return {
+        "source": "test-output-scan",
+        "output_mentions_encryption": bool(mentions),
+        "mention_count": len(mentions),
+        "mentions": mentions[:50],
+    }
+
+
+def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path) -> dict:
+    """Attach pdfinfo Encrypted: metadata to each manual_real.py case result.
+
+    Encrypted corpus PDFs are beyond the engine's support (there is no password
+    handling), so a case naming one is classified "unsupported-encrypted" and a
+    case naming an unencrypted PDF "unencrypted".  Statuses, exit codes, error
+    lists and failure strings stay exactly as the test printed them.
+    """
+    text = (stdout or "") + "\n" + (stderr or "")
+    table, table_error = manual_real_case_table(tests_dir)
+    order: list[str] = []
+    seen: dict[str, dict] = {}
+    current: dict | None = None
+    for line in text.splitlines():
+        m = MANUAL_REAL_CASE_RE.match(line)
+        if m:
+            name = m.group(2)
+            if name in seen:
+                seen[name]["duplicate"] = True
+                continue
+            current = {"status": m.group(1), "errors": []}
+            seen[name] = current
+            order.append(name)
+        elif current is not None and line.strip().startswith("error:"):
+            current["errors"].append(line.strip()[:500])
+    cases: list[dict] = []
+    summary = {
+        "cases_seen": 0,
+        "cases_total_in_manual_real": len(table),
+        "unsupported-encrypted": {"passed": 0, "failed": 0, "names": []},
+        "unencrypted": {"passed": 0, "failed": 0, "names": []},
+        "unknown": {"passed": 0, "failed": 0, "names": []},
+    }
+    failed_enc: list[str] = []
+    failed_unenc: list[str] = []
+    failed_unknown: list[str] = []
+    for name in order:
+        res = seen[name]
+        meta = table.get(name)
+        entry: dict = {
+            "name": name,
+            "status": res["status"],
+            "errors": res["errors"],
+            "kind": meta.get("kind") if meta else None,
+            "pdf": meta["rel"] if meta else None,
+            "found_in_manual_real_cases": meta is not None,
+            "encrypted": None,
+            "encryption": None,
+            "classification": "unknown",
+        }
+        if meta is None:
+            entry["probe_error"] = "case is not listed in tests/manual_real.py CASES"
+        else:
+            probe = probe_pdfinfo_encryption(meta["pdf"])
+            entry["encrypted"] = probe["encrypted"]
+            entry["encryption"] = probe["encryption"]
+            entry["pages"] = probe["pages"]
+            entry["pdf_exists"] = probe["exists"]
+            if probe["error"]:
+                entry["probe_error"] = probe["error"]
+            if probe["encrypted"] is True:
+                entry["classification"] = "unsupported-encrypted"
+            elif probe["encrypted"] is False:
+                entry["classification"] = "unencrypted"
+        cases.append(entry)
+        summary["cases_seen"] += 1
+        cls = entry["classification"]
+        failed = res["status"] != "PASS"
+        bucket = summary[cls]
+        bucket["passed" if not failed else "failed"] += 1
+        bucket["names"].append(name)
+        if failed:
+            if cls == "unsupported-encrypted":
+                failed_enc.append(name)
+            elif cls == "unencrypted":
+                failed_unenc.append(name)
+            else:
+                failed_unknown.append(name)
+    summary["failed_unsupported_encrypted_cases"] = failed_enc
+    summary["failed_unencrypted_cases"] = failed_unenc
+    summary["failed_unknown_cases"] = failed_unknown
+    if table_error:
+        summary["cases_table_error"] = table_error
+    out: dict = {
+        "source": "pdfinfo-metadata+manual_real-cases",
+        "note": (
+            "Encrypted corpus cases are classified as unsupported (the engine has no "
+            "password support). Classifications are annotations only: they never change a "
+            "case status, the run exit code, its error lines or any reported failure."
+        ),
+        "cases": cases,
+        "summary": summary,
+    }
+    if table_error:
+        out["cases_table_error"] = table_error
+    return out
+
+
+def classify_run_encryption(script: Path, stdout: str, stderr: str) -> dict:
+    if script.stem == "manual_real":
+        return classify_manual_real_encryption(stdout, stderr, script.parent)
+    return scan_output_encryption(stdout, stderr)
+
+
+def encryption_failure_note(tr: dict) -> str:
+    """Short print annotation for a failing manual_real.py run (report fields
+    are the source of truth; failures are never changed by this)."""
+    enc = tr.get("encryption") or {}
+    if enc.get("source") != "pdfinfo-metadata+manual_real-cases":
+        return ""
+    s = enc.get("summary") or {}
+    enc_failed = s.get("failed_unsupported_encrypted_cases") or []
+    unenc_failed = s.get("failed_unencrypted_cases") or []
+    unk_failed = s.get("failed_unknown_cases") or []
+    return (
+        " [pdfinfo: failed unsupported-encrypted=%d%s, failed unencrypted=%d%s, "
+        "failed unknown=%d; failures kept]"
+        % (
+            len(enc_failed), " (" + ", ".join(enc_failed) + ")" if enc_failed else "",
+            len(unenc_failed), " (" + ", ".join(unenc_failed) + ")" if unenc_failed else "",
+            len(unk_failed),
+        )
+    )
+
+
+# --------------------------------------------------------------------------- #
 # tests: manual_fonts.py and dynamically discovered feature tests
 # --------------------------------------------------------------------------- #
 
@@ -852,6 +1117,7 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
         "returncode": res["rc"],
         "duration_s": dur,
         "measured": measured,
+        "encryption": classify_run_encryption(script, stdout, stderr),
         "stdout_tail": summary_out,
         "stderr_tail": summary_err,
         "error_lines": error_lines(stdout + "\n" + stderr),
@@ -1118,6 +1384,7 @@ def run_c_test(test_src: Path, cfg, archive: Path, *, root: Path, scratch: Path,
         "stdout_tail": tail_lines(stdout, 3),
         "stderr_tail": tail_lines(stderr, 6) if not ok else [],
         "error_lines": error_lines(stdout + "\n" + stderr),
+        "encryption": scan_output_encryption(stdout, stderr),
     })
     return entry
 
@@ -1876,14 +2143,16 @@ def main(argv=None) -> int:
             print(f"[OK] {test_name} on {cfg_name} ({tr['duration_s']}s){' [required]' if required else ' [info]'}")
         elif required:
             stage = f" stage={tr['stage']}" if tr.get("stage") else ""
-            print(f"[FAIL] {test_name} on {cfg_name} rc={tr['returncode']}{stage} ({tr['duration_s']}s) [required]")
+            print(f"[FAIL] {test_name} on {cfg_name} rc={tr['returncode']}{stage} ({tr['duration_s']}s) [required]"
+                  + encryption_failure_note(tr))
             for ln in (tr["stderr_tail"] or tr["stdout_tail"])[-4:]:
                 print("       " + ln)
             failures.append(f"{test_name} on {cfg_name}: rc={tr['returncode']}{stage}")
         else:
             tr["status"] = "WARN"
             stage = f" stage={tr['stage']}" if tr.get("stage") else ""
-            print(f"[WARN] {test_name} on {cfg_name} rc={tr['returncode']}{stage} ({tr['duration_s']}s) [info; off config]")
+            print(f"[WARN] {test_name} on {cfg_name} rc={tr['returncode']}{stage} ({tr['duration_s']}s) [info; off config]"
+                  + encryption_failure_note(tr))
             warnings.append(
                 f"{test_name} failed on all-off config {cfg_name} (informational): rc={tr['returncode']}"
             )
@@ -1909,6 +2178,42 @@ def main(argv=None) -> int:
                 engine_sources=set(info["make_sources"]),
             )
             record_feature_run(test_src.name, cfg["config"], required, tr)
+
+    enc_cls = {
+        "source": "pdfinfo Encrypted: metadata for tests/manual_real.py corpus cases (annotations only; failures are kept)",
+        "runs": 0,
+        "cases": {
+            "unsupported-encrypted": {"passed": 0, "failed": 0},
+            "unencrypted": {"passed": 0, "failed": 0},
+            "unknown": {"passed": 0, "failed": 0},
+        },
+        "failed_unsupported_encrypted_cases": [],
+        "failed_unencrypted_cases": [],
+        "failed_unknown_cases": [],
+    }
+    for tr in report["tests"]["feature_runs"]:
+        enc = tr.get("encryption") or {}
+        if enc.get("source") != "pdfinfo-metadata+manual_real-cases":
+            continue
+        enc_cls["runs"] += 1
+        es = enc.get("summary") or {}
+        for cls in ("unsupported-encrypted", "unencrypted", "unknown"):
+            b = es.get(cls) or {}
+            enc_cls["cases"][cls]["passed"] += int(b.get("passed", 0))
+            enc_cls["cases"][cls]["failed"] += int(b.get("failed", 0))
+        for key in ("failed_unsupported_encrypted_cases", "failed_unencrypted_cases",
+                    "failed_unknown_cases"):
+            for name in es.get(key, []):
+                if name not in enc_cls[key]:
+                    enc_cls[key].append(name)
+    if enc_cls["runs"]:
+        print(
+            "manual_real encryption classification (pdfinfo; failures above are kept): "
+            + ", ".join(
+                f"{cls} passed={enc_cls['cases'][cls]['passed']} failed={enc_cls['cases'][cls]['failed']}"
+                for cls in ("unsupported-encrypted", "unencrypted", "unknown")
+            )
+        )
 
     # ---------------- sanitizers ----------------
     print()
@@ -1965,6 +2270,7 @@ def main(argv=None) -> int:
         "feature_tests_discovered": [p.name for p in feature_tests],
         "feature_runs_required": {"passed": sum(1 for r in req_feat if r["ok"]), "total": len(req_feat)},
         "feature_runs_informational_off": {"passed": sum(1 for r in info_feat if r["ok"]), "total": len(info_feat)},
+        "manual_real_encryption_classification": enc_cls,
         "sanitizer_configs": {
             "passed": sum(1 for c in san["configs"] if c["status"] == "PASS"),
             "failed": sum(1 for c in san["configs"] if c["status"] == "FAIL"),

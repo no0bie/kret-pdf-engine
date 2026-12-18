@@ -11,11 +11,12 @@ Covers src/bp_embedded.c and src/bp_embedded.h:
     zoom-in, reuse on zoom-out, LRU/byte eviction, oversize rejection, blank
     glyph caching, stats invariants, and pixel equality under every path.
 
-The reference is an isolated build of the committed HEAD sources (extracted
+The reference is an isolated build of the pinned 4bdb5cc sources (extracted
 read-only with `git archive` / `git show`, no git mutations): all files come
-from HEAD except bp_embedded.c / bp_embedded.h. HEAD is run on the true glyph
-indices computed here through FreeType, the candidate on CIDs (or glyph indices
-for non-CID faces), and their rendered surfaces must match byte for byte.
+from 4bdb5cc except bp_embedded.c / bp_embedded.h. The 4bdb5cc reference is run
+on the true glyph indices computed here through FreeType, the candidate on CIDs
+(or glyph indices for non-CID faces), and their rendered surfaces must match
+byte for byte.
 
 Run:  python3 tests/embedded_cff.py [--keep] [--no-bench] [--quick] [--reps N]
       [--e2e-lib PATH]   # optional public-API check against a full engine build
@@ -322,7 +323,7 @@ def locate_fonts(suite: Suite, explicit: dict[str, str | None]):
 
 
 # ----------------------------------------------------------------------------
-# Isolated build: HEAD tree + candidate bp_embedded.c/h vs HEAD bp_embedded.c
+# Isolated build: 4bdb5cc tree + candidate bp_embedded.c/h vs 4bdb5cc bp_embedded.c
 # ----------------------------------------------------------------------------
 
 
@@ -369,14 +370,14 @@ class IsolatedBuild:
         ]
 
     def prepare_tree(self) -> None:
-        """HEAD tree with the candidate bp_embedded.{c,h} laid over it."""
+        """4bdb5cc tree with the candidate bp_embedded.{c,h} laid over it."""
         try:
             arch = subprocess.run(
-                ["git", "-C", str(self.root), "archive", "HEAD", "src", "include", "third_party"],
+                ["git", "-C", str(self.root), "archive", "4bdb5cc", "src", "include", "third_party"],
                 capture_output=True, check=True,
             ).stdout
             head_src = subprocess.run(
-                ["git", "-C", str(self.root), "show", "HEAD:src/bp_embedded.c"],
+                ["git", "-C", str(self.root), "show", "4bdb5cc:src/bp_embedded.c"],
                 capture_output=True, check=True,
             ).stdout
         except subprocess.CalledProcessError as exc:
@@ -769,7 +770,7 @@ def test_raw_cid_cff(s, fonts, ft, raw, new: Engine, base: Engine):
     s.check(not bad, "bare CID-keyed CFF: cid_to_gid follows the identity charset and rejects CID == num_glyphs", f"bad={bad}")
     emb.close()
     base_emb.close()
-    # draw by CID through the raw CFF equals HEAD drawing the glyph index
+    # draw by CID through the raw CFF equals 4bdb5cc drawing the glyph index
     sample = sorted({1, 10, 100, 500, 1000, 5000, 12345, max(1, n - 2)})
     for name, W, H, mat in (("plain-32", 220, 180, (32.0, 0.0, 0.0, 32.0, 40.0, 110.0)),
                             ("rotated-24", 260, 240, rot(24.0, 27.0, 130.0, 70.0))):
@@ -789,7 +790,7 @@ def test_raw_cid_cff(s, fonts, ft, raw, new: Engine, base: Engine):
         exp = simulate_cache(sample * 2)
         ok, st = e_emb.stats()
         s.check(not mism and ok and (st.hits, st.misses, st.entries) == (exp[0], exp[1], exp[3]),
-                f"bare CID CFF: draw(cid) matches HEAD draw(glyph index) and cache model [{name}]",
+                f"bare CID CFF: draw(cid) matches 4bdb5cc draw(glyph index) and cache model [{name}]",
                 f"{len(sample)} CIDs x2 passes; hits={st.hits if ok else '?'} misses={st.misses if ok else '?'}"
                 + (f" bad={mism[:5]}" if mism else ""))
         e_emb.close()
@@ -810,7 +811,7 @@ def test_cid_mapping(s, fonts, ft, libs, raw):
     new = Engine(libs["new"])
     base = Engine(libs["base"])
     s.check(not hasattr(base.lib, "bp_embedded_is_cid_keyed"),
-            "HEAD baseline exposes no CID API (it treats gid as glyph index)")
+            "4bdb5cc baseline exposes no CID API (it treats gid as glyph index)")
     emb = Emb(new, raw["cid_cff"])
     if not s.check(emb.ptr is not None, "open CID CFF font with candidate"):
         return new, None
@@ -868,7 +869,7 @@ def test_cid_mapping(s, fonts, ft, libs, raw):
 
 
 def test_cid_draw_equivalence(s, fonts, ft, libs, raw, new: Engine, base: Engine):
-    s.section("CID-keyed CFF: draw(gid=CID) equals HEAD draw(gid=real glyph index)")
+    s.section("CID-keyed CFF: draw(gid=CID) equals 4bdb5cc draw(gid=real glyph index)")
     if new is None or "cid_cff" not in fonts:
         s.skip("cid draw equivalence", "no non-identity CID-keyed CFF font")
         return
@@ -914,7 +915,7 @@ def test_cid_draw_equivalence(s, fonts, ft, libs, raw, new: Engine, base: Engine
                     mism.append((cid, gid, "pixels"))
             total_mismatch += [(pas, m) for m in mism]
         s.check(both_ok and not total_mismatch,
-                f"CID outlines match HEAD glyph-index outlines exactly [{name}] (pass 1 uncached, pass 2 cached)",
+                f"CID outlines match 4bdb5cc glyph-index outlines exactly [{name}] (pass 1 uncached, pass 2 cached)",
                 f"{len(pairs)} CIDs x 2 passes, {w}x{h}" +
                 (f", mismatches {total_mismatch[:4]}" if total_mismatch else ""))
         ok, st = emb.stats()
@@ -927,7 +928,7 @@ def test_cid_draw_equivalence(s, fonts, ft, libs, raw, new: Engine, base: Engine
             check_stats_invariants(s, st, f"cid {name}", 2 * len(pairs))
         emb.close()
 
-    # Differential check: the CID really selects a different glyph than HEAD's
+    # Differential check: the CID really selects a different glyph than 4bdb5cc's
     # raw index interpretation would, so the equality above is meaningful.
     pairs_ni = [(c, g) for c, g in pairs if c != g and 0 < c < ref.num_glyphs and g > 0]
     chosen = None
@@ -951,7 +952,7 @@ def test_cid_draw_equivalence(s, fonts, ft, libs, raw, new: Engine, base: Engine
         okd = emb.draw(cid, cd, mat)
         s.check(oka and okc and okd and cd.data() == ca.data() and cd.data() != cc.data(),
                 "candidate draws the CID's glyph, not the glyph at index == CID",
-                f"CID {cid}: candidate == HEAD(gid {gid}), candidate != HEAD(gid {cid})")
+                f"CID {cid}: candidate == 4bdb5cc(gid {gid}), candidate != 4bdb5cc(gid {cid})")
         emb.close()
 
     # Sequential draws with colour, alpha and changing positions on one canvas.
@@ -970,7 +971,7 @@ def test_cid_draw_equivalence(s, fonts, ft, libs, raw, new: Engine, base: Engine
         if not (ok_a and ok_b) or ca.data() != cb.data():
             mism += 1
     s.check(mism == 0 and ca.data() == cb.data(),
-            "mixed document: %d sequential CID draws with colours/alpha match HEAD byte for byte" % len(order),
+            "mixed document: %d sequential CID draws with colours/alpha match 4bdb5cc byte for byte" % len(order),
             f"mismatches={mism}")
     ok, st = emb.stats()
     exp = simulate_cache([g for _c, g in order])
@@ -1028,7 +1029,7 @@ def test_cache_tolerance(s, fonts, ft, libs, raw, new: Engine, base: Engine):
     # 1. first draw at 10 px: miss
     a, b, da, db = draw_both(at(10.0))
     ok, st = emb.stats()
-    s.check(a and b and da == db, "first draw at 10 px equals HEAD exactly")
+    s.check(a and b and da == db, "first draw at 10 px equals 4bdb5cc exactly")
     s.check(ok and (st.hits, st.misses, st.entries) == (0, 1, 1),
             "first draw is a miss and inserts one entry",
             f"hits={st.hits} misses={st.misses} entries={st.entries} bytes={st.bytes}")
@@ -1043,7 +1044,7 @@ def test_cache_tolerance(s, fonts, ft, libs, raw, new: Engine, base: Engine):
     # 3. zoom in 10 -> 30 px: refine, rebuilt at the exact new tolerance
     a, b, da, db = draw_both(at(30.0))
     ok, st = emb.stats()
-    s.check(a and b and da == db, "zoom-in 10 -> 30 px equals HEAD's 30 px flattening exactly")
+    s.check(a and b and da == db, "zoom-in 10 -> 30 px equals 4bdb5cc's 30 px flattening exactly")
     s.check(ok and (st.hits, st.misses, st.refines) == (1, 2, 1),
             "zoom-in is a refine (counted as miss + refine, not hit)",
             f"hits={st.hits} misses={st.misses} refines={st.refines} bytes={st.bytes}")
@@ -1057,7 +1058,7 @@ def test_cache_tolerance(s, fonts, ft, libs, raw, new: Engine, base: Engine):
     # 5. pure rotation at the same em size: same flatness -> hit, exact geometry
     a, b, da, db = draw_both(at(30.0, rotated=True))
     ok, st = emb.stats()
-    s.check(a and b and da == db, "rotated 30 px draw (same flatness) equals HEAD exactly")
+    s.check(a and b and da == db, "rotated 30 px draw (same flatness) equals 4bdb5cc exactly")
     s.check(ok and (st.hits, st.misses, st.refines) == (3, 2, 1),
             "pure rotation at equal scale reuses the cached outline (hit)",
             f"hits={st.hits} misses={st.misses} refines={st.refines}")
@@ -1066,14 +1067,14 @@ def test_cache_tolerance(s, fonts, ft, libs, raw, new: Engine, base: Engine):
     a, b, da, db = draw_both(rot(30.0, 18.0, 130.0, 70.0, shear=0.4))
     ok, st = emb.stats()
     s.check(a and b and da == db and (st.hits, st.misses, st.refines) == (3, 3, 2),
-            "shear changes bp_mat_scale: draw refines and equals HEAD exactly",
+            "shear changes bp_mat_scale: draw refines and equals 4bdb5cc exactly",
             f"hits={st.hits} misses={st.misses} refines={st.refines}")
 
     # 7. zoom in 30 -> 80 px: refine, exact
     a, b, da, db = draw_both(at(80.0))
     ok, st = emb.stats()
     s.check(a and b and da == db and (st.hits, st.misses, st.refines) == (3, 4, 3),
-            "zoom-in 30 -> 80 px refines and equals HEAD's 80 px flattening exactly",
+            "zoom-in 30 -> 80 px refines and equals 4bdb5cc's 80 px flattening exactly",
             f"hits={st.hits} misses={st.misses} refines={st.refines} bytes={st.bytes}")
     bytes_at_80 = st.bytes
 
@@ -1084,9 +1085,9 @@ def test_cache_tolerance(s, fonts, ft, libs, raw, new: Engine, base: Engine):
             "zoom-out 80 -> 5 px is served from the finer cached outline",
             f"hits={st.hits} misses={st.misses} refines={st.refines} bytes={st.bytes}")
     px, chd, maxd = diff_stats(da, db)
-    s.info("zoom-out reuse vs HEAD 5 px flattening", f"{px} pixels differ, max channel delta {maxd}/255")
+    s.info("zoom-out reuse vs 4bdb5cc 5 px flattening", f"{px} pixels differ, max channel delta {maxd}/255")
     s.check(a and b and maxd <= 24 and px <= (W * H) // 40,
-            "zoom-out reuse stays visually identical to HEAD (differences limited to curve sampling)",
+            "zoom-out reuse stays visually identical to 4bdb5cc (differences limited to curve sampling)",
             f"{px}/{W * H} pixels differ, max delta {maxd}/255")
 
     # 9. back to 5 px: now a plain hit with the cached outline, identical to step 8
@@ -1102,7 +1103,7 @@ def test_cache_tolerance(s, fonts, ft, libs, raw, new: Engine, base: Engine):
     a, b, da, db = draw_both(at(200.0))
     ok, st = emb.stats()
     s.check(a and b and da == db and st.refines == 4 and st.misses == 5,
-            "zoom-in 5 -> 200 px refines once and equals HEAD's 200 px flattening exactly",
+            "zoom-in 5 -> 200 px refines once and equals 4bdb5cc's 200 px flattening exactly",
             f"hits={st.hits} misses={st.misses} refines={st.refines} bytes={st.bytes}")
     check_stats_invariants(s, st, "tolerance sequence", 10)  # 10 plain + rotated draws so far
 
@@ -1111,8 +1112,8 @@ def test_cache_tolerance(s, fonts, ft, libs, raw, new: Engine, base: Engine):
     ok, st = emb.stats()
     px, chd, maxd = diff_stats(da, db)
     s.check(ok and (st.hits, st.misses) == (6, 5) and maxd <= 64 and px <= (W * H) // 40,
-            "zoom-out 200 -> 10 px hits the finer cached outline (much finer than HEAD's 10 px flattening)",
-            f"hits={st.hits} misses={st.misses}; {px}/{W * H} px differ from HEAD, max delta {maxd}/255")
+            "zoom-out 200 -> 10 px hits the finer cached outline (much finer than 4bdb5cc's 10 px flattening)",
+            f"hits={st.hits} misses={st.misses}; {px}/{W * H} px differ from 4bdb5cc, max delta {maxd}/255")
 
     # 12. blank glyph (space): cached as blank, no bytes, true + untouched surface
     space_cid = ref.cid_for_char(" ")
@@ -1142,7 +1143,7 @@ def test_cache_tolerance(s, fonts, ft, libs, raw, new: Engine, base: Engine):
 
 
 def test_zoomout_quality(s, fonts, ft, raw, new: Engine, base: Engine):
-    s.section("Cache quality: zoom-out reuse vs HEAD vs a 16x supersampled reference")
+    s.section("Cache quality: zoom-out reuse vs 4bdb5cc vs a 16x supersampled reference")
     if new is None or "cid_cff" not in fonts:
         s.skip("zoom-out quality", "no CID CFF font")
         return
@@ -1172,10 +1173,10 @@ def test_zoomout_quality(s, fonts, ft, raw, new: Engine, base: Engine):
             "10 px redraw after the 200 px refine is a hit on the finer cached outline",
             f"hits={st1.hits} misses={st1.misses} entries={st1.entries} bytes={st1.bytes}")
 
-    # HEAD's own 10 px rendering.
+    # 4bdb5cc's own 10 px rendering.
     c_head = Canvas(W, H)
     h_ok = base_emb.draw(gid, c_head, m10)
-    # Reference: HEAD drawn at 16x device scale, box-filtered back down to 1x.
+    # Reference: 4bdb5cc drawn at 16x device scale, box-filtered back down to 1x.
     big = Canvas(W * K, H * K)
     t_ok = base_emb.draw(gid, big, plain(10.0 * K, 30.0 * K, 70.0 * K))
     bb = big.data()
@@ -1211,10 +1212,10 @@ def test_zoomout_quality(s, fonts, ft, raw, new: Engine, base: Engine):
     e_head, m_head = errors(c_head)
     e_reuse, m_reuse = errors(c_reuse)
     s.info("coverage error vs 16x reference (mean, max)",
-           f"HEAD 10 px: {e_head:.5f}, {m_head:.4f}; reused 200 px outline: {e_reuse:.5f}, {m_reuse:.4f}")
+           f"4bdb5cc 10 px: {e_head:.5f}, {m_head:.4f}; reused 200 px outline: {e_reuse:.5f}, {m_reuse:.4f}")
     s.check(e_reuse <= e_head + 1e-4 and e_head > 0.0,
-            "zoom-out reuse is at least as close to the supersampled reference as HEAD's own 10 px flattening",
-            f"reuse mean error {e_reuse:.5f} <= HEAD {e_head:.5f}")
+            "zoom-out reuse is at least as close to the supersampled reference as 4bdb5cc's own 10 px flattening",
+            f"reuse mean error {e_reuse:.5f} <= 4bdb5cc {e_head:.5f}")
     emb.close()
     base_emb.close()
 
@@ -1255,7 +1256,7 @@ def test_non_cid_fonts(s, fonts, ft, libs, raw, new: Engine, base: Engine):
                     if a != b or (a and ca.data() != cb.data()):
                         mism += 1
             ok, st = emb.stats()
-            s.check(mism == 0, f"TrueType glyph index draws match HEAD exactly [{name}]",
+            s.check(mism == 0, f"TrueType glyph index draws match 4bdb5cc exactly [{name}]",
                     f"{len(gids)} gids x 2 passes, uncached then cached")
             s.check(ok and (st.hits, st.misses, st.evictions, st.entries) == exp_ttf,
                     f"TrueType cache accounting matches the LRU model [{name}]",
@@ -1279,7 +1280,7 @@ def test_non_cid_fonts(s, fonts, ft, libs, raw, new: Engine, base: Engine):
                     mism += 1
                 checked += 1
         s.check(mism == 0 and checked == 2 * len(chars),
-                "TrueType Unicode lookup (gid < 0) matches HEAD for composites/accents/symbols",
+                "TrueType Unicode lookup (gid < 0) matches 4bdb5cc for composites/accents/symbols",
                 f"{len(chars)} chars x 2 passes")
         # Raw code path and not-found handling.
         ok_b = base_emb.draw(-1, ca, plain(24.0, 20.0, 60.0), unicode=0, code=ord("A"))
@@ -1307,7 +1308,7 @@ def test_non_cid_fonts(s, fonts, ft, libs, raw, new: Engine, base: Engine):
             allok = allok and a and b and ca.data() == cb.data()
         ok, st = emb2.stats()
         s.check(allok and ok and st.hits == 2 and st.misses == 1,
-                "TrueType clipped/alpha repeated draws match HEAD; repeats are cache hits",
+                "TrueType clipped/alpha repeated draws match 4bdb5cc; repeats are cache hits",
                 f"hits={st.hits} misses={st.misses}")
         emb2.close()
         emb.close()
@@ -1341,7 +1342,7 @@ def test_non_cid_fonts(s, fonts, ft, libs, raw, new: Engine, base: Engine):
                     if a != b or (a and ca.data() != cb.data()):
                         mism += 1
             ok, st = emb.stats()
-            s.check(mism == 0, f"name-keyed CFF glyph index draws match HEAD exactly [{name}]",
+            s.check(mism == 0, f"name-keyed CFF glyph index draws match 4bdb5cc exactly [{name}]",
                     f"{len(gids)} gids x 2 passes, uncached then cached")
             s.check(ok and (st.hits, st.misses, st.evictions, st.entries) == exp_cff,
                     f"name-keyed CFF cache accounting matches the LRU model [{name}]",
@@ -1358,7 +1359,7 @@ def test_non_cid_fonts(s, fonts, ft, libs, raw, new: Engine, base: Engine):
             b = emb.draw(-1, cb, m, unicode=ord(ch))
             if a != b or (a and ca.data() != cb.data()):
                 mism += 1
-        s.check(mism == 0, "name-keyed CFF Unicode lookup (gid < 0) matches HEAD")
+        s.check(mism == 0, "name-keyed CFF Unicode lookup (gid < 0) matches 4bdb5cc")
         emb.close()
         base_emb.close()
 
@@ -1394,13 +1395,13 @@ def test_non_cid_fonts(s, fonts, ft, libs, raw, new: Engine, base: Engine):
                     mism += 1
         ok, st = emb.stats()
         s.check(mism == 0 and ok and st.hits == len(cids) and st.misses == len(cids),
-                "identity CID CFF: draw(gid=CID) matches HEAD, second pass cached",
+                "identity CID CFF: draw(gid=CID) matches 4bdb5cc, second pass cached",
                 f"{len(cids)} CIDs x 2 passes, hits={st.hits} misses={st.misses}")
         # Unicode path still works through the glyph index, not the CID map.
         ca.clear(); cb.clear()
         a = base_emb.draw(-1, ca, plain(30.0, 20.0, 70.0), unicode=ord("漢"))
         b = emb.draw(-1, cb, plain(30.0, 20.0, 70.0), unicode=ord("漢"))
-        s.check(a and b and ca.data() == cb.data(), "identity CID CFF: Unicode lookup (gid < 0) matches HEAD")
+        s.check(a and b and ca.data() == cb.data(), "identity CID CFF: Unicode lookup (gid < 0) matches 4bdb5cc")
         emb.close()
         base_emb.close()
 
@@ -1472,9 +1473,9 @@ def test_cache_contract(s, fonts, ft, libs, raw, new: Engine, base: Engine):
         b = emb.draw(cid2, cb, plain(28.0, 30.0, 100.0))
         ok, st = emb.stats()
         s.check(a and b and ca.data() == cb.data() and st.entries == ent_after_glyph + 1,
-                "second distinct glyph adds exactly one entry and matches HEAD",
+                "second distinct glyph adds exactly one entry and matches 4bdb5cc",
                 f"entries {ent_after_glyph} -> {st.entries}, bytes={st.bytes}")
-    # A different matrix/colour/clip on hits still matches HEAD.
+    # A different matrix/colour/clip on hits still matches 4bdb5cc.
     W, H = 160, 140
     ca2, cb2 = Canvas(W, H, 220), Canvas(W, H, 220)
     clip = bytes(((x * 5 + y * 11) & 0xFF) for y in range(H) for x in range(W))
@@ -1489,7 +1490,7 @@ def test_cache_contract(s, fonts, ft, libs, raw, new: Engine, base: Engine):
     ok, st = emb.stats()
     expect_misses = 2 if ch2 else 1
     s.check(ok_all and st.hits == 24 + 4 and st.misses == expect_misses,
-            "hit path honours new matrix/colour/alpha/clip mask exactly as HEAD",
+            "hit path honours new matrix/colour/alpha/clip mask exactly as 4bdb5cc",
             f"hits={st.hits} misses={st.misses} refines={st.refines}")
     check_stats_invariants(s, st, "contract", st.hits + st.misses)
     emb.close()
@@ -1538,7 +1539,7 @@ def test_cache_default_stress(s, fonts, ft, libs, raw, new: Engine, base: Engine
             "most recently used CID is still cached after the stress",
             f"hits={st.hits} misses={st.misses}")
 
-    # Correctness after heavy eviction: common glyphs still match HEAD exactly.
+    # Correctness after heavy eviction: common glyphs still match 4bdb5cc exactly.
     ca, cb = Canvas(480, 400), Canvas(480, 400)
     base_emb = Emb(base, raw["cid_cff"])
     mism = 0
@@ -1553,7 +1554,7 @@ def test_cache_default_stress(s, fonts, ft, libs, raw, new: Engine, base: Engine
         b = emb.draw(c_id, cb, m)
         if not a or not b or ca.data() != cb.data():
             mism += 1
-    s.check(mism == 0, "draws after heavy eviction still match HEAD byte for byte")
+    s.check(mism == 0, "draws after heavy eviction still match 4bdb5cc byte for byte")
     check_stats_invariants(s, st, "default stress", st.hits + st.misses)
     base_emb.close()
     emb.close()
@@ -1620,7 +1621,7 @@ def test_cache_small_variants(s, fonts, ft, libs, raw, new: Engine, base: Engine
                 ins_ok = False
     keys_slots = [cg(c)[1] for c in chars] * 2
     exp_slots = simulate_cache(keys_slots, sets=2, ways=2)
-    s.check(mism == 0 and ins_ok, "slots variant: every draw matches HEAD and invariants hold after each draw",
+    s.check(mism == 0 and ins_ok, "slots variant: every draw matches 4bdb5cc and invariants hold after each draw",
             f"{total} draws, {len(chars)} distinct glyphs x 2 passes")
     s.check(ok and (st.hits, st.misses, st.evictions, st.entries) == exp_slots,
             "slots variant: 4-entry LRU accounting matches the model (all ways used, pass 2 hits)",
@@ -1643,7 +1644,7 @@ def test_cache_small_variants(s, fonts, ft, libs, raw, new: Engine, base: Engine
         ex_ok = (a and b and ca.data() == cb.data()
                  and (st.hits, st.misses, st.evictions, st.entries) == exp_slots
                  and exp_slots[2] > 0 and st.entries == 4)
-    s.check(ex_ok, "5th glyph in a full set evicts exactly the LRU way, stays within 4 entries, matches HEAD",
+    s.check(ex_ok, "5th glyph in a full set evicts exactly the LRU way, stays within 4 entries, matches 4bdb5cc",
             f"extra='{extra}', evictions={st.evictions}, entries={st.entries}, hits={st.hits}, misses={st.misses}")
     # Now hammer one glyph: it stays resident -> every later draw is a hit.
     cid, gid = cg(chars[0])
@@ -1705,14 +1706,14 @@ def test_cache_small_variants(s, fonts, ft, libs, raw, new: Engine, base: Engine
         b = emb.draw(c1, cb, mat24)
         ok, st3 = emb.stats()
         s.check(a and b and ca.data() == cb.data() and (st3.hits, st3.misses) == (h_before, m_before + 1),
-                "byte-evicted glyph is a miss on redraw and still matches HEAD exactly",
+                "byte-evicted glyph is a miss on redraw and still matches 4bdb5cc exactly",
                 f"hits={st3.hits} misses={st3.misses} entries={st3.entries} bytes={st3.bytes}")
         check_stats_invariants(s, st3, "tiny byte cap", st3.hits + st3.misses)
     else:
         s.info("byte-cap coexistence case skipped", f"sizes {sizes}")
 
     # Oversize rejection: a complex glyph whose flattened outline exceeds the
-    # whole 4 KiB budget must be drawn (matching HEAD) but never retained.
+    # whole 4 KiB budget must be drawn (matching 4bdb5cc) but never retained.
     emb2 = Emb(tiny, raw["cid_cff"])
     over_ch = next((c for c in "鬱語あ" if cg(c)[0] is not None), None)
     found = None
@@ -1738,7 +1739,7 @@ def test_cache_small_variants(s, fonts, ft, libs, raw, new: Engine, base: Engine
         emb2.draw(keep_cid, cvk, mat20)
         _, stk = emb2.stats()
         # Draw the oversize glyph twice at a moderate size where its flattened
-        # path exceeds 4 KiB, and compare it with HEAD on-canvas.
+        # path exceeds 4 KiB, and compare it with 4bdb5cc on-canvas.
         big_size = max(osize, 40.0)
         Wb, Hb = 520, 480
         ca_big, cb_big = Canvas(Wb, Hb), Canvas(Wb, Hb)
@@ -1750,7 +1751,7 @@ def test_cache_small_variants(s, fonts, ft, libs, raw, new: Engine, base: Engine
         second = emb2.draw(ocid, cb_big, mbig)
         _, st_after2 = emb2.stats()
         s.check(first and second and ca_big.data() == cb_big.data(),
-                "oversize outline (larger than the cache budget) draws correctly and matches HEAD",
+                "oversize outline (larger than the cache budget) draws correctly and matches 4bdb5cc",
                 f"'{och}' at {big_size} px, {Wb}x{Hb}")
         s.check(st_after1.entries == stk.entries and st_after1.bytes == stk.bytes
                 and st_after2.entries == stk.entries and st_after2.bytes == stk.bytes,
@@ -2146,7 +2147,7 @@ def test_e2e_public_api(s, libpath, fonts, raw, ft):
 
 
 def test_benchmark(s, fonts, libs, reps: int):
-    s.section("Speed vs HEAD isolated build (same compiler flags, same text layout)")
+    s.section("Speed vs 4bdb5cc isolated build (same compiler flags, same text layout)")
     bench = libs["bench"]
     pin: list[str] = []
     if shutil.which("taskset") and hasattr(os, "sched_getaffinity"):
@@ -2175,8 +2176,8 @@ def test_benchmark(s, fonts, libs, reps: int):
         ("cff_named Page 18px", "cff", EN_TEXT, 18, 8, 1000, 1400),
     ]
     s.info("bench pinning", " ".join(pin) if pin else "none")
-    print(f"  {'workload':28s} {'HEAD ms':>9s} {'new ms':>9s} {'speedup':>8s} {'cold HEAD/new':>15s} "
-          f"{'us/glyph HEAD/new':>19s} {'hits':>7s} {'misses':>7s} {'refines':>7s} {'entries':>7s} {'bytes':>8s}")
+    print(f"  {'workload':28s} {'4bdb5cc ms':>12s} {'new ms':>9s} {'speedup':>8s} {'cold 4bdb5cc/new':>18s} "
+          f"{'us/glyph 4bdb5cc/new':>22s} {'hits':>7s} {'misses':>7s} {'refines':>7s} {'entries':>7s} {'bytes':>8s}")
     for name, kind, text, size, frames, w, h in workloads:
         if kind not in fonts:
             s.skip(f"bench {name}", f"font {kind} unavailable")
@@ -2184,7 +2185,7 @@ def test_benchmark(s, fonts, libs, reps: int):
         runs_b, runs_n = [], []
         try:
             for _ in range(reps):
-                # HEAD renders real glyph indices; candidate renders CIDs for
+                # 4bdb5cc renders real glyph indices; candidate renders CIDs for
                 # CID-keyed faces (mode picks those) - same layout and glyphs.
                 runs_b.append(run_one(libs["base"], kind, text, size, frames, w, h, "gid"))
                 runs_n.append(run_one(libs["new"], kind, text, size, frames, w, h, "cid"))
@@ -2202,7 +2203,7 @@ def test_benchmark(s, fonts, libs, reps: int):
               f"{bb * 1000.0 / (rn['per_frame'] * frames):9.2f}/{rn['us_per_glyph']:8.2f} "
               f"{rn.get('hits', -1):7d} {rn.get('misses', -1):7d} {rn.get('refines', -1):7d} "
               f"{rn.get('entries', -1):7d} {rn.get('bytes', -1):8d}")
-        s.check(hashes_ok, f"benchmark {name}: pixel hash identical between HEAD ({libs['base'].rsplit('/', 1)[-1]}) and candidate",
+        s.check(hashes_ok, f"benchmark {name}: pixel hash identical between 4bdb5cc ({libs['base'].rsplit('/', 1)[-1]}) and candidate",
                 f"hash={rn['hash']:016x}, {rn['per_frame']} glyphs/frame x {frames} frames")
         s.check(rn.get("hits", 0) > 0, f"benchmark {name}: candidate serves repeated glyphs from the cache",
                 f"hits={rn.get('hits', 0)} misses={rn.get('misses', 0)} refines={rn.get('refines', 0)}")
@@ -2212,12 +2213,12 @@ def test_benchmark(s, fonts, libs, reps: int):
         if "max_bytes" in rn:
             s.check(rn["entries"] <= rn["max_entries"] and rn["bytes"] <= rn["max_bytes"],
                     f"benchmark {name}: cache within bounds", f"entries={rn['entries']} bytes={rn['bytes']}")
-        s.check(nb <= bb * 1.02, f"benchmark {name}: candidate is not slower than HEAD",
-                f"HEAD {bb:.3f} ms, candidate {nb:.3f} ms ({speedup:.2f}x)")
+        s.check(nb <= bb * 1.02, f"benchmark {name}: candidate is not slower than 4bdb5cc",
+                f"4bdb5cc {bb:.3f} ms, candidate {nb:.3f} ms ({speedup:.2f}x)")
         if kind == "cid_cff" and size == 18:
-            s.check(speedup >= 1.15, f"benchmark {name}: repeated CID-CFF text is clearly faster than HEAD",
+            s.check(speedup >= 1.15, f"benchmark {name}: repeated CID-CFF text is clearly faster than 4bdb5cc",
                     f"{speedup:.2f}x")
-        s.info(f"cold frame (cache filling) {name}", f"HEAD {cold_b:.2f} ms, candidate {cold_n:.2f} ms")
+        s.info(f"cold frame (cache filling) {name}", f"4bdb5cc {cold_b:.2f} ms, candidate {cold_n:.2f} ms")
 
 
 # ----------------------------------------------------------------------------
@@ -2254,7 +2255,7 @@ def main() -> int:
             "cid_cff": args.font_cid_cff, "cid_identity": args.font_cid_identity,
             "ttf": args.font_ttf, "cff": args.font_cff,
         }
-        suite.section("Fonts and isolated HEAD build")
+        suite.section("Fonts and isolated 4bdb5cc build")
         fonts, ft_fonts = locate_fonts(suite, explicit)
         ib = IsolatedBuild(ROOT, work)
         libs = ib.build(args.jobs)
@@ -2266,7 +2267,7 @@ def main() -> int:
                     "no warnings" if not any(w.get(k) for k in ("embedded-new", "embedded-slots", "embedded-tiny", "embedded-stub"))
                     else w.get("embedded-new", "")[:300])
         if w.get("embedded-head", ""):
-            suite.info("HEAD bp_embedded.c compile warnings (baseline, informational)",
+            suite.info("4bdb5cc bp_embedded.c compile warnings (baseline, informational)",
                        w["embedded-head"].splitlines()[0][:160])
 
         raw = {k: Path(p).read_bytes() for k, p in fonts.items()}

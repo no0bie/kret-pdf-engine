@@ -7,6 +7,7 @@
 #include "bp_jpx.h"
 #include "bp_fax.h"
 #include "bp_jbig2.h"
+#include "bp_icc.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -782,8 +783,11 @@ static bool bp_packed1_size(int width, int height, size_t *out_len) {
 #define BP_STREAM_MAX_DECODE_DEPTH 8
 
 static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_val *stm_val,
-                                       size_t *out_len, int depth, int *jpx_comps_out) {
+                                       size_t *out_len, int depth, int *jpx_comps_out,
+                                       int jpx_target_max, int *jpx_w_out, int *jpx_h_out) {
     if (out_len) *out_len = 0;
+    if (jpx_w_out) *jpx_w_out = 0;
+    if (jpx_h_out) *jpx_h_out = 0;
     if (!doc || !stm_val || stm_val->type != BP_VAL_STREAM) return NULL;
 
     size_t off = stm_val->u.stream.data_off;
@@ -908,7 +912,7 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
             bp_val *gval = bp_dict_get_resolved(doc, arena, rp, "JBIG2Globals");
             if (gval && gval->type == BP_VAL_STREAM) {
                 if (depth >= BP_STREAM_MAX_DECODE_DEPTH) { free(cur); return NULL; }
-                gbuf = bp_decode_stream_depth(doc, arena, gval, &glen, depth + 1, NULL);
+                gbuf = bp_decode_stream_depth(doc, arena, gval, &glen, depth + 1, NULL, 0, NULL, NULL);
                 if (!gbuf) { free(cur); return NULL; }
             }
             uint8_t *out = bp_jbig2_decode(cur, cur_len, jw, jh,
@@ -922,15 +926,22 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
             int jw = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Width"), 0);
             int jh = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0);
             int comps = 0;
-            uint8_t *out = bp_jpx_decode(cur, cur_len, jw, jh, &comps);
+            int ow = jw, oh = jh;
+            uint8_t *out;
+            if (jpx_target_max > 0) {
+                out = bp_jpx_decode_target(cur, cur_len, jw, jh, jpx_target_max,
+                                           &ow, &oh, &comps);
+            } else {
+                out = bp_jpx_decode(cur, cur_len, jw, jh, &comps);
+            }
             free(cur);
             if (!out) return NULL;
-            if (jw <= 0 || jh <= 0 || comps <= 0 || comps > 16 ||
-                (uint64_t)jw > SIZE_MAX / (uint64_t)jh) {
+            if (jw <= 0 || jh <= 0 || ow <= 0 || oh <= 0 || comps <= 0 || comps > 16 ||
+                (uint64_t)ow > SIZE_MAX / (uint64_t)oh) {
                 free(out);
                 return NULL;
             }
-            size_t npx = (size_t)jw * (size_t)jh;
+            size_t npx = (size_t)ow * (size_t)oh;
             if ((uint64_t)npx > SIZE_MAX / (uint64_t)comps) {
                 free(out);
                 return NULL;
@@ -938,6 +949,8 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
             cur = out;
             cur_len = npx * (size_t)comps;
             if (jpx_comps_out) *jpx_comps_out = comps;
+            if (jpx_w_out) *jpx_w_out = ow;
+            if (jpx_h_out) *jpx_h_out = oh;
         } else {
             /* Unknown/unsupported filter: keep current bytes */
             continue;
@@ -949,7 +962,7 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
 }
 
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len) {
-    return bp_decode_stream_depth(doc, arena, stm_val, out_len, 0, NULL);
+    return bp_decode_stream_depth(doc, arena, stm_val, out_len, 0, NULL, 0, NULL, NULL);
 }
 
 /* ==================== ColorSpace & Image Metadata ==================== */
@@ -976,6 +989,7 @@ typedef struct bp_image_info {
     double dmax[4];
     bool is_default_decode;
     bool cs_missing;
+    bool is_icc;       /* ColorSpace is ICCBased; cs_type is the /Alternate or N fallback */
 
     bool is_dct;
     bool is_flate;
@@ -1125,7 +1139,7 @@ static void bp_image_set_decode(bp_doc *doc, bp_arena *arena, const bp_val *dict
     for (int c = 0; c < info->comps && c < 4; c++) {
         if (info->cs_type == BP_CS_INDEXED) {
             info->dmax[c] = (double)((1u << info->bpc) - 1u);
-        } else if (info->cs_type == BP_CS_LAB) {
+        } else if (info->cs_type == BP_CS_LAB && !info->is_icc) {
             info->dmin[0] = 0.0; info->dmax[0] = 100.0;
             info->dmin[1] = -128.0; info->dmax[1] = 127.0;
             info->dmin[2] = -128.0; info->dmax[2] = 127.0;
@@ -1214,6 +1228,23 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
                 bp_parse_indexed_cs(doc, arena, cs, info);
             } else {
                 bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
+                if (bp_name_eq(head, "ICCBased", NULL) && cs->u.arr.len >= 2) {
+                    bp_val *icc_v = bp_resolve(doc, arena, cs->u.arr.items[1]);
+                    if (icc_v && icc_v->type == BP_VAL_STREAM) {
+                        info->is_icc = true;
+                        /* /Alternate selects the fallback colour space when the
+                         * embedded profile cannot be used; its component count
+                         * must match the ICC /N component count. */
+                        bp_val *alt = bp_dict_get_resolved(doc, arena, icc_v->u.stream.dict,
+                                                           "Alternate");
+                        if (alt) {
+                            bp_cs_type alt_type = info->cs_type;
+                            int alt_comps = info->comps;
+                            bp_parse_base_cs(doc, arena, alt, &alt_type, &alt_comps);
+                            if (alt_comps == info->comps) info->cs_type = alt_type;
+                        }
+                    }
+                }
             }
         } else {
             bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
@@ -1239,6 +1270,120 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
     }
 
     return true;
+}
+
+/* ==================== Optional ICCBased Image Colour (bp_icc.h) ==================== */
+
+/* Return the embedded ICC profile stream for an ICCBased image ColorSpace, or
+ * NULL when the image is not ICCBased or the profile reference is missing. */
+static const bp_val *bp_image_icc_stream(bp_doc *doc, bp_arena *arena,
+                                         const bp_val *img_stm) {
+    if (!img_stm || img_stm->type != BP_VAL_STREAM || !img_stm->u.stream.dict) return NULL;
+    bp_val *cs = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "ColorSpace");
+    if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 2) return NULL;
+    bp_val *head = bp_resolve(doc, arena, cs->u.arr.items[0]);
+    if (!bp_name_eq(head, "ICCBased", NULL)) return NULL;
+    bp_val *icc = bp_resolve(doc, arena, cs->u.arr.items[1]);
+    if (!icc || icc->type != BP_VAL_STREAM) return NULL;
+    return icc;
+}
+
+/* Open a Gray/RGB/CMYK to sRGB transform for an ICCBased image when the
+ * LCMS2-backed module is available. Any profile or transform failure returns
+ * NULL so the caller keeps its /Alternate or Device* conversion. */
+static bp_icc_transform *bp_open_image_icc(bp_doc *doc, bp_arena *arena,
+                                           const bp_val *img_stm, int components) {
+    if (!bp_icc_available()) return NULL;
+    if (components != 1 && components != 3 && components != 4) return NULL;
+    const bp_val *icc = bp_image_icc_stream(doc, arena, img_stm);
+    if (!icc) return NULL;
+    size_t plen = 0;
+    uint8_t *pbytes = bp_decode_stream(doc, arena, icc, &plen);
+    if (!pbytes) return NULL;
+    bp_icc_transform *xform = NULL;
+    int rc = bp_icc_open(pbytes, plen, components, &xform);
+    free(pbytes);
+    if (rc != BP_ICC_OK) {
+        if (xform) bp_icc_close(xform);
+        return NULL;
+    }
+    return xform;
+}
+
+/* Map one raw sample value to an 8-bit device component value after the PDF
+ * /Decode mapping (bp_icc_apply itself performs no decoding). */
+static inline uint8_t bp_icc_decode_to_u8(const bp_image_info *info, int c, double s) {
+    double max_sample = (double)((1u << info->bpc) - 1u);
+    double v = info->dmin[c] + (s / max_sample) * (info->dmax[c] - info->dmin[c]);
+    if (!(v > 0.0)) v = 0.0;
+    if (v > 1.0) v = 1.0;
+    return (uint8_t)(v * 255.0 + 0.5);
+}
+
+/* Build per-component raw-byte -> decoded device-value tables for 8 bpc ICC
+ * images. identity is true when the default identity mapping applies. */
+static void bp_icc_build_decode_lut(const bp_image_info *info, uint8_t lut[4][256],
+                                    bool *identity) {
+    bool ident = true;
+    for (int c = 0; c < 4; c++) {
+        for (int s = 0; s < 256; s++) {
+            uint8_t q = bp_icc_decode_to_u8(info, c, (double)s);
+            lut[c][s] = q;
+            if (c < info->comps && q != (uint8_t)s) ident = false;
+        }
+    }
+    *identity = ident;
+}
+
+/* Expand raw (possibly packed or truncated) image samples into interleaved
+ * 8-bit device values for bp_icc_apply(), applying the image /Decode mapping.
+ * out must hold pixels * info->comps bytes. */
+static void bp_icc_expand_raw(const uint8_t *raw, size_t raw_len, size_t row_bytes,
+                              const bp_image_info *info, size_t pixels, uint8_t *out) {
+    int comps = info->comps;
+    size_t w = (size_t)info->img_w;
+    size_t total_rows = (pixels + w - 1u) / w;
+    int bpc = info->bpc;
+    uint8_t lut[4][256];
+    bool ident = true;
+    if (bpc == 8) bp_icc_build_decode_lut(info, lut, &ident);
+
+    size_t out_i = 0;
+    size_t out_total = pixels * (size_t)comps;
+    for (size_t y = 0; y < total_rows && out_i < out_total; y++) {
+        size_t row_off = y * row_bytes;
+        const uint8_t *row = (row_off < raw_len) ? raw + row_off : NULL;
+        size_t avail = row ? (raw_len - row_off) : 0;
+        size_t idx = 0;
+        for (size_t x = 0; x < w && out_i < out_total; x++) {
+            for (int c = 0; c < comps && out_i < out_total; c++, idx++) {
+                uint8_t q;
+                if (bpc == 8) {
+                    uint8_t s = (row && idx < avail) ? row[idx] : 0u;
+                    q = ident ? s : lut[c][s];
+                } else if (bpc == 16) {
+                    size_t p = (x * (size_t)comps + (size_t)c) * 2u;
+                    double s = 0.0;
+                    if (row && p + 1u < avail) {
+                        s = (double)(((uint16_t)row[p] << 8) | row[p + 1u]);
+                    }
+                    q = bp_icc_decode_to_u8(info, c, s);
+                } else {
+                    int ppb = 8 / bpc;
+                    uint8_t bmask = (uint8_t)((1u << bpc) - 1u);
+                    size_t si = x * (size_t)comps + (size_t)c;
+                    size_t bi = si / (size_t)ppb;
+                    double s = 0.0;
+                    if (row && bi < avail) {
+                        int shift = (ppb - 1 - (int)(si % (size_t)ppb)) * bpc;
+                        s = (double)((row[bi] >> shift) & bmask);
+                    }
+                    q = bp_icc_decode_to_u8(info, c, s);
+                }
+                out[out_i++] = q;
+            }
+        }
+    }
 }
 
 /* ==================== Giant-Image Multi-Thread Streaming Fast Path ==================== */
@@ -3005,12 +3150,12 @@ oom:
 static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const bp_image_info *info,
                                      bp_mat ctm, float alpha, bp_blend_mode bm,
                                      bp_surface *surf, int dx0, int dy0, int dx1, int dy1,
-                                     int num_threads) {
+                                     int num_threads, bp_icc_transform *icc, bool icc_active) {
     size_t off = img_stm->u.stream.data_off;
     size_t src_len = img_stm->u.stream.data_len;
     if (off > doc->data_len || src_len > doc->data_len - off) return -1;
 
-    if (info->is_flate && info->predictor <= 1 &&
+    if (!icc_active && info->is_flate && info->predictor <= 1 &&
         src_len >= 16u * 1024u * 1024u && num_threads >= 2) {
         int prc = bp_render_giant_par_flate(doc, off, src_len, info, ctm, alpha, bm,
                                             surf, dx0, dy0, dx1, dy1, num_threads);
@@ -3041,6 +3186,17 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
         if (!accum) return -1;
     }
 
+    /* ICCBased giant images transform each decoded source row with LCMS
+     * before accumulation; the ring still streams raw samples row by row. */
+    uint8_t icc_lut[4][256];
+    bool icc_decode_identity = true;
+    uint8_t *icc_conv = NULL;
+    if (icc_active) {
+        bp_icc_build_decode_lut(info, icc_lut, &icc_decode_identity);
+        icc_conv = (uint8_t *)malloc((size_t)info->img_w * 3u);
+        if (!icc_conv) { free(accum); free(row_acc_buf); return -1; }
+    }
+
     /* Chunked ring sizing: ultra-tight <= 32 MiB uses <= 1 MiB; tight <= 128 MiB uses <= 2 MiB; normal <= 8 MiB */
     bool ultra_tight = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 32u * 1024u * 1024u);
     bool tight_mem = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 128u * 1024u * 1024u);
@@ -3069,7 +3225,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
 
     uint8_t *ring_mem = (uint8_t *)malloc((size_t)num_slots * slot_bytes);
     if (!ring_mem) {
-        free(accum); free(row_acc_buf);
+        free(icc_conv); free(accum); free(row_acc_buf);
         pthread_mutex_destroy(&ring.mu);
         pthread_cond_destroy(&ring.can_push);
         pthread_cond_destroy(&ring.can_pop);
@@ -3084,7 +3240,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
         span_s = (int *)malloc((size_t)dst_w * sizeof(int));
         span_e = (int *)malloc((size_t)dst_w * sizeof(int));
         if (!span_s || !span_e) {
-            free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf);
+            free(icc_conv); free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf);
             pthread_mutex_destroy(&ring.mu);
             pthread_cond_destroy(&ring.can_push);
             pthread_cond_destroy(&ring.can_pop);
@@ -3125,14 +3281,27 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
 
     pthread_t prod_tid;
     if (pthread_create(&prod_tid, NULL, bp_stream_producer_thread, &pargs) != 0) {
-        free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf);
+        free(icc_conv); free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf);
         pthread_mutex_destroy(&ring.mu);
         pthread_cond_destroy(&ring.can_push);
         pthread_cond_destroy(&ring.can_pop);
         return -1;
     }
 
-    bool apply_decode = (!info->is_default_decode &&
+    bp_image_info acc_info;
+    const bp_image_info *rinfo = info;
+    if (icc_active) {
+        acc_info = *info;
+        acc_info.cs_type = BP_CS_RGB;
+        acc_info.base_cs = BP_CS_RGB;
+        acc_info.comps = 3;
+        acc_info.bpc = 8;
+        for (int c = 0; c < 4; c++) { acc_info.dmin[c] = 0.0; acc_info.dmax[c] = 1.0; }
+        acc_info.is_default_decode = true;
+        acc_info.is_icc = false;
+        rinfo = &acc_info;
+    }
+    bool apply_decode = (!icc_active && !info->is_default_decode &&
                          (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY));
     int cur_dy = -1;
     bool row_has_data = false;
@@ -3159,7 +3328,37 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
             int64_t slot_rows = slot->row_count;
 
             for (int64_t sr_idx = 0; sr_idx < slot_rows; sr_idx++, r++) {
-                const uint8_t *row_ptr = slot->data + (size_t)sr_idx * row_bytes;
+                uint8_t *raw_row = slot->data + (size_t)sr_idx * row_bytes;
+                const uint8_t *row_ptr = raw_row;
+                if (icc_active) {
+                    size_t np = (size_t)info->img_w;
+                    if (!icc_decode_identity) {
+                        for (size_t px = 0; px < np; px++) {
+                            uint8_t *sp = raw_row + px * (size_t)info->comps;
+                            for (int c = 0; c < info->comps; c++) sp[c] = icc_lut[c][sp[c]];
+                        }
+                    }
+                    if (bp_icc_apply(icc, raw_row, np, icc_conv, np * 3u) != BP_ICC_OK) {
+                        /* Apply failure after a successful open: keep rendering
+                         * with the legacy Device conversion for this row. */
+                        for (size_t px = 0; px < np; px++) {
+                            uint8_t *d = icc_conv + px * 3u;
+                            if (info->comps == 1) {
+                                d[0] = d[1] = d[2] = raw_row[px];
+                            } else if (info->comps == 3) {
+                                d[0] = raw_row[px * 3u]; d[1] = raw_row[px * 3u + 1u];
+                                d[2] = raw_row[px * 3u + 2u];
+                            } else {
+                                const uint8_t *p = raw_row + px * 4u;
+                                uint32_t ik = 255u - p[3];
+                                d[0] = (uint8_t)(((255u - p[0]) * ik + 127u) / 255u);
+                                d[1] = (uint8_t)(((255u - p[1]) * ik + 127u) / 255u);
+                                d[2] = (uint8_t)(((255u - p[2]) * ik + 127u) / 255u);
+                            }
+                        }
+                    }
+                    row_ptr = icc_conv;
+                }
                 double v = 1.0 - ((double)r + 0.5) / (double)info->img_h;
 
                 if (single_row_accum) {
@@ -3168,7 +3367,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                     if (dy != cur_dy) {
                         if (cur_dy >= 0 && row_has_data) {
                             bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
-                                                   info, alpha, bm, apply_decode);
+                                                   rinfo, alpha, bm, apply_decode);
                             memset(row_acc_buf, 0, (size_t)dst_w * 4u * sizeof(uint64_t));
                             row_has_data = false;
                         }
@@ -3181,7 +3380,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                             int sx1 = span_e[dx];
                             if (sx0 < sx1) {
                                 bp_accum_span_rgb(row_ptr, sx0, sx1, row_acc_buf + (size_t)dx * 4u,
-                                                  info->cs_type, info->palette);
+                                                  rinfo->cs_type, rinfo->palette);
                             }
                         }
                     }
@@ -3195,7 +3394,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                             int sx1 = span_e[dx];
                             if (sx0 < sx1) {
                                 bp_accum_span_rgb(row_ptr, sx0, sx1, row_acc + (size_t)dx * 4u,
-                                                  info->cs_type, info->palette);
+                                                  rinfo->cs_type, rinfo->palette);
                             }
                         }
                         /* Handle Y upscaling if single source row spans multiple dest rows */
@@ -3232,7 +3431,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                             if (sx0 < sx1) {
                                 uint64_t *cell = accum + ((size_t)dy * (size_t)dst_w + (size_t)dx) * 4u;
                                 bp_accum_span_rgb(row_ptr, sx0, sx1, cell,
-                                                  info->cs_type, info->palette);
+                                                  rinfo->cs_type, rinfo->palette);
                             }
                         }
                     }
@@ -3250,21 +3449,21 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                         int dy = (int)floor(py) - dy0;
                         if ((unsigned)dx < (unsigned)dst_w && (unsigned)dy < (unsigned)dst_h) {
                             uint64_t *cell = accum + ((size_t)dy * (size_t)dst_w + (size_t)dx) * 4u;
-                            if (info->cs_type == BP_CS_RGB) {
+                            if (rinfo->cs_type == BP_CS_RGB) {
                                 const uint8_t *p = row_ptr + (size_t)col * 3u;
                                 cell[0] += p[0]; cell[1] += p[1]; cell[2] += p[2]; cell[3] += 1;
-                            } else if (info->cs_type == BP_CS_GRAY) {
+                            } else if (rinfo->cs_type == BP_CS_GRAY) {
                                 uint64_t g = row_ptr[col];
                                 cell[0] += g; cell[1] += g; cell[2] += g; cell[3] += 1;
-                            } else if (info->cs_type == BP_CS_CMYK) {
+                            } else if (rinfo->cs_type == BP_CS_CMYK) {
                                 const uint8_t *p = row_ptr + (size_t)col * 4u;
                                 uint32_t ik = 255u - p[3];
                                 cell[0] += ((255u - p[0]) * ik + 127u) / 255u;
                                 cell[1] += ((255u - p[1]) * ik + 127u) / 255u;
                                 cell[2] += ((255u - p[2]) * ik + 127u) / 255u;
                                 cell[3] += 1;
-                            } else if (info->cs_type == BP_CS_INDEXED) {
-                                const uint8_t *rgb = info->palette + (size_t)row_ptr[col] * 3u;
+                            } else if (rinfo->cs_type == BP_CS_INDEXED) {
+                                const uint8_t *rgb = rinfo->palette + (size_t)row_ptr[col] * 3u;
                                 cell[0] += rgb[0]; cell[1] += rgb[1]; cell[2] += rgb[2]; cell[3] += 1;
                             }
                         }
@@ -3285,6 +3484,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     pthread_join(prod_tid, NULL);
     int prod_err = ring.error;
 
+    free(icc_conv);
     free(span_s);
     free(span_e);
     free(ring_mem);
@@ -3301,14 +3501,14 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     if (single_row_accum) {
         if (cur_dy >= 0 && row_has_data) {
             bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
-                                   info, alpha, bm, apply_decode);
+                                   rinfo, alpha, bm, apply_decode);
         }
         free(row_acc_buf);
     } else {
         for (int dy = 0; dy < dst_h; dy++) {
             bp_composite_accum_row(surf, dy0 + dy, dx0, dst_w,
                                    accum + (size_t)dy * (size_t)dst_w * 4u,
-                                   info, alpha, bm, apply_decode);
+                                   rinfo, alpha, bm, apply_decode);
         }
         free(accum);
     }
@@ -3441,7 +3641,7 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
 
     size_t dlen = 0;
     int jpx_comps = 0;
-    uint8_t *dec = bp_decode_stream_depth(doc, arena, mask_stm, &dlen, 0, &jpx_comps);
+    uint8_t *dec = bp_decode_stream_depth(doc, arena, mask_stm, &dlen, 0, &jpx_comps, 0, NULL, NULL);
     if (!dec) return false;
 
     uint8_t *pixels = dec;
@@ -3569,6 +3769,11 @@ typedef struct bp_norm_worker_args {
     const bp_image_info *info;
     const bp_image_mask *smask;
     const double *colorkey;
+    const uint8_t *ck_raw;      /* raw source samples for /Mask colour keys */
+    size_t ck_raw_len;
+    size_t ck_row_bytes;
+    const bp_image_info *ck_info;
+    float stencil_fill[3];      /* current nonstroking fill for /ImageMask XObjects */
     bp_mat inv_ctm;
     float alpha;
     bp_blend_mode bm;
@@ -3619,8 +3824,9 @@ static void *bp_render_normal_worker(void *arg) {
                         bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info,
                                                 ix, iy, &pr, &pg, &pb, &pa);
                         float ma = bp_smask_alpha(w->smask, info, ix, iy);
-                        if (w->colorkey && bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes,
-                                                              info, w->colorkey, ix, iy)) ma = 0.0f;
+                        if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
+                                                              w->ck_row_bytes, w->ck_info,
+                                                              w->colorkey, ix, iy)) ma = 0.0f;
                         sr += pr * pa * ma;
                         sg += pg * pa * ma;
                         sb += pb * pa * ma;
@@ -3641,8 +3847,9 @@ static void *bp_render_normal_worker(void *arg) {
                 bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info,
                                         ix, iy, &r, &g, &b, &a);
                 a *= bp_smask_alpha(w->smask, info, ix, iy);
-                if (w->colorkey && bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes,
-                                                      info, w->colorkey, ix, iy)) a = 0.0f;
+                if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
+                                                      w->ck_row_bytes, w->ck_info,
+                                                      w->colorkey, ix, iy)) a = 0.0f;
             } else {
                 double fx = sx - 0.5;
                 double fy = sy - 0.5;
@@ -3664,10 +3871,10 @@ static void *bp_render_normal_worker(void *arg) {
                     a11 *= bp_smask_alpha(w->smask, info, x0 + 1, y0 + 1);
                 }
                 if (w->colorkey) {
-                    if (bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info, w->colorkey, x0,     y0))     a00 = 0.0f;
-                    if (bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info, w->colorkey, x0 + 1, y0))     a10 = 0.0f;
-                    if (bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info, w->colorkey, x0,     y0 + 1)) a01 = 0.0f;
-                    if (bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info, w->colorkey, x0 + 1, y0 + 1)) a11 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     a00 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     a10 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0 + 1)) a01 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0 + 1)) a11 = 0.0f;
                 }
 
                 float w00 = (1.0f - tx) * (1.0f - ty);
@@ -3680,6 +3887,12 @@ static void *bp_render_normal_worker(void *arg) {
                 a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
             }
 
+            if (info->is_mask) {
+                /* Stencil /ImageMask XObjects paint with the current fill colour. */
+                r = w->stencil_fill[0];
+                g = w->stencil_fill[1];
+                b = w->stencil_fill[2];
+            }
             float sa = a * w->alpha;
             if (sa > 0.0f) {
                 bp_composite_pixel(w->surf, dy * w->surf->w + dx, r, g, b, sa, w->bm);
@@ -3689,11 +3902,35 @@ static void *bp_render_normal_worker(void *arg) {
     return NULL;
 }
 
+/* JPX scans can be decoded natively at a coarser OpenJPEG wavelet resolution
+ * when the image projects to fewer device pixels than its stored dimensions.
+ * The target is expressed on the longest side, adjusted for anisotropic
+ * scaling so that BOTH decoded sides stay at least as large as their
+ * projected device extents. Returns 0 for full resolution (already small
+ * enough, zoomed to native detail, or degenerate transforms). */
+static int bp_jpx_projected_target(int iw, int ih, bp_mat ctm) {
+    if (iw <= 0 || ih <= 0) return 0;
+    double len_x = hypot(ctm.a, ctm.b);
+    double len_y = hypot(ctm.c, ctm.d);
+    if (!(len_x > 0.0) || !(len_y > 0.0) || !isfinite(len_x) || !isfinite(len_y))
+        return 0;
+    double M = (iw > ih) ? (double)iw : (double)ih;
+    double need_x = len_x * M / (double)iw;
+    double need_y = len_y * M / (double)ih;
+    double need = (need_x > need_y) ? need_x : need_y;
+    if (!(need > 0.0) || !isfinite(need) || need >= M) return 0;
+    double c = ceil(need);
+    if (c < 1.0) c = 1.0;
+    if (c >= M) return 0;
+    return (int)c;
+}
+
 /* ==================== Public Image XObject Entry Point ==================== */
 
-int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
-                            bp_mat ctm, float alpha, bp_blend_mode bm,
-                            bp_surface *surf, int num_threads) {
+static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                                        bp_mat ctm, float alpha, bp_blend_mode bm,
+                                        bp_surface *surf, int num_threads,
+                                        float fill_r, float fill_g, float fill_b) {
     if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
     if (alpha <= 0.0f) return 0;
 
@@ -3777,8 +4014,19 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     if ((info.is_flate || info.is_raw) && info.bpc == 8 && !has_smask && !has_colorkey &&
         !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
-        return bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,
-                                         surf, dx0, dy0, dx1, dy1, num_threads);
+        bp_icc_transform *gicc = NULL;
+        bool gicc_active = false;
+        if (info.is_icc && !info.is_dct && !info.is_jpx &&
+            (info.comps == 1 || info.comps == 3 || info.comps == 4) &&
+            info.img_w > 0 && (uint64_t)info.img_w <= BP_ICC_MAX_PIXELS) {
+            gicc = bp_open_image_icc(doc, arena, img_stm, info.comps);
+            if (gicc) gicc_active = true;
+        }
+        int grc = bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,
+                                            surf, dx0, dy0, dx1, dy1, num_threads,
+                                            gicc, gicc_active);
+        if (gicc) bp_icc_close(gicc);
+        return grc;
     }
 
     /* Normal-sized image path uses bp_composite_pixel (supports float and direct RGBA8) */
@@ -3788,8 +4036,22 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
 
     size_t decoded_len = 0;
     int jpx_comps = 0;
-    uint8_t *decoded = bp_decode_stream_depth(doc, arena, img_stm, &decoded_len, 0, &jpx_comps);
-    if (!decoded) return -1;
+    int jpx_w = 0, jpx_h = 0;
+    /* Projected device-size decode for JPX scans: reduce only when the image
+     * is displayed below native size. Soft/stencil masks stay full-size and
+     * map onto the decoded grid by normalized coordinates; colour-key masks
+     * compare raw samples, so they keep the original full decode grid. */
+    int jpx_target = 0;
+    if (info.is_jpx && !has_colorkey && !info.is_mask)
+        jpx_target = bp_jpx_projected_target(info.img_w, info.img_h, ctm);
+    uint8_t *decoded = bp_decode_stream_depth(doc, arena, img_stm, &decoded_len, 0,
+                                              &jpx_comps, jpx_target, &jpx_w, &jpx_h);
+    if (!decoded) {
+        if (jpx_target > 0)
+            decoded = bp_decode_stream_depth(doc, arena, img_stm, &decoded_len, 0,
+                                             &jpx_comps, 0, &jpx_w, &jpx_h);
+        if (!decoded) return -1;
+    }
 
     uint8_t *pixels = decoded;
     size_t pixels_len = decoded_len;
@@ -3810,6 +4072,7 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         info.cs_type = BP_CS_RGB;
         for (int c = 0; c < 3; c++) { info.dmin[c] = 0.0; info.dmax[c] = 1.0; }
         info.is_default_decode = true;
+        info.is_icc = false;
         pixels = jpeg_rgb;
         pixels_len = (size_t)jw * (size_t)jh * 3u;
         free_stbi = true;
@@ -3827,6 +4090,10 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                         (info.cs_type != BP_CS_INDEXED && info.comps != jpx_comps);
         info.bpc = 8;
         info.comps = jpx_comps;
+        if (jpx_w > 0 && jpx_h > 0) {
+            info.img_w = jpx_w;
+            info.img_h = jpx_h;
+        }
         if (infer_cs) {
             if (jpx_comps == 1 || jpx_comps == 2) info.cs_type = BP_CS_GRAY;
             else if (jpx_comps == 3) info.cs_type = BP_CS_RGB;
@@ -3842,6 +4109,73 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, &smask);
 
     size_t row_bytes = ((size_t)info.img_w * (size_t)info.comps * (size_t)info.bpc + 7u) / 8u;
+    const uint8_t *render_raw = pixels;
+    size_t render_raw_len = pixels_len;
+    const bp_image_info *render_info = &info;
+    const uint8_t *ck_raw = pixels;
+    size_t ck_raw_len = pixels_len;
+    size_t ck_row_bytes = row_bytes;
+    const bp_image_info *ck_info = &info;
+    bp_image_info icc_info;
+    uint8_t *icc_rgb_buf = NULL;
+
+    /* ICCBased native samples: expand to 8-bit device values, apply the PDF
+     * /Decode mapping, then transform through the embedded profile with LCMS.
+     * Colour-key masking still reads the untouched raw samples above. On any
+     * failure the existing /Alternate or Device* conversion is kept. */
+    if (info.is_icc && !info.is_mask && !free_stbi &&
+        (info.comps == 1 || info.comps == 3 || info.comps == 4) &&
+        (uint64_t)info.img_w <= UINT64_MAX / (uint64_t)info.img_h) {
+        uint64_t icc_px = (uint64_t)info.img_w * (uint64_t)info.img_h;
+        if (icc_px > 0 && icc_px <= BP_ICC_MAX_PIXELS) {
+            bp_icc_transform *xform = bp_open_image_icc(doc, arena, img_stm, info.comps);
+            if (xform) {
+                size_t in_bytes = (size_t)icc_px * (size_t)info.comps;
+                size_t out_bytes = (size_t)icc_px * 3u;
+                uint8_t *in_buf = NULL;
+                const uint8_t *in_src = NULL;
+                bool direct = (info.bpc == 8 && info.is_default_decode &&
+                               pixels_len >= in_bytes);
+                if (direct) {
+                    in_src = pixels;
+                } else {
+                    in_buf = (uint8_t *)malloc(in_bytes);
+                    if (in_buf) {
+                        bp_icc_expand_raw(pixels, pixels_len, row_bytes, &info,
+                                          (size_t)icc_px, in_buf);
+                        in_src = in_buf;
+                    }
+                }
+                if (in_src) {
+                    icc_rgb_buf = (uint8_t *)malloc(out_bytes);
+                    if (icc_rgb_buf &&
+                        bp_icc_apply(xform, in_src, (size_t)icc_px, icc_rgb_buf,
+                                     out_bytes) == BP_ICC_OK) {
+                        icc_info = info;
+                        icc_info.cs_type = BP_CS_RGB;
+                        icc_info.base_cs = BP_CS_RGB;
+                        icc_info.comps = 3;
+                        icc_info.bpc = 8;
+                        for (int c = 0; c < 4; c++) {
+                            icc_info.dmin[c] = 0.0;
+                            icc_info.dmax[c] = 1.0;
+                        }
+                        icc_info.is_default_decode = true;
+                        icc_info.is_icc = false;
+                        render_raw = icc_rgb_buf;
+                        render_raw_len = out_bytes;
+                        row_bytes = (size_t)info.img_w * 3u;
+                        render_info = &icc_info;
+                    } else {
+                        free(icc_rgb_buf);
+                        icc_rgb_buf = NULL;
+                    }
+                }
+                free(in_buf);
+                bp_icc_close(xform);
+            }
+        }
+    }
     double step_x = hypot(inv_ctm.a, inv_ctm.c) * (double)info.img_w;
     double step_y = hypot(inv_ctm.b, inv_ctm.d) * (double)info.img_h;
 
@@ -3854,9 +4188,11 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
 
     if (nthreads <= 1) {
         bp_norm_worker_args args = {
-            .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes,
-            .info = &info, .smask = smask_on ? &smask : NULL,
+            .raw = render_raw, .raw_len = render_raw_len, .row_bytes = row_bytes,
+            .info = render_info, .smask = smask_on ? &smask : NULL,
             .colorkey = has_colorkey ? colorkey_vals : NULL,
+            .ck_raw = ck_raw, .ck_raw_len = ck_raw_len, .ck_row_bytes = ck_row_bytes,
+            .ck_info = ck_info, .stencil_fill = { fill_r, fill_g, fill_b },
             .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
             .surf = surf, .dx0 = dx0, .dx1 = dx1, .y_start = dy0, .y_end = dy1,
             .step_x = step_x, .step_y = step_y
@@ -3872,9 +4208,11 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         for (int t = 0; t < nthreads; t++) {
             int span = rows_per + (t < rem ? 1 : 0);
             wargs[t] = (bp_norm_worker_args){
-                .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes,
-                .info = &info, .smask = smask_on ? &smask : NULL,
+                .raw = render_raw, .raw_len = render_raw_len, .row_bytes = row_bytes,
+                .info = render_info, .smask = smask_on ? &smask : NULL,
                 .colorkey = has_colorkey ? colorkey_vals : NULL,
+                .ck_raw = ck_raw, .ck_raw_len = ck_raw_len, .ck_row_bytes = ck_row_bytes,
+                .ck_info = ck_info, .stencil_fill = { fill_r, fill_g, fill_b },
                 .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
                 .surf = surf, .dx0 = dx0, .dx1 = dx1,
                 .y_start = cur_y, .y_end = cur_y + span,
@@ -3895,9 +4233,28 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         }
     }
 
+    free(icc_rgb_buf);
     if (free_stbi) stbi_image_free(pixels);
     else free(pixels);
     if (smask_on) bp_free_image_mask(&smask);
 
     return 0;
+}
+
+/* Public entry points. The legacy signature paints /ImageMask stencils black;
+ * bp_render_image_xobject_fill() lets the content renderer supply the current
+ * nonstroking fill colour for stencil image XObjects. */
+int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                            bp_mat ctm, float alpha, bp_blend_mode bm,
+                            bp_surface *surf, int num_threads) {
+    return bp_render_image_xobject_impl(doc, arena, img_stm, ctm, alpha, bm, surf,
+                                         num_threads, 0.0f, 0.0f, 0.0f);
+}
+
+int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                                 bp_mat ctm, float alpha, bp_blend_mode bm,
+                                 bp_surface *surf, int num_threads,
+                                 float fill_r, float fill_g, float fill_b) {
+    return bp_render_image_xobject_impl(doc, arena, img_stm, ctm, alpha, bm, surf,
+                                         num_threads, fill_r, fill_g, fill_b);
 }

@@ -13,9 +13,10 @@ Requirements:
   (skipped when absent).
 * Ghostscript ``gs`` to build the encrypted copy:no / copy:ok fixtures
   (that class is skipped when gs is absent or cannot produce the fixture).
-* The external benchmark corpus for the Fluke 87V Ex page 10 regression
-  test (skipped when the PDF is not found; set BESTPDF_MANUAL_CORPUS_DIR to
-  the corpus root to point at it explicitly).
+* The external benchmark corpus for the Fluke 87V Ex page 10 and the real
+  ABB ACS580 p392 / Xerox p123 / Axis P13 p12 false-positive regression tests
+  (skipped when the PDF, or the sibling staged candidate renders, are not
+  found; set BESTPDF_MANUAL_CORPUS_DIR to the corpus root explicitly).
 
 Every test writes only inside its own temporary directory.
 """
@@ -669,6 +670,66 @@ class TofuDetectorTests(unittest.TestCase):
         self.assertEqual(px[14, 17], 255)
 
 
+class TofuReferenceCorrelationTests(unittest.TestCase):
+    """Matching candidate tofu boxes to hollow boxes in the same page region."""
+
+    def test_identical_box_in_reference_is_discounted(self):
+        only, correlated = metrics._correlate_tofu_boxes(
+            [[100, 100, 108, 112]], [[100, 100, 108, 112]], (848, 1200), (848, 1200))
+        self.assertEqual(correlated, 1)
+        self.assertEqual(only, [])
+
+    def test_candidate_only_box_is_kept(self):
+        only, correlated = metrics._correlate_tofu_boxes(
+            [[100, 100, 108, 112]], [[400, 500, 408, 512]], (848, 1200), (848, 1200))
+        self.assertEqual(correlated, 0)
+        self.assertEqual(only, [[100, 100, 108, 112]])
+
+    def test_one_pixel_rounding_and_render_scale_are_tolerated(self):
+        # Candidate 847x1200 maps into the 848x1200 Poppler frame; a one-pixel
+        # width difference in the box is still the same page rectangle.
+        only, correlated = metrics._correlate_tofu_boxes(
+            [[100, 100, 108, 112]], [[100, 100, 109, 112]], (847, 1200), (848, 1200))
+        self.assertEqual(correlated, 1, only)
+        self.assertEqual(only, [])
+        # A uniformly smaller candidate render maps the same box upwards.
+        only, correlated = metrics._correlate_tofu_boxes(
+            [[50, 50, 54, 56]], [[100, 100, 108, 112]], (424, 600), (848, 1200))
+        self.assertEqual(correlated, 1, only)
+        self.assertEqual(only, [])
+
+    def test_small_vertical_shift_still_matches_but_far_box_does_not(self):
+        only, correlated = metrics._correlate_tofu_boxes(
+            [[100, 102, 108, 114]], [[100, 100, 108, 112]], (848, 1200), (848, 1200))
+        self.assertEqual(correlated, 1, only)
+        only, correlated = metrics._correlate_tofu_boxes(
+            [[100, 104, 108, 116]], [[100, 100, 108, 112]], (848, 1200), (848, 1200))
+        self.assertEqual(correlated, 0, only)
+        self.assertEqual(only, [[100, 104, 108, 116]])
+
+    def test_matching_is_one_to_one_and_does_not_double_count(self):
+        cand_boxes = [[100, 100, 108, 112], [102, 100, 110, 112], [300, 300, 308, 312]]
+        ref_boxes = [[100, 100, 108, 112]]
+        only, correlated = metrics._correlate_tofu_boxes(cand_boxes, ref_boxes, (848, 1200), (848, 1200))
+        self.assertEqual(correlated, 1)
+        self.assertEqual(len(only), 2)
+        self.assertIn([300, 300, 308, 312], only)
+
+    def test_small_box_inside_a_large_unrelated_rectangle_is_not_matched(self):
+        # Same centre, but the candidate box occupies only a tiny fraction of
+        # the reference rectangle, so it cannot be the same hollow box.
+        only, correlated = metrics._correlate_tofu_boxes(
+            [[100, 100, 108, 112]], [[80, 80, 128, 140]], (848, 1200), (848, 1200))
+        self.assertEqual(correlated, 0)
+        self.assertEqual(only, [[100, 100, 108, 112]])
+
+    def test_empty_inputs_are_handled(self):
+        self.assertEqual(metrics._correlate_tofu_boxes([], [], (10, 10), (10, 10)), ([], 0))
+        box = [1, 2, 9, 14]
+        self.assertEqual(metrics._correlate_tofu_boxes([box], [], (10, 10), (10, 10)), ([box], 0))
+        self.assertEqual(metrics._correlate_tofu_boxes([box], [box], (0, 0), (10, 10)), ([box], 0))
+
+
 @_needs_pillow
 class TofuDetectorFontTests(unittest.TestCase):
     """Real rasterised glyphs must not be mistaken for missing-glyph boxes."""
@@ -931,7 +992,9 @@ class CompareIntegrationTests(unittest.TestCase):
         json.dumps(res, ensure_ascii=False)  # JSON-serialisable, no tuples/objects
         for key in ("ok", "page", "long_edge", "pdf", "png", "txt", "mae", "cer", "missing_glyphs",
                     "missing_glyphs_is_proxy", "missing_glyphs_source", "missing_glyphs_visual",
-                    "missing_glyphs_text", "tofu_boxes", "ref_render_ok", "ref_text_ok",
+                    "missing_glyphs_candidate_only", "missing_glyphs_reference_correlated",
+                    "missing_glyphs_proxy", "missing_glyphs_text", "tofu_boxes",
+                    "ref_render_ok", "ref_text_ok",
                     "cand_png_ok", "cand_txt_ok", "ref_size", "cand_size", "ref_aspect",
                     "cand_aspect", "aspect_delta", "frame_mismatch", "candidate_resized",
                     "ref_ink_fraction", "cand_ink_fraction", "text_permitted", "text_skipped",
@@ -956,6 +1019,30 @@ class CompareIntegrationTests(unittest.TestCase):
             self.assertIsInstance(res["missing_glyphs"], int)
             self.assertNotIsInstance(res["missing_glyphs"], bool)
             self.assertGreaterEqual(res["missing_glyphs"], 0)
+        for key in ("missing_glyphs_candidate_only", "missing_glyphs_reference_correlated",
+                    "missing_glyphs_proxy", "missing_glyphs_visual", "missing_glyphs_text"):
+            value = res[key]
+            if value is not None:
+                self.assertIsInstance(value, int, key)
+                self.assertNotIsInstance(value, bool, key)
+                self.assertGreaterEqual(value, 0, key)
+        if res["missing_glyphs_visual"] is not None:
+            # Visual report categories: raw boxes split into candidate-only
+            # defects and boxes discounted because the reference shows them.
+            self.assertEqual(
+                res["missing_glyphs_candidate_only"] + res["missing_glyphs_reference_correlated"],
+                res["missing_glyphs_visual"], res["tofu_boxes"])
+            self.assertEqual(res["missing_glyphs"], res["missing_glyphs_candidate_only"])
+            self.assertIsNone(res["missing_glyphs_proxy"])
+            self.assertEqual(res["missing_glyphs_source"], "visual")
+        else:
+            self.assertIsNone(res["missing_glyphs_candidate_only"])
+            self.assertIsNone(res["missing_glyphs_reference_correlated"])
+            if res["missing_glyphs_source"] == "text_proxy":
+                self.assertEqual(res["missing_glyphs_proxy"], res["missing_glyphs"])
+                self.assertEqual(res["missing_glyphs_proxy"], res["missing_glyphs_text"])
+            else:
+                self.assertIsNone(res["missing_glyphs_proxy"])
 
     # -- perfect and near-perfect candidates -------------------------------
 
@@ -969,6 +1056,10 @@ class CompareIntegrationTests(unittest.TestCase):
         self.assertEqual(res["missing_glyphs"], 0)
         self.assertEqual(res["missing_glyphs_source"], "visual")
         self.assertFalse(res["missing_glyphs_is_proxy"])
+        self.assertEqual(res["missing_glyphs_visual"], 0)
+        self.assertEqual(res["missing_glyphs_candidate_only"], 0)
+        self.assertEqual(res["missing_glyphs_reference_correlated"], 0)
+        self.assertIsNone(res["missing_glyphs_proxy"])
         self.assertEqual(res["tofu_boxes"], [])
         self.assertEqual(res["errors"], [])
         self.assertEqual(res["warnings"], [])
@@ -1117,7 +1208,10 @@ class CompareIntegrationTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIsNone(res["mae"])
         self.assertIsNone(res["missing_glyphs_visual"])
+        self.assertIsNone(res["missing_glyphs_candidate_only"])
+        self.assertIsNone(res["missing_glyphs_reference_correlated"])
         self.assertEqual(res["missing_glyphs_text"], 3)
+        self.assertEqual(res["missing_glyphs_proxy"], 3)
         self.assertEqual(res["missing_glyphs"], 3)
         self.assertEqual(res["missing_glyphs_source"], "text_proxy")
         self.assertTrue(res["missing_glyphs_is_proxy"])
@@ -1139,6 +1233,9 @@ class CompareIntegrationTests(unittest.TestCase):
         self.assertIsNone(res["mae"])
         self.assertEqual(res["missing_glyphs_source"], "text_proxy")
         self.assertEqual(res["missing_glyphs"], 0)  # no markers in the good text
+        self.assertEqual(res["missing_glyphs_proxy"], 0)
+        self.assertIsNone(res["missing_glyphs_candidate_only"])
+        self.assertIsNone(res["missing_glyphs_reference_correlated"])
         self.assertIs(res["missing_glyphs_is_proxy"], True)
         self.assertTrue(any("candidate PNG" in e for e in res["errors"]), res["errors"])
         self.assertEqual(res["cer"], 0.0)
@@ -1153,6 +1250,9 @@ class CompareIntegrationTests(unittest.TestCase):
         self.assertResultShape(res)
         self.assertTrue(res["ok"], res["errors"])
         self.assertEqual(res["missing_glyphs_visual"], 0)
+        self.assertEqual(res["missing_glyphs_candidate_only"], 0)
+        self.assertEqual(res["missing_glyphs_reference_correlated"], 0)
+        self.assertIsNone(res["missing_glyphs_proxy"])
         self.assertEqual(res["missing_glyphs_text"], 3)
         self.assertEqual(res["missing_glyphs"], 0)
         self.assertEqual(res["missing_glyphs_source"], "visual")
@@ -1169,6 +1269,7 @@ class CompareIntegrationTests(unittest.TestCase):
         self.assertIsNone(res["missing_glyphs_text"])
         self.assertIsNone(res["missing_glyphs"])
         self.assertEqual(res["missing_glyphs_source"], "none")
+        self.assertEqual(res["missing_glyphs_proxy"], None)
         self.assertFalse(res["missing_glyphs_is_proxy"])
         self.assertGreaterEqual(len(res["errors"]), 2)
 
@@ -1255,22 +1356,68 @@ class CompareIntegrationTests(unittest.TestCase):
 
     # -- visual tofu through a Poppler-rendered page -------------------------
 
-    def test_drawn_hollow_rectangle_in_candidate_is_a_missing_glyph(self):
+    def test_hollow_rectangle_in_both_candidate_and_reference_is_discounted(self):
         cand = pdftoppm(self.tofu_pdf, 1, self.out("tofu_cand"), cropbox=True)
         txt = pdftotext(self.tofu_pdf, 1, self.out("tofu.txt"))
         res = metrics.compare(self.tofu_pdf, 1, cand, txt)
         self.assertResultShape(res)
         self.assertTrue(res["ok"], res["errors"])
         self.assertEqual(res["mae"], 0.0)
-        self.assertEqual(res["missing_glyphs"], 1, res["tofu_boxes"])
+        # The candidate really draws a hollow rectangle, but so does Poppler:
+        # it is page artwork, not a candidate missing-glyph defect.
+        self.assertEqual(res["missing_glyphs_visual"], 1, res["tofu_boxes"])
+        self.assertEqual(res["missing_glyphs_reference_correlated"], 1)
+        self.assertEqual(res["missing_glyphs_candidate_only"], 0)
+        self.assertEqual(res["missing_glyphs"], 0, res["tofu_boxes"])
+        self.assertEqual(res["tofu_boxes"], [])
         self.assertEqual(res["missing_glyphs_source"], "visual")
-        self.assertEqual(res["missing_glyphs_visual"], 1)
         self.assertEqual(res["missing_glyphs_text"], 0)
+        self.assertIsNone(res["missing_glyphs_proxy"])
         self.assertFalse(res["missing_glyphs_is_proxy"])
-        self.assertEqual(len(res["tofu_boxes"]), 1)
-        x0, y0, x1, y1 = res["tofu_boxes"][0]
-        self.assertTrue(6 <= (x1 - x0 + 1) <= 12, res["tofu_boxes"])
-        self.assertTrue(9 <= (y1 - y0 + 1) <= 16, res["tofu_boxes"])
+
+    def test_candidate_only_hollow_rectangle_is_a_missing_glyph(self):
+        # Positive controlled test: the reference (solid.pdf) has no hollow
+        # rectangle; only the candidate PNG is given one, so it must count.
+        cand = pdftoppm(self.solid_pdf, 1, self.out("cand_only"), cropbox=True)
+        with Image.open(cand) as src:
+            img = src.convert("L")
+        draw_tofu(img, 100, 200, 8, 13)
+        img.save(cand)
+        txt = pdftotext(self.solid_pdf, 1, self.out("cand_only.txt"))
+        res = metrics.compare(self.solid_pdf, 1, cand, txt)
+        self.assertResultShape(res)
+        self.assertTrue(res["ok"], res["errors"])
+        self.assertGreater(res["mae"], 0.0)
+        self.assertEqual(res["missing_glyphs_visual"], 1, res["tofu_boxes"])
+        self.assertEqual(res["missing_glyphs_reference_correlated"], 0)
+        self.assertEqual(res["missing_glyphs_candidate_only"], 1)
+        self.assertEqual(res["missing_glyphs"], 1, res["tofu_boxes"])
+        self.assertEqual(res["tofu_boxes"], [[100, 200, 107, 212]])
+        self.assertEqual(res["missing_glyphs_source"], "visual")
+        self.assertEqual(res["missing_glyphs_text"], 0)
+        self.assertIsNone(res["missing_glyphs_proxy"])
+        self.assertFalse(res["missing_glyphs_is_proxy"])
+
+    def test_mixed_boxes_report_candidate_only_and_reference_correlated(self):
+        # The PDF's own rectangle is in both images (discounted); a second
+        # rectangle added only to the candidate PNG must remain a defect.
+        cand = pdftoppm(self.tofu_pdf, 1, self.out("tofu_plus"), cropbox=True)
+        with Image.open(cand) as src:
+            img = src.convert("L")
+        draw_tofu(img, 100, 200, 8, 13)
+        img.save(cand)
+        txt = pdftotext(self.tofu_pdf, 1, self.out("tofu_plus.txt"))
+        res = metrics.compare(self.tofu_pdf, 1, cand, txt)
+        self.assertResultShape(res)
+        self.assertTrue(res["ok"], res["errors"])
+        self.assertEqual(res["missing_glyphs_visual"], 2, res["tofu_boxes"])
+        self.assertEqual(res["missing_glyphs_reference_correlated"], 1)
+        self.assertEqual(res["missing_glyphs_candidate_only"], 1)
+        self.assertEqual(res["missing_glyphs"], 1, res["tofu_boxes"])
+        self.assertEqual(res["tofu_boxes"], [[100, 200, 107, 212]])
+        self.assertEqual(res["missing_glyphs_source"], "visual")
+        self.assertIsNone(res["missing_glyphs_proxy"])
+        self.assertFalse(res["missing_glyphs_is_proxy"])
 
     def test_drawn_solid_rectangle_is_not_a_missing_glyph(self):
         cand = pdftoppm(self.solid_pdf, 1, self.out("solid_cand"), cropbox=True)
@@ -1556,26 +1703,31 @@ class EncryptedCopyRestrictionTests(unittest.TestCase):
 # Fluke 87V Ex page 10: CropBox 594x414 on a 612x792 MediaBox
 # ===========================================================================
 
-def _find_fluke_pdf():
+def _find_corpus_pdf(name, subdir="equipment"):
     candidates = []
     env = os.environ.get("BESTPDF_MANUAL_CORPUS_DIR")
     if env:
         # Either the PDF itself, the corpus root (with equipment/...), or the
         # equipment/ folder holding it.
         candidates.append(env)
-        candidates.append(os.path.join(env, "equipment", FLUKE_NAME))
-        candidates.append(os.path.join(env, FLUKE_NAME))
-    candidates.append(os.path.join(os.path.dirname(HERE), "..", "corpus", "equipment", FLUKE_NAME))
+        candidates.append(os.path.join(env, subdir, name))
+        candidates.append(os.path.join(env, name))
+    candidates.append(os.path.join(os.path.dirname(HERE), "..", "corpus", subdir, name))
     # The benchmark corpus is unpacked under the harness scratch directory as
     # /tmp/kret-<user>/<project>/<session>/corpus/equipment/ (one or two levels).
-    candidates.extend(sorted(glob.glob("/tmp/kret-no0bie/*/corpus/equipment/" + FLUKE_NAME)))
-    candidates.extend(sorted(glob.glob("/tmp/kret-no0bie/*/*/corpus/equipment/" + FLUKE_NAME)))
-    candidates.extend(sorted(glob.glob("/tmp/*/corpus/equipment/" + FLUKE_NAME)))
-    candidates.extend(sorted(glob.glob("/tmp/*/*/corpus/equipment/" + FLUKE_NAME)))
+    for pattern in ("/tmp/kret-no0bie/*/corpus/%s/" + name,
+                    "/tmp/kret-no0bie/*/*/corpus/%s/" + name,
+                    "/tmp/*/corpus/%s/" + name,
+                    "/tmp/*/*/corpus/%s/" + name):
+        candidates.extend(sorted(glob.glob(pattern % subdir)))
     for path in candidates:
         if os.path.isfile(path):
             return os.path.abspath(path)
     return None
+
+
+def _find_fluke_pdf():
+    return _find_corpus_pdf(FLUKE_NAME)
 
 
 @unittest.skipUnless(HAS_POPPLER, "Poppler pdftoppm/pdftotext are not installed")
@@ -1681,6 +1833,64 @@ class Fluke87VExPage10Tests(unittest.TestCase):
         self.assertIsNone(res["mae"])
         self.assertFalse(res["candidate_resized"])
         self.assertFalse(res["ok"])
+
+
+# ===========================================================================
+# Real manual pages whose tofu flags were all false positives
+# ===========================================================================
+
+#: Pages the equipment benchmark had flagged with visual tofu boxes even though
+#: the candidate pixels matched Poppler.  They must never report a candidate-only
+#: missing glyph: either the detector finds nothing, or every raw box is
+#: discounted against the corresponding Poppler reference region.
+REAL_FALSE_POSITIVE_PAGES = (
+    ("abb-acs580-standard-control-program-firmware-manual", 392),
+    ("xerox-versalink-c405-user-guide", 123),
+    ("axis-p13-series-network-camera-user-manual", 12),
+)
+
+
+def _real_candidate_pair(pdf_path, slug, page):
+    """Return ``(png, txt)`` for a staged benchmark candidate if both exist."""
+    session_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(pdf_path))))
+    rel = os.path.join("equipment-baseline", "out", slug, "main", str(page))
+    for root in (session_root,):
+        png = os.path.join(root, rel + ".png")
+        txt = os.path.join(root, rel + ".txt")
+        if os.path.isfile(png) and os.path.isfile(txt):
+            return png, txt
+    return None
+
+
+@unittest.skipUnless(HAS_POPPLER, "Poppler pdftoppm/pdftotext are not installed")
+class RealManualFalsePositiveRegressionTests(unittest.TestCase):
+    """The actual equipment-baseline candidates for the reported false positives."""
+
+    def test_actual_false_positive_pages_report_no_candidate_only_defects(self):
+        checked = []
+        for slug, page in REAL_FALSE_POSITIVE_PAGES:
+            pdf = _find_corpus_pdf(slug + ".pdf")
+            if not pdf:
+                continue
+            pair = _real_candidate_pair(pdf, slug, page)
+            if pair is None:
+                continue
+            png, txt = pair
+            res = metrics.compare(pdf, page, png, txt)
+            self.assertIsInstance(res, dict)
+            self.assertTrue(res["ok"], res["errors"])
+            self.assertEqual(res["missing_glyphs_source"], "visual")
+            self.assertEqual(res["missing_glyphs_candidate_only"], 0,
+                             (slug, page, res["tofu_boxes"]))
+            self.assertEqual(res["missing_glyphs"], 0, (slug, page, res["tofu_boxes"]))
+            self.assertEqual(res["tofu_boxes"], [], (slug, page, res["tofu_boxes"]))
+            self.assertIsNone(res["missing_glyphs_proxy"], (slug, page))
+            self.assertEqual(
+                res["missing_glyphs_reference_correlated"] + res["missing_glyphs_candidate_only"],
+                res["missing_glyphs_visual"], (slug, page))
+            checked.append((slug, page))
+        if not checked:
+            self.skipTest("no staged real-manual candidates found for the false-positive pages")
 
 
 if __name__ == "__main__":

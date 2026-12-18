@@ -480,25 +480,31 @@ static int emb_cubic_to(const FT_Vector *c1, const FT_Vector *c2, const FT_Vecto
     return 0;
 }
 
-bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
-                      bp_mat em_to_dev, float r, float g, float b, float a,
-                      bp_blend_mode bm, const uint8_t *clip, bp_surface *surf) {
-    if (!f || !f->face || !surf || surf->w <= 0 || surf->h <= 0) return false;
+/* Resolves one glyph and makes its flattened outline available to both the
+ * fill path (bp_embedded_draw) and the outline accessor (bp_embedded_outline).
+ * Returns 1 with *out_path in font units and *out_upem set, 0 for a blank glyph,
+ * -1 for an invalid glyph or load failure. `em_to_dev` sets the flatness only. */
+static int emb_get_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                           bp_mat em_to_dev, const bp_path **out_path, double *out_upem) {
+    if (out_path) *out_path = NULL;
+    if (out_upem) *out_upem = 1000.0;
+    if (!f || !f->face) return -1;
     FT_Face face = f->face;
 
     FT_UInt gi;
     if (gid < 0) {
         gi = embedded_lookup(f, unicode, code);
-        if (gi == 0) return false;
+        if (gi == 0) return -1;
     } else if (f->cid_keyed) {
         /* CID-keyed CFF/OTF: the argument is a CID; map it through the charset. */
-        if (!emb_lookup_cid(f, (uint32_t)gid, &gi)) return false;
+        if (!emb_lookup_cid(f, (uint32_t)gid, &gi)) return -1;
     } else {
-        if ((FT_UInt)gid >= (FT_UInt)face->num_glyphs) return false;
+        if ((FT_UInt)gid >= (FT_UInt)face->num_glyphs) return -1;
         gi = (FT_UInt)gid;
     }
 
     double upem = face->units_per_EM ? (double)face->units_per_EM : 1000.0;
+    if (out_upem) *out_upem = upem;
     /* Font units -> em -> device. Vertices stay unscaled for the rasterizer. */
     bp_mat ctm = bp_mat_mul((bp_mat){1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0}, em_to_dev);
     double dev_scale = bp_mat_scale(ctm); /* device units per font unit */
@@ -511,11 +517,11 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
         hit->tick = ++f->clock;
         if (hit->state == EMB_ENTRY_BLANK) {
             f->hits++;
-            return true;
+            return 0;
         }
         if (hit->state == EMB_ENTRY_FAIL) {
             f->hits++;
-            return false;
+            return -1;
         }
         /* Reuse only an outline flattened at least as finely as this draw needs:
          * tol <= flat means the cached deviation is within this zoom's budget.
@@ -523,8 +529,8 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
          * matrices (e.g. pure rotation) from re-flattening over a rounding ulp. */
         if (hit->tol <= flat * (1.0 + 1e-9)) {
             f->hits++;
-            bp_rast_fill_path(&hit->path, ctm, false, r, g, b, a, bm, clip, surf, 1);
-            return true;
+            if (out_path) *out_path = &hit->path;
+            return 1;
         }
         f->refines++; /* finer zoom than the cached flattening: rebuild below */
     }
@@ -534,19 +540,18 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
      * Built in the reusable scratch path and then stored in the cache. */
     bp_path_reset(&f->scratch);
     uint8_t state;
-    bool ok;
-    bool fill = false;
+    int result;
     if (FT_Load_Glyph(face, gi, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) != 0) {
         state = EMB_ENTRY_FAIL;
-        ok = false;
+        result = -1;
     } else if (face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) {
         state = EMB_ENTRY_FAIL;
-        ok = false;
+        result = -1;
     } else {
         FT_Outline *ol = &face->glyph->outline;
         if (ol->n_contours <= 0 || ol->n_points <= 0) {
             state = EMB_ENTRY_BLANK; /* blank glyph, e.g. space */
-            ok = true;
+            result = 0;
         } else {
             emb_outline_ctx ctx = {&f->scratch, flat};
             FT_Outline_Funcs funcs;
@@ -557,23 +562,55 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
             funcs.shift = 0;
             funcs.delta = 0;
             int err = FT_Outline_Decompose(ol, &funcs, &ctx);
-            ok = (err == 0);
-            if (!ok) state = EMB_ENTRY_FAIL;
-            else if (f->scratch.sub_len == 0 || f->scratch.pt_len == 0) state = EMB_ENTRY_BLANK;
-            else {
+            if (err != 0) {
+                state = EMB_ENTRY_FAIL;
+                result = -1;
+            } else if (f->scratch.sub_len == 0 || f->scratch.pt_len == 0) {
+                state = EMB_ENTRY_BLANK;
+                result = 0;
+            } else {
                 state = EMB_ENTRY_OUTLINE;
-                fill = true;
+                result = 1;
             }
         }
     }
-    if (fill)
-        bp_rast_fill_path(&f->scratch, ctm, false, r, g, b, a, bm, clip, surf, 1);
+    /* Keep the expected extent before the store: emb_cache_store() swaps the
+     * scratch buffers with the chosen slot when it retains the outline. */
+    int want_pt = f->scratch.pt_len, want_sub = f->scratch.sub_len;
     emb_cache_store(f, (uint32_t)gi, state, flat, hit);
-    /* An outline too large for the cache stays in scratch for reuse only as long
-     * as it is small; giant zoomed glyphs release it rather than pin memory. */
-    if (emb_path_bytes(&f->scratch) > BP_EMBEDDED_SCRATCH_MAX_BYTES) bp_path_free(&f->scratch);
-    return ok;
+    if (result == 1 && out_path) {
+        emb_glyph_slot *stored = emb_cache_find(f, (uint32_t)gi);
+        if (stored && stored->state == EMB_ENTRY_OUTLINE && stored->tol == flat &&
+            stored->path.pt_len == want_pt && stored->path.sub_len == want_sub)
+            *out_path = &stored->path;
+        else
+            *out_path = &f->scratch; /* not retained: the outline is still here */
+    }
+    return result;
 }
+
+int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                        bp_mat em_to_dev, const bp_path **out_path, double *out_upem) {
+    return emb_get_outline(f, gid, unicode, code, em_to_dev, out_path, out_upem);
+}
+
+bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                      bp_mat em_to_dev, float r, float g, float b, float a,
+                      bp_blend_mode bm, const uint8_t *clip, bp_surface *surf) {
+    if (!f || !f->face || !surf || surf->w <= 0 || surf->h <= 0) return false;
+    const bp_path *ol = NULL;
+    double upem = 1000.0;
+    int result = emb_get_outline(f, gid, unicode, code, em_to_dev, &ol, &upem);
+    if (result <= 0) return result == 0;
+    if (!ol || upem <= 0.0) return false;
+    /* Vertices stay unscaled in font units for the rasterizer. */
+    bp_mat ctm = bp_mat_mul((bp_mat){1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0}, em_to_dev);
+    bp_rast_fill_path(ol, ctm, false, r, g, b, a, bm, clip, surf, 1);
+    if (ol == &f->scratch && emb_path_bytes(&f->scratch) > BP_EMBEDDED_SCRATCH_MAX_BYTES)
+        bp_path_free(&f->scratch);
+    return true;
+}
+
 
 bool bp_embedded_is_cid_keyed(const bp_embedded *f) {
     return f && f->cid_keyed;
@@ -620,6 +657,14 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
     (void)f; (void)gid; (void)unicode; (void)code; (void)em_to_dev;
     (void)r; (void)g; (void)b; (void)a; (void)bm; (void)clip; (void)surf;
     return false;
+}
+
+int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                        bp_mat em_to_dev, const bp_path **out_path, double *out_upem) {
+    (void)f; (void)gid; (void)unicode; (void)code; (void)em_to_dev;
+    if (out_path) *out_path = NULL;
+    if (out_upem) *out_upem = 1000.0;
+    return -1;
 }
 
 bool bp_embedded_is_cid_keyed(const bp_embedded *f) {

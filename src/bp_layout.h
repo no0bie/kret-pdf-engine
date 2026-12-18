@@ -29,17 +29,25 @@ extern "C" {
  * occurrence on a page is returned in reading order.
  *
  * Incomplete-result reporting (see bp_layout_search_ex):
- *   bp_layout_search() has no hidden page count or wall-clock cap.  It scans
- *   every page of the document.  It returns:
- *     0   every page was scanned and extracted successfully
- *          (hits may still be capped by the caller's max_hits)
+ *   The old bp_search_text() silently stopped after 5000 pages or 2.5 s and
+ *   returned 0 for the partial result.  bp_layout_search() has no hidden page
+ *   count or wall-clock cap: it keeps scanning the document until the caller's
+ *   max_hits hits have been collected or every page has been examined.  It
+ *   returns:
+ *     0   max_hits hits were collected (the caller's request is satisfied), or
+ *         every page was scanned and every extraction succeeded
  *     -1  invalid arguments
- *     -2  results are valid but incomplete: at least one page failed text
- *          extraction, or the document has more than INT_MAX pages
+ *     -2  results are valid but incomplete: at least one scanned page failed
+ *         text extraction before the search finished
  *     -3  allocation failure; any hits returned so far are still valid
- *   No partial success is reported as 0.  Callers that want a page or time
- *   budget must call bp_layout_search_ex(), which always reports coverage
- *   explicitly in its report structure.
+ *   No partial success caused by an internal page, time or memory cap is
+ *   returned as 0.  A caller that wants a page or wall-clock budget must call
+ *   bp_layout_search_ex(), which never applies a hidden cap and reports
+ *   coverage explicitly in its report structure.  A caller that keeps a
+ *   budget for bp_search_text() should call bp_layout_search_ex(), inspect
+ *   report->incomplete and report->stop_reason, and return -2 (or its own
+ *   partial-status code) instead of 0 when the report says the scan stopped
+ *   early or a page failed.
  */
 
 typedef enum bp_layout_stop_reason {
@@ -55,8 +63,9 @@ typedef struct bp_layout_search_report {
     int pages_scanned;      /* pages whose text extraction was attempted */
     int pages_failed;       /* pages where bp_extract_text() returned an error */
     int pages_remaining;    /* pages_total - pages_scanned */
-    int hit_limit_reached;  /* 1 if scanning stopped at max_hits (or had reached it exactly) */
-    int incomplete;         /* 1 if results may omit pages or matches for any reason other than the caller's own max_hits already being met at the last match; see below */
+    int hit_limit_reached;  /* 1 if scanning stopped because max_hits was reached */
+    int incomplete;         /* 1 if the scan stopped early (stop_reason != DONE),
+                               unexamined pages remain, or a page failed */
     int stop_reason;        /* one of bp_layout_stop_reason */
 } bp_layout_search_report;
 
@@ -71,8 +80,8 @@ int bp_layout_search(bp_doc *doc, const char *query, bp_search_hit **out_hits,
  *   max_pages == 0            : no page budget (all document pages)
  *   time_budget_seconds <= 0.0: no wall-clock budget; otherwise seconds, checked
  *                               at page boundaries; NaN is invalid
- *   out_report may be NULL. When non-NULL it is filled on every return except
- *   -1 (where it is zeroed).
+ *   out_report may be NULL. When non-NULL it is zeroed on invalid arguments
+ *   (-1) and filled on every other return.
  * Return codes:
  *   0  search ran; inspect out_report (incomplete, stop_reason, pages_failed)
  *  -1  invalid arguments
@@ -82,6 +91,8 @@ int bp_layout_search(bp_doc *doc, const char *query, bp_search_hit **out_hits,
  *
  * report.incomplete is 1 when: stop_reason is HIT_LIMIT, PAGE_BUDGET,
  * TIME_BUDGET or ALLOC; or pages_remaining > 0; or pages_failed > 0.
+ * report.stop_reason == DONE with pages_failed > 0 means every page was
+ * tried and the hits are complete for the pages that could be read.
  */
 int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits,
                         int *out_count, int max_hits,
@@ -102,6 +113,45 @@ int bp_layout_search_spans(const bp_text_span *spans, int count, const char *que
 /* Sort spans in place into reading order.  No-op for count <= 1, NULL spans,
  * or allocation failure. */
 void bp_layout_order(bp_text_span *spans, int count);
+
+/*
+ * Coalesce glyph-per-span word fragments in place.  Call after
+ * bp_layout_order(): the spans must already be in reading order.
+ *
+ * Two consecutive spans are merged when
+ *   - both carry visible text (NULL text and whitespace-only spans are
+ *     barriers and are never merged),
+ *   - they sit on one visual line according to the same overlap test
+ *     bp_layout_order() uses to cluster a line,
+ *   - the second span continues the line to the right: it does not begin
+ *     left of the first span, its right edge lies beyond the first span's
+ *     right edge, and it does not begin inside the left half of the first
+ *     span (an overprint, shadow copy or duplicated fragment is left alone),
+ *   - its left edge is within 0.15 of the smaller height from the first
+ *     span's right edge.  That is the touching threshold: the search
+ *     (bp_pageidx_build) joins two spans without a space at exactly this
+ *     distance, while a word space is wider (about 0.22 to 0.32 heights).
+ * Merging is pairwise along the run, so a line of touching glyph spans in
+ * the same word becomes one span, and a gap wider than the threshold (a
+ * word space) ends the run.
+ *
+ * The merged span's text is the byte-for-byte concatenation of its members'
+ * texts, with no separator inserted; the text buffer of every member is
+ * freed and replaced by one freshly allocated buffer.  The merged span keeps
+ * the first member's font_size and every other field, and gets the union
+ * bounding box of all members.  The caller must therefore own every span's
+ * text buffer (as returned by bp_extract_text()) and release the compacted
+ * array with bp_free_text_spans(spans, returned_count).
+ *
+ * Returns the compacted count (0 <= result <= count).  Slots
+ * [result, count) are zeroed, so passing the original count to
+ * bp_free_text_spans() is also safe.  On allocation failure the remaining
+ * spans are copied unchanged (no text is ever lost) and merging stops for
+ * that call.  No-op returning count when spans is NULL or count <= 1.
+ * The function never reads other than the span array, modifies nothing
+ * outside it, and is independent of which order produced the input.
+ */
+int bp_layout_merge(bp_text_span *spans, int count);
 
 #ifdef __cplusplus
 }

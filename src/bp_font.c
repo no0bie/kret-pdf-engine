@@ -251,12 +251,35 @@ static inline double font_step(const bp_pdf_font *f, unsigned cid, double size, 
  * ToUnicode destinations are irrelevant here, so only the first scalar is
  * decoded. In vertical writing each glyph is translated by the negative
  * position vector -v from the pen and the pen moves along y by w1y. */
+/* Appends src, transformed by m, to dst. Winding and closure are preserved so
+ * TrueType/CFF counters keep cutting holes when glyphs are combined in one path
+ * (text clipping, overlapping glyphs stroked as a single path). */
+static void font_path_append(bp_path *dst, const bp_path *src, bp_mat m) {
+    if (!dst || !src || src->sub_len <= 0) return;
+    for (int si = 0; si < src->sub_len; si++) {
+        const bp_subpath *sub = &src->subs[si];
+        int cnt = BP_SUB_COUNT(sub);
+        if (cnt <= 0) continue;
+        const bp_pt *pts = &src->pts[sub->start];
+        double x, y;
+        bp_mat_apply(m, pts[0].x, pts[0].y, &x, &y);
+        bp_path_move(dst, x, y);
+        for (int i = 1; i < cnt; i++) {
+            bp_mat_apply(m, pts[i].x, pts[i].y, &x, &y);
+            bp_path_line(dst, x, y);
+        }
+        if (BP_SUB_CLOSED(sub)) bp_path_close(dst);
+    }
+}
+
 static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
-                           double size, double tc, double tw, const bp_font_paint *p,
+                           double size, double tc, double tw, bp_font_paint *p,
                            double *advance) {
     const bool simple = !f->cid, custom = f->cidmap != NULL;
     const bool vertical = bp_font_vertical(f);
     const float *rgb = p->rgb;
+    const bool outline_mode = p->outline != NULL;
+    bool outline_ok = true;
     double x = 0, y = 0; /* pen within the run; only x or only y moves */
     size_t i = 0;
     while (i < len) {
@@ -288,16 +311,17 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
          * that is (-vx, -vy) em/1000 from the pen. v and w1y come from
          * /W2 and /DW2 (defaults vx = w0/2, vy = 880, w1y = -1000). */
         double width = -1, w1y = -1000;
-        bp_mat origin;
+        bp_mat pen_m;
         if (!vertical) {
             width = f->widths ? bp_widths_get(f->widths, cid) : -1;
-            origin = bp_mat_mul((bp_mat){1, 0, 0, 1, x, 0}, p->matrix);
+            pen_m = (bp_mat){1, 0, 0, 1, x, 0};
         } else {
             double vx = 0, vy = 880;
             bp_widths_vertical(f->widths, cid, &w1y, &vx, &vy);
-            origin = bp_mat_mul((bp_mat){1, 0, 0, 1, x - vx * size / 1000.0,
-                                         y - vy * size / 1000.0}, p->matrix);
+            pen_m = (bp_mat){1, 0, 0, 1, x - vx * size / 1000.0,
+                                         y - vy * size / 1000.0};
         }
+        bp_mat origin = bp_mat_mul(pen_m, p->matrix);
         /* Glyph selection. gid < 0 hands a simple-font code to the embedded
          * face, which owns the Unicode / raw-code / symbolic mapping.
          * CIDFontType0 passes the CID itself: its CFF program maps CIDs.
@@ -311,17 +335,37 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
             gid = at + 1 < f->gids_len ? (int)(((unsigned)f->gids[at] << 8) | f->gids[at + 1]) : 0;
         } else gid = cid <= 0x7fffffffu ? (int)cid : 0x7fffffff;
 
-        bool drawn = f->face && (p->alpha <= 0 ||
-            bp_embedded_draw(f->face, gid, cp, code,
-                bp_mat_mul((bp_mat){size, 0, 0, size, 0, 0}, origin), rgb[0], rgb[1], rgb[2],
-                p->alpha, p->blend, p->clip, p->surface));
+        bool drawn = false;
         double fallback = 0;
-        if (!drawn) {
-            /* UTF-8 is only encoded when the collection font is needed. */
-            uint8_t buf[4];
-            size_t n = utf8(cp, buf);
-            bp_rast_draw_text(p->cache, p->base, buf, n, origin, size, rgb[0], rgb[1], rgb[2],
-                              p->alpha, p->blend, p->clip, p->surface, &fallback);
+        if (outline_mode) {
+            /* Outline collection (stroke / clip text rendering modes): glyph
+             * em coordinates go to user space through font size, the pen and
+             * the text matrix with Th and rise, without the CTM. The same
+             * matrix with the CTM only selects the flattening tolerance. */
+            if (!f->face) { outline_ok = false; break; }
+            bp_mat origin_user = bp_mat_mul(pen_m, p->text_to_user);
+            bp_mat glyph_em_user = bp_mat_mul((bp_mat){size, 0, 0, size, 0, 0}, origin_user);
+            bp_mat em_to_dev = bp_mat_mul(glyph_em_user, p->ctm);
+            const bp_path *ol = NULL;
+            double upem = 1000.0;
+            int r = bp_embedded_outline(f->face, gid, cp, code, em_to_dev, &ol, &upem);
+            if (r < 0 || (r > 0 && (!ol || upem <= 0.0))) { outline_ok = false; break; }
+            if (r > 0 && ol->sub_len > 0) {
+                bp_mat m = bp_mat_mul((bp_mat){1.0 / upem, 0, 0, 1.0 / upem, 0, 0}, glyph_em_user);
+                font_path_append(p->outline, ol, m);
+            }
+        } else {
+            drawn = f->face && (p->alpha <= 0 ||
+                bp_embedded_draw(f->face, gid, cp, code,
+                    bp_mat_mul((bp_mat){size, 0, 0, size, 0, 0}, origin), rgb[0], rgb[1], rgb[2],
+                    p->alpha, p->blend, p->clip, p->surface));
+            if (!drawn) {
+                /* UTF-8 is only encoded when the collection font is needed. */
+                uint8_t buf[4];
+                size_t n = utf8(cp, buf);
+                bp_rast_draw_text(p->cache, p->base, buf, n, origin, size, rgb[0], rgb[1], rgb[2],
+                                  p->alpha, p->blend, p->clip, p->surface, &fallback);
+            }
         }
         double spacing = tc + (step == 1 && code == 32 ? tw : 0);
         if (!vertical) {
@@ -332,6 +376,7 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
             y += w1y * size / 1000.0 + spacing;
         }
     }
+    if (outline_mode) p->outline_ok = outline_ok;
     /* Displacement along the writing direction: x horizontally, y vertically
      * (negative when the text advances downward, as w1y defaults to -1000). */
     *advance = vertical ? y : x;
@@ -397,7 +442,7 @@ static size_t font_extract_run(const bp_pdf_font *f, const uint8_t *bytes, size_
 }
 
 size_t bp_font_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
-                   double size, double tc, double tw, const bp_font_paint *p,
+                   double size, double tc, double tw, bp_font_paint *p,
                    char *text, size_t capacity, double *advance) {
     double local_advance = 0;
     if (!advance) advance = &local_advance;

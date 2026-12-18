@@ -53,6 +53,20 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
                       bp_mat em_to_dev, float r, float g, float b, float a,
                       bp_blend_mode bm, const uint8_t *clip, bp_surface *surf);
 
+/* Borrowed outline for text rendering modes that stroke or clip text. Resolves
+ * the glyph exactly as bp_embedded_draw() does (same gid/unicode/code rules) and
+ * returns its flattened outline without painting it:
+ *   1  *out_path is an outline in font units, owned by the glyph cache or the
+ *      instance scratch buffer and valid only until the next call on f; *out_upem
+ *      is the face units per em (so font units / *out_upem are em coordinates).
+ *   0  the glyph resolved to a blank outline (e.g. space).
+ *  -1  invalid arguments, unmapped CID, unresolved code, or a load error.
+ * `em_to_dev` only selects the flattening tolerance (about 0.25 device units per
+ * segment), as in bp_embedded_draw(), so the outline is as fine as the zoom
+ * needs. It shares the outline cache with bp_embedded_draw(). */
+int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                        bp_mat em_to_dev, const bp_path **out_path, double *out_upem);
+
 /* True when the opened face is CID-keyed, i.e. bp_embedded_draw() treats gid >= 0
  * as a CID. Covers raw CIDFontType0C as well as CID-keyed CFF wrapped in OpenType
  * (where FT_IS_CID_KEYED alone is false). False for TrueType and name-keyed CFF. */

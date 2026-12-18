@@ -18,6 +18,8 @@ add_library(kret_pdf_engine
     src/bp_fax.c
     src/bp_jbig2.c
     src/bp_docfonts.c
+    src/bp_pagecache.c
+    src/bp_icc.c
     src/bp_layout.c
     src/bp_mesh_pat.c
     src/bp_par_flate.c
@@ -76,10 +78,10 @@ if(KRET_PDF_FREETYPE)
     endif()
 endif()
 
-# Optional codecs. Each is used when the toggle is ON and the library is found;
-# otherwise the corresponding module builds its stubs and the engine stays minimal.
-# No TIFF toggle or library: the CCITT G3/G4 fax decoder in bp_fax.c is self
-# contained.
+# Optional codecs and colour management. Each is used when the toggle is ON and
+# the library is found; otherwise the corresponding module builds its stubs and
+# the engine stays minimal. No TIFF toggle or library: the CCITT G3/G4 fax
+# decoder in bp_fax.c is self contained.
 option(KRET_PDF_OPENJPEG "Use OpenJPEG (libopenjp2) for JPEG 2000 / JPX images when available" ON)
 if(KRET_PDF_OPENJPEG)
     find_package(OpenJPEG QUIET)
@@ -126,6 +128,32 @@ if(KRET_PDF_JBIG2DEC)
         target_link_libraries(kret_pdf_engine PRIVATE ${KRET_PDF_JBIG2DEC_LINK})
         if(KRET_PDF_JBIG2DEC_INCLUDE)
             target_include_directories(kret_pdf_engine PRIVATE ${KRET_PDF_JBIG2DEC_INCLUDE})
+        endif()
+    endif()
+endif()
+
+option(KRET_PDF_LCMS2 "Use LittleCMS2 (lcms2) for ICCBased colour conversion when available" ON)
+if(KRET_PDF_LCMS2)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LCMS2 QUIET IMPORTED_TARGET lcms2)
+        if(LCMS2_FOUND)
+            set(KRET_PDF_LCMS2_LINK PkgConfig::LCMS2)
+        endif()
+    endif()
+    if(NOT KRET_PDF_LCMS2_LINK)
+        find_path(LCMS2_INCLUDE_DIR NAMES lcms2.h)
+        find_library(LCMS2_LIBRARY NAMES lcms2)
+        if(LCMS2_INCLUDE_DIR AND LCMS2_LIBRARY)
+            set(KRET_PDF_LCMS2_LINK ${LCMS2_LIBRARY})
+            set(KRET_PDF_LCMS2_INCLUDE ${LCMS2_INCLUDE_DIR})
+        endif()
+    endif()
+    if(KRET_PDF_LCMS2_LINK)
+        target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_LCMS2)
+        target_link_libraries(kret_pdf_engine PRIVATE ${KRET_PDF_LCMS2_LINK})
+        if(KRET_PDF_LCMS2_INCLUDE)
+            target_include_directories(kret_pdf_engine PRIVATE ${KRET_PDF_LCMS2_INCLUDE})
         endif()
     endif()
 endif()

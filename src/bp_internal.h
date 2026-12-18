@@ -440,6 +440,12 @@ typedef struct bp_font_cache bp_font_cache;
  * and freed by bp_close() via bp_docfonts_destroy(). */
 typedef struct bp_docfonts bp_docfonts;
 
+/* Bounded per-document exact page render cache (bp_pagecache.c). Created
+ * lazily by bp_render_page(), trimmed by bp_trim_caches() and destroyed by
+ * bp_close(). The document owns the slot; touch it only through the
+ * pagecache API, whose slot operations are atomic. */
+typedef struct bp_pagecache bp_pagecache;
+
 struct bp_doc {
     const uint8_t *data;
     size_t data_len;
@@ -478,6 +484,7 @@ struct bp_doc {
 
     bp_font_cache *fonts;
     bp_docfonts *docfonts;     /* LAZY decoded embedded-font program cache; NULL until first use */
+    bp_pagecache *pagecache;   /* LAZY bounded exact page render cache; NULL until a repeat render */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 };
@@ -563,6 +570,10 @@ int64_t bp_doc_read_bytes(bp_doc *doc, uint8_t *dst, size_t want, size_t off);
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads);
+int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                                 bp_mat ctm, float alpha, bp_blend_mode bm,
+                                 bp_surface *surf, int num_threads,
+                                 float fill_r, float fill_g, float fill_b);
 
 /* bp_ps.c */
 typedef struct bp_ps_func bp_ps_func;

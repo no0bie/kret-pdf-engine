@@ -205,8 +205,20 @@ static bp_jpx_kind bp_jpx_classify(const opj_image_t *im) {
 
 /* ==================== OpenJPEG decode path ==================== */
 
+/* OpenJPEG reduces each component's native decoded size by 2^r (rounding up),
+ * so the caller's expected output dimensions follow the same rule. r is
+ * capped well below the width of size_t by the caller. */
+static size_t bp_jpx_ceildiv_pow2(size_t v, unsigned int r) {
+    size_t d = (size_t)1 << r;
+    return (v + d - 1) / d;
+}
+
+/* Decodes at the requested native reduction r (0 = full resolution). On
+ * success returns the output buffer and stores the decoded dimensions in
+ * out_w/out_h and the component count in ncomp_out. */
 static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
-                                  int height, int *ncomp_out) {
+                                  int height, unsigned int reduce,
+                                  int *out_w, int *out_h, int *ncomp_out) {
     OPJ_CODEC_FORMAT fmt = bp_jpx_detect_format(data, len);
     if (fmt == OPJ_CODEC_UNKNOWN) return NULL;
 
@@ -237,8 +249,8 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
 
     opj_dparameters_t params;
     opj_set_default_decoder_parameters(&params);
-    params.cp_reduce = 0; /* full resolution; the dimension checks rely on it */
-    params.cp_layer = 0;  /* all quality layers */
+    params.cp_reduce = reduce; /* native resolution reduction; 0 = full */
+    params.cp_layer = 0;       /* all quality layers */
     if (!opj_setup_decoder(codec, &params)) goto done;
 #if defined(OPJ_VERSION_MAJOR) && \
     (OPJ_VERSION_MAJOR > 2 || (OPJ_VERSION_MAJOR == 2 && OPJ_VERSION_MINOR >= 5))
@@ -270,8 +282,11 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
     if (kind == BP_JPX_INVALID) goto done;
 
     int ncomp = (kind == BP_JPX_GRAY) ? 1 : (kind == BP_JPX_CMYK) ? 4 : 3;
-    size_t w = (size_t)width;
-    size_t h = (size_t)height;
+    /* Header x0/x1/y0/y1 always describe the full-resolution grid, even when
+     * decoding reduced, so the dimension checks above stay exact. Component
+     * data is delivered at the reduced native size. */
+    size_t w = bp_jpx_ceildiv_pow2((size_t)width, reduce);
+    size_t h = bp_jpx_ceildiv_pow2((size_t)height, reduce);
     size_t pixels = w * h;
     /* bp_jpx_decode() caps width, height and pixel count, so this product is
      * small enough for size_t on both 32- and 64-bit targets; the guard keeps
@@ -281,7 +296,7 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
     if (!out) goto done;
 
     if (kind == BP_JPX_SYCC) {
-        if (bp_jpx_sycc_to_rgb(image, width, height, out) != 0) {
+        if (bp_jpx_sycc_to_rgb(image, (int)w, (int)h, out) != 0) {
             free(out);
             out = NULL;
             goto done;
@@ -289,8 +304,8 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
     } else {
         for (int c = 0; c < ncomp; c++) {
             const opj_image_comp_t *co = &image->comps[c];
-            if (!co->data || co->w != (OPJ_UINT32)width ||
-                co->h != (OPJ_UINT32)height) {
+            if (!co->data || co->w != (OPJ_UINT32)w ||
+                co->h != (OPJ_UINT32)h) {
                 free(out);
                 out = NULL;
                 goto done;
@@ -307,6 +322,8 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
         }
     }
     *ncomp_out = ncomp;
+    *out_w = (int)w;
+    *out_h = (int)h;
 
 done:
     if (image) opj_image_destroy(image);
@@ -317,21 +334,28 @@ done:
 
 #endif /* BP_HAVE_OPENJPEG */
 
+/* Shared argument and resource bounds for both decode entry points. */
+static bool bp_jpx_args_ok(const uint8_t *data, size_t len, int width,
+                           int height) {
+    if (!data || len == 0) return false;
+    if (width <= 0 || height <= 0) return false;
+    if (width > BP_JPX_MAX_DIM || height > BP_JPX_MAX_DIM) return false;
+    if ((uint64_t)(unsigned int)width * (uint64_t)(unsigned int)height >
+        BP_JPX_MAX_PIXELS)
+        return false;
+    return true;
+}
+
 uint8_t *bp_jpx_decode(const uint8_t *data, size_t len, int width, int height,
                        int *components) {
     if (components) *components = 0;
-    if (!components || !data || len == 0) return NULL;
-    if (width <= 0 || height <= 0) return NULL;
-    if (width > BP_JPX_MAX_DIM || height > BP_JPX_MAX_DIM) return NULL;
-    if ((uint64_t)(unsigned int)width * (uint64_t)(unsigned int)height >
-        BP_JPX_MAX_PIXELS)
-        return NULL;
+    if (!components || !bp_jpx_args_ok(data, len, width, height)) return NULL;
 
 #ifdef BP_HAVE_OPENJPEG
-    int ncomp = 0;
-    uint8_t *out = bp_jpx_decode_opj(data, len, width, height, &ncomp);
+    int ncomp = 0, w = 0, h = 0;
+    uint8_t *out = bp_jpx_decode_opj(data, len, width, height, 0, &w, &h, &ncomp);
     if (out) {
-        if (ncomp < 1 || ncomp > 4) {
+        if (ncomp < 1 || ncomp > 4 || w != width || h != height) {
             free(out);
             return NULL;
         }
@@ -340,10 +364,64 @@ uint8_t *bp_jpx_decode(const uint8_t *data, size_t len, int width, int height,
     return out;
 #else
     /* Stub: built without OpenJPEG, every request reports "cannot decode". */
-    (void)data;
-    (void)len;
-    (void)width;
-    (void)height;
+    return NULL;
+#endif
+}
+
+#ifdef BP_HAVE_OPENJPEG
+/* Chooses the native OpenJPEG reduction r for a requested longest decoded
+ * side. Decoded longest side is ceil(max(width, height) / 2^r); r grows only
+ * while that stays >= target, so the result never undershoots the target.
+ * r stays <= 30 (bit width of the largest legal side is 16) so the shift in
+ * bp_jpx_ceildiv_pow2() is always safe, and never reaches 0 pixels. */
+static unsigned int bp_jpx_target_reduce(int width, int height, int target) {
+    if (target <= 0) return 0;
+    uint64_t cur = (uint64_t)(width > height ? width : height);
+    if ((uint64_t)target >= cur) return 0; /* full resolution is already small */
+    unsigned int r = 0;
+    while (r < 30) {
+        uint64_t next = (cur + 1u) / 2u;
+        if (next < (uint64_t)target || next >= cur) break;
+        cur = next;
+        r++;
+    }
+    return r;
+}
+#endif /* BP_HAVE_OPENJPEG */
+
+uint8_t *bp_jpx_decode_target(const uint8_t *data, size_t len, int width,
+                              int height, int target_max_dim, int *out_width,
+                              int *out_height, int *components) {
+    if (out_width) *out_width = 0;
+    if (out_height) *out_height = 0;
+    if (components) *components = 0;
+    if (!components || !bp_jpx_args_ok(data, len, width, height)) return NULL;
+
+#ifdef BP_HAVE_OPENJPEG
+    int ncomp = 0, w = 0, h = 0;
+    uint8_t *out = NULL;
+    unsigned int want = bp_jpx_target_reduce(width, height, target_max_dim);
+    /* Try the coarsest acceptable native resolution first. OpenJPEG rejects
+     * reductions beyond the codestream's decomposition levels (or a rare
+     * component layout may not match the reduced grid), so on any failure
+     * step to the next finer native resolution and finally to full
+     * resolution. The r == 0 iteration is byte-for-byte the default path. */
+    for (unsigned int r = want + 1; r-- > 0;) {
+        out = bp_jpx_decode_opj(data, len, width, height, r, &w, &h, &ncomp);
+        if (out) break;
+    }
+    if (!out) return NULL;
+    if (ncomp < 1 || ncomp > 4 || w <= 0 || h <= 0 || w > width || h > height) {
+        free(out);
+        return NULL;
+    }
+    *components = ncomp;
+    if (out_width) *out_width = w;
+    if (out_height) *out_height = h;
+    return out;
+#else
+    /* Stub: built without OpenJPEG, every request reports "cannot decode". */
+    (void)target_max_dim;
     return NULL;
 #endif
 }

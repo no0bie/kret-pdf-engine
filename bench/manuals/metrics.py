@@ -68,18 +68,37 @@ at all (so it may be missing).  ``ok`` does not depend on the skipped CER.  ``te
 treated as permitted, as are unencrypted PDFs (``text_permitted = True``).
 
 ``missing_glyphs``
-    Count of missing-glyph markers in the candidate page.  Visual tofu-box
-    detection on the candidate PNG is authoritative; candidate text markers
-    (``U+FFFD`` REPLACEMENT CHARACTER, ``U+25A1`` WHITE SQUARE) are only a
-    proxy and are used as the fallback when the PNG cannot be analysed.
+    Count of missing-glyph defects in the candidate page: candidate-only
+    visual tofu boxes.  A hollow box detected on the candidate PNG is first
+    correlated with the Poppler reference render at the corresponding page
+    position; boxes also present in the reference (same page artwork or a
+    font defect shared with the reference) are not candidate defects and are
+    discounted.  Only boxes with no matching reference box remain.  When the
+    candidate PNG cannot be analysed, candidate text markers (``U+FFFD``
+    REPLACEMENT CHARACTER, ``U+25A1`` WHITE SQUARE) are used as a proxy.
+
+``missing_glyphs_visual`` / ``missing_glyphs_candidate_only`` /
+``missing_glyphs_reference_correlated`` / ``missing_glyphs_proxy``
+    ``missing_glyphs_visual`` is the raw number of tofu boxes detected in the
+    candidate PNG before any reference comparison.
+    ``missing_glyphs_reference_correlated`` is how many of those matched a
+    tofu box in the corresponding Poppler reference region and were
+    discounted; ``missing_glyphs_candidate_only`` is the remainder and is the
+    value of ``missing_glyphs`` when the source is ``visual``
+    (``candidate_only + reference_correlated == visual``).
+    ``missing_glyphs_proxy`` is the text-marker count only when the text
+    fallback supplied ``missing_glyphs`` (source ``text_proxy``); otherwise
+    it is ``None``.  ``missing_glyphs_text`` always reports the raw candidate
+    text marker count when the candidate text was readable.  If the reference
+    render is unavailable or its frame does not match the candidate, no box
+    can be correlated and all raw candidate boxes stay candidate-only.
 
 ``missing_glyphs_is_proxy`` / ``missing_glyphs_source``
     Whether ``missing_glyphs`` came from the visual detector
     (``source == "visual"``, ``is_proxy is False``) or from the text fallback
-    (``source == "text_proxy"``, ``is_proxy is True``).  Both component counts
-    are always reported when available: ``missing_glyphs_visual`` and
-    ``missing_glyphs_text``.  ``source == "none"`` with
-    ``missing_glyphs is None`` means neither candidate artefact was readable.
+    (``source == "text_proxy"``, ``is_proxy is True``).  ``source == "none"``
+    with ``missing_glyphs is None`` means neither candidate artefact was
+    readable.
 
 Text normalisation (``normalize_text``)
 ---------------------------------------
@@ -260,6 +279,17 @@ TOFU_MAX_STROKE_FRACTION = 0.30
 TOFU_MAX_STROKE_GRAY_SPREAD = 48
 TOFU_CORNER_LIGHT_LEVEL = 215
 TOFU_CORNER_LIGHT_MARGIN = 40
+
+#: A candidate tofu box is discounted as reference-correlated when the Poppler
+#: reference render has a corresponding hollow rectangle at the same page
+#: position.  The candidate box is mapped into reference pixels; a pair needs
+#: at least this intersection-over-union AND its centres must lie within
+#: ``TOFU_REFERENCE_MAX_CENTER_DISTANCE`` reference pixels.  The centre guard
+#: stops a small box nested inside a larger unrelated rectangle from matching,
+#: while the IoU tolerance absorbs the one-pixel frame rounding and slight
+#: rasterisation differences between the candidate and Poppler.
+TOFU_REFERENCE_MIN_IOU = 0.25
+TOFU_REFERENCE_MAX_CENTER_DISTANCE = 3.0
 
 _RUN_RE = re.compile(rb"\xff+")
 _RECT_LABELS = re.compile(r"F+S+F+")
@@ -703,6 +733,89 @@ def detect_missing_glyph_boxes(
     return {"count": count, "boxes": boxes, "complete": not too_complex}
 
 
+def _correlate_tofu_boxes(
+    candidate_boxes,
+    reference_boxes,
+    candidate_size,
+    reference_size,
+    *,
+    min_iou=TOFU_REFERENCE_MIN_IOU,
+    max_center_distance=TOFU_REFERENCE_MAX_CENTER_DISTANCE,
+):
+    """Split candidate boxes into candidate-only and reference-correlated.
+
+    Both box lists use inclusive ``[x0, y0, x1, y1]`` pixel indices in their
+    own image.  Candidate boxes are mapped into reference pixel coordinates
+    (the page frames can differ by a pixel of rounding or by a uniform render
+    scale), then matched one-to-one against reference boxes.  Matching is
+    greedy: highest intersection-over-union first, nearest centre as tie
+    breaker.  A pair must reach ``min_iou`` and its centres must be within
+    ``max_center_distance`` reference pixels.
+
+    Returns ``(candidate_only_boxes, correlated_count)``.  Boxes in the first
+    list keep their original candidate coordinates.  A reference that has no
+    hollow rectangle at a candidate box's position leaves that box in the
+    candidate-only list, which is the evidence of a missing glyph the
+    reference does not contain.
+    """
+    cand_w, cand_h = candidate_size
+    ref_w, ref_h = reference_size
+    if not candidate_boxes or not reference_boxes or cand_w <= 0 or cand_h <= 0 or ref_w <= 0 or ref_h <= 0:
+        return list(candidate_boxes), 0
+    sx = ref_w / float(cand_w)
+    sy = ref_h / float(cand_h)
+    refs = []
+    for rx0, ry0, rx1, ry1 in reference_boxes:
+        x0 = float(rx0)
+        y0 = float(ry0)
+        x1 = float(rx1) + 1.0
+        y1 = float(ry1) + 1.0
+        refs.append((x0, y0, x1, y1, (x0 + x1) / 2.0, (y0 + y1) / 2.0))
+
+    pairs = []
+    for ci, (cx0, cy0, cx1, cy1) in enumerate(candidate_boxes):
+        # Map the half-open pixel extent to reference pixels.  Using the
+        # extent rather than just the centre keeps different-sized boxes
+        # from matching merely because they are near each other.
+        x0 = cx0 * sx
+        y0 = cy0 * sy
+        x1 = (float(cx1) + 1.0) * sx
+        y1 = (float(cy1) + 1.0) * sy
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+        area_c = (x1 - x0) * (y1 - y0)
+        for ri, (rx0, ry0, rx1, ry1, rcx, rcy) in enumerate(refs):
+            dx = cx - rcx
+            dy = cy - rcy
+            distance = (dx * dx + dy * dy) ** 0.5
+            if distance > max_center_distance:
+                continue
+            ix0 = max(x0, rx0)
+            iy0 = max(y0, ry0)
+            ix1 = min(x1, rx1)
+            iy1 = min(y1, ry1)
+            if ix1 <= ix0 or iy1 <= iy0:
+                continue
+            inter = (ix1 - ix0) * (iy1 - iy0)
+            area_r = (rx1 - rx0) * (ry1 - ry0)
+            union = area_c + area_r - inter
+            iou = inter / union if union > 0.0 else 0.0
+            if iou >= min_iou:
+                pairs.append((-iou, distance, ci, ri))
+    pairs.sort()
+    matched_candidate = set()
+    matched_reference = set()
+    for _neg_iou, _distance, ci, ri in pairs:
+        if ci in matched_candidate or ri in matched_reference:
+            continue
+        matched_candidate.add(ci)
+        matched_reference.add(ri)
+    candidate_only = [
+        box for idx, box in enumerate(candidate_boxes) if idx not in matched_candidate
+    ]
+    return candidate_only, len(matched_candidate)
+
+
 # --------------------------------------------------------------------------
 # File / Poppler helpers
 # --------------------------------------------------------------------------
@@ -952,8 +1065,13 @@ def compare(
         "missing_glyphs": None,
         "missing_glyphs_is_proxy": False,
         "missing_glyphs_source": "none",
-        # missing-glyph components
+        # missing-glyph components: raw visual detections, those discounted
+        # by the Poppler reference, the remaining candidate-only defects, and
+        # the text-marker fallback when it was needed.
         "missing_glyphs_visual": None,
+        "missing_glyphs_candidate_only": None,
+        "missing_glyphs_reference_correlated": None,
+        "missing_glyphs_proxy": None,
         "missing_glyphs_text": None,
         "tofu_boxes": [],
         # availability flags
@@ -1169,13 +1287,46 @@ def compare(
                 )
 
     # -- missing glyphs ----------------------------------------------------
+    # A hollow box detected in the candidate is only evidence of a missing
+    # glyph when the Poppler reference does not show the same box at that page
+    # position.  Boxes present in both renders are ordinary page artwork (or a
+    # font defect shared with the reference), not candidate defects, so they
+    # are counted as reference-correlated and removed from tofu_boxes and
+    # from the primary count.  Without a usable reference frame nothing is
+    # discounted: every raw candidate box stays candidate-only.
     visual_count = None
+    candidate_only_count = None
+    reference_correlated_count = None
     if cand_gray is not None:
         try:
             detection = detect_missing_glyph_boxes(cand_gray, ink_threshold=ink_threshold)
             if detection["complete"]:
                 visual_count = int(detection["count"])
-                result["tofu_boxes"] = detection["boxes"]
+                raw_boxes = detection["boxes"]
+                correlated = 0
+                candidate_only_boxes = raw_boxes
+                if raw_boxes and ref_gray is not None and not result["frame_mismatch"]:
+                    try:
+                        ref_detection = detect_missing_glyph_boxes(
+                            ref_gray, ink_threshold=ink_threshold
+                        )
+                        candidate_only_boxes, correlated = _correlate_tofu_boxes(
+                            raw_boxes,
+                            ref_detection["boxes"],
+                            cand_gray.size,
+                            ref_gray.size,
+                        )
+                    except Exception as exc:
+                        correlated = 0
+                        candidate_only_boxes = raw_boxes
+                        warnings.append(
+                            "reference tofu correlation failed (%s: %s); no "
+                            "candidate boxes are discounted"
+                            % (type(exc).__name__, exc)
+                        )
+                reference_correlated_count = int(correlated)
+                candidate_only_count = max(0, visual_count - reference_correlated_count)
+                result["tofu_boxes"] = candidate_only_boxes
             else:
                 warnings.append(
                     "candidate PNG has more than %d ink runs; visual tofu "
@@ -1188,6 +1339,8 @@ def compare(
                 % (type(exc).__name__, exc)
             )
     result["missing_glyphs_visual"] = visual_count
+    result["missing_glyphs_candidate_only"] = candidate_only_count
+    result["missing_glyphs_reference_correlated"] = reference_correlated_count
 
     text_markers = None
     if cand_text is not None:
@@ -1195,13 +1348,14 @@ def compare(
     result["missing_glyphs_text"] = text_markers
 
     if visual_count is not None:
-        result["missing_glyphs"] = visual_count
+        result["missing_glyphs"] = candidate_only_count
         result["missing_glyphs_is_proxy"] = False
         result["missing_glyphs_source"] = "visual"
     elif text_markers is not None:
         result["missing_glyphs"] = int(text_markers)
         result["missing_glyphs_is_proxy"] = True
         result["missing_glyphs_source"] = "text_proxy"
+        result["missing_glyphs_proxy"] = int(text_markers)
         warnings.append(
             "candidate PNG could not be analysed; missing_glyphs is the text "
             "proxy count (%s occurrences of %s in the candidate text)"

@@ -1849,28 +1849,33 @@ static void bp_lg_order_units(LayCtx *ctx, const int *uids, int n, int depth) {
 
     int eval_limit = nruns < BP_LG_MAX_VALLEY_EVAL ? nruns : BP_LG_MAX_VALLEY_EVAL;
     int found = 0;
-    double split = 0.0;
+    double gx0 = 0.0, gx1 = 0.0;
     for (int ri = 0; ri < eval_limit && !found; ri++) {
-        double sx = 0.5 * (runs[ri].x0 + runs[ri].x1);
-        int nl = 0, nr = 0, have_l = 0, have_r = 0;
+        double rx0 = runs[ri].x0, rx1 = runs[ri].x1;
+        int nl = 0, nr = 0, have_l = 0, have_r = 0, occupied = 0;
         double ly0 = 0.0, ly1 = 0.0, ry0 = 0.0, ry1 = 0.0;
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < n && !occupied; i++) {
             const Unit *u = &units[uids[i]];
-            if (u->x1 <= sx + BP_LG_GAP_EPS) {
+            if (u->x1 <= rx0 + BP_LG_GAP_EPS) {
                 if (!have_l) { ly0 = u->y0; ly1 = u->y1; have_l = 1; }
                 else { ly0 = bp_lg_dmin(ly0, u->y0); ly1 = bp_lg_dmax(ly1, u->y1); }
                 nl++;
-            } else if (u->x0 >= sx - BP_LG_GAP_EPS) {
+            } else if (u->x0 >= rx1 - BP_LG_GAP_EPS) {
                 if (!have_r) { ry0 = u->y0; ry1 = u->y1; have_r = 1; }
                 else { ry0 = bp_lg_dmin(ry0, u->y0); ry1 = bp_lg_dmax(ry1, u->y1); }
                 nr++;
+            } else if (!(u->x0 < rx0 - BP_LG_GAP_EPS && u->x1 > rx1 + BP_LG_GAP_EPS)) {
+                /* A unit lying inside or only partly overlapping the run means
+                 * the run is a column of content, not an empty gutter. */
+                occupied = 1;
             }
         }
-        if (nl < 2 || nr < 2) continue;
+        if (occupied || nl < 2 || nr < 2) continue;
         /* Columns must exist side by side at some height. */
         if (bp_lg_dmin(ly1, ry1) - bp_lg_dmax(ly0, ry0) < -1e-9) continue;
         found = 1;
-        split = sx;
+        gx0 = rx0;
+        gx1 = rx1;
     }
     free(runs);
     if (!found) { bp_lg_line_sort(ctx, uids, n); return; }
@@ -1886,11 +1891,12 @@ static void bp_lg_order_units(LayCtx *ctx, const int *uids, int n, int depth) {
     int nl = 0, nr = 0, nc = 0;
     for (int i = 0; i < n; i++) {
         const Unit *u = &units[uids[i]];
-        if (u->x1 <= split + BP_LG_GAP_EPS) left[nl++] = uids[i];
-        else if (u->x0 >= split - BP_LG_GAP_EPS) right[nr++] = uids[i];
-        else cross[nc++] = uids[i];
+        if (u->x1 <= gx0 + BP_LG_GAP_EPS) left[nl++] = uids[i];
+        else if (u->x0 >= gx1 - BP_LG_GAP_EPS) right[nr++] = uids[i];
+        else if (u->x0 < gx0 - BP_LG_GAP_EPS && u->x1 > gx1 + BP_LG_GAP_EPS) cross[nc++] = uids[i];
+        else { nl = -1; break; }
     }
-    if (nl + nr + nc != n || nl < 2 || nr < 2) {
+    if (nl < 0 || nl + nr + nc != n || nl < 2 || nr < 2) {
         free(left); free(right); free(cross);
         bp_lg_line_sort(ctx, uids, n);
         return;
@@ -2031,6 +2037,137 @@ void bp_layout_order(bp_text_span *spans, int count) {
         free(blocks);
     }
     free(lsp); free(in_block); free(units); free(all); free(out); free(tmp);
+}
+
+/* ==================== Word Fragment Merge ==================== */
+
+/* Touching threshold as a fraction of the smaller box height.  This is the
+ * same 0.15 * hmin that bp_pageidx_build() uses to decide that two spans on
+ * one line are joined with no space between them; an ordinary word space is
+ * wider (about 0.22 to 0.32 heights), so a word-space gap ends a merged run.
+ * The four conditions in bp_merge_touches() are purely geometric and do not
+ * depend on the document, the language or any corpus. */
+#define BP_LG_MERGE_TOUCH 0.15
+#define BP_LG_MERGE_EPS BP_LG_GAP_EPS
+
+/* A span carries text for merging unless its text is NULL or made only of
+ * ASCII layout whitespace.  Pure-whitespace spans are never merged and act
+ * as barriers, so the gap they stand in stays a word boundary. */
+static int bp_merge_has_text(const bp_text_span *s) {
+    if (!s->text) return 0;
+    for (const unsigned char *p = (const unsigned char *)s->text; *p; p++) {
+        unsigned char c = *p;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') continue;
+        return 1;
+    }
+    return 0;
+}
+
+/* True when span b can be appended to span a as the next fragment of the
+ * same word: both carry visible text, both sit on one visual line, b lies to
+ * the right of a without starting left of it (which rejects overprinted or
+ * duplicated glyphs), b reaches past a's right edge (a fragment contained in
+ * a's box is a duplicate, not a successor), and the horizontal gap between
+ * them is at most BP_LG_MERGE_TOUCH times the smaller height. */
+static int bp_merge_touches(const bp_text_span *a, const bp_text_span *b) {
+    if (!bp_merge_has_text(a) || !bp_merge_has_text(b)) return 0;
+    double ax0, ay0, ax1, ay1, ah, bx0, by0, bx1, by1, bh;
+    bp_lg_span_rect(a, &ax0, &ay0, &ax1, &ay1, &ah);
+    bp_lg_span_rect(b, &bx0, &by0, &bx1, &by1, &bh);
+    if (!(ah > 0.0) || !(bh > 0.0)) return 0;
+    double hmin = bp_lg_dmin(ah, bh);
+    if (bx0 < ax0 - 0.25 * hmin - BP_LG_MERGE_EPS) return 0;
+    if (!(bx1 > ax1 + BP_LG_MERGE_EPS)) return 0;
+    /* A second span that begins inside the left half of the leader is an
+     * overprint (fake-bold double draw, shadow copy) or a duplicate fragment
+     * of the same glyph, not the next character.  Merging it would repeat the
+     * character in the text ("H"+"H" shifted by 2% -> "HH"), so it stays a
+     * separate span.  Real successors either abut the leader's right edge or
+     * overlap only its right-hand part (negative kerning, ligatures). */
+    if (bx0 < ax0 + 0.5 * (ax1 - ax0)) return 0;
+    if (!bp_same_line_stats(0.5 * (ay0 + ay1), ah, ay0, ay1,
+                            0.5 * (by0 + by1), bh, by0, by1)) return 0;
+    return bx0 - ax1 <= BP_LG_MERGE_TOUCH * hmin + BP_LG_MERGE_EPS;
+}
+
+int bp_layout_merge(bp_text_span *spans, int count) {
+    if (!spans || count <= 1) return count;
+
+    int w = 0;            /* next output slot; always <= read index i */
+    int i = 0;            /* first unread member of the input */
+    int stop_merging = 0; /* set after an allocation failure */
+    while (i < count) {
+        int j = i + 1;
+        if (!stop_merging) {
+            while (j < count && bp_merge_touches(&spans[j - 1], &spans[j])) j++;
+        }
+        if (j == i + 1) {
+            if (w != i) spans[w] = spans[i];
+            w++;
+            i++;
+            continue;
+        }
+
+        /* Text length of the run, with overflow protection. */
+        size_t total = 0;
+        int ok = 1;
+        for (int k = i; k < j; k++) {
+            const char *t = spans[k].text;
+            if (!t) { ok = 0; break; }
+            size_t len = strlen(t);
+            if (len > SIZE_MAX - total - 1) { ok = 0; break; }
+            total += len;
+        }
+        char *buf = NULL;
+        if (ok) {
+            buf = (char *)malloc(total + 1);
+            if (!buf) ok = 0;
+        }
+        if (!ok) {
+            /* Keep every member exactly as it was; nothing is freed.  A
+             * failed allocation also stops further merge attempts so the
+             * caller gets one contiguous unmerged tail. */
+            stop_merging = 1;
+            for (int k = i; k < j; k++) {
+                if (w != k) spans[w] = spans[k];
+                w++;
+            }
+            i = j;
+            continue;
+        }
+
+        /* Exact concatenation, no separator: text bytes are never altered. */
+        size_t pos = 0;
+        for (int k = i; k < j; k++) {
+            size_t len = strlen(spans[k].text);
+            memcpy(buf + pos, spans[k].text, len);
+            pos += len;
+        }
+        buf[total] = '\0';
+
+        /* Union of all member boxes (normalized members).  The leader keeps
+         * every other attribute, including font_size. */
+        bp_text_span out = spans[i];
+        double ux0 = 0.0, uy0 = 0.0, ux1 = 0.0, uy1 = 0.0;
+        for (int k = i; k < j; k++) {
+            double x0, y0, x1, y1, hh;
+            bp_lg_span_rect(&spans[k], &x0, &y0, &x1, &y1, &hh);
+            if (k == i) {
+                ux0 = x0; uy0 = y0; ux1 = x1; uy1 = y1;
+            } else {
+                ux0 = bp_lg_dmin(ux0, x0); uy0 = bp_lg_dmin(uy0, y0);
+                ux1 = bp_lg_dmax(ux1, x1); uy1 = bp_lg_dmax(uy1, y1);
+            }
+        }
+        /* The new buffer now owns the text; release every member's buffer. */
+        for (int k = i; k < j; k++) free(spans[k].text);
+        out.text = buf;
+        out.x0 = ux0; out.y0 = uy0; out.x1 = ux1; out.y1 = uy1;
+        spans[w++] = out;
+        i = j;
+    }
+    if (w < count) memset(&spans[w], 0, (size_t)(count - w) * sizeof(*spans));
+    return w;
 }
 
 /* ==================== Cross-Span Unicode Search ==================== */

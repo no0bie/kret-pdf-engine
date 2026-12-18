@@ -38,8 +38,23 @@ typedef struct {
     bp_blend_mode blend;
     const uint8_t *clip;
     bp_surface *surface;
+    /* Text rendering modes that paint glyph outlines as paths (stroke, or clip
+     * accumulation) instead of the direct fill above. When the caller also sets
+     * `outline`, the run appends every glyph outline to it in user space (font
+     * size, pen, Tc/Tw, Th and rise applied, CTM not applied) and draws nothing.
+     * `text_to_user` maps text-space units to user space: [Th 0; 0 1; 0 rise]
+     * followed by Tm, without the CTM; `ctm` is the user-to-device CTM, used to
+     * choose the flattening tolerance. `outline_ok` is set by the run: true when
+     * every glyph came from an embedded face (blank glyphs count as available),
+     * false when any glyph needed the collection-font fallback, in which case
+     * the appended path is partial and the caller must paint the normal way.
+     * `matrix` remains text space -> device (text_to_user followed by ctm). */
+    bp_path *outline;
+    bp_mat text_to_user;
+    bp_mat ctm;
+    bool outline_ok;
 } bp_font_paint;
 size_t bp_font_run(bp_pdf_font *font, const uint8_t *bytes, size_t len,
-                   double size, double tc, double tw, const bp_font_paint *paint,
+                   double size, double tc, double tw, bp_font_paint *paint,
                    char *text, size_t capacity, double *advance);
 #endif
