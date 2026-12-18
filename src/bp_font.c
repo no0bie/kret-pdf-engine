@@ -39,6 +39,16 @@ struct bp_pdf_font {
     bp_font_program *program;
     uint8_t *owned_program;
     bp_embedded *face;
+    /* Stable lookup key for dict copies parsed from the same PDF object. The
+     * document parser allocates a fresh value tree each time it resolves an
+     * indirect font reference, so pointer equality alone lets repeated
+     * resource lookups fill the arena list with duplicates. The key is an
+     * exact structural fingerprint of the value tree (names, strings, numbers,
+     * indirect reference object/gen numbers and direct streams), never an
+     * address; key_ok is false when the bounded walk gave up, in which case
+     * this entry only matches by pointer. */
+    uint64_t key_hash;
+    bool key_ok;
 };
 
 /* Vertical writing is selected by the font's CMap (WMode 1): Identity-V on
@@ -66,6 +76,155 @@ void bp_pdf_fonts_free(bp_pdf_font *f) {
 
 static bool named(bp_val *v, const char *name) {
     return v && v->type == BP_VAL_NAME && !strcmp(v->u.str.s, name);
+}
+
+/* Bounded structural fingerprint used to recognise the same font object after
+ * the parser has copied it into a new arena allocation. Both the hash walk and
+ * the equality walk stop at a fixed node budget and depth, so an adversarial
+ * value tree cannot turn the 128-entry arena lookup into unbounded work; when
+ * the budget runs out the incoming dict simply is not deduplicated. */
+#define BP_FONT_KEY_HASH_SEED 1469598103934665603ull
+#define BP_FONT_KEY_NODE_BUDGET 1024
+#define BP_FONT_KEY_MAX_DEPTH 16
+
+typedef struct {
+    uint64_t hash;
+    int nodes;
+    bool ok;
+} bp_font_key;
+
+static uint64_t font_key_mix(uint64_t h, uint64_t v) {
+    for (int i = 0; i < 8; i++) {
+        h ^= (uint8_t)(v >> (8 * i));
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static uint64_t font_key_bytes(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++) {
+        h ^= b[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static void font_key_hash_val(bp_val *v, int depth, bp_font_key *k) {
+    if (!k->ok) return;
+    if (depth > BP_FONT_KEY_MAX_DEPTH || ++k->nodes > BP_FONT_KEY_NODE_BUDGET) {
+        k->ok = false;
+        return;
+    }
+    if (!v) {
+        k->hash = font_key_mix(k->hash, 0xffffffffffffffffull);
+        return;
+    }
+    k->hash = font_key_mix(k->hash, (uint64_t)v->type);
+    switch (v->type) {
+    case BP_VAL_NULL:
+        break;
+    case BP_VAL_BOOL:
+        k->hash = font_key_mix(k->hash, (uint64_t)(uint32_t)v->u.b);
+        break;
+    case BP_VAL_INT:
+        k->hash = font_key_mix(k->hash, (uint64_t)v->u.i);
+        break;
+    case BP_VAL_REAL: {
+        uint64_t bits = 0;
+        memcpy(&bits, &v->u.r, sizeof(bits));
+        k->hash = font_key_mix(k->hash, bits);
+        break;
+    }
+    case BP_VAL_NAME:
+    case BP_VAL_STR:
+        k->hash = font_key_mix(k->hash, (uint64_t)v->u.str.len);
+        k->hash = font_key_bytes(k->hash, v->u.str.s, v->u.str.len);
+        break;
+    case BP_VAL_REF:
+        k->hash = font_key_mix(k->hash, (uint64_t)(uint32_t)v->u.ref.num);
+        k->hash = font_key_mix(k->hash, (uint64_t)(uint32_t)v->u.ref.gen);
+        break;
+    case BP_VAL_ARRAY:
+        k->hash = font_key_mix(k->hash, (uint64_t)v->u.arr.len);
+        for (int i = 0; i < v->u.arr.len; i++)
+            font_key_hash_val(v->u.arr.items[i], depth + 1, k);
+        break;
+    case BP_VAL_DICT:
+        k->hash = font_key_mix(k->hash, (uint64_t)v->u.dict.len);
+        for (int i = 0; i < v->u.dict.len; i++) {
+            const char *key = v->u.dict.kvs[i].key;
+            size_t kn = key ? strlen(key) : 0;
+            k->hash = font_key_mix(k->hash, (uint64_t)kn);
+            k->hash = font_key_bytes(k->hash, key, kn);
+            font_key_hash_val(v->u.dict.kvs[i].val, depth + 1, k);
+        }
+        break;
+    case BP_VAL_STREAM:
+        k->hash = font_key_mix(k->hash, (uint64_t)v->u.stream.obj_num);
+        k->hash = font_key_mix(k->hash, (uint64_t)v->u.stream.data_off);
+        k->hash = font_key_mix(k->hash, (uint64_t)v->u.stream.data_len);
+        font_key_hash_val(v->u.stream.dict, depth + 1, k);
+        break;
+    }
+}
+
+static bool font_key_equal_val(bp_val *a, bp_val *b, int depth, int *nodes) {
+    if (!a || !b) return a == b;
+    if (depth > BP_FONT_KEY_MAX_DEPTH || ++*nodes > BP_FONT_KEY_NODE_BUDGET) return false;
+    if (a->type != b->type) return false;
+    switch (a->type) {
+    case BP_VAL_NULL:
+        return true;
+    case BP_VAL_BOOL:
+        return (a->u.b != 0) == (b->u.b != 0);
+    case BP_VAL_INT:
+        return a->u.i == b->u.i;
+    case BP_VAL_REAL: {
+        uint64_t ab = 0, bb = 0;
+        memcpy(&ab, &a->u.r, sizeof(ab));
+        memcpy(&bb, &b->u.r, sizeof(bb));
+        return ab == bb;
+    }
+    case BP_VAL_NAME:
+    case BP_VAL_STR:
+        return a->u.str.len == b->u.str.len &&
+               (a->u.str.len == 0 || memcmp(a->u.str.s, b->u.str.s, a->u.str.len) == 0);
+    case BP_VAL_REF:
+        return a->u.ref.num == b->u.ref.num && a->u.ref.gen == b->u.ref.gen;
+    case BP_VAL_ARRAY:
+        if (a->u.arr.len != b->u.arr.len) return false;
+        for (int i = 0; i < a->u.arr.len; i++)
+            if (!font_key_equal_val(a->u.arr.items[i], b->u.arr.items[i], depth + 1, nodes))
+                return false;
+        return true;
+    case BP_VAL_DICT:
+        if (a->u.dict.len != b->u.dict.len) return false;
+        for (int i = 0; i < a->u.dict.len; i++) {
+            const char *ka = a->u.dict.kvs[i].key, *kb = b->u.dict.kvs[i].key;
+            if (!ka || !kb) {
+                if (ka != kb) return false;
+            } else if (strcmp(ka, kb) != 0) {
+                return false;
+            }
+            if (!font_key_equal_val(a->u.dict.kvs[i].val, b->u.dict.kvs[i].val,
+                                    depth + 1, nodes))
+                return false;
+        }
+        return true;
+    case BP_VAL_STREAM:
+        return a->u.stream.obj_num == b->u.stream.obj_num &&
+               a->u.stream.data_off == b->u.stream.data_off &&
+               a->u.stream.data_len == b->u.stream.data_len &&
+               font_key_equal_val(a->u.stream.dict, b->u.stream.dict, depth + 1, nodes);
+    }
+    return false;
+}
+
+static bool font_key_same(const bp_pdf_font *f, bp_val *dict, const bp_font_key *k) {
+    if (!f || !k->ok || !f->key_ok || f->key_hash != k->hash) return false;
+    int nodes = 0;
+    return font_key_equal_val(f->dict, dict, 0, &nodes);
 }
 
 #ifdef BP_HAVE_FREETYPE
@@ -124,6 +283,12 @@ static void font_load_face(bp_doc *doc, bp_arena *arena, bp_pdf_font *f) {
 
 bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool render) {
     if (!dict || dict->type != BP_VAL_DICT) return NULL;
+    /* The 128-entry walk bound stays: genuinely distinct fonts past it still
+     * fall through to the generic path, while copies of an already cached
+     * value tree resolve to that entry and never grow the list. */
+    bp_font_key key = {BP_FONT_KEY_HASH_SEED, 0, true};
+    font_key_hash_val(dict, 0, &key);
+    bp_pdf_font *key_match = NULL;
     int count = 0;
     for (bp_pdf_font *it = arena->pdf_fonts; it; it = it->next) {
         if (it->dict == dict) {
@@ -132,6 +297,10 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
             if (render) font_load_face(doc, arena, it);
 #endif
             return it;
+        }
+        if (font_key_same(it, dict, &key)) {
+            key_match = it;
+            break;
         }
         if (++count >= 128) return NULL;
     }
@@ -146,6 +315,12 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     if (render && !cid && !bp_dict_get(dict, "Widths") && !bp_dict_get(dict, "Encoding") &&
         !bp_dict_get(dict, "FontDescriptor") && !bp_dict_get(dict, "ToUnicode") &&
         named(bp_dict_get(dict, "BaseFont"), "Helvetica")) return NULL;
+    if (key_match) {
+#ifdef BP_HAVE_FREETYPE
+        if (render) font_load_face(doc, arena, key_match);
+#endif
+        return key_match;
+    }
 
     bp_cidmap *cidmap = NULL;
     bool identity_v = false;
@@ -173,6 +348,8 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     if (!f) { bp_cidmap_free(cidmap); return NULL; }
     memset(f, 0, sizeof(*f));
     f->dict = dict;
+    f->key_hash = key.hash;
+    f->key_ok = key.ok;
     f->cidfont = font;
     f->cidmap = cidmap;
     f->next = arena->pdf_fonts;

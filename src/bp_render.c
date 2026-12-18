@@ -6973,6 +6973,195 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
     bp_tok_buf_free(&tb);
 }
 
+/* ---- Reading-order decision for extracted spans ----
+ *
+ * Extraction normally returns spans in content-stream order.  For many PDFs
+ * (datasheets, forms, slide exports) that order is already the visual reading
+ * order, and running bp_layout_order() on it changes or scrambles it: its
+ * table detector reads columns that are really body text row by row, and its
+ * block sorter fights stream order that was already correct.  Merging word
+ * fragments in stream order keeps that order and only joins glyphs that
+ * touch on one line, so it is the default.  bp_layout_order() is used only
+ * when the page shows an evident column structure AND the stream order is
+ * clearly not reading order for it; then the merge runs on the ordered spans.
+ *
+ * The test is purely geometric and independent of document, language and
+ * corpus:
+ *   1. Find a vertical split of the visible-text spans that maximises the
+ *      smaller side's count of spans having a vertically overlapping partner
+ *      on the other side (row-aligned left/right columns).  Candidates are
+ *      39 evenly spaced splits across the spans' horizontal extent.
+ *   2. Order only if that count is at least 8 (at least 8 aligned rows on each
+ *      side), the empty gutter between the left and right sets is at least a
+ *      quarter of the median span height, the spans are not already
+ *      column-major (every left span before every right span in the stream),
+ *      at least 6 consecutive-in-stream spans in a column step upward by more
+ *      than half a line, and more than 6% of all consecutive stream spans
+ *      step upward by more than half a line.
+ * If allocation fails the stream order is kept. */
+typedef struct bp_ord_box {
+    double x0, y0, x1, y1;
+} bp_ord_box;
+
+typedef struct bp_ord_y {
+    double y0, y1;
+} bp_ord_y;
+
+static int bp_ord_span_has_text(const bp_text_span *s) {
+    if (!s || !s->text) return 0;
+    for (const unsigned char *p = (const unsigned char *)s->text; *p; p++) {
+        unsigned char c = *p;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') continue;
+        return 1;
+    }
+    return 0;
+}
+
+static int bp_ord_y_cmp(const void *pa, const void *pb) {
+    const bp_ord_y *a = (const bp_ord_y *)pa;
+    const bp_ord_y *b = (const bp_ord_y *)pb;
+    if (a->y0 < b->y0) return -1;
+    if (a->y0 > b->y0) return 1;
+    if (a->y1 < b->y1) return -1;
+    if (a->y1 > b->y1) return 1;
+    return 0;
+}
+
+static int bp_ord_dbl_cmp(const void *pa, const void *pb) {
+    double a = *(const double *)pa, b = *(const double *)pb;
+    return (a > b) - (a < b);
+}
+
+/* Sort y-intervals by top edge and keep a prefix maximum of bottom edges, so
+ * "is there an interval overlapping [y0, y1)?" is a binary search. */
+static void bp_ord_prepare(bp_ord_y *v, int n, double *prefix) {
+    qsort(v, (size_t)n, sizeof(*v), bp_ord_y_cmp);
+    double mx = v[0].y1;
+    for (int i = 0; i < n; i++) {
+        if (v[i].y1 > mx) mx = v[i].y1;
+        prefix[i] = mx;
+    }
+}
+
+/* Number of spans in a that vertically overlap at least one prepared span b.
+ * Overlap is strict: b.y0 < a.y1 and b.y1 > a.y0. */
+static int bp_ord_partners(const bp_ord_y *a, int na, const bp_ord_y *b, int nb,
+                           const double *prefix) {
+    int cnt = 0;
+    for (int i = 0; i < na; i++) {
+        double ay0 = a[i].y0, ay1 = a[i].y1;
+        int l = 0, r = nb;
+        while (l < r) {
+            int m = l + ((r - l) >> 1);
+            if (b[m].y0 < ay1) l = m + 1;
+            else r = m;
+        }
+        if (l > 0 && prefix[l - 1] > ay0) cnt++;
+    }
+    return cnt;
+}
+
+static int bp_spans_prefer_layout_order(const bp_text_span *spans, int count) {
+    if (!spans || count < 16) return 0;
+    int n = 0;
+    for (int i = 0; i < count; i++) if (bp_ord_span_has_text(&spans[i])) n++;
+    if (n < 16) return 0;
+
+    bp_ord_box *it = (bp_ord_box *)malloc((size_t)n * sizeof(*it));
+    bp_ord_y *lbuf = (bp_ord_y *)malloc((size_t)n * sizeof(*lbuf));
+    bp_ord_y *rbuf = (bp_ord_y *)malloc((size_t)n * sizeof(*rbuf));
+    bp_ord_y *s1 = (bp_ord_y *)malloc((size_t)n * sizeof(*s1));
+    bp_ord_y *s2 = (bp_ord_y *)malloc((size_t)n * sizeof(*s2));
+    double *prefix = (double *)malloc((size_t)n * sizeof(*prefix));
+    int answer = 0;
+    if (!it || !lbuf || !rbuf || !s1 || !s2 || !prefix) goto done;
+
+    double lo = 0.0, hi = 0.0;
+    int k = 0;
+    for (int i = 0; i < count; i++) {
+        if (!bp_ord_span_has_text(&spans[i])) continue;
+        const bp_text_span *s = &spans[i];
+        bp_ord_box *b = &it[k];
+        b->x0 = s->x0 < s->x1 ? s->x0 : s->x1;
+        b->x1 = s->x0 < s->x1 ? s->x1 : s->x0;
+        b->y0 = s->y0 < s->y1 ? s->y0 : s->y1;
+        b->y1 = s->y0 < s->y1 ? s->y1 : s->y0;
+        if (k == 0) { lo = b->x0; hi = b->x1; }
+        else {
+            if (b->x0 < lo) lo = b->x0;
+            if (b->x1 > hi) hi = b->x1;
+        }
+        prefix[k] = b->y1 - b->y0;
+        k++;
+    }
+    double w = hi - lo;
+    if (!(w > 0.0)) goto done;
+
+    qsort(prefix, (size_t)n, sizeof(*prefix), bp_ord_dbl_cmp);
+    double medh = (n & 1) ? prefix[n / 2] : 0.5 * (prefix[n / 2 - 1] + prefix[n / 2]);
+    if (!(medh > 0.0)) medh = 0.01;
+
+    /* Pass 1: best row-aligned split; ties keep the leftmost candidate. */
+    int best_score = -1;
+    double best_s = 0.0;
+    for (int c = 1; c < 40; c++) {
+        double s = lo + w * ((double)c / 40.0);
+        int nl = 0, nr = 0;
+        for (int i = 0; i < n; i++) {
+            if (it[i].x1 <= s + 1e-9) { lbuf[nl].y0 = it[i].y0; lbuf[nl].y1 = it[i].y1; nl++; }
+            if (it[i].x0 >= s - 1e-9) { rbuf[nr].y0 = it[i].y0; rbuf[nr].y1 = it[i].y1; nr++; }
+        }
+        if (nl < 2 || nr < 2) continue;
+        memcpy(s1, rbuf, (size_t)nr * sizeof(*s1));
+        bp_ord_prepare(s1, nr, prefix);
+        int pl = bp_ord_partners(lbuf, nl, s1, nr, prefix);
+        memcpy(s2, lbuf, (size_t)nl * sizeof(*s2));
+        bp_ord_prepare(s2, nl, prefix);
+        int pr = bp_ord_partners(rbuf, nr, s2, nl, prefix);
+        int score = pl < pr ? pl : pr;
+        if (score > best_score) { best_score = score; best_s = s; }
+    }
+    if (best_score < 8) goto done;
+
+    /* Pass 2: stream-order consistency for the chosen split. */
+    double max_x1_left = 0.0, min_x0_right = 0.0;
+    int nl = 0, nr = 0, last_left = -1, first_right = -1;
+    int td_prev_l = -1, td_prev_r = -1, td_viol = 0, upward = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char sd = 0;
+        if (it[i].x1 <= best_s + 1e-9) sd |= 1;
+        if (it[i].x0 >= best_s - 1e-9) sd |= 2;
+        if (sd & 1) {
+            if (nl == 0 || it[i].x1 > max_x1_left) max_x1_left = it[i].x1;
+            nl++;
+            last_left = i;
+            if (td_prev_l >= 0 && it[i].y0 < it[td_prev_l].y0 - 0.5 * medh &&
+                !(it[i].y1 > it[td_prev_l].y1)) td_viol++;
+            td_prev_l = i;
+        }
+        if (sd & 2) {
+            if (nr == 0 || it[i].x0 < min_x0_right) min_x0_right = it[i].x0;
+            nr++;
+            if (first_right < 0) first_right = i;
+            if (td_prev_r >= 0 && it[i].y0 < it[td_prev_r].y0 - 0.5 * medh &&
+                !(it[i].y1 > it[td_prev_r].y1)) td_viol++;
+            td_prev_r = i;
+        }
+        if (i > 0 && it[i].y0 < it[i - 1].y0 - 0.5 * medh) upward++;
+    }
+    if (nl == 0 || nr == 0) goto done;
+    double gutter = min_x0_right - max_x1_left;
+    if (gutter < 0.25 * medh) goto done;
+    if (last_left < first_right) goto done; /* already column-major */
+    if (td_viol < 6) goto done;
+    if (!((double)upward > 0.06 * (double)(n - 1))) goto done;
+    answer = 1;
+
+done:
+    free(it); free(lbuf); free(rbuf); free(s1); free(s2); free(prefix);
+    return answer;
+}
+
 int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
     if (!doc || !out_spans || !out_count) return -1;
     *out_spans = NULL;
@@ -7026,6 +7215,17 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
     }
     free(sdata);
     bp_arena_free(&arena);
+
+    /* Coalesce glyph-per-span word fragments into whole words.  Stream order
+     * is kept unless the page shows evident columns that the stream order
+     * does not follow; only then are spans put into reading order first.
+     * The merge preserves each word's union box, so no word loses geometry;
+     * whitespace spans stay barriers and word-space gaps never coalesce. */
+    if (vec.len > 1) {
+        if (bp_spans_prefer_layout_order(vec.items, vec.len))
+            bp_layout_order(vec.items, vec.len);
+        vec.len = bp_layout_merge(vec.items, vec.len);
+    }
 
     *out_spans = vec.items;
     *out_count = vec.len;

@@ -100,6 +100,38 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
                         bp_layout_search_report *out_report);
 
 /*
+ * Reusable search cache.
+ *
+ * bp_layout_search_ex() (and therefore bp_search_text()) retains the
+ * reading-ordered extracted spans of pages it has scanned, in a lazy,
+ * per-document cache.  A later search over a retained page skips text
+ * extraction and bp_layout_order() and runs the same page matcher on the
+ * same spans, so hits, snippets and rectangles are unchanged.  Pages are
+ * identified only by page index: a bp_doc is immutable after open.
+ *
+ * The cache is bounded by total charge (span array, text bytes and allocator
+ * overhead), not entry count.  Least-recently-used pages are evicted to stay
+ * within budget; entries in use by a concurrent search are pinned and freed
+ * when that search releases them.  The cache object is created lazily on the
+ * first search that can store a page, and bp_trim_caches() drops all entries.
+ *
+ * bp_searchcache_budget() maps bp_doc.mem_budget_bytes to that charge:
+ *   0 (unknown)      -> 64 MiB
+ *   below 96 MiB     -> 0 (tight-memory documents keep no search cache)
+ *   below 192 MiB    -> 16 MiB
+ *   below 384 MiB    -> 32 MiB
+ *   otherwise        -> 64 MiB
+ */
+size_t bp_searchcache_budget(size_t doc_mem_budget_bytes);
+
+/* Document lifecycle helpers used by bp_pdf.c.  trim keeps the cache object
+ * (and its atomic slot) and drops every entry; destroy detaches the slot and
+ * frees the cache.  Both are safe alongside concurrent searches: pinned
+ * entries are retired and freed by the last release. */
+void bp_layout_searchcache_trim(bp_doc *doc);
+void bp_layout_searchcache_destroy(bp_doc *doc);
+
+/*
  * Search already-extracted spans as a single page (hits have page_idx == 0).
  * The spans need not be ordered: a shallow copy is ordered with
  * bp_layout_order(), then searched exactly like one page of

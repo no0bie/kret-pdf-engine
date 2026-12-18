@@ -3689,19 +3689,21 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
     return true;
 }
 
-static inline float bp_smask_alpha(const bp_image_mask *mask, const bp_image_info *main_info,
+static inline float bp_smask_alpha(const bp_image_mask *mask,
+                                   int64_t main_w, int64_t main_h,
                                    int64_t ix, int64_t iy) {
     if (!mask || !mask->raw || !mask->info.img_w || !mask->info.img_h) return 1.0f;
+    if (main_w <= 0 || main_h <= 0) return 1.0f;
     if (ix < 0) ix = 0;
-    else if (ix >= main_info->img_w) ix = main_info->img_w - 1;
+    else if (ix >= main_w) ix = main_w - 1;
     if (iy < 0) iy = 0;
-    else if (iy >= main_info->img_h) iy = main_info->img_h - 1;
+    else if (iy >= main_h) iy = main_h - 1;
     int64_t mx = ix, my = iy;
-    if (mask->info.img_w != main_info->img_w) {
-        mx = (int64_t)floor(((double)ix + 0.5) * (double)mask->info.img_w / (double)main_info->img_w);
+    if (mask->info.img_w != main_w) {
+        mx = (int64_t)floor(((double)ix + 0.5) * (double)mask->info.img_w / (double)main_w);
     }
-    if (mask->info.img_h != main_info->img_h) {
-        my = (int64_t)floor(((double)iy + 0.5) * (double)mask->info.img_h / (double)main_info->img_h);
+    if (mask->info.img_h != main_h) {
+        my = (int64_t)floor(((double)iy + 0.5) * (double)mask->info.img_h / (double)main_h);
     }
     float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
     bp_sample_decoded_pixel(mask->raw, mask->raw_len, mask->row_bytes, &mask->info,
@@ -3766,7 +3768,8 @@ typedef struct bp_norm_worker_args {
     const uint8_t *raw;
     size_t raw_len;
     size_t row_bytes;
-    const bp_image_info *info;
+    const bp_image_info *info;   /* decoded colour grid (possibly JPX-reduced) */
+    int native_w, native_h;      /* original sample grid: geometry, masks, sampling */
     const bp_image_mask *smask;
     const double *colorkey;
     const uint8_t *ck_raw;      /* raw source samples for /Mask colour keys */
@@ -3783,6 +3786,57 @@ typedef struct bp_norm_worker_args {
     double step_x, step_y;
 } bp_norm_worker_args;
 
+/* Uniform colour sample at native sample (ix, iy), read from the decoded image.
+ * A projected JPX decode leaves /Width x /Height samples in info, while the
+ * image still maps onto the original native_w x native_h sample grid.  Native
+ * positions between decoded samples are bilinearly interpolated, so alpha
+ * masks, colour keys and the sampling footprint keep their original geometry
+ * at full resolution.  Without projection this is the direct pixel read. */
+static inline void bp_sample_native_color(const bp_norm_worker_args *w,
+                                          int64_t ix, int64_t iy,
+                                          float *r, float *g, float *b, float *a) {
+    const bp_image_info *info = w->info;
+    int dw = info->img_w, dh = info->img_h;
+    if (w->native_w == dw && w->native_h == dh) {
+        bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info,
+                                ix, iy, r, g, b, a);
+        return;
+    }
+    if (info->is_mask || info->cs_type == BP_CS_INDEXED) {
+        int64_t dx = (int64_t)floor(((double)ix + 0.5) * (double)dw / (double)w->native_w);
+        int64_t dy = (int64_t)floor(((double)iy + 0.5) * (double)dh / (double)w->native_h);
+        if (dx < 0) dx = 0; else if (dx >= dw) dx = dw - 1;
+        if (dy < 0) dy = 0; else if (dy >= dh) dy = dh - 1;
+        bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info,
+                                dx, dy, r, g, b, a);
+        return;
+    }
+    double fx = ((double)ix + 0.5) * (double)dw / (double)w->native_w - 0.5;
+    double fy = ((double)iy + 0.5) * (double)dh / (double)w->native_h - 0.5;
+    if (fx < 0.0) fx = 0.0;
+    else if (fx > (double)(dw - 1)) fx = (double)(dw - 1);
+    if (fy < 0.0) fy = 0.0;
+    else if (fy > (double)(dh - 1)) fy = (double)(dh - 1);
+    int64_t x0 = (int64_t)floor(fx), y0 = (int64_t)floor(fy);
+    float tx = (float)(fx - (double)x0), ty = (float)(fy - (double)y0);
+    float r00 = 0.0f, g00 = 0.0f, b00 = 0.0f, a00 = 0.0f;
+    float r10 = 0.0f, g10 = 0.0f, b10 = 0.0f, a10 = 0.0f;
+    float r01 = 0.0f, g01 = 0.0f, b01 = 0.0f, a01 = 0.0f;
+    float r11 = 0.0f, g11 = 0.0f, b11 = 0.0f, a11 = 0.0f;
+    bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0,     y0,     &r00, &g00, &b00, &a00);
+    bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0 + 1, y0,     &r10, &g10, &b10, &a10);
+    bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0,     y0 + 1, &r01, &g01, &b01, &a01);
+    bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
+    float w00 = (1.0f - tx) * (1.0f - ty);
+    float w10 = tx * (1.0f - ty);
+    float w01 = (1.0f - tx) * ty;
+    float w11 = tx * ty;
+    *r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+    *g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+    *b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+    *a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+}
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
@@ -3798,8 +3852,8 @@ static void *bp_render_normal_worker(void *arg) {
             bp_mat_apply(inv, px, py, &u, &v);
             if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
 
-            double sx = u * (double)info->img_w;
-            double sy = (1.0 - v) * (double)info->img_h;
+            double sx = u * (double)w->native_w;
+            double sy = (1.0 - v) * (double)w->native_h;
             float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
 
             if (downsample) {
@@ -3809,10 +3863,10 @@ static void *bp_render_normal_worker(void *arg) {
                 int64_t iy1 = (int64_t)ceil(sy + 0.5 * w->step_y);
                 if (ix0 < 0) ix0 = 0;
                 if (iy0 < 0) iy0 = 0;
-                if (ix1 > info->img_w) ix1 = info->img_w;
-                if (iy1 > info->img_h) iy1 = info->img_h;
-                if (ix0 >= ix1) ix1 = ix0 + 1 <= info->img_w ? ix0 + 1 : ix0;
-                if (iy0 >= iy1) iy1 = iy0 + 1 <= info->img_h ? iy0 + 1 : iy0;
+                if (ix1 > w->native_w) ix1 = w->native_w;
+                if (iy1 > w->native_h) iy1 = w->native_h;
+                if (ix0 >= ix1) ix1 = ix0 + 1 <= w->native_w ? ix0 + 1 : ix0;
+                if (iy0 >= iy1) iy1 = iy0 + 1 <= w->native_h ? iy0 + 1 : iy0;
 
                 int64_t stepx = (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1;
                 int64_t stepy = (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1;
@@ -3821,9 +3875,8 @@ static void *bp_render_normal_worker(void *arg) {
                 for (int64_t iy = iy0; iy < iy1; iy += stepy) {
                     for (int64_t ix = ix0; ix < ix1; ix += stepx) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
-                        bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info,
-                                                ix, iy, &pr, &pg, &pb, &pa);
-                        float ma = bp_smask_alpha(w->smask, info, ix, iy);
+                        bp_sample_native_color(w, ix, iy, &pr, &pg, &pb, &pa);
+                        float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
                         if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
                                                               w->ck_row_bytes, w->ck_info,
                                                               w->colorkey, ix, iy)) ma = 0.0f;
@@ -3844,9 +3897,8 @@ static void *bp_render_normal_worker(void *arg) {
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info,
-                                        ix, iy, &r, &g, &b, &a);
-                a *= bp_smask_alpha(w->smask, info, ix, iy);
+                bp_sample_native_color(w, ix, iy, &r, &g, &b, &a);
+                a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
                 if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
                                                       w->ck_row_bytes, w->ck_info,
                                                       w->colorkey, ix, iy)) a = 0.0f;
@@ -3860,15 +3912,15 @@ static void *bp_render_normal_worker(void *arg) {
 
                 float r00, g00, b00, a00, r10, g10, b10, a10;
                 float r01, g01, b01, a01, r11, g11, b11, a11;
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0,     y0,     &r00, &g00, &b00, &a00);
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0 + 1, y0,     &r10, &g10, &b10, &a10);
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0,     y0 + 1, &r01, &g01, &b01, &a01);
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
+                bp_sample_native_color(w, x0,     y0,     &r00, &g00, &b00, &a00);
+                bp_sample_native_color(w, x0 + 1, y0,     &r10, &g10, &b10, &a10);
+                bp_sample_native_color(w, x0,     y0 + 1, &r01, &g01, &b01, &a01);
+                bp_sample_native_color(w, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
                 if (w->smask && w->smask->raw) {
-                    a00 *= bp_smask_alpha(w->smask, info, x0,     y0);
-                    a10 *= bp_smask_alpha(w->smask, info, x0 + 1, y0);
-                    a01 *= bp_smask_alpha(w->smask, info, x0,     y0 + 1);
-                    a11 *= bp_smask_alpha(w->smask, info, x0 + 1, y0 + 1);
+                    a00 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
+                    a10 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
+                    a01 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
+                    a11 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
                 }
                 if (w->colorkey) {
                     if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     a00 = 0.0f;
@@ -4037,10 +4089,12 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
     size_t decoded_len = 0;
     int jpx_comps = 0;
     int jpx_w = 0, jpx_h = 0;
+    int native_w = info.img_w, native_h = info.img_h;
     /* Projected device-size decode for JPX scans: reduce only when the image
-     * is displayed below native size. Soft/stencil masks stay full-size and
-     * map onto the decoded grid by normalized coordinates; colour-key masks
-     * compare raw samples, so they keep the original full decode grid. */
+     * is displayed below native size.  The original /Width x /Height grid is
+     * kept for sampling geometry and full-resolution masks (/SMask, stencil
+     * /Mask); only colour samples come from the smaller decoded grid.  A
+     * colour-key /Mask compares raw samples, so it keeps the full decode. */
     int jpx_target = 0;
     if (info.is_jpx && !has_colorkey && !info.is_mask)
         jpx_target = bp_jpx_projected_target(info.img_w, info.img_h, ctm);
@@ -4103,6 +4157,17 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
     }
 
     if (has_colorkey && colorkey_n != info.comps) has_colorkey = false;
+    if (info.is_jpx) {
+        /* Keep the stored /Width x /Height grid when projection reduced the
+         * codestream; otherwise the decoded image is the native grid. */
+        if (jpx_target <= 0) {
+            native_w = info.img_w;
+            native_h = info.img_h;
+        }
+    } else {
+        native_w = info.img_w;
+        native_h = info.img_h;
+    }
 
     bp_image_mask smask;
     memset(&smask, 0, sizeof(smask));
@@ -4176,8 +4241,8 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
             }
         }
     }
-    double step_x = hypot(inv_ctm.a, inv_ctm.c) * (double)info.img_w;
-    double step_y = hypot(inv_ctm.b, inv_ctm.d) * (double)info.img_h;
+    double step_x = hypot(inv_ctm.a, inv_ctm.c) * (double)native_w;
+    double step_y = hypot(inv_ctm.b, inv_ctm.d) * (double)native_h;
 
     int dst_h = dy1 - dy0;
     int dst_w = dx1 - dx0;
@@ -4189,7 +4254,8 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
     if (nthreads <= 1) {
         bp_norm_worker_args args = {
             .raw = render_raw, .raw_len = render_raw_len, .row_bytes = row_bytes,
-            .info = render_info, .smask = smask_on ? &smask : NULL,
+            .info = render_info, .native_w = native_w, .native_h = native_h,
+            .smask = smask_on ? &smask : NULL,
             .colorkey = has_colorkey ? colorkey_vals : NULL,
             .ck_raw = ck_raw, .ck_raw_len = ck_raw_len, .ck_row_bytes = ck_row_bytes,
             .ck_info = ck_info, .stencil_fill = { fill_r, fill_g, fill_b },
@@ -4209,7 +4275,8 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
             int span = rows_per + (t < rem ? 1 : 0);
             wargs[t] = (bp_norm_worker_args){
                 .raw = render_raw, .raw_len = render_raw_len, .row_bytes = row_bytes,
-                .info = render_info, .smask = smask_on ? &smask : NULL,
+                .info = render_info, .native_w = native_w, .native_h = native_h,
+                .smask = smask_on ? &smask : NULL,
                 .colorkey = has_colorkey ? colorkey_vals : NULL,
                 .ck_raw = ck_raw, .ck_raw_len = ck_raw_len, .ck_row_bytes = ck_row_bytes,
                 .ck_info = ck_info, .stencil_fill = { fill_r, fill_g, fill_b },

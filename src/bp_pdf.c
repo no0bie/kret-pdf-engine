@@ -20,6 +20,7 @@
 #include "bp_internal.h"
 #include "bp_docfonts.h"
 #include "bp_pagecache.h"
+#include "bp_layout.h"
 #include "bp_par_flate.h"
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -2613,6 +2614,9 @@ void bp_trim_caches(bp_doc *doc) {
      * concurrent lazy render may install one), so trim through the slot API
      * rather than reading doc->pagecache directly. */
     bp_pagecache_trim_slot(&doc->pagecache);
+    /* The search cache also has its own lock and an atomically attached slot;
+     * trimming retires pinned entries for their in-flight searches to free. */
+    bp_layout_searchcache_trim(doc);
 #if defined(__linux__) && defined(__GLIBC__)
     (void)malloc_trim(0);
 #endif
@@ -2633,6 +2637,7 @@ void bp_close(bp_doc *doc) {
      * detached atomically so a stale cache pointer can never be reached
      * through the document afterwards. */
     bp_pagecache_destroy_slot(&doc->pagecache);
+    bp_layout_searchcache_destroy(doc);
     pthread_mutex_destroy(&doc->cache_mu);
 
     free(doc->tree_idx.page_objs);

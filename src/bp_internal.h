@@ -446,6 +446,12 @@ typedef struct bp_docfonts bp_docfonts;
  * pagecache API, whose slot operations are atomic. */
 typedef struct bp_pagecache bp_pagecache;
 
+/* Bounded per-document search cache (bp_layout.c). Lazily created by the first
+ * document search, trimmed by bp_trim_caches() and destroyed by bp_close().
+ * The slot is attached atomically; use the bp_layout_searchcache_* helpers
+ * for trim/destroy. */
+typedef struct bp_searchcache bp_searchcache;
+
 struct bp_doc {
     const uint8_t *data;
     size_t data_len;
@@ -485,6 +491,7 @@ struct bp_doc {
     bp_font_cache *fonts;
     bp_docfonts *docfonts;     /* LAZY decoded embedded-font program cache; NULL until first use */
     bp_pagecache *pagecache;   /* LAZY bounded exact page render cache; NULL until a repeat render */
+    bp_searchcache *searchcache; /* LAZY bounded ordered-span document search cache */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 };

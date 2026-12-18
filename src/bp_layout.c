@@ -2746,6 +2746,253 @@ int bp_layout_search_spans(const bp_text_span *spans, int count, const char *que
     return rc == 0 ? 0 : -3;
 }
 
+/* ==================== Bounded Reusable Search Cache ==================== */
+/*
+ * Per-document LRU of reading-ordered extracted spans.  A retained page skips
+ * bp_extract_text() and bp_layout_order(); bp_search_ordered() still builds
+ * its normalised page index and matches exactly as on a freshly read page.
+ * Each entry has an explicit reference count for the search currently using
+ * its spans.  Eviction and trim unlink the entry immediately (so it charges
+ * the budget no more) and defer freeing its spans until the last reference is
+ * released.  Entries are reached by page index through a fixed table, so the
+ * table itself never moves while searches run.
+ */
+
+typedef struct bp_sc_page {
+    bp_text_span *spans;
+    int count;
+    size_t charge;
+    unsigned refs;         /* active searches reading spans; cache presence is not a ref */
+    unsigned present : 1;  /* linked in the LRU and eligible for lookup */
+    unsigned retired : 1;  /* unlinked while referenced; free on last release */
+    struct bp_sc_page *lru_prev, *lru_next;
+} bp_sc_page;
+
+struct bp_searchcache {
+    pthread_mutex_t mu;
+    bp_sc_page *pages;     /* one stable slot per document page index */
+    int npages;
+    size_t budget;         /* charge limit; fixed for the cache lifetime */
+    size_t used;           /* charge of present entries, excluding retired ones */
+    bp_sc_page *head;      /* most recently used */
+    bp_sc_page *tail;      /* least recently used; eviction victim */
+};
+
+size_t bp_searchcache_budget(size_t doc_mem_budget_bytes) {
+    const size_t mib = 1024u * 1024u;
+    if (doc_mem_budget_bytes == 0) return 64u * mib;
+    if (doc_mem_budget_bytes < 96u * mib) return 0;
+    if (doc_mem_budget_bytes < 192u * mib) return 16u * mib;
+    if (doc_mem_budget_bytes < 384u * mib) return 32u * mib;
+    return 64u * mib;
+}
+
+/* Upper bound on retained heap charge: span array plus each text buffer,
+ * with two pointer-sized allocation overheads for the array and per text. */
+static size_t bp_sc_charge(const bp_text_span *spans, int count) {
+    if (count <= 0 || !spans) return 0;
+    const size_t overhead = 2u * sizeof(void *);
+    if ((size_t)count > (SIZE_MAX - overhead) / sizeof(bp_text_span)) return SIZE_MAX;
+    size_t c = (size_t)count * sizeof(bp_text_span) + overhead;
+    for (int i = 0; i < count; i++) {
+        if (!spans[i].text) continue;
+        size_t n = strlen(spans[i].text) + 1u;
+        if (n > SIZE_MAX - overhead || c > SIZE_MAX - n - overhead) return SIZE_MAX;
+        c += n + overhead;
+    }
+    return c;
+}
+
+static void bp_sc_lru_unlink(bp_searchcache *sc, bp_sc_page *e) {
+    if (e->lru_prev) e->lru_prev->lru_next = e->lru_next;
+    else if (sc->head == e) sc->head = e->lru_next;
+    if (e->lru_next) e->lru_next->lru_prev = e->lru_prev;
+    else if (sc->tail == e) sc->tail = e->lru_prev;
+    e->lru_prev = e->lru_next = NULL;
+}
+
+static void bp_sc_lru_push_front(bp_searchcache *sc, bp_sc_page *e) {
+    e->lru_prev = NULL;
+    e->lru_next = sc->head;
+    if (sc->head) sc->head->lru_prev = e;
+    else sc->tail = e;
+    sc->head = e;
+}
+
+/* Unlink a present entry.  Its spans are freed now unless a search holds a
+ * reference, in which case the last bp_sc_release() does it.  Caller holds mu. */
+static void bp_sc_drop(bp_searchcache *sc, bp_sc_page *e) {
+    bp_sc_lru_unlink(sc, e);
+    sc->used -= e->charge;
+    e->charge = 0;
+    e->present = 0;
+    if (e->refs == 0) {
+        bp_free_text_spans(e->spans, e->count);
+        e->spans = NULL;
+        e->count = 0;
+        e->retired = 0;
+    } else {
+        e->retired = 1;
+    }
+}
+
+static bp_searchcache *bp_sc_create(int npages, size_t budget) {
+    if (npages <= 0 || budget == 0) return NULL;
+    bp_searchcache *sc = (bp_searchcache *)calloc(1, sizeof(*sc));
+    if (!sc) return NULL;
+    sc->pages = (bp_sc_page *)calloc((size_t)npages, sizeof(bp_sc_page));
+    if (!sc->pages) { free(sc); return NULL; }
+    if (pthread_mutex_init(&sc->mu, NULL) != 0) {
+        free(sc->pages);
+        free(sc);
+        return NULL;
+    }
+    sc->npages = npages;
+    sc->budget = budget;
+    return sc;
+}
+
+static void bp_sc_destroy(bp_searchcache *sc) {
+    if (!sc) return;
+    pthread_mutex_lock(&sc->mu);
+    while (sc->head) bp_sc_drop(sc, sc->head);
+    pthread_mutex_unlock(&sc->mu);
+    /* Document owners destroy only after all searches on the document have
+     * returned, so no entry is retired-pinned here. */
+    pthread_mutex_destroy(&sc->mu);
+    free(sc->pages);
+    free(sc);
+}
+
+static void bp_sc_trim(bp_searchcache *sc) {
+    if (!sc) return;
+    pthread_mutex_lock(&sc->mu);
+    while (sc->head) bp_sc_drop(sc, sc->head);
+    pthread_mutex_unlock(&sc->mu);
+}
+
+/* Look up page_idx and take a reference on a hit.  On success the caller owns
+ * one reference to *out_entry and must pass it to bp_sc_release(). */
+static int bp_sc_acquire(bp_searchcache *sc, int page_idx, bp_sc_page **out_entry,
+                         bp_text_span **out_spans, int *out_count) {
+    *out_entry = NULL;
+    if (!sc || page_idx < 0 || page_idx >= sc->npages) return 0;
+    pthread_mutex_lock(&sc->mu);
+    bp_sc_page *e = &sc->pages[page_idx];
+    if (e->present) {
+        e->refs++;
+        bp_sc_lru_unlink(sc, e);
+        bp_sc_lru_push_front(sc, e);
+        *out_entry = e;
+        *out_spans = e->spans;
+        *out_count = e->count;
+        pthread_mutex_unlock(&sc->mu);
+        return 1;
+    }
+    pthread_mutex_unlock(&sc->mu);
+    return 0;
+}
+
+/* Offer freshly extracted, ordered spans.  On success the cache takes
+ * ownership and returns the entry with one reference for the caller (release
+ * with bp_sc_release()).  On NULL the caller still owns spans and frees it. */
+static bp_sc_page *bp_sc_offer(bp_searchcache *sc, int page_idx,
+                               bp_text_span *spans, int count) {
+    if (!sc || page_idx < 0 || page_idx >= sc->npages) return NULL;
+    size_t charge = bp_sc_charge(spans, count);
+    pthread_mutex_lock(&sc->mu);
+    bp_sc_page *e = &sc->pages[page_idx];
+    /* A retired entry still owns its slot until its last reference is
+     * released; never reuse that slot under an in-flight search. */
+    if (e->present || e->retired || e->refs != 0 || charge > sc->budget) {
+        pthread_mutex_unlock(&sc->mu);
+        return NULL;
+    }
+    while (sc->used + charge > sc->budget && sc->tail) {
+        bp_sc_drop(sc, sc->tail);
+    }
+    if (sc->used + charge > sc->budget) {
+        pthread_mutex_unlock(&sc->mu);
+        return NULL;
+    }
+    e->spans = spans;
+    e->count = count;
+    e->charge = charge;
+    e->refs = 1;          /* caller continues reading under this reference */
+    e->present = 1;
+    e->retired = 0;
+    bp_sc_lru_push_front(sc, e);
+    sc->used += charge;
+    pthread_mutex_unlock(&sc->mu);
+    return e;
+}
+
+/* Drop one search's reference.  A retired entry is freed outside the lock. */
+static void bp_sc_release(bp_searchcache *sc, bp_sc_page *e) {
+    if (!sc || !e) return;
+    bp_text_span *free_spans = NULL;
+    int free_count = 0;
+    pthread_mutex_lock(&sc->mu);
+    if (e->refs > 0) e->refs--;
+    if (e->refs == 0 && e->retired) {
+        free_spans = e->spans;
+        free_count = e->count;
+        e->spans = NULL;
+        e->count = 0;
+        e->retired = 0;
+    }
+    pthread_mutex_unlock(&sc->mu);
+    if (free_spans || free_count > 0) bp_free_text_spans(free_spans, free_count);
+}
+
+/* ==================== Atomic Cache Slot Attachment ==================== */
+
+static bp_searchcache *sc_slot_load(bp_searchcache **slot) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+#else
+    return *slot;
+#endif
+}
+
+/* Install sc only if the slot is still empty.  On success the slot owns sc;
+ * otherwise the empty loser is destroyed and the installed winner returned. */
+static bp_searchcache *sc_slot_install(bp_searchcache **slot, bp_searchcache *sc) {
+#if defined(__GNUC__) || defined(__clang__)
+    bp_searchcache *expected = NULL;
+    if (__atomic_compare_exchange_n(slot, &expected, sc, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return sc;
+    }
+    bp_sc_destroy(sc);
+    return expected;
+#else
+    if (*slot) {
+        bp_sc_destroy(sc);
+        return *slot;
+    }
+    *slot = sc;
+    return sc;
+#endif
+}
+
+void bp_layout_searchcache_trim(bp_doc *doc) {
+    if (!doc) return;
+    bp_searchcache *sc = sc_slot_load(&doc->searchcache);
+    if (sc) bp_sc_trim(sc);
+}
+
+void bp_layout_searchcache_destroy(bp_doc *doc) {
+    if (!doc) return;
+#if defined(__GNUC__) || defined(__clang__)
+    bp_searchcache *sc = __atomic_exchange_n(&doc->searchcache, NULL, __ATOMIC_ACQ_REL);
+#else
+    bp_searchcache *sc = doc->searchcache;
+    doc->searchcache = NULL;
+#endif
+    bp_sc_destroy(sc);
+}
+
 int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits,
                         int *out_count, int max_hits,
                         int max_pages, double time_budget_seconds,
@@ -2807,6 +3054,15 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
     int broke = 0;
     int pages_scanned = 0, pages_failed = 0;
 
+    /* Optional reusable cache: no cache for tight budgets or allocation
+     * failure, and the search remains exact on the uncached path. */
+    size_t sc_budget = bp_searchcache_budget(doc->mem_budget_bytes);
+    bp_searchcache *sc = sc_budget ? sc_slot_load(&doc->searchcache) : NULL;
+    if (!sc && sc_budget && limit_pages > 0) {
+        bp_searchcache *fresh = bp_sc_create(total, sc_budget);
+        if (fresh) sc = sc_slot_install(&doc->searchcache, fresh);
+    }
+
     struct timespec t0;
     memset(&t0, 0, sizeof(t0));
     int have_clock = (clock_gettime(CLOCK_MONOTONIC, &t0) == 0);
@@ -2826,17 +3082,26 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
         }
         bp_text_span *spans = NULL;
         int nspans = 0;
-        int erc = bp_extract_text(doc, p, &spans, &nspans);
+        bp_sc_page *held = NULL;
+        /* A hit holds a reference to retained ordered spans until after this
+         * page is matched, so eviction or trim cannot free them underneath. */
+        int cached = bp_sc_acquire(sc, p, &held, &spans, &nspans);
         pages_scanned++;
-        if (erc != 0) {
-            pages_failed++;
-            bp_free_text_spans(spans, nspans);
-            continue;
+        if (!cached) {
+            int erc = bp_extract_text(doc, p, &spans, &nspans);
+            if (erc != 0) {
+                pages_failed++;
+                bp_free_text_spans(spans, nspans);
+                continue;
+            }
+            if (nspans > 0) bp_layout_order(spans, nspans);
+            /* On success the cache owns spans and held references them. */
+            held = bp_sc_offer(sc, p, spans, nspans);
         }
-        if (nspans > 0) bp_layout_order(spans, nspans);
         int src = bp_search_ordered(spans, nspans, q, qlen, q_has_dash, pi_kmp, p, max_hits,
                                     &hits, &hit_len, &hit_cap, &hit_limit);
-        bp_free_text_spans(spans, nspans);
+        if (held) bp_sc_release(sc, held);
+        else bp_free_text_spans(spans, nspans);
         if (src != 0) {
             stop_reason = BP_LAYOUT_STOP_ALLOC;
             broke = 1;
