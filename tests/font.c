@@ -1,0 +1,824 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Unit tests for src/bp_font.c: the decoder shared by painting and text
+ * extraction, fallback Unicode, multi-character ToUnicode extraction, custom
+ * CID CMaps, CIDFontType0 FontFile3 glyph selection by CID, and vertical
+ * writing (/WMode 1, /W2, /DW2 and the position vector).
+ *
+ * Build against the engine library (from the repository root):
+ *   cc -std=c11 -O2 -Iinclude -Isrc -Ithird_party tests/font.c \
+ *      build/libkret_pdf_engine.a -lz -lm -lpthread -o .tmp/font_test
+ *   .tmp/font_test [path/to/cff.otf]
+ * The vertical drawing check needs a CFF OpenType font (the first existing
+ * of CFF_OTF, /usr/share/fonts/gsfonts/NimbusSans-Regular.otf,
+ * /usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf, ...); when
+ * none is found that part prints SKIP and the other checks still run.
+ * Exit status is 0 only when every executed check passes. */
+#define _POSIX_C_SOURCE 200809L
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bp_font.h"
+#include "bp_widths.h"
+#include "bp_cidmap.h"
+
+static int g_fail = 0;
+static size_t g_checks = 0;
+
+#define FAILF(...)                                                                       \
+    do {                                                                                 \
+        fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                             \
+        fprintf(stderr, __VA_ARGS__);                                                    \
+        fputc('\n', stderr);                                                             \
+        g_fail++;                                                                        \
+    } while (0)
+
+#define CHECK(cond)                                                                      \
+    do {                                                                                 \
+        g_checks++;                                                                      \
+        if (!(cond)) { FAILF("%s", #cond); return; }                                     \
+    } while (0)
+
+#define CHECK_STR(got, want)                                                             \
+    do {                                                                                 \
+        g_checks++;                                                                      \
+        if (strcmp((got), (want)) != 0) {                                                \
+            FAILF("got \"%s\", expected \"%s\"", (got), (want));                         \
+            return;                                                                      \
+        }                                                                                \
+    } while (0)
+
+#define CHECK_NEAR(got, want)                                                            \
+    do {                                                                                 \
+        g_checks++;                                                                      \
+        double g_ = (got), w_ = (want);                                                  \
+        if (fabs(g_ - w_) > 1e-9) {                                                      \
+            FAILF("%s = %.6f, expected %.6f", #got, g_, w_);                             \
+            return;                                                                      \
+        }                                                                                \
+    } while (0)
+
+/* ==================== in-memory PDF builder ==================== */
+
+typedef struct {
+    uint8_t *p;
+    size_t n, cap;
+} buf;
+
+static void bput(buf *b, const void *d, size_t n) {
+    if (b->n + n > b->cap) {
+        size_t c = b->cap ? b->cap * 2 : 1024;
+        while (c < b->n + n) c *= 2;
+        uint8_t *np = realloc(b->p, c);
+        if (!np) { perror("realloc"); exit(2); }
+        b->p = np;
+        b->cap = c;
+    }
+    memcpy(b->p + b->n, d, n);
+    b->n += n;
+}
+
+static void bstr(buf *b, const char *s) { bput(b, s, strlen(s)); }
+
+static void bfmt(buf *b, const char *fmt, ...) {
+    char t[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(t, sizeof t, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= sizeof t) { fprintf(stderr, "test format too long\n"); exit(2); }
+    bput(b, t, (size_t)n);
+}
+
+typedef struct {
+    buf o[16];
+    int n;
+} pdf_t;
+
+static int obj(pdf_t *p) {
+    if (p->n >= 15) { fprintf(stderr, "too many objects\n"); exit(2); }
+    memset(&p->o[p->n], 0, sizeof p->o[p->n]);
+    return ++p->n;
+}
+
+static buf *objp(pdf_t *p, int num) { return &p->o[num - 1]; }
+
+static void put_stream(pdf_t *p, int num, const void *data, size_t len) {
+    buf *b = objp(p, num);
+    bfmt(b, "<< /Length %zu >>\nstream\n", len);
+    bput(b, data, len);
+    bstr(b, "\nendstream");
+}
+
+/* Emits the PDF. The caller keeps the returned buffer alive while the doc is
+ * open and frees it with free(). */
+static buf emit_pdf(pdf_t *p) {
+    buf out = {0};
+    bstr(&out, "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+    size_t off[16] = {0};
+    for (int i = 1; i <= p->n; i++) {
+        off[i] = out.n;
+        bfmt(&out, "%d 0 obj\n", i);
+        bput(&out, objp(p, i)->p, objp(p, i)->n);
+        bstr(&out, "\nendobj\n");
+    }
+    size_t xref = out.n;
+    bfmt(&out, "xref\n0 %d\n0000000000 65535 f \n", p->n + 1);
+    for (int i = 1; i <= p->n; i++) bfmt(&out, "%010zu 00000 n \n", off[i]);
+    bfmt(&out, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", p->n + 1, xref);
+    return out;
+}
+
+static void pdf_free(pdf_t *p) {
+    for (int i = 0; i < 16; i++) free(p->o[i].p);
+    memset(p, 0, sizeof *p);
+}
+
+#define CONTENT_TEXT "BT /F1 12 Tf 10 20 Td (x) Tj ET\n"
+
+/* Simple Type1 font PDF: objects 1 catalog, 2 pages, 3 page, 4 font,
+ * 5 ToUnicode stream (bf or null), 6 content. */
+static void simple_pdf(pdf_t *p, const char *encoding_entry, const char *bf, const uint8_t *content,
+                       size_t clen) {
+    obj(p); obj(p); obj(p); obj(p); int tu = obj(p); int cont = obj(p);
+    bstr(objp(p, 1), "<< /Type /Catalog /Pages 2 0 R >>");
+    bstr(objp(p, 2), "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    bstr(objp(p, 3), "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+                     "/Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>");
+    bfmt(objp(p, 4), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica %s%s >>", encoding_entry,
+         bf ? " /ToUnicode 5 0 R" : "");
+    if (bf) put_stream(p, tu, bf, strlen(bf));
+    else bstr(objp(p, tu), "null");
+    put_stream(p, cont, content, clen);
+}
+
+/* Composite font PDF: 1 catalog, 2 pages, 3 page, 4 Type0 font, 5 descendant
+ * CIDFont, 6 descriptor, 7 embedded program (prog_key or null), 8 custom CMap
+ * stream (cmap or null), 9 ToUnicode stream (bf or null), 10 content. */
+static void cid_pdf(pdf_t *p, const char *subtype, const char *enc_entry, const char *cid_extra,
+                    const uint8_t *prog, size_t prog_len, const char *prog_key, const char *bf,
+                    const uint8_t *cmap, size_t cmap_len, const uint8_t *content, size_t clen) {
+    obj(p); obj(p); obj(p); obj(p); obj(p); obj(p); int file = obj(p); int cm = obj(p);
+    int tu = obj(p); int cont = obj(p);
+    bstr(objp(p, 1), "<< /Type /Catalog /Pages 2 0 R >>");
+    bstr(objp(p, 2), "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    bstr(objp(p, 3), "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+                     "/Resources << /Font << /F1 4 0 R >> >> /Contents 10 0 R >>");
+    buf *d = objp(p, 6);
+    bstr(d, "<< /Type /FontDescriptor /FontName /Test /Flags 32 /FontBBox [-500 -500 1500 1500] "
+            "/ItalicAngle 0 /Ascent 900 /Descent -300 /CapHeight 700 /StemV 80");
+    if (prog && prog_len && prog_key && file == 7) {
+        bfmt(d, " /%s 7 0 R", prog_key);
+        put_stream(p, file, prog, prog_len);
+    } else {
+        bstr(objp(p, file), "null");
+    }
+    bstr(d, " >>");
+    bfmt(objp(p, 5),
+         "<< /Type /Font /Subtype /%s /BaseFont /Test "
+         "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+         "/FontDescriptor 6 0 R /DW 1000%s >>",
+         subtype, cid_extra ? cid_extra : "");
+    bfmt(objp(p, 4), "<< /Type /Font /Subtype /Type0 /BaseFont /Test %s /DescendantFonts [5 0 R]%s >>",
+         enc_entry, bf ? " /ToUnicode 9 0 R" : "");
+    if (cmap && cmap_len) put_stream(p, cm, cmap, cmap_len);
+    else bstr(objp(p, cm), "null");
+    if (bf) put_stream(p, tu, bf, strlen(bf));
+    else bstr(objp(p, tu), "null");
+    put_stream(p, cont, content, clen);
+}
+
+/* ==================== document / font / canvas helpers ==================== */
+
+typedef struct {
+    bp_doc *doc;
+    bp_arena arena;
+    bp_val *f1;
+} opened;
+
+static int open_font(opened *o, const buf *pdf) {
+    memset(o, 0, sizeof *o);
+    char err[256] = {0};
+    o->doc = bp_open_memory(pdf->p, pdf->n, err, sizeof err);
+    if (!o->doc) { FAILF("bp_open_memory: %s", err); return -1; }
+    bp_arena_init(&o->arena, 0);
+    bp_page_resolved page;
+    if (bp_resolve_page(o->doc, &o->arena, 0, &page) != 0) {
+        FAILF("bp_resolve_page failed");
+        return -1;
+    }
+    bp_val *fonts = bp_dict_get_resolved(o->doc, &o->arena, page.resources, "Font");
+    o->f1 = bp_dict_get_resolved(o->doc, &o->arena, fonts, "F1");
+    if (!o->f1) { FAILF("no /F1 font in page resources"); return -1; }
+    return 0;
+}
+
+static void close_font(opened *o) {
+    bp_arena_free(&o->arena);
+    if (o->doc) bp_close(o->doc);
+    o->doc = NULL;
+}
+
+/* Runs the extraction path. Returns the byte count written, or (size_t)-1 if
+ * the font could not be read. */
+static size_t extract(opened *o, const uint8_t *bytes, size_t len, double size, double tc,
+                      double tw, char *out, size_t cap, double *adv) {
+    bp_pdf_font *f = bp_pdf_font_get(o->doc, &o->arena, o->f1, false);
+    if (!f) return (size_t)-1;
+    return bp_font_run(f, bytes, len, size, tc, tw, NULL, out, cap, adv);
+}
+
+typedef struct {
+    bp_surface s;
+    float *px;
+    int w, h;
+} canvas;
+
+static canvas *canvas_new(int w, int h) {
+    canvas *c = calloc(1, sizeof *c);
+    if (!c) exit(2);
+    c->px = calloc((size_t)w * (size_t)h * 4, sizeof(float));
+    if (!c->px) exit(2);
+    c->w = w;
+    c->h = h;
+    c->s.w = w;
+    c->s.h = h;
+    c->s.rgba = c->px;
+    return c;
+}
+
+static void canvas_free(canvas *c) {
+    if (!c) return;
+    free(c->px);
+    free(c);
+}
+
+/* Ink bbox of a transparent-start canvas: pixels whose alpha is not zero.
+ * Returns the number of inked pixels. */
+static int canvas_ink(const canvas *c, int *x0, int *y0, int *x1, int *y1) {
+    int xmin = c->w, ymin = c->h, xmax = -1, ymax = -1, n = 0;
+    for (int y = 0; y < c->h; y++)
+        for (int x = 0; x < c->w; x++)
+            if (c->px[((size_t)y * (size_t)c->w + (size_t)x) * 4 + 3] > 0.01f) {
+                n++;
+                if (x < xmin) xmin = x;
+                if (x > xmax) xmax = x;
+                if (y < ymin) ymin = y;
+                if (y > ymax) ymax = y;
+            }
+    *x0 = xmin; *y0 = ymin; *x1 = xmax; *y1 = ymax;
+    return n;
+}
+
+/* ==================== tests ==================== */
+
+static const char SIMPLE_BF[] =
+    "/CIDInit /ProcSet findresource begin\n"
+    "12 dict begin\n"
+    "begincmap\n"
+    "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+    "/CMapName /FontTest-UCS def\n"
+    "/CMapType 2 def\n"
+    "1 begincodespacerange\n"
+    "<00> <FF>\n"
+    "endcodespacerange\n"
+    "7 beginbfchar\n"
+    "<01> <00660069>\n"
+    "<02> <004100420043004400450046>\n"
+    "<03> <D83DDE00>\n"
+    "<04> <D800>\n"
+    "<05> <0000>\n"
+    "<06> <00410043>\n"
+    "<07> <DC00>\n"
+    "endbfchar\n"
+    "1 beginbfrange\n"
+    "<10> <12> <00660069>\n"
+    "endbfrange\n"
+    "endcmap\n"
+    "CMapName currentdict /CMap defineresource pop\n"
+    "end\n"
+    "end\n";
+
+/* Simple font, no ToUnicode: Unicode comes from /Encoding and /Differences. */
+static void test_simple_fallback(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    {
+        pdf_t p = {0};
+        simple_pdf(&p, "/Encoding /WinAnsiEncoding", NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, false);
+            CHECK(f && !bp_font_vertical(f));
+            static const uint8_t bytes[] = {0x63, 0x61, 0x66, 0xE9, 0x20, 0x80, 0x01};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == 12);
+            /* WinAnsi: eacute, Euro; the undefined control code is U+FFFD. */
+            CHECK_STR(out, "caf\xC3\xA9 \xE2\x82\xAC\xEF\xBF\xBD");
+            /* No /Widths: the half-em guess (6 per code at size 12). */
+            CHECK_NEAR(adv, 7 * 6.0);
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        pdf_t p = {0};
+        simple_pdf(&p,
+                   "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding "
+                   "/Differences [1 /fi /Euro /Aacute] >>",
+                   NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x01, 0x02, 0x03, 0x41};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == 9);
+            CHECK_STR(out, "\xEF\xAC\x81\xE2\x82\xAC\xC3\x81" "A");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+}
+
+/* Simple font with a multi-character ToUnicode: extraction follows the whole
+ * destination sequence, and the output buffer is never overrun. */
+static void test_simple_multi(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    pdf_t p = {0};
+    simple_pdf(&p, "/Encoding /WinAnsiEncoding", SIMPLE_BF, content, sizeof content - 1);
+    buf pdf = emit_pdf(&p);
+    opened o;
+    if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+    /* 01 -> "fi", 02 -> "ABCDEF", 03 -> U+1F600, 04 -> lone high surrogate,
+     * 05 -> U+0000, 06 -> "AC", 07 -> lone low surrogate, 10..12 -> fi/fj/fk
+     * from the bfrange, 41 -> 'A' from the encoding, 08 -> unmapped. */
+    static const uint8_t bytes[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+                                    0x10, 0x11, 0x12, 0x41, 0x08};
+    char out[128] = {0};
+    double adv = 0;
+    size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+    CHECK(n != (size_t)-1);
+    CHECK_STR(out, "fi" "ABCDEF" "\xF0\x9F\x98\x80" "\xEF\xBF\xBD\xEF\xBF\xBD" "AC"
+                   "\xEF\xBF\xBD" "fifjfk" "A" "\xEF\xBF\xBD");
+    CHECK(n == strlen(out));
+    CHECK_NEAR(adv, 12 * 6.0);
+
+    /* Capacity 5: exactly the first five bytes of the sequence, and the
+     * advance still covers every code in the run. */
+    char small[8];
+    memset(small, 'Z', sizeof small);
+    double adv2 = 0;
+    size_t n2 = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, small, 5, &adv2);
+    CHECK(n2 == 5);
+    CHECK(!memcmp(small, "fiABC", 5));
+    CHECK(small[5] == 'Z'); /* no write past capacity */
+    CHECK_NEAR(adv2, 12 * 6.0);
+
+    /* Capacity 1 holds only the first byte of the first scalar: the result
+     * stays a byte prefix of the full text and the buffer is not overrun. */
+    char tiny[2] = {'Z', 'Z'};
+    double adv3 = 0;
+    size_t n3 = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, tiny, 1, &adv3);
+    CHECK(n3 == 1);
+    CHECK(tiny[0] == 'f');
+    CHECK(tiny[1] == 'Z');
+    CHECK_NEAR(adv3, 12 * 6.0);
+
+    /* NULL buffer measures only: nothing written, advance still exact. */
+    double adv4 = 0;
+    size_t n4 = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, NULL, 0, &adv4);
+    CHECK(n4 == 0);
+    CHECK_NEAR(adv4, 12 * 6.0);
+
+    /* Drawing and extraction use the same decoder: a paint run reports the
+     * same horizontal advance, and its first glyph is the first scalar 'f'. */
+    bp_font_cache *cache = bp_font_cache_create(NULL);
+    CHECK(cache != NULL);
+    canvas *cv = canvas_new(240, 120);
+    static const float black[3] = {0, 0, 0};
+    bp_mat m = {1, 0, 0, -1, 20, 100};
+    double padv = 0;
+    bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, true);
+    CHECK(f != NULL);
+    bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &cv->s};
+    CHECK(bp_font_run(f, bytes, 1, 24.0, 0.0, 0.0, &pp, NULL, 0, &padv) == 0);
+    /* One code at size 24. The simple font declares no /Widths, so the drawing
+     * path takes the advance measured from the collection fallback face for
+     * the first scalar 'f' (positive, under one em); extraction alone would
+     * report the half-em guess 12. */
+    CHECK(padv > 0.0 && padv < 24.0);
+    int x0, y0, x1, y1;
+    CHECK(canvas_ink(cv, &x0, &y0, &x1, &y1) > 0);
+    canvas_free(cv);
+    bp_font_cache_destroy(cache);
+    close_font(&o);
+    free(pdf.p);
+    pdf_free(&p);
+}
+
+/* Identity-H without ToUnicode: CID == code, only printable scalars are text. */
+static void test_identity_fallback(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    pdf_t p = {0};
+    cid_pdf(&p, "CIDFontType2", "/Encoding /Identity-H", "/DW 500", NULL, 0, NULL, NULL, NULL, 0,
+            content, sizeof content - 1);
+    buf pdf = emit_pdf(&p);
+    opened o;
+    if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+    bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, false);
+    CHECK(f && !bp_font_vertical(f));
+    /* CIDs: 0041 'A', 00E9 'eacute', then 0000, 0009, 007F, D800, FFFF, D83D
+     * which have no printable scalar; the trailing odd byte is ignored. */
+    static const uint8_t bytes[] = {0x00, 0x41, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x09, 0x00, 0x7F,
+                                    0xD8, 0x00, 0xFF, 0xFF, 0xD8, 0x3D, 0x41};
+    char out[96] = {0};
+    double adv = 0;
+    size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+    CHECK(n == 21); /* 1 + 2 + 6 * 3 bytes of UTF-8 */
+    CHECK_STR(out, "A\xC3\xA9\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD");
+    /* Eight complete codes at /DW 500, size 12; the odd byte adds nothing. */
+    CHECK_NEAR(adv, 8 * 6.0);
+    close_font(&o);
+    free(pdf.p);
+    pdf_free(&p);
+}
+
+static const char VERTICAL_CMAP[] =
+    "/CIDInit /ProcSet findresource begin\n"
+    "12 dict begin\n"
+    "begincmap\n"
+    "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def\n"
+    "/CMapName /FontTest-V def\n"
+    "/CMapType 1 def\n"
+    "/WMode 1 def\n"
+    "1 begincodespacerange\n"
+    "<00> <FF>\n"
+    "endcodespacerange\n"
+    "4 begincidchar\n"
+    "<01> 5\n"
+    "<02> 6\n"
+    "<03> 7\n"
+    "<20> 8\n"
+    "endcidchar\n"
+    "endcmap\n"
+    "CMapName currentdict /CMap defineresource pop\n"
+    "end\n"
+    "end\n";
+
+static const char VERTICAL_BF[] =
+    "/CIDInit /ProcSet findresource begin\n"
+    "12 dict begin\n"
+    "begincmap\n"
+    "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+    "/CMapName /FontTest-UCS def\n"
+    "/CMapType 2 def\n"
+    "1 begincodespacerange\n"
+    "<00> <FF>\n"
+    "endcodespacerange\n"
+    "4 beginbfchar\n"
+    "<01> <00660069>\n"
+    "<02> <00E9>\n"
+    "<03> <03A9>\n"
+    "<20> <0020>\n"
+    "endbfchar\n"
+    "endcmap\n"
+    "CMapName currentdict /CMap defineresource pop\n"
+    "end\n"
+    "end\n";
+
+/* Vertical writing: CMap WMode 1 selects the vertical path. The advance is
+ * the y displacement from /W2 and /DW2 (default -1000) plus Tc and Tw, and
+ * the extraction text is unchanged. */
+static void test_vertical_extract(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    pdf_t p = {0};
+    cid_pdf(&p, "CIDFontType2", "/Encoding 8 0 R",
+            "/DW 1000 /DW2 [880 -1000] /W2 [5 [-800 400 900] 6 [-900 300 850]]",
+            NULL, 0, NULL, VERTICAL_BF, (const uint8_t *)VERTICAL_CMAP, strlen(VERTICAL_CMAP),
+            content, sizeof content - 1);
+    buf pdf = emit_pdf(&p);
+    opened o;
+    if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+    bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, false);
+    CHECK(f && bp_font_vertical(f));
+    {
+        bp_val *darr = bp_dict_get_resolved(o.doc, &o.arena, o.f1, "DescendantFonts");
+        bp_val *cf = darr && darr->type == BP_VAL_ARRAY && darr->u.arr.len > 0
+                         ? bp_resolve(o.doc, &o.arena, darr->u.arr.items[0]) : NULL;
+        bp_widths *wv = cf ? bp_widths_create(o.doc, &o.arena, cf, true) : NULL;
+        double a1 = 0, a2 = 0, a3 = 0;
+        if (wv) bp_widths_vertical(wv, 5, &a1, &a2, &a3);
+        CHECK(wv && a1 == -800.0 && a2 == 400.0 && a3 == 900.0);
+        if (wv) bp_widths_vertical(wv, 8, &a1, &a2, &a3);
+        CHECK(wv && a1 == -1000.0 && a2 == 500.0 && a3 == 880.0);
+        /* The custom CMap maps the codes to CIDs 5, 6, 8, 7 in that order. */
+        bp_val *enc = bp_dict_get_resolved(o.doc, &o.arena, o.f1, "Encoding");
+        bp_cidmap *m = bp_cidmap_create(o.doc, &o.arena, enc);
+        CHECK(m != NULL && bp_cidmap_vertical(m));
+        if (m) {
+            static const uint8_t in[] = {0x01, 0x02, 0x20, 0x03};
+            static const unsigned want[] = {5, 6, 8, 7};
+            for (size_t k = 0; k < 4; k++) {
+                uint32_t mc = 0;
+                unsigned mid = 0;
+                int used = bp_cidmap_next(m, in + k, 1, &mc, &mid);
+                if (used != 1 || mc != in[k] || mid != want[k])
+                    FAILF("cidmap code %02X: used %d code %u cid %u", in[k], used, mc, mid);
+                g_checks++;
+            }
+        }
+    }
+    /* 01 -> CID 5 (w1y -800, v 400,900), 02 -> CID 6 (-900, 300,850),
+     * 20 -> CID 8 (DW2 defaults: w1y -1000, vx = DW/2 = 500, vy 880),
+     * 03 -> CID 7 (same defaults). */
+    static const uint8_t bytes[] = {0x01, 0x02, 0x20, 0x03};
+    char out[64] = {0};
+    double adv = 0;
+    size_t n = extract(&o, bytes, sizeof bytes, 1000.0, 10.0, 100.0, out, sizeof out - 1, &adv);
+    CHECK(n == 7); /* "fi" 2 + eacute 2 + space 1 + Omega 2 */
+    CHECK_STR(out, "fi\xC3\xA9 \xCE\xA9");
+    /* Per code at size 1000: w1y + 10 (Tc), plus Tw 100 on the 1-byte space:
+     * (-800+10) + (-900+10) + (-1000+10+100) + (-1000+10) = -3560. */
+    CHECK_NEAR(adv, -3560.0);
+    /* At size 200 the w1y terms scale, Tc and Tw do not:
+     * (-160+10) + (-180+10) + (-200+10+100) + (-200+10) = -600. */
+    char out2[64] = {0};
+    double adv2 = 0;
+    size_t n2 = extract(&o, bytes, sizeof bytes, 200.0, 10.0, 100.0, out2, sizeof out2 - 1, &adv2);
+    CHECK(n2 == n);
+    CHECK_STR(out2, "fi\xC3\xA9 \xCE\xA9");
+    CHECK_NEAR(adv2, -600.0);
+    /* Identity-V: native identity mapping, vertical by definition, and the
+     * CID-derived Unicode fallback still recovers printable characters. */
+    close_font(&o);
+    free(pdf.p);
+    pdf_free(&p);
+
+    pdf_t q = {0};
+    cid_pdf(&q, "CIDFontType2", "/Encoding /Identity-V", "/DW 500", NULL, 0, NULL, NULL, NULL, 0,
+            content, sizeof content - 1);
+    buf qpdf = emit_pdf(&q);
+    opened qo;
+    if (open_font(&qo, &qpdf) == 0) {
+        bp_pdf_font *qf = bp_pdf_font_get(qo.doc, &qo.arena, qo.f1, false);
+        CHECK(qf && bp_font_vertical(qf));
+        char qout[32] = {0};
+        double qadv = 0;
+        static const uint8_t qb[] = {0x00, 0x41, 0x00, 0x42};
+        size_t qn = extract(&qo, qb, sizeof qb, 12.0, 0.0, 0.0, qout, sizeof qout - 1, &qadv);
+        CHECK(qn == 2);
+        CHECK_STR(qout, "AB");
+        CHECK_NEAR(qadv, 2 * (-1000.0 * 12.0 / 1000.0));
+        close_font(&qo);
+    }
+    free(qpdf.p);
+    pdf_free(&q);
+}
+
+/* -------------------- embedded CFF font helpers -------------------- */
+
+static unsigned be16(const uint8_t *p) { return ((unsigned)p[0] << 8) | p[1]; }
+static uint32_t be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* Glyph index for `cp` in a TrueType/OpenType face (cmap formats 12 and 4). */
+static uint32_t sfnt_gid(const uint8_t *d, size_t len, uint32_t cp) {
+    if (len < 12) return 0;
+    unsigned nt = be16(d + 4);
+    if (12u + 16u * nt > len) return 0;
+    const uint8_t *cm = NULL;
+    for (unsigned i = 0; i < nt; i++) {
+        const uint8_t *rec = d + 12 + 16 * i;
+        if (!memcmp(rec, "cmap", 4)) {
+            uint32_t off = be32(rec + 8);
+            if (off + 4 <= len) cm = d + off;
+            break;
+        }
+    }
+    if (!cm) return 0;
+    unsigned nsub = be16(cm + 2);
+    for (int pass = 0; pass < 2; pass++) {
+        for (unsigned i = 0; i < nsub; i++) {
+            const uint8_t *rec = cm + 4 + 8 * i;
+            if ((size_t)(rec - d) + 8 > len) break;
+            const uint8_t *sub = cm + be32(rec + 4);
+            if ((size_t)(sub - d) + 16 > len) continue;
+            unsigned fmt = be16(sub);
+            if (pass == 0 && fmt == 12) {
+                uint32_t ng = be32(sub + 12);
+                if ((size_t)(sub - d) + 16 + (size_t)ng * 12 > len) continue;
+                for (uint32_t g = 0; g < ng; g++) {
+                    const uint8_t *grp = sub + 16 + (size_t)g * 12;
+                    uint32_t s = be32(grp), e = be32(grp + 4), gid = be32(grp + 8);
+                    if (cp >= s && cp <= e) return gid + (cp - s);
+                }
+            }
+            if (pass == 1 && fmt == 4) {
+                unsigned seg = be16(sub + 6) / 2;
+                const uint8_t *ends = sub + 14;
+                const uint8_t *starts = ends + 2 * seg + 2;
+                const uint8_t *deltas = starts + 2 * seg;
+                const uint8_t *ranges = deltas + 2 * seg;
+                if ((size_t)(ranges - d) + 2 * seg + 2 > len) continue;
+                for (unsigned s = 0; s < seg; s++) {
+                    unsigned e = be16(ends + 2 * s), st = be16(starts + 2 * s);
+                    if (cp < st || cp > e) continue;
+                    int delta = (int16_t)be16(deltas + 2 * s);
+                    unsigned ro = be16(ranges + 2 * s);
+                    if (!ro) return (uint32_t)((int)cp + delta) & 0xFFFFu;
+                    const uint8_t *gp = ranges + 2 * s + ro + 2 * (cp - st);
+                    if ((size_t)(gp - d) + 2 > len) return 0;
+                    unsigned g = be16(gp);
+                    return g ? (uint32_t)((int)g + delta) & 0xFFFFu : 0;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static uint8_t *read_all(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long n = ftell(f);
+    if (n <= 0 || n > (64 << 20)) { fclose(f); return NULL; }
+    rewind(f);
+    uint8_t *d = malloc((size_t)n);
+    if (!d) { fclose(f); return NULL; }
+    if (fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); fclose(f); return NULL; }
+    fclose(f);
+    *len = (size_t)n;
+    return d;
+}
+
+static const char *find_otf(int argc, char **argv) {
+    static const char *cands[] = {
+        "/usr/share/fonts/gsfonts/NimbusSans-Regular.otf",
+        "/usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf",
+        "/usr/share/fonts/type1/urw-base35/NimbusSans-Regular.otf",
+        "/usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf",
+        "/usr/share/fonts/urw-base35/NimbusSans-Regular.otf",
+    };
+    const char *e = getenv("CFF_OTF");
+    if (argc > 1 && argv[1] && *argv[1]) e = argv[1];
+    if (e && *e) {
+        FILE *f = fopen(e, "rb");
+        if (f) { fclose(f); return e; }
+    }
+    for (size_t i = 0; i < sizeof cands / sizeof cands[0]; i++) {
+        FILE *f = fopen(cands[i], "rb");
+        if (f) { fclose(f); return cands[i]; }
+    }
+    return NULL;
+}
+
+/* Vertical paint: CIDFontType0 with FontFile3, a custom WMode 1 CMap that maps
+ * code 0x01 to the CID of 'W'. The pixel buffer must be identical to painting
+ * the same glyph horizontally with the pen moved to the glyph's horizontal
+ * origin, that is the vertical pen translated by -v (vx = 150 and vy = 870
+ * from the /W2 entry for this CID, w1y = -1000 from /DW2; at size 100 the
+ * translation is (-15, -87)). It must differ from painting CID 1, which is
+ * what using the character code or a wrong mapping would select. */
+static void test_vertical_paint(int argc, char **argv) {
+    const char *path = find_otf(argc, argv);
+    if (!path) { printf("SKIP vertical paint: no CFF OpenType font found\n"); return; }
+    size_t flen = 0;
+    uint8_t *font = read_all(path, &flen);
+    if (!font) { printf("SKIP vertical paint: cannot read %s\n", path); return; }
+    uint32_t gid = sfnt_gid(font, flen, 'W');
+    if (gid == 0 || gid > 65000 || gid == 1) {
+        printf("SKIP vertical paint: no usable 'W' glyph in %s\n", path);
+        free(font);
+        return;
+    }
+    static const uint8_t content[] = CONTENT_TEXT;
+    static const float black[3] = {0, 0, 0};
+    enum { W = 300, H = 260 };
+
+    /* A: vertical, custom CMap WMode 1, CID = gid. */
+    char vcmap[768];
+    snprintf(vcmap, sizeof vcmap,
+             "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+             "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def\n"
+             "/CMapName /FontTest-V def\n/CMapType 1 def\n/WMode 1 def\n"
+             "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+             "1 begincidchar\n<01> %u\nendcidchar\n"
+             "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
+             gid);
+    canvas *va = NULL, *hb = NULL, *hc = NULL;
+    bp_font_cache *cache = bp_font_cache_create(NULL);
+    if (!cache) { free(font); return; }
+    {
+        pdf_t p = {0};
+        char vextra[160];
+        snprintf(vextra, sizeof vextra, "/DW 1000 /DW2 [870 -1000] /W2 [%u [-1000 150 870]]", gid);
+        cid_pdf(&p, "CIDFontType0", "/Encoding 8 0 R", vextra,
+                font, flen, "FontFile3", NULL, (const uint8_t *)vcmap, strlen(vcmap), content,
+                sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, true);
+            CHECK(f && bp_font_vertical(f));
+            va = canvas_new(W, H);
+            bp_mat m = {1, 0, 0, -1, 120, 80};
+            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &va->s};
+            double adv = 0;
+            static const uint8_t code[] = {0x01};
+            CHECK(bp_font_run(f, code, 1, 100.0, 0.0, 0.0, &pp, NULL, 0, &adv) == 0);
+            CHECK_NEAR(adv, -100.0); /* DW2 w1y -1000 at size 100 */
+            int x0, y0, x1, y1;
+            int ink = canvas_ink(va, &x0, &y0, &x1, &y1);
+            CHECK(ink > 100);
+            CHECK(x0 >= 0 && y0 >= 0 && x1 < W && y1 < H);
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    /* B: horizontal reference, CID == gid, pen already at the glyph's
+     * horizontal origin: text origin (120, 80) translated by (-15, -87) in
+     * text space lands at device (105, 167) under the y-flipped matrix. */
+    {
+        pdf_t p = {0};
+        cid_pdf(&p, "CIDFontType0", "/Encoding /Identity-H", "/DW 1000", font, flen, "FontFile3",
+                NULL, NULL, 0, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, true);
+            CHECK(f && !bp_font_vertical(f));
+            hb = canvas_new(W, H);
+            bp_mat m = {1, 0, 0, -1, 105, 167};
+            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &hb->s};
+            double adv = 0;
+            uint8_t code[2] = {(uint8_t)(gid >> 8), (uint8_t)(gid & 0xFF)};
+            CHECK(bp_font_run(f, code, 2, 100.0, 0.0, 0.0, &pp, NULL, 0, &adv) == 0);
+            CHECK_NEAR(adv, 100.0);
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    /* C: horizontal with CID 1 (wrong glyph), same pen. */
+    {
+        pdf_t p = {0};
+        cid_pdf(&p, "CIDFontType0", "/Encoding /Identity-H", "/DW 1000", font, flen, "FontFile3",
+                NULL, NULL, 0, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, true);
+            hc = canvas_new(W, H);
+            if (f) {
+                bp_mat m = {1, 0, 0, -1, 105, 167};
+                bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &hc->s};
+                double adv = 0;
+                static const uint8_t code[2] = {0x00, 0x01};
+                (void)bp_font_run(f, code, 2, 100.0, 0.0, 0.0, &pp, NULL, 0, &adv);
+            }
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    if (va && hb) {
+        size_t bytes = (size_t)W * H * 4 * sizeof(float);
+        CHECK(!memcmp(va->px, hb->px, bytes));
+    }
+    if (va && hc) {
+        size_t bytes = (size_t)W * H * 4 * sizeof(float);
+        CHECK(memcmp(va->px, hc->px, bytes) != 0);
+    }
+    canvas_free(va);
+    canvas_free(hb);
+    canvas_free(hc);
+    bp_font_cache_destroy(cache);
+    free(font);
+}
+
+int main(int argc, char **argv) {
+    test_simple_fallback();
+    test_simple_multi();
+    test_identity_fallback();
+    test_vertical_extract();
+    test_vertical_paint(argc, argv);
+    if (g_fail) {
+        fprintf(stderr, "font tests: %d failure(s) out of %zu checks\n", g_fail, g_checks);
+        return 1;
+    }
+    printf("OK: font tests passed (%zu checks)\n", g_checks);
+    return 0;
+}

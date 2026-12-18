@@ -1,0 +1,157 @@
+# Manual build and static linking
+
+`kret-pdf-engine` builds with either Make or CMake (3.22+) from the same sources and the same set of compile-time toggles. This page covers the toggles, a build without any optional library, and how to link a program against the static archive `libkret_pdf_engine.a`.
+
+## Dependencies
+
+Always required:
+
+- A C11 compiler and toolchain (`make` + `ar`, or CMake 3.22+)
+- `zlib` (`-lz`), `libm` (`-lm`), `pthreads` (`-lpthread`)
+- `pkg-config` (optional: only used to auto-detect the optional libraries and to print their link flags)
+
+Optional, each enabled only when both its toggle is on and the library is found:
+
+| Feature | Toggle (Make / CMake) | Macro | pkg-config package | Link flag |
+| --- | --- | --- | --- | --- |
+| Embedded PDF font outlines (FreeType) | `FREETYPE` / `KRET_PDF_FREETYPE` | `BP_HAVE_FREETYPE` | `freetype2` | `-lfreetype` |
+| JPEG 2000 / JPX images (OpenJPEG `libopenjp2`) | `OPENJPEG` / `KRET_PDF_OPENJPEG` | `BP_HAVE_OPENJPEG` | `libopenjp2` | `-lopenjp2` |
+| JBIG2 images (jbig2dec) | `JBIG2DEC` / `KRET_PDF_JBIG2DEC` | `BP_HAVE_JBIG2DEC` | `jbig2dec` | `-ljbig2dec` |
+
+There is no TIFF library dependency or toggle: the CCITT G3/G4 fax decoder in `src/bp_fax.c` is self-contained, so TIFF images need no external package.
+
+The modules `src/bp_cidmap.c`, `src/bp_jpx.c`, `src/bp_fax.c`, `src/bp_jbig2.c`, `src/bp_layout.c` and `src/bp_docfonts.c` are always compiled. When an optional library is not found or its toggle is off, the matching module compiles its built-in fallback (stub) path and the engine still builds; only the feature provided by that library is unavailable.
+
+`src/bp_docfonts.c` needs no toggle or external library: the per-document cache of decoded embedded-font programs it provides is created lazily on first use, bounded by default according to the document memory budget (8, 16 or 32 MiB total, 64 entries), trimmed by `bp_trim_caches()` and freed by `bp_close()`.
+
+## Building with Make
+
+```sh
+make -j
+```
+
+This produces the static archive `build/libkret_pdf_engine.a` and the shared library `build/libkret_pdf_engine.so` (Linux) or `build/libkret_pdf_engine.dylib` (macOS). `make static` and `make shared` build only one of the two.
+
+Toggles are ordinary make variables. Each defaults to `1` when `pkg-config` can see the library, and `0` otherwise:
+
+```sh
+# All optional libraries as auto-detected by pkg-config
+make -j
+
+# Minimal build: zlib, libm and pthreads only
+make OPENJPEG=0 JBIG2DEC=0 FREETYPE=0 -j
+
+# Force a library on, or off, regardless of pkg-config
+make OPENJPEG=1 JBIG2DEC=0 -j
+```
+
+When pkg-config is not available on the target system, force the toggle on and supply the flags yourself:
+
+```sh
+make OPENJPEG=1 \
+  OPENJPEG_CFLAGS=-I/usr/local/include/openjpeg-2.5 \
+  OPENJPEG_LIBS="-L/usr/local/lib -lopenjp2" \
+  JBIG2DEC=0 FREETYPE=0 -j
+```
+
+`OPENJPEG_CFLAGS`/`OPENJPEG_LIBS` and `JBIG2DEC_CFLAGS`/`JBIG2DEC_LIBS` default to `pkg-config --cflags` / `pkg-config --libs` of the package. `CFLAGS`, `LDFLAGS`, `LDLIBS` and `BUILD_DIR` can be overridden as before.
+
+Object files are not rebuilt when a toggle changes: run `make clean` after switching any `FREETYPE`, `OPENJPEG` or `JBIG2DEC` value.
+
+## Building with CMake
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+Without `-DBUILD_SHARED_LIBS=ON` the target `kret_pdf_engine` is the static archive `build/libkret_pdf_engine.a`; with `-DBUILD_SHARED_LIBS=ON` it is the shared library. The target is usable in-tree as `kret_pdf_engine::kret_pdf_engine` (via `add_subdirectory` or `FetchContent`).
+
+CMake options:
+
+- `KRET_PDF_FREETYPE` (default `ON`): use FreeType when `find_package(Freetype)` succeeds.
+- `KRET_PDF_OPENJPEG` (default `ON`): use `libopenjp2` when `find_package(OpenJPEG)` or pkg-config `libopenjp2` succeeds.
+- `KRET_PDF_JBIG2DEC` (default `ON`): use `libjbig2dec` when pkg-config `jbig2dec` succeeds, falling back to `find_path(jbig2.h)` / `find_library(jbig2dec)`.
+- `KRET_PDF_NATIVE_ARCH` (default `ON`): host CPU tuning (`-mcpu=native` / `-march=native`) in Release builds.
+- `KRET_PDF_INSTALL` (default `ON`): install rules and the exported target set.
+
+Each optional toggle is `ON` by default, but the library is only linked if it is actually found; an option set to `OFF` never links or defines that library.
+
+```sh
+# Minimal static build
+cmake -B build-min -DCMAKE_BUILD_TYPE=Release \
+  -DKRET_PDF_FREETYPE=OFF -DKRET_PDF_OPENJPEG=OFF \
+  -DKRET_PDF_JBIG2DEC=OFF
+cmake --build build-min --parallel
+
+# Shared build with defaults
+cmake -B build-shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build build-shared --parallel
+```
+
+After changing an option on the command line, re-run the `cmake -B ...` configure command before building.
+
+## Static linking with the C compiler
+
+The static archive does not pull its dependencies in: apart from the vendored header-only code compiled into its objects (`third_party/stb_image.h`, `stb_truetype.h`), zlib, libm, pthreads and any enabled optional library must be supplied on the link line. On Unix linkers the archive must come before the libraries it depends on:
+
+```sh
+cc app.c -Iinclude build/libkret_pdf_engine.a -lz -lm -lpthread -o app
+```
+
+That is the complete line for a minimal build (`OPENJPEG=0 JBIG2DEC=0 FREETYPE=0`, or the CMake minimal build above). The engine's public header `include/kret_pdf_engine.h` does not include any optional library header, so callers never need those `-I` flags; the OpenJPEG, FreeType and jbig2dec headers are only needed while compiling the engine's own objects.
+
+### Adding the optional libraries
+
+If the archive was built with optional libraries enabled, add the link flags of each one that was linked. Ask pkg-config for them, or use the table above:
+
+```sh
+cc app.c -Iinclude build/libkret_pdf_engine.a \
+  $(pkg-config --libs freetype2 libopenjp2 jbig2dec) \
+  -lz -lm -lpthread -o app
+```
+
+Drop from that list any library that was not linked (toggle off, or not installed at build time). If you supplied custom flags through `OPENJPEG_LIBS` or `JBIG2DEC_LIBS`, or built against libraries in a non-standard prefix, use the same `-L`/`-l` flags at the application link step and add the runtime library search path (`-Wl,-rpath,/path/to/lib`) for shared versions of those libraries.
+
+On macOS the pthreads flag is not needed (`-lz` and `-lm` resolve from the SDK), so the minimal line is:
+
+```sh
+cc app.c -Iinclude build/libkret_pdf_engine.a -lz -lm -o app
+```
+
+### Linking static third-party libraries
+
+If the optional libraries themselves are static archives (for example a static OpenJPEG or jbig2dec, or a cross-build sysroot), their own transitive dependencies must be listed after them. `pkg-config --static --libs` prints that closure:
+
+```sh
+cc app.c -Iinclude build/libkret_pdf_engine.a \
+  $(pkg-config --static --libs libopenjp2 jbig2dec freetype2) \
+  -lz -lm -lpthread -o app
+```
+
+CMake's `FindPkgConfig` module does not use the static closure, so when the third-party libraries are static archives link the application with the explicit compiler command above (or add the closure printed by `pkg-config --static --libs` to your target's link libraries).
+
+### Platform notes
+
+- Linux/glibc: `-lpthread` is a no-op on glibc 2.34 and newer but required on older ones. For a fully static executable add `-static` before the libraries; FreeType and jbig2dec then also need their closures from `pkg-config --static --libs`.
+- macOS: use `build/libkret_pdf_engine.a`; there is no separate `-lpthread`, and `-lz`/`-lm` come from the SDK.
+- Windows (MinGW/MSYS2): pthreads is provided by the toolchain's `libwinpthread` package; pass the toolchain's equivalent of `-lpthread` and the zlib package's link flag.
+
+## Linking through an installed CMake package
+
+`cmake --install build --prefix /some/prefix` installs `libkret_pdf_engine.a` (or the shared library), `include/kret_pdf_engine.h` and the exported target set under `lib/cmake/kret_pdf_engine/`. The export carries the target's dependencies as link-only requirements, so a consumer project includes the targets file after finding the same packages:
+
+```cmake
+find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
+# Add the packages the installed archive was built with, for example:
+#   find_package(Freetype REQUIRED)
+#   find_package(OpenJPEG REQUIRED)
+#   find_package(PkgConfig REQUIRED)
+#   pkg_check_modules(JBIG2DEC REQUIRED IMPORTED_TARGET jbig2dec)
+include(/some/prefix/lib/cmake/kret_pdf_engine/kret_pdf_engineTargets.cmake)
+add_executable(my_app main.c)
+target_link_libraries(my_app PRIVATE kret_pdf_engine::kret_pdf_engine)
+```
+
+The static archive's optional dependencies are recorded as the CMake targets that were found when the engine was configured (`Freetype::Freetype`, and for OpenJPEG `OpenJPEG::OpenJPEG`, `openjp2` or `PkgConfig::OPENJP2` depending on how it was found, and `PkgConfig::JBIG2DEC` for jbig2dec), which is why the consumer calls the matching `find_package` for each of them first. For jbig2dec found only through the `find_path`/`find_library` fallback the export records the plain library path or name instead. When the same project adds the engine through `add_subdirectory` or `FetchContent`, all dependencies are wired into the consuming target automatically with the `KRET_PDF_*` options above.

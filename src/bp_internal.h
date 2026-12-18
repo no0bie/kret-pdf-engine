@@ -435,6 +435,11 @@ typedef struct bp_shading_cache_entry {
 /* Font cache */
 typedef struct bp_font_cache bp_font_cache;
 
+/* Per-document decoded font-program cache (bp_docfonts.c). Created lazily by
+ * the first bp_docfonts_program_acquire() or bp_docfonts_set_limits(); owned
+ * and freed by bp_close() via bp_docfonts_destroy(). */
+typedef struct bp_docfonts bp_docfonts;
+
 struct bp_doc {
     const uint8_t *data;
     size_t data_len;
@@ -472,6 +477,7 @@ struct bp_doc {
     int sh_cache_cap;
 
     bp_font_cache *fonts;
+    bp_docfonts *docfonts;     /* LAZY decoded embedded-font program cache; NULL until first use */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 };

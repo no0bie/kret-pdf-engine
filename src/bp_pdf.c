@@ -18,6 +18,7 @@
 #endif
 
 #include "bp_internal.h"
+#include "bp_docfonts.h"
 #include "bp_par_flate.h"
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -2604,6 +2605,9 @@ void bp_trim_caches(bp_doc *doc) {
         bp_font_cache_trim(doc->fonts);
     }
     pthread_mutex_unlock(&doc->cache_mu);
+    /* bp_docfonts_trim() takes doc->cache_mu itself, so it runs after the
+     * unlock above. Programs still referenced by a live arena stay alive. */
+    bp_docfonts_trim(doc);
 #if defined(__linux__) && defined(__GLIBC__)
     (void)malloc_trim(0);
 #endif
@@ -2615,6 +2619,11 @@ void bp_close(bp_doc *doc) {
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         free_objstm_slot(&doc->objstm_cache[i]);
     }
+    /* Free the per-document decoded font-program cache before its document
+     * mutex goes away: bp_docfonts_destroy() locks doc->cache_mu. It is a
+     * no-op when the cache was never created (including early bp_close() on
+     * a partially opened bp_doc), and does not create one. */
+    bp_docfonts_destroy(doc);
     pthread_mutex_destroy(&doc->cache_mu);
 
     free(doc->tree_idx.page_objs);

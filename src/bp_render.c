@@ -283,6 +283,18 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 #define BP_MAX_GSTATE 64
 #define BP_MAX_OPS    64
 
+/* Type 3 CharProc bookkeeping (d0/d1 operands, captured by the cold-op handler).
+ * Depth/budget values bound recursion through glyph descriptions that show text. */
+#define BP_TYPE3_MAX_NESTING    8
+#define BP_TYPE3_GLYPH_BUDGET   262144u
+
+typedef struct bp_t3_metrics {
+    bool have_width;      /* d0 or d1 seen: wx/wy valid */
+    bool have_bbox;       /* d1 seen: bbox[] valid */
+    double wx, wy;        /* horizontal/vertical displacement in glyph space */
+    double bbox[4];       /* d1 glyph bounding box [llx lly urx ury] in glyph space */
+} bp_t3_metrics;
+
 typedef struct bp_gstate {
     bp_mat ctm;
     float fill_rgb[3];
@@ -325,6 +337,15 @@ typedef struct bp_gstate {
     double h_scale;
     double text_rise;
     int render_mode;
+
+    /* Native Type 3 fonts. type3_font is the /Subtype /Type3 font dictionary selected by
+     * Tf, type3_resources the resources in effect there (used when the font has no
+     * /Resources of its own). type3_depth counts nested glyph descriptions and
+     * type3_budget is the shared work budget of the enclosing text-show operation. */
+    const bp_val *type3_font;
+    const bp_val *type3_resources;
+    int type3_depth;
+    uint32_t *type3_budget;
 } bp_gstate;
 
 static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
@@ -356,6 +377,207 @@ static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
     gs->clip_mask = buf;
     gs->clip_owned = true;
     return true;
+}
+
+/* ==================== Type 3 Fonts: Encoding, Selection, CharProcs ==================== */
+
+/* Code -> glyph-name tables for the four base encodings that a Type 3 /Encoding may
+ * name (or inherit through /BaseEncoding). Names are offsets into bp_t3_name_pool;
+ * offset 0 is ".notdef". The pool is the Adobe encoding vectors as shipped by
+ * ReportLab's _fontdata_enc_* tables (Standard, WinAnsi, MacRoman, Symbol). */
+static const char bp_t3_name_pool[] =
+    ".notdef\0space\0exclam\0quotedbl\0numbersign\0dollar\0percent\0ampersand\0quote"
+    "right\0parenleft\0parenright\0asterisk\0plus\0comma\0hyphen\0period\0slash\0zer"
+    "o\0one\0two\0three\0four\0five\0six\0seven\0eight\0nine\0colon\0semicolon\0less"
+    "\0equal\0greater\0question\0at\0A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0"
+    "Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0bracketleft\0backslash\0bracketright\0asciicircum"
+    "\0underscore\0quoteleft\0a\0b\0c\0d\0e\0f\0g\0h\0i\0j\0k\0l\0m\0n\0o\0p\0q\0r\0"
+    "s\0t\0u\0v\0w\0x\0y\0z\0braceleft\0bar\0braceright\0asciitilde\0exclamdown\0cen"
+    "t\0sterling\0fraction\0yen\0florin\0section\0currency\0quotesingle\0quotedbllef"
+    "t\0guillemotleft\0guilsinglleft\0guilsinglright\0fi\0fl\0endash\0dagger\0dagger"
+    "dbl\0periodcentered\0paragraph\0bullet\0quotesinglbase\0quotedblbase\0quotedblr"
+    "ight\0guillemotright\0ellipsis\0perthousand\0questiondown\0grave\0acute\0circum"
+    "flex\0tilde\0macron\0breve\0dotaccent\0dieresis\0ring\0cedilla\0hungarumlaut\0o"
+    "gonek\0caron\0emdash\0AE\0ordfeminine\0Lslash\0Oslash\0OE\0ordmasculine\0ae\0do"
+    "tlessi\0lslash\0oslash\0oe\0germandbls\0Euro\0Scaron\0Zcaron\0trademark\0scaron"
+    "\0zcaron\0Ydieresis\0brokenbar\0copyright\0logicalnot\0registered\0degree\0plus"
+    "minus\0twosuperior\0threesuperior\0mu\0onesuperior\0onequarter\0onehalf\0threeq"
+    "uarters\0Agrave\0Aacute\0Acircumflex\0Atilde\0Adieresis\0Aring\0Ccedilla\0Egrav"
+    "e\0Eacute\0Ecircumflex\0Edieresis\0Igrave\0Iacute\0Icircumflex\0Idieresis\0Eth\0"
+    "Ntilde\0Ograve\0Oacute\0Ocircumflex\0Otilde\0Odieresis\0multiply\0Ugrave\0Uacut"
+    "e\0Ucircumflex\0Udieresis\0Yacute\0Thorn\0agrave\0aacute\0acircumflex\0atilde\0"
+    "adieresis\0aring\0ccedilla\0egrave\0eacute\0ecircumflex\0edieresis\0igrave\0iac"
+    "ute\0icircumflex\0idieresis\0eth\0ntilde\0ograve\0oacute\0ocircumflex\0otilde\0"
+    "odieresis\0divide\0ugrave\0uacute\0ucircumflex\0udieresis\0yacute\0thorn\0ydier"
+    "esis\0universal\0existential\0suchthat\0asteriskmath\0minus\0congruent\0Alpha\0"
+    "Beta\0Chi\0Delta\0Epsilon\0Phi\0Gamma\0Eta\0Iota\0theta1\0Kappa\0Lambda\0Mu\0Nu"
+    "\0Omicron\0Pi\0Theta\0Rho\0Sigma\0Tau\0Upsilon\0sigma1\0Omega\0Xi\0Psi\0Zeta\0t"
+    "herefore\0perpendicular\0radicalex\0alpha\0beta\0chi\0delta\0epsilon\0phi\0gamm"
+    "a\0eta\0iota\0phi1\0kappa\0lambda\0nu\0omicron\0pi\0theta\0rho\0sigma\0tau\0ups"
+    "ilon\0omega1\0omega\0xi\0psi\0zeta\0similar\0Upsilon1\0minute\0lessequal\0infin"
+    "ity\0club\0diamond\0heart\0spade\0arrowboth\0arrowleft\0arrowup\0arrowright\0ar"
+    "rowdown\0second\0greaterequal\0proportional\0partialdiff\0notequal\0equivalence"
+    "\0approxequal\0arrowvertex\0arrowhorizex\0carriagereturn\0aleph\0Ifraktur\0Rfra"
+    "ktur\0weierstrass\0circlemultiply\0circleplus\0emptyset\0intersection\0union\0p"
+    "ropersuperset\0reflexsuperset\0notsubset\0propersubset\0reflexsubset\0element\0"
+    "notelement\0angle\0gradient\0registerserif\0copyrightserif\0trademarkserif\0pro"
+    "duct\0radical\0dotmath\0logicaland\0logicalor\0arrowdblboth\0arrowdblleft\0arro"
+    "wdblup\0arrowdblright\0arrowdbldown\0lozenge\0angleleft\0registersans\0copyrigh"
+    "tsans\0trademarksans\0summation\0parenlefttp\0parenleftex\0parenleftbt\0bracket"
+    "lefttp\0bracketleftex\0bracketleftbt\0bracelefttp\0braceleftmid\0braceleftbt\0b"
+    "raceex\0angleright\0integral\0integraltp\0integralex\0integralbt\0parenrighttp\0"
+    "parenrightex\0parenrightbt\0bracketrighttp\0bracketrightex\0bracketrightbt\0bra"
+    "cerighttp\0bracerightmid\0bracerightbt\0"
+;
+static const uint16_t bp_t3_enc_standard[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 66, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    345, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 443, 454, 459, 468, 477, 481, 488, 496, 505, 517, 530, 544, 558, 573, 576,
+    0, 579, 586, 593, 603, 0, 618, 628, 635, 650, 663, 677, 692, 701, 0, 713,
+    0, 726, 732, 738, 749, 755, 762, 768, 778, 0, 787, 792, 0, 800, 813, 820,
+    826, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 833, 0, 836, 0, 0, 0, 0, 848, 855, 862, 865, 0, 0, 0, 0,
+    0, 878, 0, 0, 0, 881, 0, 0, 890, 897, 904, 907, 0, 0, 0, 0,
+};
+
+static const uint16_t bp_t3_enc_winansi[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 505, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    726, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 628,
+    918, 628, 635, 481, 650, 692, 586, 593, 738, 701, 923, 544, 862, 628, 930, 628,
+    628, 345, 66, 517, 663, 628, 579, 826, 749, 937, 947, 558, 904, 628, 954, 961,
+    8, 443, 454, 459, 496, 477, 971, 488, 778, 981, 836, 530, 991, 118, 1002, 755,
+    1013, 1020, 1030, 1042, 732, 1056, 618, 603, 792, 1059, 865, 677, 1071, 1082, 1090, 713,
+    1104, 1111, 1118, 1130, 1137, 1147, 833, 1153, 1162, 1169, 1176, 1188, 1198, 1205, 1212, 1224,
+    1234, 1238, 1245, 1252, 1259, 1271, 1278, 1288, 855, 1297, 1304, 1311, 1323, 1333, 1340, 907,
+    1346, 1353, 1360, 1372, 1379, 1389, 878, 1395, 1404, 1411, 1418, 1430, 1440, 1447, 1454, 1466,
+    1476, 1480, 1487, 1494, 1501, 1513, 1520, 1530, 897, 1537, 1544, 1551, 1563, 1573, 1580, 1586,
+};
+
+static const uint16_t bp_t3_enc_macroman[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 505, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    726, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 0,
+    1137, 1147, 1153, 1169, 1238, 1278, 1323, 1353, 1346, 1360, 1379, 1372, 1389, 1395, 1411, 1404,
+    1418, 1430, 1447, 1440, 1454, 1466, 1480, 1494, 1487, 1501, 1520, 1513, 1544, 1537, 1551, 1563,
+    586, 1013, 454, 459, 488, 628, 618, 907, 1002, 981, 937, 732, 778, 0, 833, 855,
+    0, 1020, 0, 0, 477, 1056, 0, 0, 0, 0, 0, 836, 865, 0, 878, 897,
+    713, 443, 991, 0, 481, 0, 0, 530, 677, 692, 8, 1104, 1130, 1271, 862, 904,
+    579, 826, 517, 663, 345, 66, 1530, 0, 1586, 961, 468, 496, 544, 558, 573, 576,
+    593, 603, 635, 650, 701, 1118, 1176, 1111, 1188, 1162, 1205, 1212, 1224, 1198, 1252, 1259,
+    0, 1245, 1304, 1311, 1297, 881, 738, 749, 755, 762, 768, 787, 792, 800, 813, 820,
+};
+
+static const uint16_t bp_t3_enc_symbol[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 1596, 30, 1606, 48, 56, 1618, 77, 87, 1627, 107, 112, 1640, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    1646, 1656, 1662, 1667, 1671, 1677, 1685, 1689, 1695, 1699, 1704, 1711, 1717, 1724, 1727, 1730,
+    1738, 1741, 1747, 1751, 1757, 1761, 1769, 1776, 1782, 1785, 1789, 287, 1794, 309, 1804, 334,
+    1818, 1828, 1834, 1839, 1843, 1849, 1857, 1861, 1867, 1871, 1876, 1881, 1887, 1056, 1894, 1897,
+    1905, 1908, 1914, 1918, 1924, 1928, 1936, 1943, 1949, 1952, 1956, 407, 417, 421, 1961, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    918, 1969, 1978, 1985, 468, 1995, 481, 2004, 2009, 2017, 2023, 2029, 2039, 2049, 2057, 2068,
+    1013, 1020, 2078, 2085, 1288, 2098, 2111, 628, 1530, 2123, 2132, 2144, 692, 2156, 2168, 2181,
+    2196, 2202, 2211, 2220, 2232, 2247, 2258, 2267, 2280, 2286, 2301, 2316, 2326, 2339, 2352, 2360,
+    2371, 2377, 2386, 2400, 2415, 2430, 2438, 2446, 991, 2454, 2465, 2475, 2488, 2501, 2512, 2526,
+    2539, 2547, 2557, 2570, 2584, 2598, 2608, 2620, 2632, 2644, 2658, 2672, 2686, 2698, 2711, 2723,
+    0, 2731, 2742, 2751, 2762, 2773, 2784, 2797, 2810, 2823, 2838, 2853, 2868, 2881, 2895, 0,
+};
+
+static void bp_t3_build_encoding(bp_doc *doc, bp_arena *arena, bp_val *font, const char *out[256]) {
+    bp_val *enc = bp_dict_get_resolved(doc, arena, font, "Encoding");
+    bp_val *base = (enc && enc->type == BP_VAL_DICT)
+                 ? bp_dict_get_resolved(doc, arena, enc, "BaseEncoding") : enc;
+    const uint16_t *tab = bp_t3_enc_standard;
+    if (base && base->type == BP_VAL_NAME) {
+        const char *n = base->u.str.s;
+        if (!strcmp(n, "WinAnsiEncoding")) tab = bp_t3_enc_winansi;
+        else if (!strcmp(n, "MacRomanEncoding")) tab = bp_t3_enc_macroman;
+        else if (!strcmp(n, "SymbolEncoding")) tab = bp_t3_enc_symbol;
+    }
+    for (int i = 0; i < 256; i++) out[i] = bp_t3_name_pool + tab[i];
+    if (!enc || enc->type != BP_VAL_DICT) return;
+    bp_val *diff = bp_dict_get_resolved(doc, arena, enc, "Differences");
+    if (!diff || diff->type != BP_VAL_ARRAY) return;
+    int64_t code = 256;
+    for (int i = 0; i < diff->u.arr.len; i++) {
+        bp_val *v = bp_resolve(doc, arena, diff->u.arr.items[i]);
+        if (!v) continue;
+        if (v->type == BP_VAL_INT) {
+            code = v->u.i;
+        } else if (v->type == BP_VAL_NAME && code >= 0 && code < 256) {
+            out[code++] = v->u.str.s;
+        }
+    }
+}
+
+static bp_val *bp_t3_find_charproc(bp_doc *doc, bp_arena *arena, bp_val *charprocs,
+                                   const char *name) {
+    if (!charprocs || !name || !name[0]) return NULL;
+    bp_val *cp = bp_dict_get_resolved(doc, arena, charprocs, name);
+    return (cp && cp->type == BP_VAL_STREAM) ? cp : NULL;
+}
+
+/* A Type 3 font is rendered natively only when its CharProcs dictionary actually holds
+ * glyph streams. Anything else keeps the pre-existing fallback font path. */
+static bool bp_t3_font_usable(bp_doc *doc, bp_arena *arena, bp_val *fdict) {
+    if (!fdict || fdict->type != BP_VAL_DICT) return false;
+    if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, fdict, "Subtype"), "Type3")) return false;
+    bp_val *cp = bp_dict_get_resolved(doc, arena, fdict, "CharProcs");
+    return cp && cp->type == BP_VAL_DICT && cp->u.dict.len > 0;
+}
+
+/* Tf implementation shared by the hot serial op, the parallel replay op and the cold
+ * pbin op. Resolves the font once per (resources, name) pair and records whether it is
+ * a native Type 3 font. */
+static void bp_select_font(bp_doc *doc, bp_arena *arena, bp_res_cache *rc,
+                           const bp_val *resources, bp_gstate *gs,
+                           const uint8_t *fname, size_t flen) {
+    if (gs->font_res_dict == resources && flen < sizeof(gs->font_name) &&
+        strlen(gs->font_name) == flen && memcmp(gs->font_name, fname, flen) == 0) {
+        return;
+    }
+    size_t cn = flen < sizeof(gs->font_name) - 1 ? flen : sizeof(gs->font_name) - 1;
+    memcpy(gs->font_name, fname, cn);
+    gs->font_name[cn] = '\0';
+    gs->font_res_dict = resources;
+    gs->type3_font = NULL;
+    gs->type3_resources = NULL;
+    gs->pdf_font = NULL;
+    strcpy(gs->base_font, "Helvetica");
+    bp_val *fdict = bp_res_lookup(rc, doc, arena, resources, "Font", gs->font_name);
+    if (fdict && fdict->type == BP_VAL_DICT) {
+        bp_val *bf = bp_dict_get_resolved(doc, arena, fdict, "BaseFont");
+        if (bf && bf->type == BP_VAL_NAME)
+            snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
+        if (bp_t3_font_usable(doc, arena, fdict)) {
+            gs->type3_font = fdict;
+            gs->type3_resources = resources;
+            return;                     /* native CharProcs painting, no fallback face */
+        }
+        gs->pdf_font = bp_pdf_font_get(doc, arena, fdict, true);
+    }
 }
 
 /* ==================== Form & Shading Helpers ==================== */
@@ -2173,16 +2395,35 @@ static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
 }
 
 static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
+    /* Type 3 CharProcs can paint anywhere regardless of nominal font size. */
+    if (gs->type3_font) return false;
     if (gs->font_size <= 0.0) return true;
     double c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
     double d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
     return (c * c + d * d) * (gs->font_size * gs->font_size) < 0.25;
 }
 
-static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len,
+static void bp_show_type3(bp_doc *doc, bp_arena *arena, const bp_val *fallback_resources,
+                          bp_gstate *gs, const uint8_t *bytes, size_t len,
+                          bp_surface *surf, int num_threads, int depth);
+static int bp_exec_content_stream_glyph(bp_doc *doc, bp_arena *arena,
+                                        const uint8_t *stream_data, size_t stream_len,
+                                        const bp_val *resources, const bp_gstate *seed_gs,
+                                        bp_surface *surf, int num_threads, int depth,
+                                        bp_t3_metrics *metrics);
+
+static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, const bp_val *resources,
+                               int num_threads, int depth,
+                               bp_gstate *gs, const uint8_t *bytes, size_t len,
                                bp_surface *surf, const uint8_t *p_after, const uint8_t *end_buf) {
     if (!bytes || len == 0) return;
     if (p_after && bp_text_is_subpixel(gs) && bp_next_op_is_ET(p_after, end_buf)) {
+        return;
+    }
+    if (gs->type3_font) {
+        /* Native Type 3 path: no font cache / face lookup, and no font-size-based
+         * subpixel or offscreen culling (see bp_show_type3). */
+        bp_show_type3(doc, arena, resources, gs, bytes, len, surf, num_threads, depth);
         return;
     }
     if (!doc->fonts) {
@@ -2318,7 +2559,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                             bp_gstate *gs_stack, int *gs_top_io,
                             bp_path *path, int *pending_clip_io,
                             const bp_op_val *ops, int n_ops, const bp_tok_buf *tb,
-                            uint32_t op_code) {
+                            uint32_t op_code, bp_t3_metrics *t3m) {
     int gs_top = *gs_top_io;
     bp_gstate *gs = &gs_stack[gs_top];
 
@@ -2475,12 +2716,34 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP2('T', 's'):
         gs->text_rise = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         break;
+    /* Type 3 glyph-width / glyph-bbox operators: meaningful only while executing a
+     * CharProc (t3m != NULL); ignored anywhere else, as before. */
+    case BP_OP2('d', '0'):
+        if (t3m && n_ops >= 2) {
+            t3m->have_width = true;
+            t3m->have_bbox = false;
+            t3m->wx = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
+            t3m->wy = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
+        }
+        break;
+    case BP_OP2('d', '1'):
+        if (t3m && n_ops >= 6) {
+            t3m->have_width = true;
+            t3m->have_bbox = true;
+            t3m->wx = bp_op_num(ops, n_ops, n_ops - 6, 0.0);
+            t3m->wy = bp_op_num(ops, n_ops, n_ops - 5, 0.0);
+            t3m->bbox[0] = bp_op_num(ops, n_ops, n_ops - 4, 0.0);
+            t3m->bbox[1] = bp_op_num(ops, n_ops, n_ops - 3, 0.0);
+            t3m->bbox[2] = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
+            t3m->bbox[3] = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
+        }
+        break;
     case BP_OP1('\''): {
         bp_mat t = {1.0, 0.0, 0.0, 1.0, 0.0, -gs->leading};
         gs->tlm = bp_mat_mul(t, gs->tlm);
         gs->tm = gs->tlm;
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
-            bp_draw_text_bytes(doc, gs,
+            bp_draw_text_bytes(doc, arena, resources, num_threads, depth, gs,
                                tb->str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, surf, NULL, NULL);
         }
@@ -2494,7 +2757,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             gs->tlm = bp_mat_mul(t, gs->tlm);
             gs->tm = gs->tlm;
             if (ops[n_ops - 1].kind == TOK_STR) {
-                bp_draw_text_bytes(doc, gs,
+                bp_draw_text_bytes(doc, arena, resources, num_threads, depth, gs,
                                    tb->str_buf + ops[n_ops - 1].u.str.off,
                                    ops[n_ops - 1].u.str.len, surf, NULL, NULL);
             }
@@ -3119,14 +3382,24 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                        bp_content_reader *cr,
                                        const uint8_t *stream_data, size_t stream_len,
                                        const bp_val *resources, bp_mat base_ctm,
-                                       bp_surface *surf, int num_threads, int depth) {
+                                       bp_surface *surf, int num_threads, int depth,
+                                       const bp_gstate *seed_gs, bp_t3_metrics *t3m) {
     if (!doc || !surf || (!surf->rgba && !surf->rgba8_direct)) return -1;
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
-    bp_gstate_init_default(&gs_stack[0], base_ctm);
+    if (seed_gs) {
+        /* Type 3 CharProc: inherit the graphics state that was current at the
+         * text-showing operator (colours, alpha, line parameters, soft mask, clip),
+         * only the CTM is replaced by the caller's glyph-space matrix. */
+        gs_stack[0] = *seed_gs;
+        gs_stack[0].clip_owned = false;        /* caller's clip mask is shared, never freed here */
+        gs_stack[0].type3_budget = seed_gs->type3_budget;
+    } else {
+        bp_gstate_init_default(&gs_stack[0], base_ctm);
+    }
 
     bp_path path;
     bp_path_init(&path);
@@ -3730,21 +4003,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME) {
                 const char *fname = bp_op_name(&tb, &ops[n_ops - 2]);
                 gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
-                if (gs->font_res_dict != resources || strcmp(gs->font_name, fname) != 0) {
-                    snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
-                    gs->font_res_dict = resources;
-                    bp_val *fdict = bp_res_lookup(&rc, doc, arena, resources, "Font", gs->font_name);
-                    gs->pdf_font = bp_pdf_font_get(doc, arena, fdict, true);
-                    strcpy(gs->base_font, "Helvetica");
-                    if (fdict && fdict->type == BP_VAL_DICT) {
-                        bp_val *bf = bp_dict_get_resolved(doc, arena, fdict, "BaseFont");
-                        if (bf && bf->type == BP_VAL_NAME) {
-                            snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                        } else {
-                            strcpy(gs->base_font, "Helvetica");
-                        }
-                    }
-                }
+                bp_select_font(doc, arena, &rc, resources, gs,
+                               (const uint8_t *)fname, strlen(fname));
             }
             break;
         case BP_OP2('T', 'm'):
@@ -3766,7 +4026,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 if (bp_text_is_subpixel(gs) && bp_next_op_is_ET(p, end)) {
                     break;
                 }
-                bp_draw_text_bytes(doc, gs,
+                bp_draw_text_bytes(doc, arena, resources, num_threads, depth, gs,
                                    tb.str_buf + ops[n_ops - 1].u.str.off,
                                    ops[n_ops - 1].u.str.len, surf, p, end);
             }
@@ -3781,7 +4041,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 for (size_t k = 0; k < cnt; k++) {
                     bp_op_val *it = &tb.arr_buf[st + k];
                     if (it->kind == TOK_STR) {
-                        bp_draw_text_bytes(doc, gs,
+                        bp_draw_text_bytes(doc, arena, resources, num_threads, depth, gs,
                                            tb.str_buf + it->u.str.off,
                                            it->u.str.len, surf,
                                            (k + 1 == cnt) ? p : NULL, end);
@@ -3804,7 +4064,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             BP_FLUSH_STAG();
             bp_exec_cold_op(doc, arena, &rc, &fc, resources, base_ctm, surf,
                             num_threads, depth, gs_stack, &gs_top,
-                            &path, &pending_clip, ops, n_ops, &tb, op_code);
+                            &path, &pending_clip, ops, n_ops, &tb, op_code, t3m);
             break;
         }
 
@@ -3834,7 +4094,147 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            const bp_val *resources, bp_mat base_ctm,
                            bp_surface *surf, int num_threads, int depth) {
     return bp_exec_content_stream_impl(doc, arena, NULL, stream_data, stream_len,
-                                       resources, base_ctm, surf, num_threads, depth);
+                                       resources, base_ctm, surf, num_threads, depth,
+                                       NULL, NULL);
+}
+
+/* Execute one Type 3 glyph description with the existing interpreter: seeded gstate,
+ * its own resource scope, and a fresh path / clip stack owned by the callee. */
+static int bp_exec_content_stream_glyph(bp_doc *doc, bp_arena *arena,
+                                        const uint8_t *stream_data, size_t stream_len,
+                                        const bp_val *resources, const bp_gstate *seed_gs,
+                                        bp_surface *surf, int num_threads, int depth,
+                                        bp_t3_metrics *metrics) {
+    return bp_exec_content_stream_impl(doc, arena, NULL, stream_data, stream_len,
+                                       resources, seed_gs->ctm, surf, num_threads, depth,
+                                       seed_gs, metrics);
+}
+
+/* ==================== Native Type 3 Text Showing ==================== */
+
+/* Paint a string with a Type 3 font by executing each glyph's CharProc through the
+ * normal content-stream interpreter in glyph space:
+ *
+ *   glyph_to_device = FontMatrix * scale(Tfs) * translate(pen, 0)
+ *                                 * [Th 0 0 1 0 Trise] * Tm * CTM
+ *
+ * The CharProc inherits everything except the CTM from the text-showing graphics
+ * state (colours, alpha, blend, soft mask, line parameters, clip mask) and resolves
+ * named resources through the font's /Resources when present, otherwise through the
+ * resources in effect where Tf selected the font. Pen advancement uses
+ * w0 = Widths[code] * FontMatrix.a (the horizontal component for rotated matrices),
+ * tx = (w0 * Tfs + Tc + Tw[code == 32]) * Th, matching bp_font_run().
+ *
+ * Recursion is bounded twice: type3_depth limits nested CharProc text to
+ * BP_TYPE3_MAX_NESTING and type3_budget caps the total glyph paintings started by one
+ * top-level text-showing operation. Once a bound is hit, remaining glyphs still advance
+ * the text matrix but are not painted. */
+static void bp_show_type3(bp_doc *doc, bp_arena *arena, const bp_val *fallback_resources,
+                          bp_gstate *gs, const uint8_t *bytes, size_t len,
+                          bp_surface *surf, int num_threads, int depth) {
+    bp_val *font = (bp_val *)gs->type3_font;
+    if (!font || !bytes || len == 0) return;
+    bp_val *charprocs = bp_dict_get_resolved(doc, arena, font, "CharProcs");
+    if (!charprocs || charprocs->type != BP_VAL_DICT) return;
+
+    /* Glyph space -> text space. Default per spec: 1/1000 unit. */
+    bp_mat fm = {0.001, 0.0, 0.0, 0.001, 0.0, 0.0};
+    bp_val *fmv = bp_dict_get_resolved(doc, arena, font, "FontMatrix");
+    if (fmv) {
+        bp_mat tmp;
+        if (bp_read_matrix(doc, arena, fmv, &tmp)) fm = tmp;
+    }
+
+    /* Resources for named objects inside CharProcs: the font's own /Resources if it has
+     * one, else the resources of the context where the font was selected (page, form,
+     * annotation appearance, ...), falling back to the caller's current resources. */
+    const bp_val *gres = bp_dict_get_resolved(doc, arena, font, "Resources");
+    if (!gres || gres->type != BP_VAL_DICT) gres = gs->type3_resources;
+    if (!gres || gres->type != BP_VAL_DICT) gres = fallback_resources;
+
+    const char *enc[256];
+    bp_t3_build_encoding(doc, arena, font, enc);
+
+    bp_val *widths = bp_dict_get_resolved(doc, arena, font, "Widths");
+    bool have_widths = widths && widths->type == BP_VAL_ARRAY;
+    bp_val *fcv = bp_dict_get_resolved(doc, arena, font, "FirstChar");
+    int first_char = (int)bp_val_int(fcv, 0);
+    double missing_width = 0.0;
+    bp_val *fdsc = bp_dict_get_resolved(doc, arena, font, "FontDescriptor");
+    if (fdsc && fdsc->type == BP_VAL_DICT)
+        missing_width = bp_val_num(bp_dict_get_resolved(doc, arena, fdsc, "MissingWidth"), 0.0);
+
+    bp_mat text_to_dev;
+    if (gs->h_scale == 100.0 && gs->text_rise == 0.0) {
+        text_to_dev = bp_mat_mul(gs->tm, gs->ctm);
+    } else {
+        bp_mat trm_local = {gs->h_scale / 100.0, 0.0, 0.0, 1.0, 0.0, gs->text_rise};
+        text_to_dev = bp_mat_mul(bp_mat_mul(trm_local, gs->tm), gs->ctm);
+    }
+
+    uint32_t local_budget = BP_TYPE3_GLYPH_BUDGET;
+    uint32_t *budget = gs->type3_budget ? gs->type3_budget : &local_budget;
+    /* Text rendering modes 3 (invisible) and 7 (clip only) do not execute glyph
+     * descriptions for Type 3 fonts; the pen still advances below. */
+    bool may_paint = gs->type3_depth < BP_TYPE3_MAX_NESTING &&
+                     gs->render_mode != 3 && gs->render_mode != 7;
+
+    const double fs = gs->font_size;
+    double pen = 0.0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned code = bytes[i];
+
+        /* Advance width in glyph space from /Widths; d0/d1 wx is the fallback when
+         * /Widths has no usable entry, then /FontDescriptor /MissingWidth, then 0. */
+        double glyph_w = -1.0;
+        if (have_widths) {
+            int wi = (int)code - first_char;
+            if (wi >= 0 && wi < widths->u.arr.len) {
+                double wn = bp_val_num(bp_resolve(doc, arena, widths->u.arr.items[wi]), -1.0);
+                if (isfinite(wn) && wn >= 0.0) glyph_w = wn;
+            }
+        }
+
+        bp_t3_metrics met;
+        memset(&met, 0, sizeof(met));
+        if (may_paint && *budget > 0 && fs != 0.0) {
+            bp_val *cp = bp_t3_find_charproc(doc, arena, charprocs, enc[code]);
+            if (!cp) cp = bp_t3_find_charproc(doc, arena, charprocs, ".notdef");
+            if (cp) {
+                size_t clen = 0;
+                uint8_t *cdata = bp_decode_stream(doc, arena, cp, &clen);
+                if (cdata && clen > 0) {
+                    (*budget)--;
+                    bp_mat pen_m = {1.0, 0.0, 0.0, 1.0, pen, 0.0};
+                    bp_mat origin = bp_mat_mul(pen_m, text_to_dev);
+                    bp_mat fs_m = {fs, 0.0, 0.0, fs, 0.0, 0.0};
+                    bp_gstate seed = *gs;
+                    seed.ctm = bp_mat_mul(fm, bp_mat_mul(fs_m, origin));
+                    seed.tm = bp_mat_identity();
+                    seed.tlm = bp_mat_identity();
+                    seed.clip_owned = false;          /* share caller's clip, never free it */
+                    seed.type3_font = NULL;           /* text inside a CharProc does not inherit this Type 3 font */
+                    seed.type3_resources = NULL;
+                    seed.pdf_font = NULL;
+                    seed.font_res_dict = NULL;
+                    seed.type3_depth = gs->type3_depth + 1;
+                    seed.type3_budget = budget;
+                    bp_exec_content_stream_glyph(doc, arena, cdata, clen, gres, &seed, surf,
+                                                 num_threads, depth + 1, &met);
+                }
+                free(cdata);
+            }
+        }
+
+        double wx = glyph_w;
+        if (wx < 0.0) wx = met.have_width ? met.wx : missing_width;
+        if (!isfinite(wx)) wx = 0.0;
+        /* Horizontal component of the transformed displacement only (simple font). */
+        pen += (wx * fm.a) * fs + gs->char_space + (code == 32 ? gs->word_space : 0.0);
+    }
+
+    bp_mat adv = {1.0, 0.0, 0.0, 1.0, pen * (gs->h_scale / 100.0), 0.0};
+    gs->tm = bp_mat_mul(adv, gs->tm);
 }
 
 /* ==================== Page Geometry & Contents Loader ==================== */
@@ -4370,18 +4770,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME) {
             const char *fname = bp_op_name(&ctx->tb, &ops[n_ops - 2]);
             gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
-            if (gs->font_res_dict != ctx->resources || strcmp(gs->font_name, fname) != 0) {
-                snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
-                gs->font_res_dict = ctx->resources;
-                bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
-                gs->pdf_font = bp_pdf_font_get(ctx->doc, ctx->arena, fdict, true);
-                strcpy(gs->base_font, "Helvetica");
-                if (fdict && fdict->type == BP_VAL_DICT) {
-                    bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
-                    if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                    else strcpy(gs->base_font, "Helvetica");
-                }
-            }
+            bp_select_font(ctx->doc, ctx->arena, &ctx->rc, ctx->resources, gs,
+                           (const uint8_t *)fname, strlen(fname));
         }
         return;
     case BP_OP2('T', 'm'):
@@ -4399,7 +4789,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
             const uint8_t *pa = pp ? *pp : NULL;
             if (pa && bp_text_is_subpixel(gs) && bp_next_op_is_ET(pa, end)) return;
-            bp_draw_text_bytes(ctx->doc, gs, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
+            bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                               ctx->depth, gs, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, ctx->surf, pa, end);
         }
         return;
@@ -4412,7 +4803,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             for (size_t k = 0; k < cnt; k++) {
                 bp_op_val *it = &ctx->tb.arr_buf[st + k];
                 if (it->kind == TOK_STR) {
-                    bp_draw_text_bytes(ctx->doc, gs, ctx->tb.str_buf + it->u.str.off,
+                    bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                                       ctx->depth, gs, ctx->tb.str_buf + it->u.str.off,
                                        it->u.str.len, ctx->surf, (k + 1 == cnt) ? pa : NULL, end);
                 } else if (it->kind == TOK_NUM) {
                     double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
@@ -4431,7 +4823,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         bp_exec_cold_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources,
                         ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth,
                         ctx->gs_stack, &ctx->gs_top, &ctx->path, &ctx->pending_clip,
-                        ops, n_ops, &ctx->tb, op_code);
+                        ops, n_ops, &ctx->tb, op_code, NULL);
         return;
     }
 }
@@ -4976,13 +5368,30 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             const double *v = nums + cmd->arg_off;
             double fs = v[0];
             gs->font_size = fs;
+            if (gs->type3_font) {
+                /* Type 3 CharProcs can paint outside the nominal text box, so the
+                 * font-size subpixel skips below are unsafe here; only a singular
+                 * glyph matrix (fs == 0) is dropped (and still advances nothing). */
+                if (fs != 0.0) {
+                    bp_mat tm = (cmd->op_code == BP_OP2('T', 'd'))
+                        ? (bp_mat){1.0, 0.0, 0.0, 1.0, v[1], v[2]}
+                        : (bp_mat){v[1], v[2], v[3], v[4], v[5], v[6]};
+                    gs->tm = tm;
+                    gs->tlm = tm;
+                    bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                                       ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
+                                       ctx->surf, k_et_bytes, k_et_bytes + 2);
+                }
+                continue;
+            }
             if (fs > 0.0) {
                 if (cmd->op_code == BP_OP2('T', 'd')) {
                     if (ctm_td_s2 * (fs * fs) >= 0.25) {
                         bp_mat tm = {1.0, 0.0, 0.0, 1.0, v[1], v[2]};
                         gs->tm = tm;
                         gs->tlm = tm;
-                        bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len,
+                        bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                                           ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
                                            ctx->surf, k_et_bytes, k_et_bytes + 2);
                     }
                 } else {
@@ -4992,7 +5401,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         bp_mat tm = {v[1], v[2], v[3], v[4], v[5], v[6]};
                         gs->tm = tm;
                         gs->tlm = tm;
-                        bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len,
+                        bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                                           ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
                                            ctx->surf, k_et_bytes, k_et_bytes + 2);
                     }
                 }
@@ -5508,25 +5918,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP2('T', 'f'):
             if (cmd->kind == BP_PBIN_NAME && na >= 1) {
                 gs->font_size = a[na - 1];
-                const uint8_t *fn = raw + cmd->str_off;
-                size_t fl = cmd->str_len;
-                if (gs->font_res_dict != ctx->resources ||
-                    fl >= sizeof(gs->font_name) ||
-                    memcmp(gs->font_name, fn, fl) != 0 ||
-                    gs->font_name[fl] != '\0') {
-                    size_t cp = fl < sizeof(gs->font_name) - 1 ? fl : sizeof(gs->font_name) - 1;
-                    memcpy(gs->font_name, fn, cp);
-                    gs->font_name[cp] = '\0';
-                    gs->font_res_dict = ctx->resources;
-                    bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
-                    gs->pdf_font = bp_pdf_font_get(ctx->doc, ctx->arena, fdict, true);
-                    strcpy(gs->base_font, "Helvetica");
-                    if (fdict && fdict->type == BP_VAL_DICT) {
-                        bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
-                        if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                        else strcpy(gs->base_font, "Helvetica");
-                    }
-                }
+                bp_select_font(ctx->doc, ctx->arena, &ctx->rc, ctx->resources, gs,
+                               raw + cmd->str_off, cmd->str_len);
             }
             break;
         case BP_OP2('T', 'm'):
@@ -5541,7 +5934,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             if (cmd->kind == BP_PBIN_STR || cmd->kind == BP_PBIN_STR_ARR) {
                 bool next_et = (ci + 1 < n_cmds && cmds[ci + 1].op_code == BP_OP2('E', 'T'));
                 if (next_et && bp_text_is_subpixel(gs)) break;
-                bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len, ctx->surf,
+                bp_draw_text_bytes(ctx->doc, ctx->arena, ctx->resources, ctx->num_threads,
+                                   ctx->depth, gs, raw + cmd->str_off, cmd->str_len, ctx->surf,
                                    next_et ? k_et_bytes : NULL, next_et ? (k_et_bytes + 2) : NULL);
             }
             break;
@@ -5580,7 +5974,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_exec_cold_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources,
                             ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth,
                             ctx->gs_stack, &ctx->gs_top, &ctx->path, &ctx->pending_clip,
-                            cops, cn, &ctx->tb, cmd->op_code);
+                            cops, cn, &ctx->tb, cmd->op_code, NULL);
             if (ctx->tb.str_len || ctx->tb.arr_len) bp_tok_buf_reset(&ctx->tb);
             BP_PBIN_REFRESH_GS();
             break;
@@ -5918,12 +6312,14 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                 bp_content_reader cr;
                 if (bp_cr_init(&cr, doc, &band_arena, stm_list, n_stms)) {
                     bp_exec_content_stream_impl(doc, &band_arena, &cr, NULL, 0,
-                                                page.resources, band_ctm, &bsurf, num_threads, 0);
+                                                page.resources, band_ctm, &bsurf, num_threads, 0,
+                                                NULL, NULL);
                     bp_cr_destroy(&cr);
                 }
             } else if (stream_data && stream_len > 0) {
                 bp_exec_content_stream_impl(doc, &band_arena, NULL, stream_data, stream_len,
-                                            page.resources, band_ctm, &bsurf, num_threads, 0);
+                                            page.resources, band_ctm, &bsurf, num_threads, 0,
+                                            NULL, NULL);
             }
             bp_surface_free_sbatch(&bsurf);
             bp_surface_flush_rgba16(&bsurf);
@@ -5953,7 +6349,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             bp_content_reader cr;
             if (bp_cr_init(&cr, doc, &arena, stm_list, n_stms)) {
                 bp_exec_content_stream_impl(doc, &arena, &cr, NULL, 0,
-                                            page.resources, base_ctm, &surf, num_threads, 0);
+                                            page.resources, base_ctm, &surf, num_threads, 0,
+                                            NULL, NULL);
                 bp_cr_destroy(&cr);
             }
         } else if (!done_par) {
@@ -5961,7 +6358,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             uint8_t *stream_data = bp_load_page_contents(doc, &arena, page.page_dict, &stream_len);
             if (stream_data && stream_len > 0) {
                 bp_exec_content_stream_impl(doc, &arena, NULL, stream_data, stream_len,
-                                            page.resources, base_ctm, &surf, num_threads, 0);
+                                            page.resources, base_ctm, &surf, num_threads, 0,
+                                            NULL, NULL);
             }
             free(stream_data);
         }

@@ -24,17 +24,62 @@ void bp_embedded_close(bp_embedded *f);
  * units_per_EM) and mapped to device space by `em_to_dev`; it is filled with the
  * non-zero winding rule, so any zoom stays resolution independent.
  *
- * gid >= 0: use that glyph index directly.
+ * gid >= 0: CID-keyed CFF/OTF faces (raw CIDFontType0C or OpenType-wrapped CFF
+ *           with a CID charset, detected through FreeType): `gid` is the CID and
+ *           is mapped to its glyph through the font's charset. A CID that the
+ *           charset does not define returns false. All other faces (TrueType,
+ *           name-keyed CFF, Type 1): `gid` is the glyph index directly.
  * gid < 0 : resolve a simple-font character code: `unicode` through the Unicode
  *           charmap first, then `code` raw through the active charmap, then the
  *           symbolic fallback (code in 0..0xFF through the Microsoft Symbol
  *           charmap as 0xF000 + code).
  *
+ * Repeated draws reuse a bounded per-instance outline cache (set-associative
+ * LRU: at most 1024 entries and 4 MiB of point data by default, tunable at build
+ * time with BP_EMBEDDED_CACHE_SETS, BP_EMBEDDED_CACHE_WAYS and
+ * BP_EMBEDDED_CACHE_MAX_BYTES), so common glyphs skip FreeType and outline
+ * flattening. An outline is cached flattened at the tolerance of the zoom that
+ * built it and is reused whenever the current zoom allows that tolerance or a
+ * finer one: the same zoom gives geometry identical to an uncached draw, a
+ * zoom-in re-flattens once at exactly the finer tolerance, and a zoom-out reuses
+ * the finer cached outline as it is (closer to the true curve, never coarser,
+ * than re-flattening for the coarser zoom). CIDs absent from the charset and
+ * outlines too large for the byte budget are drawn without being cached.
+ *
  * Returns true when a glyph was resolved and its outline processed (blank glyphs
- * such as space included). Returns false on bad arguments, out-of-range gid,
- * unresolved code, or a load error. */
+ * such as space included). Returns false on bad arguments, out-of-range gid or
+ * unmapped CID, unresolved code, or a load error. */
 bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
                       bp_mat em_to_dev, float r, float g, float b, float a,
                       bp_blend_mode bm, const uint8_t *clip, bp_surface *surf);
+
+/* True when the opened face is CID-keyed, i.e. bp_embedded_draw() treats gid >= 0
+ * as a CID. Covers raw CIDFontType0C as well as CID-keyed CFF wrapped in OpenType
+ * (where FT_IS_CID_KEYED alone is false). False for TrueType and name-keyed CFF. */
+bool bp_embedded_is_cid_keyed(const bp_embedded *f);
+
+/* Maps `cid` to the real glyph index of a CID-keyed face. Returns false for
+ * non-CID faces or CIDs the charset does not define. `gid` may be NULL to test
+ * for existence only. */
+bool bp_embedded_cid_to_gid(const bp_embedded *f, uint32_t cid, uint32_t *gid);
+
+/* Outline cache counters and bounds. `hits + misses` equals the number of draws
+ * that resolved a glyph; `refines` is the subset of misses that re-flattened an
+ * already cached outline at a finer tolerance. `max_entries` / `max_bytes` are the
+ * compiled bounds the cache never exceeds. */
+typedef struct bp_embedded_cache_stats {
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t refines;
+    uint64_t evictions;
+    size_t entries;
+    size_t bytes;
+    size_t max_entries;
+    size_t max_bytes;
+} bp_embedded_cache_stats;
+
+/* Copies the cache counters of `f` into `out`. Returns false on NULL arguments or
+ * in builds without FreeType (where `out` is zeroed). */
+bool bp_embedded_get_stats(const bp_embedded *f, bp_embedded_cache_stats *out);
 
 #endif /* BP_EMBEDDED_H */

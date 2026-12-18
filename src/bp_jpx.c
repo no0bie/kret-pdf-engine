@@ -1,0 +1,349 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Bounded JPEG 2000 image decoder for PDF /JPXDecode streams, backed by the
+ * optional OpenJPEG dependency (BP_HAVE_OPENJPEG). See bp_jpx.h for the API
+ * contract. Without OpenJPEG the entry point is a stub returning NULL. */
+/* bp_internal.h first: it defines _POSIX_C_SOURCE before any system header. */
+#include "bp_internal.h"
+#include "bp_jpx.h"
+
+#ifdef BP_HAVE_OPENJPEG
+
+/* Builds normally pass pkg-config's include flags, making <openjpeg.h>
+ * reachable. Some installations only expose openjpeg.h inside a versioned
+ * include directory, so fall back to those when the plain name is missing. */
+#if defined(__has_include)
+#  if __has_include(<openjpeg.h>)
+#    include <openjpeg.h>
+#  elif __has_include(<openjpeg-2.5/openjpeg.h>)
+#    include <openjpeg-2.5/openjpeg.h>
+#  elif __has_include(<openjpeg-2.4/openjpeg.h>)
+#    include <openjpeg-2.4/openjpeg.h>
+#  elif __has_include(<openjpeg-2.3/openjpeg.h>)
+#    include <openjpeg-2.3/openjpeg.h>
+#  elif __has_include(<openjpeg-2.1/openjpeg.h>)
+#    include <openjpeg-2.1/openjpeg.h>
+#  else
+#    error "BP_HAVE_OPENJPEG is defined but openjpeg.h was not found"
+#  endif
+#else
+#  include <openjpeg.h>
+#endif
+
+/* ==================== Bounded in-memory input stream ==================== */
+
+/* OpenJPEG pulls the codestream through these callbacks. All positions are
+ * clamped to [0, len], so OpenJPEG can never read, skip or seek outside the
+ * caller's buffer regardless of the offsets a malformed file asks for. */
+typedef struct bp_jpx_src {
+    const uint8_t *data;
+    size_t len;
+    size_t pos;
+} bp_jpx_src;
+
+static OPJ_SIZE_T bp_jpx_read_cb(void *buf, OPJ_SIZE_T count, void *user) {
+    bp_jpx_src *src = (bp_jpx_src *)user;
+    if (!buf || count == 0) return (OPJ_SIZE_T)-1;
+    size_t rem = src->len - src->pos; /* pos <= len is an invariant */
+    if (rem == 0) return (OPJ_SIZE_T)-1; /* EOF */
+    size_t take = (size_t)count < rem ? (size_t)count : rem;
+    memcpy(buf, src->data + src->pos, take);
+    src->pos += take;
+    return (OPJ_SIZE_T)take;
+}
+
+static OPJ_OFF_T bp_jpx_skip_cb(OPJ_OFF_T count, void *user) {
+    bp_jpx_src *src = (bp_jpx_src *)user;
+    if (count <= 0) return 0;
+    size_t rem = src->len - src->pos;
+    size_t take = (uint64_t)count < (uint64_t)rem ? (size_t)count : rem;
+    src->pos += take;
+    return (OPJ_OFF_T)take;
+}
+
+static OPJ_BOOL bp_jpx_seek_cb(OPJ_OFF_T pos, void *user) {
+    bp_jpx_src *src = (bp_jpx_src *)user;
+    if (pos < 0 || (uint64_t)pos > (uint64_t)src->len) return OPJ_FALSE;
+    src->pos = (size_t)pos;
+    return OPJ_TRUE;
+}
+
+/* Malformed PDFs are common; keep OpenJPEG's diagnostics off stderr. */
+static void bp_jpx_quiet_cb(const char *msg, void *user) {
+    (void)msg;
+    (void)user;
+}
+
+/* ==================== Sample conversion helpers ==================== */
+
+/* Maps one decoded component sample to 8 bits, expanding the component's full
+ * nominal range [0, 2^prec - 1] to [0, 255]. Signed components are offset to
+ * unsigned first; narrow samples are scaled (1-bit 0/1 becomes 0/255, 4-bit
+ * becomes multiples of 17) and wide samples are truncated to their top byte. */
+static uint8_t bp_jpx_sample_u8(OPJ_INT32 v, OPJ_UINT32 prec, OPJ_UINT32 sgnd) {
+    int64_t s = (int64_t)v;
+    if (sgnd) s += (int64_t)1 << (prec - 1u);
+    int64_t maxv = ((int64_t)1 << prec) - 1;
+    if (s < 0) s = 0;
+    else if (s > maxv) s = maxv;
+    if (prec > 8u) return (uint8_t)(s >> (prec - 8u));
+    if (prec < 8u) return (uint8_t)((s * 255 + (maxv >> 1)) / maxv);
+    return (uint8_t)s;
+}
+
+static uint8_t bp_jpx_unit_u8(double v) {
+    if (!(v > 0.0)) return 0; /* also catches NaN */
+    if (v >= 255.0) return 255;
+    return (uint8_t)(v + 0.5);
+}
+
+/* Converts a SYCC / EYCC image (Y, Cb, Cr) to interleaved RGB 8-bit. Chroma
+ * components may be subsampled; they are upsampled with nearest-neighbour
+ * replication, matching the reference decoder. */
+static int bp_jpx_sycc_to_rgb(const opj_image_t *im, int width, int height,
+                              uint8_t *out) {
+    const opj_image_comp_t *cy = &im->comps[0];
+    const opj_image_comp_t *cb = &im->comps[1];
+    const opj_image_comp_t *cr = &im->comps[2];
+    if (!cy->data || !cb->data || !cr->data) return -1;
+    if (cy->w != (OPJ_UINT32)width || cy->h != (OPJ_UINT32)height) return -1;
+    if (cy->prec == 0 || cy->prec > 31 || cb->prec == 0 || cb->prec > 31 ||
+        cr->prec == 0 || cr->prec > 31)
+        return -1;
+    if (cb->w == 0 || cb->h == 0 || cb->w > (OPJ_UINT32)width ||
+        cb->h > (OPJ_UINT32)height)
+        return -1;
+    if (cr->w == 0 || cr->h == 0 || cr->w > (OPJ_UINT32)width ||
+        cr->h > (OPJ_UINT32)height)
+        return -1;
+
+    size_t w = (size_t)width, h = (size_t)height;
+    for (size_t y = 0; y < h; y++) {
+        const OPJ_INT32 *yrow = cy->data + y * w;
+        const OPJ_INT32 *cbrow = cb->data + (y * (size_t)cb->h / h) * (size_t)cb->w;
+        const OPJ_INT32 *crrow = cr->data + (y * (size_t)cr->h / h) * (size_t)cr->w;
+        uint8_t *dst = out + y * w * 3u;
+        for (size_t x = 0; x < w; x++) {
+            double luma = (double)bp_jpx_sample_u8(yrow[x], cy->prec, cy->sgnd);
+            double u = (double)bp_jpx_sample_u8(
+                            cbrow[x * (size_t)cb->w / w], cb->prec, cb->sgnd) -
+                        128.0;
+            double v = (double)bp_jpx_sample_u8(
+                            crrow[x * (size_t)cr->w / w], cr->prec, cr->sgnd) -
+                        128.0;
+            dst[0] = bp_jpx_unit_u8(luma + 1.402 * v);
+            dst[1] = bp_jpx_unit_u8(luma - 0.344136 * u - 0.714136 * v);
+            dst[2] = bp_jpx_unit_u8(luma + 1.772 * u);
+            dst += 3;
+        }
+    }
+    return 0;
+}
+
+/* ==================== Header validation and colour resolution ==================== */
+
+typedef enum bp_jpx_kind {
+    BP_JPX_INVALID = 0,
+    BP_JPX_GRAY,
+    BP_JPX_RGB,
+    BP_JPX_CMYK,
+    BP_JPX_SYCC
+} bp_jpx_kind;
+
+static OPJ_CODEC_FORMAT bp_jpx_detect_format(const uint8_t *data, size_t len) {
+    static const uint8_t jp2_sig[12] = {
+        0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20,
+        0x0D, 0x0A, 0x87, 0x0A
+    };
+    if (len >= sizeof(jp2_sig) && memcmp(data, jp2_sig, sizeof(jp2_sig)) == 0)
+        return OPJ_CODEC_JP2;
+    /* Raw codestream: SOC (FF4F) followed immediately by a main-header marker
+     * segment (SIZ FF51 in Part 1; CAP FF50 is tolerated for newer profiles). */
+    if (len >= 4 && data[0] == 0xFF && data[1] == 0x4F && data[2] == 0xFF &&
+        (data[3] == 0x51 || data[3] == 0x50))
+        return OPJ_CODEC_J2K;
+    return OPJ_CODEC_UNKNOWN;
+}
+
+static bool bp_jpx_dims_match(const opj_image_t *im, int width, int height) {
+    if (!im || im->x1 <= im->x0 || im->y1 <= im->y0) return false;
+    uint64_t w = (uint64_t)(im->x1 - im->x0);
+    uint64_t h = (uint64_t)(im->y1 - im->y0);
+    return w == (uint64_t)width && h == (uint64_t)height;
+}
+
+/* Decides which output layout the decoded image maps to. Only the layouts PDF
+ * JPX images use are accepted: 1 component gray, 3 component RGB (declared
+ * RGB or sYCC, converted later), and 4 component CMYK. Alpha channels and any
+ * other component count are rejected. */
+static bp_jpx_kind bp_jpx_classify(const opj_image_t *im) {
+    if (!im || !im->comps) return BP_JPX_INVALID;
+    OPJ_UINT32 n = im->numcomps;
+    if (n < 1 || n > 4) return BP_JPX_INVALID;
+    for (OPJ_UINT32 i = 0; i < n; i++) {
+        if (im->comps[i].alpha) return BP_JPX_INVALID;
+        if (im->comps[i].prec == 0 || im->comps[i].prec > 31) return BP_JPX_INVALID;
+    }
+    int cs = (int)im->color_space;
+    if (n == 1) {
+        if (cs == (int)OPJ_CLRSPC_CMYK) return BP_JPX_INVALID;
+        return BP_JPX_GRAY;
+    }
+    if (n == 2) return BP_JPX_INVALID; /* gray + alpha, or another unsupported pair */
+    if (n == 3) {
+        if (cs == (int)OPJ_CLRSPC_SYCC || cs == (int)OPJ_CLRSPC_EYCC) return BP_JPX_SYCC;
+        if (cs == (int)OPJ_CLRSPC_CMYK) return BP_JPX_INVALID;
+        return BP_JPX_RGB;
+    }
+    /* n == 4: CMYK is either declared by the JP2 colour box or implied by a raw
+     * four-component J2K codestream, which carries no colour-space metadata. A
+     * declared RGB/sYCC space with four components is RGB plus alpha. */
+    if (cs == (int)OPJ_CLRSPC_CMYK || cs == (int)OPJ_CLRSPC_UNSPECIFIED ||
+        cs == (int)OPJ_CLRSPC_UNKNOWN)
+        return BP_JPX_CMYK;
+    return BP_JPX_INVALID;
+}
+
+/* ==================== OpenJPEG decode path ==================== */
+
+static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
+                                  int height, int *ncomp_out) {
+    OPJ_CODEC_FORMAT fmt = bp_jpx_detect_format(data, len);
+    if (fmt == OPJ_CODEC_UNKNOWN) return NULL;
+
+    bp_jpx_src src;
+    src.data = data;
+    src.len = len;
+    src.pos = 0;
+    opj_stream_t *stream = NULL;
+    opj_codec_t *codec = NULL;
+    opj_image_t *image = NULL;
+    uint8_t *out = NULL;
+
+    /* Small fixed-size stream buffer: the whole payload is already in memory,
+     * so there is no reason to let OpenJPEG reserve its default 1 MiB window. */
+    stream = opj_stream_create(8192, OPJ_TRUE);
+    if (!stream) goto done;
+    opj_stream_set_user_data(stream, &src, NULL);
+    opj_stream_set_user_data_length(stream, (OPJ_UINT64)len);
+    opj_stream_set_read_function(stream, bp_jpx_read_cb);
+    opj_stream_set_skip_function(stream, bp_jpx_skip_cb);
+    opj_stream_set_seek_function(stream, bp_jpx_seek_cb);
+
+    codec = opj_create_decompress(fmt);
+    if (!codec) goto done;
+    (void)opj_set_info_handler(codec, bp_jpx_quiet_cb, NULL);
+    (void)opj_set_warning_handler(codec, bp_jpx_quiet_cb, NULL);
+    (void)opj_set_error_handler(codec, bp_jpx_quiet_cb, NULL);
+
+    opj_dparameters_t params;
+    opj_set_default_decoder_parameters(&params);
+    params.cp_reduce = 0; /* full resolution; the dimension checks rely on it */
+    params.cp_layer = 0;  /* all quality layers */
+    if (!opj_setup_decoder(codec, &params)) goto done;
+#if defined(OPJ_VERSION_MAJOR) && \
+    (OPJ_VERSION_MAJOR > 2 || (OPJ_VERSION_MAJOR == 2 && OPJ_VERSION_MINOR >= 5))
+    /* Strict mode rejects partial codestreams instead of returning half an image. */
+    (void)opj_decoder_set_strict_mode(codec, OPJ_TRUE);
+#endif
+#if defined(OPJ_VERSION_MAJOR) && \
+    (OPJ_VERSION_MAJOR > 2 || (OPJ_VERSION_MAJOR == 2 && OPJ_VERSION_MINOR >= 2))
+    /* Decode on the calling thread only: no hidden worker pool per image and no
+     * dependence on OPJ_NUM_THREADS. Keeps memory and CPU use bounded. */
+    (void)opj_codec_set_threads(codec, 1);
+#endif
+
+    if (!opj_read_header(stream, codec, &image) || !image) goto done;
+
+    /* Check the dimensions and component budget from the header before
+     * opj_decode allocates tile/component buffers. A header that disagrees with
+     * the PDF /Width and /Height, or asks for more than the supported component
+     * layouts, must never reach the decoder. */
+    if (!bp_jpx_dims_match(image, width, height)) goto done;
+    if (image->numcomps < 1 || image->numcomps > 4) goto done;
+
+    if (!opj_decode(codec, stream, image)) goto done;
+    (void)opj_end_decompress(codec, stream);
+
+    /* Re-validate: palette/CDEF boxes may have rewritten the component list. */
+    if (!bp_jpx_dims_match(image, width, height)) goto done;
+    bp_jpx_kind kind = bp_jpx_classify(image);
+    if (kind == BP_JPX_INVALID) goto done;
+
+    int ncomp = (kind == BP_JPX_GRAY) ? 1 : (kind == BP_JPX_CMYK) ? 4 : 3;
+    size_t w = (size_t)width;
+    size_t h = (size_t)height;
+    size_t pixels = w * h;
+    /* bp_jpx_decode() caps width, height and pixel count, so this product is
+     * small enough for size_t on both 32- and 64-bit targets; the guard keeps
+     * the allocation overflow-proof if those caps are ever raised. */
+    if (pixels > SIZE_MAX / (size_t)ncomp) goto done;
+    out = (uint8_t *)malloc(pixels * (size_t)ncomp);
+    if (!out) goto done;
+
+    if (kind == BP_JPX_SYCC) {
+        if (bp_jpx_sycc_to_rgb(image, width, height, out) != 0) {
+            free(out);
+            out = NULL;
+            goto done;
+        }
+    } else {
+        for (int c = 0; c < ncomp; c++) {
+            const opj_image_comp_t *co = &image->comps[c];
+            if (!co->data || co->w != (OPJ_UINT32)width ||
+                co->h != (OPJ_UINT32)height) {
+                free(out);
+                out = NULL;
+                goto done;
+            }
+            /* Gray, RGB and CMYK samples keep their native component order;
+             * only the bit depth is normalised to 8 bits. */
+            for (size_t y = 0; y < h; y++) {
+                const OPJ_INT32 *srow = co->data + y * w;
+                uint8_t *drow = out + y * w * (size_t)ncomp + (size_t)c;
+                for (size_t x = 0; x < w; x++)
+                    drow[x * (size_t)ncomp] =
+                        bp_jpx_sample_u8(srow[x], co->prec, co->sgnd);
+            }
+        }
+    }
+    *ncomp_out = ncomp;
+
+done:
+    if (image) opj_image_destroy(image);
+    if (stream) opj_stream_destroy(stream);
+    if (codec) opj_destroy_codec(codec);
+    return out;
+}
+
+#endif /* BP_HAVE_OPENJPEG */
+
+uint8_t *bp_jpx_decode(const uint8_t *data, size_t len, int width, int height,
+                       int *components) {
+    if (components) *components = 0;
+    if (!components || !data || len == 0) return NULL;
+    if (width <= 0 || height <= 0) return NULL;
+    if (width > BP_JPX_MAX_DIM || height > BP_JPX_MAX_DIM) return NULL;
+    if ((uint64_t)(unsigned int)width * (uint64_t)(unsigned int)height >
+        BP_JPX_MAX_PIXELS)
+        return NULL;
+
+#ifdef BP_HAVE_OPENJPEG
+    int ncomp = 0;
+    uint8_t *out = bp_jpx_decode_opj(data, len, width, height, &ncomp);
+    if (out) {
+        if (ncomp < 1 || ncomp > 4) {
+            free(out);
+            return NULL;
+        }
+        *components = ncomp;
+    }
+    return out;
+#else
+    /* Stub: built without OpenJPEG, every request reports "cannot decode". */
+    (void)data;
+    (void)len;
+    (void)width;
+    (void)height;
+    return NULL;
+#endif
+}
