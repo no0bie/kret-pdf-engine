@@ -459,6 +459,15 @@ typedef struct bp_searchcache bp_searchcache;
  * opted in, so the default render path pays nothing. */
 typedef struct bp_prefetch bp_prefetch;
 
+/* Bounded per-document reusable page display list (bp_dlist.c). Lazily
+ * attached through bp_dlist_slot_acquire(), trimmed by bp_trim_caches() and
+ * destroyed by bp_close(). NULL until a render opts in, so documents that
+ * never render pay nothing. */
+typedef struct bp_dlist bp_dlist;
+bp_dlist *bp_dlist_slot_acquire(bp_dlist **slot, size_t doc_mem_budget_bytes);
+void bp_dlist_trim_slot(bp_dlist **slot);
+void bp_dlist_destroy_slot(bp_dlist **slot);
+
 struct bp_doc {
     const uint8_t *data;
     size_t data_len;
@@ -500,6 +509,7 @@ struct bp_doc {
     bp_pagecache *pagecache;   /* LAZY bounded exact page render cache; NULL until a repeat render */
     bp_searchcache *searchcache; /* LAZY bounded ordered-span document search cache */
     bp_prefetch *prefetch;     /* OPT-IN lazy adjacent page prefetch; NULL until a manual-navigation request */
+    bp_dlist *dlist;           /* LAZY bounded reusable page display list; NULL until a render needs it */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 };

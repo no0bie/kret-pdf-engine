@@ -2621,6 +2621,8 @@ void bp_trim_caches(bp_doc *doc) {
      * concurrent lazy render may install one), so trim through the slot API
      * rather than reading doc->pagecache directly. */
     bp_pagecache_trim_slot(&doc->pagecache);
+    /* Drop retained display-list pages; in-flight replays keep their own pin. */
+    bp_dlist_trim_slot(&doc->dlist);
     /* The search cache also has its own lock and an atomically attached slot;
      * trimming retires pinned entries for their in-flight searches to free. */
     bp_layout_searchcache_trim(doc);
@@ -2652,6 +2654,7 @@ void bp_close(bp_doc *doc) {
      * detached atomically so a stale cache pointer can never be reached
      * through the document afterwards. */
     bp_pagecache_destroy_slot(&doc->pagecache);
+    bp_dlist_destroy_slot(&doc->dlist);
     bp_layout_searchcache_destroy(doc);
     pthread_mutex_destroy(&doc->cache_mu);
 

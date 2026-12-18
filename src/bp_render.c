@@ -4,6 +4,7 @@
 #include "bp_font.h"
 #include "bp_layout.h"
 #include "bp_par_flate.h"
+#include "bp_dlist.h"
 #include <ctype.h>
 #include <limits.h>
 
@@ -4878,6 +4879,7 @@ typedef struct bp_pbin_slot {
     uint64_t global_off;
     bool active;
     bool ok;
+    const bp_dlist_tj_elem *tjs; /* display-list TJ elements (wired replay only) */
 } bp_pbin_slot;
 
 typedef struct bp_pbin_ctx {
@@ -6110,8 +6112,40 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             BP_PBIN_REFRESH_GS();
             continue;
         }
+        if (kind == BP_DLIST_KIND_TJ) {
+            /* Display-list TJ array: strings and numeric adjustments in order. */
+            if (cmd->op_code == BP_OP2('T', 'J') && s->tjs) {
+                const bp_dlist_tj_elem *el = s->tjs + cmd->arg_off;
+                uint32_t cnt = cmd->str_len;
+                bool next_et = (ci + 1 < n_cmds && cmds[ci + 1].op_code == BP_OP2('E', 'T'));
+                if (next_et && bp_text_skip_tiny(gs)) continue;
+                for (uint32_t k = 0; k < cnt; k++) {
+                    if (el[k].str_len_flag & BP_DLIST_TJ_STR_BIT) {
+                        uint32_t sl = el[k].str_len_flag & ~BP_DLIST_TJ_STR_BIT;
+                        bool pass_et = next_et && (k + 1 == cnt);
+                        bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                           ctx->depth, gs, raw + el[k].str_off, sl, ctx->surf,
+                                           pass_et ? k_et_bytes : NULL, pass_et ? (k_et_bytes + 2) : NULL);
+                    } else {
+                        bp_tj_adjust(gs, el[k].num);
+                    }
+                }
+            }
+            continue;
+        }
         const double *a = nums + cmd->arg_off;
         int na = cmd->n_args;
+        if (kind == BP_DLIST_KIND_DASH) {
+            /* Display-list dash array: numeric args are the dash values then the phase. */
+            if (cmd->op_code == BP_OP1('d') && na >= 1) {
+                int nd = na - 1;
+                if (nd > 16) nd = 16;
+                gs->dash_len = nd;
+                for (int k = 0; k < nd; k++) gs->dash_arr[k] = a[k];
+                gs->dash_phase = a[na - 1];
+            }
+            continue;
+        }
 
         switch (cmd->op_code) {
         case BP_OP1('m'):
@@ -6487,6 +6521,28 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 gs->tlm = t;
             }
             break;
+        case BP_OP1('\''):
+            /* ' : T* then show string */
+            if (cmd->kind == BP_PBIN_STR) {
+                bp_mat t_nl = {1.0, 0.0, 0.0, 1.0, 0.0, -gs->leading};
+                gs->tlm = bp_mat_mul(t_nl, gs->tlm);
+                gs->tm = gs->tlm;
+                bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                   ctx->depth, gs, raw + cmd->str_off, cmd->str_len, ctx->surf, NULL, NULL);
+            }
+            break;
+        case BP_OP1('"'):
+            /* " : set word and character spacing, T* then show string */
+            if (cmd->kind == BP_PBIN_STR && na >= 2) {
+                gs->word_space = a[na - 2];
+                gs->char_space = a[na - 1];
+                bp_mat t_nl = {1.0, 0.0, 0.0, 1.0, 0.0, -gs->leading};
+                gs->tlm = bp_mat_mul(t_nl, gs->tlm);
+                gs->tm = gs->tlm;
+                bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                   ctx->depth, gs, raw + cmd->str_off, cmd->str_len, ctx->surf, NULL, NULL);
+            }
+            break;
         case BP_OP2('T', 'j'):
         case BP_OP2('T', 'J'):
             if (cmd->kind == BP_PBIN_STR || cmd->kind == BP_PBIN_STR_ARR) {
@@ -6761,6 +6817,70 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
     return rc;
 }
 
+
+/* ==================== Reusable Display-List Replay ==================== */
+
+_Static_assert(sizeof(bp_dlist_cmd) == sizeof(bp_pbin_cmd), "display-list command layout must match replay command");
+_Static_assert(offsetof(bp_dlist_cmd, op_code) == offsetof(bp_pbin_cmd, op_code), "cmd.op_code");
+_Static_assert(offsetof(bp_dlist_cmd, arg_off) == offsetof(bp_pbin_cmd, arg_off), "cmd.arg_off");
+_Static_assert(offsetof(bp_dlist_cmd, str_off) == offsetof(bp_pbin_cmd, str_off), "cmd.str_off");
+_Static_assert(offsetof(bp_dlist_cmd, str_len) == offsetof(bp_pbin_cmd, str_len), "cmd.str_len");
+_Static_assert(offsetof(bp_dlist_cmd, n_args) == offsetof(bp_pbin_cmd, n_args), "cmd.n_args");
+_Static_assert(offsetof(bp_dlist_cmd, kind) == offsetof(bp_pbin_cmd, kind), "cmd.kind");
+
+/* Replay an immutable page display list at the requested CTM/resolution.  The
+ * commands, numeric arguments, decoded byte pool and TJ elements are used in
+ * place (no copy, no parsing, no decompression).  The replay state machine is
+ * the same one the parallel Flate path uses for pre-parsed chunks; display-
+ * list only kinds (BP_DLIST_KIND_TJ / BP_DLIST_KIND_DASH) and the quoted text
+ * operators are handled explicitly in bp_pbin_replay_slot(). */
+static void bp_exec_dlist_page(bp_doc *doc, bp_arena *arena, const bp_val *resources,
+                               const bp_dlist_page *page, bp_mat base_ctm,
+                               bp_surface *surf, int num_threads, int depth) {
+    if (!doc || !arena || !page || !surf || (!surf->rgba && !surf->rgba8_direct)) return;
+    bp_pbin_ctx *ctx = (bp_pbin_ctx *)calloc(1, sizeof(bp_pbin_ctx));
+    if (!ctx) return;
+    ctx->doc = doc;
+    ctx->arena = arena;
+    ctx->resources = resources;
+    ctx->base_ctm = base_ctm;
+    ctx->surf = surf;
+    ctx->num_threads = num_threads;
+    ctx->depth = depth;
+    ctx->n_slots = 1;
+    bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
+    bp_path_init(&ctx->path);
+    ctx->rbatch.surf_h = surf->h;
+    bp_tok_buf_init(&ctx->tb);
+
+    bp_pbin_slot slot;
+    memset(&slot, 0, sizeof(slot));
+    size_t n_cmds = 0, n_nums = 0, n_raw = 0;
+    slot.cmds = (bp_pbin_cmd *)(void *)bp_dlist_page_commands(page, &n_cmds);
+    slot.cmds_len = n_cmds;
+    slot.nums = (double *)(void *)bp_dlist_page_nums(page, &n_nums);
+    slot.nums_len = n_nums;
+    slot.raw = bp_dlist_page_strings(page, &n_raw);
+    slot.raw_len = n_raw;
+    slot.tjs = bp_dlist_page_tj(page, NULL);
+    slot.ok = true;
+    bp_pbin_replay_slot(ctx, &slot);
+
+    while (ctx->gs_top >= 0) {
+        if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
+            free(ctx->gs_stack[ctx->gs_top].clip_mask);
+        }
+        bp_text_clip_reset(&ctx->gs_stack[ctx->gs_top]);
+        ctx->gs_top--;
+    }
+    bp_func_cache_destroy(&ctx->fc);
+    free(ctx->rbatch.rects);
+    free(ctx->rbatch.rects16);
+    bp_path_free(&ctx->path);
+    bp_tok_buf_free(&ctx->tb);
+    free(ctx);
+}
+
 /* ==================== Public Render API ==================== */
 
 int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
@@ -6895,7 +7015,30 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
 
     bp_surface surf = {wpx, hpx, NULL, false, rgba_out, NULL, 0, bg8[3] == 255u, NULL, num_threads};
 
-    if (n_stms > 0) {
+    /* Reusable page display list: first sight renders normally and remembers
+     * the page; second sight decodes the content once, admits it and replays
+     * from the cached list; later renders (zoom/pan) replay directly.  Pages
+     * with unsupported operators become negative markers and always take the
+     * normal path below unchanged. */
+    bool done_dlist = false;
+    if (n_stms > 0 && total_raw > 0) {
+        bp_dlist *dl = bp_dlist_slot_acquire(&doc->dlist, doc->mem_budget_bytes);
+        bp_dlist_page *dpage = NULL;
+        int dstat = bp_dlist_prepare(dl, page_idx, &dpage);
+        if (dstat == BP_DLIST_ADMIT) {
+            size_t dlen = 0;
+            uint8_t *dbuf = bp_load_page_contents(doc, &arena, page.page_dict, &dlen);
+            if (dbuf) dstat = bp_dlist_admit(dl, page_idx, dbuf, dlen, &dpage);
+            free(dbuf);
+        }
+        if (dstat == BP_DLIST_REPLAY && dpage) {
+            bp_exec_dlist_page(doc, &arena, page.resources, dpage, base_ctm, &surf, num_threads, 0);
+            bp_dlist_page_release(dpage);
+            done_dlist = true;
+        }
+    }
+
+    if (n_stms > 0 && !done_dlist) {
         bool done_par = false;
         if (total_raw >= 4u * 1024u * 1024u && num_threads >= 4 &&
             (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {

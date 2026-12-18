@@ -61,7 +61,7 @@ typedef enum bp_layout_stop_reason {
 typedef struct bp_layout_search_report {
     int pages_total;        /* document page count */
     int pages_scanned;      /* pages whose text extraction was attempted */
-    int pages_failed;       /* pages where bp_extract_text() returned an error */
+    int pages_failed;       /* pages whose bp_extract_text_ex() status was not OK (failed or truncated) */
     int pages_remaining;    /* pages_total - pages_scanned */
     int hit_limit_reached;  /* 1 if scanning stopped because max_hits was reached */
     int incomplete;         /* 1 if the scan stopped early (stop_reason != DONE),
@@ -109,18 +109,30 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
  * same spans, so hits, snippets and rectangles are unchanged.  Pages are
  * identified only by page index: a bp_doc is immutable after open.
  *
- * The cache is bounded by total charge (span array, text bytes and allocator
- * overhead), not entry count.  Least-recently-used pages are evicted to stay
- * within budget; entries in use by a concurrent search are pinned and freed
- * when that search releases them.  The cache object is created lazily on the
+ * The cache is bounded by total charge (one allocation per retained page plus
+ * its allocator overhead), not entry count.  Small pages are stored directly
+ * as a ready-to-use span array followed by their text; larger pages use a
+ * lossless XOR-delta layout for geometry plus varint text lengths and are
+ * unpacked into one temporary allocation per hit.  Hits, snippets and boxes
+ * are identical to fresh extraction.  Retention is prefix admission: pages
+ * are kept while they fit, and once the budget is full new pages are rejected
+ * without evicting earlier ones, so repeated scans from page 0 stay useful
+ * instead of thrashing through an LRU.  Entries in use by concurrent searches
+ * are pinned and trimmed entries are freed by the last release.
+ *
+ * Extraction uses bp_extract_text_ex().  A page whose report status is not
+ * BP_EXTRACT_STATUS_OK (invalid, allocation failure, or a budget-truncated
+ * prefix) is counted in report.pages_failed, is never stored, and is not
+ * searched as if complete; the result is reported incomplete and
+ * bp_layout_search() returns -2.  The cache object is created lazily on the
  * first search that can store a page, and bp_trim_caches() drops all entries.
  *
  * bp_searchcache_budget() maps bp_doc.mem_budget_bytes to that charge:
- *   0 (unknown)      -> 64 MiB
+ *   0 (unknown)      -> 16 MiB
  *   below 96 MiB     -> 0 (tight-memory documents keep no search cache)
- *   below 192 MiB    -> 16 MiB
- *   below 384 MiB    -> 32 MiB
- *   otherwise        -> 64 MiB
+ *   below 192 MiB    -> 4 MiB
+ *   below 384 MiB    -> 8 MiB
+ *   otherwise        -> 16 MiB
  */
 size_t bp_searchcache_budget(size_t doc_mem_budget_bytes);
 

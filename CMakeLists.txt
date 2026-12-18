@@ -20,6 +20,7 @@ add_library(kret_pdf_engine
     src/bp_docfonts.c
     src/bp_pagecache.c
     src/bp_prefetch.c
+    src/bp_dlist.c
     src/bp_icc.c
     src/bp_layout.c
     src/bp_mesh_pat.c

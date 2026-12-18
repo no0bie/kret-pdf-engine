@@ -2748,24 +2748,51 @@ int bp_layout_search_spans(const bp_text_span *spans, int count, const char *que
 
 /* ==================== Bounded Reusable Search Cache ==================== */
 /*
- * Per-document LRU of reading-ordered extracted spans.  A retained page skips
- * bp_extract_text() and bp_layout_order(); bp_search_ordered() still builds
- * its normalised page index and matches exactly as on a freshly read page.
- * Each entry has an explicit reference count for the search currently using
- * its spans.  Eviction and trim unlink the entry immediately (so it charges
- * the budget no more) and defer freeing its spans until the last reference is
- * released.  Entries are reached by page index through a fixed table, so the
- * table itself never moves while searches run.
+ * Per-document bounded store of compact, compressed, reading-ordered pages.
+ * A retained page skips bp_extract_text() and bp_layout_order(); the packed
+ * page is unpacked into spans and bp_search_ordered() builds its normalised
+ * index and matches exactly as on a freshly read page, so cached and uncached
+ * searches return identical hits.
+ *
+ * Each page is serialised into one allocation: a small header, then the five
+ * geometry doubles plus text length of every span, then the text bytes.  When
+ * that payload is large enough and Flate level 1 makes it smaller, the
+ * payload is stored compressed, still in the same single allocation.  The
+ * cache charges the whole retained allocation plus one allocator overhead,
+ * never the uncompressed or per-span estimates of the old layout.
+ *
+ * Retention is prefix/admission based rather than LRU: searches scan pages in
+ * document order from page 0, so once the budget cannot fit another page the
+ * cache keeps the pages every later scan reaches first and rejects later
+ * offers.  This avoids the cyclic-scan LRU pathology (a document larger than
+ * the budget evicted every entry on each scan and got zero hits) and needs no
+ * eviction or recency bookkeeping.  A retained entry has a reference count
+ * for searches unpacking it; trim unlinks it immediately and its allocation
+ * is freed when the last reference is released.  Entries are reached by page
+ * index through a fixed table, so the table never moves while searches run.
  */
 
+typedef struct bp_sc_blob {
+    uint32_t magic;
+    uint32_t count;        /* span count */
+    uint32_t raw_len;      /* packed payload length before compression */
+    uint32_t stored_len;   /* payload bytes following this header */
+    uint32_t flags;
+    uint32_t reserved;
+} bp_sc_blob;
+
+#define BP_SC_BLOB_MAGIC 0x53435042u /* bytes "BPCS" */
+#define BP_SC_FLAG_COMP 1u
+#define BP_SC_COMP_MIN 4096u          /* delta-compress only pages large enough to pay for unpack */
+#define BP_SC_NULL_TEXT UINT32_MAX    /* text length marker for a NULL text */
+
 typedef struct bp_sc_page {
-    bp_text_span *spans;
-    int count;
-    size_t charge;
-    unsigned refs;         /* active searches reading spans; cache presence is not a ref */
-    unsigned present : 1;  /* linked in the LRU and eligible for lookup */
+    bp_sc_blob *blob;      /* one retained allocation, or NULL once freed */
+    size_t charge;         /* accounted bytes of blob allocation */
+    unsigned refs;         /* active searches unpacking blob; presence is not a ref */
+    unsigned present : 1;  /* linked and eligible for lookup */
     unsigned retired : 1;  /* unlinked while referenced; free on last release */
-    struct bp_sc_page *lru_prev, *lru_next;
+    struct bp_sc_page *list_prev, *list_next;
 } bp_sc_page;
 
 struct bp_searchcache {
@@ -2774,62 +2801,360 @@ struct bp_searchcache {
     int npages;
     size_t budget;         /* charge limit; fixed for the cache lifetime */
     size_t used;           /* charge of present entries, excluding retired ones */
-    bp_sc_page *head;      /* most recently used */
-    bp_sc_page *tail;      /* least recently used; eviction victim */
+    bp_sc_page *head;      /* list of present entries (not LRU order) */
 };
 
 size_t bp_searchcache_budget(size_t doc_mem_budget_bytes) {
+    /* Bounded compact-cache charge (retained blobs plus their allocator
+     * overhead).  Scaled down from the old span-heavy tiers: the same bytes
+     * now retain more pages because direct pages use one allocation and
+     * larger pages use the lossless delta layout. */
     const size_t mib = 1024u * 1024u;
-    if (doc_mem_budget_bytes == 0) return 64u * mib;
+    if (doc_mem_budget_bytes == 0) return 16u * mib;
     if (doc_mem_budget_bytes < 96u * mib) return 0;
-    if (doc_mem_budget_bytes < 192u * mib) return 16u * mib;
-    if (doc_mem_budget_bytes < 384u * mib) return 32u * mib;
-    return 64u * mib;
+    if (doc_mem_budget_bytes < 192u * mib) return 4u * mib;
+    if (doc_mem_budget_bytes < 384u * mib) return 8u * mib;
+    return 16u * mib;
 }
 
-/* Upper bound on retained heap charge: span array plus each text buffer,
- * with two pointer-sized allocation overheads for the array and per text. */
-static size_t bp_sc_charge(const bp_text_span *spans, int count) {
-    if (count <= 0 || !spans) return 0;
+/* Actual retained bytes for one blob allocation, including two pointer-sized
+ * slots of allocator overhead.  Budget decisions use this, not an estimate of
+ * the open per-span array and per-text buffers. */
+static size_t bp_sc_charge_for(size_t blob_len) {
     const size_t overhead = 2u * sizeof(void *);
-    if ((size_t)count > (SIZE_MAX - overhead) / sizeof(bp_text_span)) return SIZE_MAX;
-    size_t c = (size_t)count * sizeof(bp_text_span) + overhead;
-    for (int i = 0; i < count; i++) {
-        if (!spans[i].text) continue;
-        size_t n = strlen(spans[i].text) + 1u;
-        if (n > SIZE_MAX - overhead || c > SIZE_MAX - n - overhead) return SIZE_MAX;
-        c += n + overhead;
+    if (blob_len > SIZE_MAX - overhead) return SIZE_MAX;
+    return blob_len + overhead;
+}
+
+/* Number of low bytes needed to carry the non-zero part of an XOR delta. */
+static unsigned bp_sc_sig_bytes(uint64_t x) {
+    unsigned n = 0;
+    while (x) {
+        n++;
+        x >>= 8;
     }
-    return c;
+    return n;
 }
 
-static void bp_sc_lru_unlink(bp_searchcache *sc, bp_sc_page *e) {
-    if (e->lru_prev) e->lru_prev->lru_next = e->lru_next;
-    else if (sc->head == e) sc->head = e->lru_next;
-    if (e->lru_next) e->lru_next->lru_prev = e->lru_prev;
-    else if (sc->tail == e) sc->tail = e->lru_prev;
-    e->lru_prev = e->lru_next = NULL;
+/* LEB128 length prefix for the compressed text region. */
+static size_t bp_sc_varint_size(uint32_t v) {
+    size_t n = 1;
+    while (v >= 128u) {
+        v >>= 7;
+        n++;
+    }
+    return n;
 }
 
-static void bp_sc_lru_push_front(bp_searchcache *sc, bp_sc_page *e) {
-    e->lru_prev = NULL;
-    e->lru_next = sc->head;
-    if (sc->head) sc->head->lru_prev = e;
-    else sc->tail = e;
+static uint8_t *bp_sc_put_varint(uint8_t *p, uint32_t v) {
+    while (v >= 128u) {
+        *p++ = (uint8_t)((v & 127u) | 128u);
+        v >>= 7;
+    }
+    *p++ = (uint8_t)v;
+    return p;
+}
+
+/* Read a bounded LEB128 value.  Returns NULL on truncation or overflow. */
+static const uint8_t *bp_sc_get_varint(const uint8_t *p, const uint8_t *end, uint32_t *out) {
+    uint32_t v = 0;
+    for (unsigned shift = 0; shift < 35u; shift += 7u) {
+        if (p >= end) return NULL;
+        uint8_t byte = *p++;
+        if (shift == 28u && (byte & 0xF0u)) return NULL;
+        v |= (uint32_t)(byte & 127u) << shift;
+        if (!(byte & 128u)) {
+            *out = v;
+            return p;
+        }
+    }
+    return NULL;
+}
+
+/* Encode one page's geometry as XOR deltas from the previous span's values.
+ * Each span stores five 4-bit significant-byte counts (0..8) in three bytes,
+ * followed by only those low bytes of each previous-value XOR.  This is
+ * lossless for every IEEE-754 double bit pattern, including -0.0 and NaN
+ * payloads, and is cheap enough to do on the cold extraction path.  With out
+ * NULL it only sizes the result against cap=SIZE_MAX. */
+static int bp_sc_encode_geometry(const bp_text_span *spans, size_t count, uint8_t *out,
+                                 size_t cap, size_t *out_len) {
+    uint64_t prev[5] = {0, 0, 0, 0, 0};
+    size_t pos = 0;
+    for (size_t i = 0; i < count; i++) {
+        const bp_text_span *sp = &spans[i];
+        double geom[5] = {sp->x0, sp->y0, sp->x1, sp->y1, sp->font_size};
+        uint64_t bits[5], deltas[5];
+        unsigned ks[5];
+        memcpy(bits, geom, sizeof(bits));
+        uint32_t lens = 0;
+        size_t rec = 3;
+        for (unsigned j = 0; j < 5; j++) {
+            uint64_t delta = bits[j] ^ prev[j];
+            prev[j] = bits[j];
+            deltas[j] = delta;
+            ks[j] = bp_sc_sig_bytes(delta);
+            lens |= (uint32_t)ks[j] << (4u * j);
+            rec += ks[j];
+        }
+        if (pos > cap || rec > cap - pos) return -1;
+        if (out) {
+            out[pos] = (uint8_t)lens;
+            out[pos + 1] = (uint8_t)(lens >> 8);
+            out[pos + 2] = (uint8_t)(lens >> 16);
+            size_t q = pos + 3;
+            for (unsigned j = 0; j < 5; j++) {
+                for (unsigned b = 0; b < ks[j]; b++)
+                    out[q++] = (uint8_t)(deltas[j] >> (8u * b));
+            }
+        }
+        pos += rec;
+    }
+    *out_len = pos;
+    return 0;
+}
+
+/* Serialise ordered spans into one allocation.  Small payloads are stored
+ * directly as a usable span array followed by its text strings, so a cache hit
+ * returns those spans in place with no unpack allocation or copy.  Larger
+ * pages are tried with the lossless XOR-delta codec above (delta-coded
+ * geometry, varint-prefixed text); if it saves enough bytes, that smaller blob
+ * is retained and unpacked into a temporary span block on a hit.  Returns 0
+ * with a malloc-owned blob and its total byte length, or -1 without caching. */
+static int bp_sc_encode(const bp_text_span *spans, int count,
+                        bp_sc_blob **out_blob, size_t *out_len) {
+    *out_blob = NULL;
+    *out_len = 0;
+    if (count < 0 || (count > 0 && !spans)) return -1;
+    size_t count_sz = (size_t)count;
+    size_t text_total = 0;
+    size_t text_payload = 0;
+    for (int i = 0; i < count; i++) {
+        if (!spans[i].text) {
+            text_payload += bp_sc_varint_size(BP_SC_NULL_TEXT);
+            continue;
+        }
+        size_t n = strlen(spans[i].text);
+        if (n >= (size_t)BP_SC_NULL_TEXT) return -1;
+        if (n + 1u > (size_t)UINT32_MAX - text_total) return -1;
+        text_total += n + 1u;
+        size_t vlen = bp_sc_varint_size((uint32_t)n);
+        if (n > SIZE_MAX - vlen) return -1;
+        text_payload += vlen + n;
+    }
+    if (count_sz > SIZE_MAX / sizeof(bp_text_span)) return -1;
+    size_t direct_len = count_sz * sizeof(bp_text_span) + text_total;
+    if (direct_len > (size_t)UINT32_MAX) return -1;
+
+    size_t geom_len = 0;
+    if (bp_sc_encode_geometry(spans, count_sz, NULL, SIZE_MAX, &geom_len) != 0) return -1;
+    if (geom_len <= SIZE_MAX - 4u && text_payload <= SIZE_MAX - 4u - geom_len) {
+        size_t payload_len = 4u + geom_len + text_payload;
+        /* Keep the direct, zero-copy layout for small pages and unless the
+         * delta layout saves a worthwhile number of bytes. */
+        if (direct_len >= BP_SC_COMP_MIN && payload_len + 64u < direct_len &&
+            payload_len <= (size_t)UINT32_MAX && geom_len <= (size_t)UINT32_MAX) {
+            size_t alloc = sizeof(bp_sc_blob) + payload_len;
+            bp_sc_blob *b = (bp_sc_blob *)malloc(alloc);
+            if (!b) return -1;
+            uint8_t *pl = (uint8_t *)(b + 1);
+            uint32_t gl = (uint32_t)geom_len;
+            memcpy(pl, &gl, sizeof(gl));
+            size_t wrote = 0;
+            if (bp_sc_encode_geometry(spans, count_sz, pl + 4, geom_len, &wrote) != 0 ||
+                wrote != geom_len) {
+                free(b);
+                return -1;
+            }
+            uint8_t *tp = pl + 4 + geom_len;
+            for (size_t i = 0; i < count_sz; i++) {
+                const bp_text_span *sp = &spans[i];
+                if (!sp->text) {
+                    tp = bp_sc_put_varint(tp, BP_SC_NULL_TEXT);
+                    continue;
+                }
+                size_t n = strlen(sp->text);
+                tp = bp_sc_put_varint(tp, (uint32_t)n);
+                memcpy(tp, sp->text, n);
+                tp += n;
+            }
+            b->magic = BP_SC_BLOB_MAGIC;
+            b->count = (uint32_t)count;
+            b->raw_len = (uint32_t)direct_len;
+            b->stored_len = (uint32_t)payload_len;
+            b->flags = BP_SC_FLAG_COMP;
+            b->reserved = 0;
+            *out_blob = b;
+            *out_len = alloc;
+            return 0;
+        }
+    }
+
+    /* Direct layout: header, bp_text_span[count], then NUL-terminated text
+     * bytes.  Text pointers are into this same allocation and never move. */
+    size_t alloc = sizeof(bp_sc_blob) + direct_len;
+    bp_sc_blob *b = (bp_sc_blob *)malloc(alloc);
+    if (!b) return -1;
+    bp_text_span *dst = (bp_text_span *)(b + 1);
+    uint8_t *tc = (uint8_t *)(dst + count_sz);
+    for (size_t i = 0; i < count_sz; i++) {
+        const bp_text_span *sp = &spans[i];
+        dst[i] = *sp;
+        if (!sp->text) {
+            dst[i].text = NULL;
+            continue;
+        }
+        size_t n = strlen(sp->text);
+        memcpy(tc, sp->text, n);
+        tc[n] = 0;
+        dst[i].text = (char *)tc;
+        tc += n + 1u;
+    }
+    b->magic = BP_SC_BLOB_MAGIC;
+    b->count = (uint32_t)count;
+    b->raw_len = (uint32_t)direct_len;
+    b->stored_len = (uint32_t)direct_len;
+    b->flags = 0;
+    b->reserved = 0;
+    *out_blob = b;
+    *out_len = alloc;
+    return 0;
+}
+
+/* Obtain usable spans from a retained blob.  A direct blob already holds its
+ * span array, so *out_spans points into it, *out_owned is 0, and the spans are
+ * valid while the caller's cache reference is held.  A delta blob is unpacked
+ * into one caller-owned allocation holding the spans followed by all text
+ * strings; *out_owned is 1 and the caller releases it with free().
+ * Returns 0 on success, -1 on an allocation or format error. */
+static int bp_sc_decode(const bp_sc_blob *b, bp_text_span **out_spans, int *out_count,
+                        int *out_owned) {
+    *out_spans = NULL;
+    *out_count = 0;
+    *out_owned = 0;
+    if (!b || b->magic != BP_SC_BLOB_MAGIC || b->count > (uint32_t)INT32_MAX) return -1;
+    uint32_t flags = b->flags;
+    if (flags & ~BP_SC_FLAG_COMP) return -1;
+    if (flags == 0) {
+        /* Direct in-place span array. */
+        if ((uint64_t)b->count * sizeof(bp_text_span) > (uint64_t)b->stored_len ||
+            b->stored_len != b->raw_len) {
+            return -1;
+        }
+        *out_spans = (bp_text_span *)(b + 1);
+        *out_count = (int)b->count;
+        return 0;
+    }
+
+    size_t count = (size_t)b->count;
+    if (b->stored_len < 4) return -1;
+    const uint8_t *pl = (const uint8_t *)(b + 1);
+    uint32_t geom_len;
+    memcpy(&geom_len, pl, sizeof(geom_len));
+    if ((uint64_t)geom_len > (uint64_t)b->stored_len - 4u) return -1;
+    const uint8_t *gp = pl + 4;
+    const uint8_t *gend = gp + geom_len;
+    const uint8_t *tp = gend;
+    const uint8_t *tend = pl + b->stored_len;
+
+    if (count > (SIZE_MAX / sizeof(bp_text_span))) return -1;
+    size_t span_bytes = count * sizeof(bp_text_span);
+    if ((uint64_t)span_bytes > (uint64_t)b->raw_len) return -1;
+    size_t text_total = (size_t)b->raw_len - span_bytes;
+    size_t alloc = span_bytes + text_total;
+    bp_text_span *spans = (bp_text_span *)malloc(alloc ? alloc : 1u);
+    if (!spans) return -1;
+    uint8_t *dst_text = (uint8_t *)(spans + count);
+
+    uint64_t prev[5] = {0, 0, 0, 0, 0};
+    size_t tpos = 0;
+    int ok = 1;
+    for (size_t i = 0; i < count; i++) {
+        if (gend - gp < 3) {
+            ok = 0;
+            break;
+        }
+        uint32_t lens = (uint32_t)gp[0] | ((uint32_t)gp[1] << 8) | ((uint32_t)gp[2] << 16);
+        gp += 3;
+        uint64_t bits[5];
+        for (unsigned j = 0; j < 5; j++) {
+            unsigned k = (lens >> (4u * j)) & 15u;
+            if (k > 8 || (size_t)(gend - gp) < k) {
+                ok = 0;
+                break;
+            }
+            uint64_t delta = 0;
+            for (unsigned byte = 0; byte < k; byte++)
+                delta |= (uint64_t)gp[byte] << (8u * byte);
+            gp += k;
+            bits[j] = prev[j] ^ delta;
+            prev[j] = bits[j];
+        }
+        if (!ok) break;
+        double geom[5];
+        memcpy(geom, bits, sizeof(geom));
+        bp_text_span *sp = &spans[i];
+        sp->x0 = geom[0];
+        sp->y0 = geom[1];
+        sp->x1 = geom[2];
+        sp->y1 = geom[3];
+        sp->font_size = geom[4];
+
+        uint32_t len_field;
+        tp = bp_sc_get_varint(tp, tend, &len_field);
+        if (!tp) {
+            ok = 0;
+            break;
+        }
+        if (len_field == BP_SC_NULL_TEXT) {
+            sp->text = NULL;
+            continue;
+        }
+        size_t n = (size_t)len_field;
+        if (n > (size_t)(tend - tp) || n + 1u > text_total - tpos) {
+            ok = 0;
+            break;
+        }
+        memcpy(dst_text + tpos, tp, n);
+        dst_text[tpos + n] = 0;
+        sp->text = (char *)(dst_text + tpos);
+        tp += n;
+        tpos += n + 1u;
+    }
+    if (!ok || gp != gend || tp != tend || tpos != text_total) {
+        free(spans);
+        return -1;
+    }
+    *out_spans = spans;
+    *out_count = (int)count;
+    *out_owned = 1;
+    return 0;
+}
+
+static void bp_sc_list_unlink(bp_searchcache *sc, bp_sc_page *e) {
+    if (e->list_prev) e->list_prev->list_next = e->list_next;
+    else if (sc->head == e) sc->head = e->list_next;
+    if (e->list_next) e->list_next->list_prev = e->list_prev;
+    e->list_prev = e->list_next = NULL;
+}
+
+static void bp_sc_list_push_front(bp_searchcache *sc, bp_sc_page *e) {
+    e->list_prev = NULL;
+    e->list_next = sc->head;
+    if (sc->head) sc->head->list_prev = e;
     sc->head = e;
 }
 
-/* Unlink a present entry.  Its spans are freed now unless a search holds a
+/* Unlink a present entry.  Its blob is freed now unless a search holds a
  * reference, in which case the last bp_sc_release() does it.  Caller holds mu. */
 static void bp_sc_drop(bp_searchcache *sc, bp_sc_page *e) {
-    bp_sc_lru_unlink(sc, e);
+    bp_sc_list_unlink(sc, e);
     sc->used -= e->charge;
     e->charge = 0;
     e->present = 0;
     if (e->refs == 0) {
-        bp_free_text_spans(e->spans, e->count);
-        e->spans = NULL;
-        e->count = 0;
+        free(e->blob);
+        e->blob = NULL;
         e->retired = 0;
     } else {
         e->retired = 1;
@@ -2841,7 +3166,10 @@ static bp_searchcache *bp_sc_create(int npages, size_t budget) {
     bp_searchcache *sc = (bp_searchcache *)calloc(1, sizeof(*sc));
     if (!sc) return NULL;
     sc->pages = (bp_sc_page *)calloc((size_t)npages, sizeof(bp_sc_page));
-    if (!sc->pages) { free(sc); return NULL; }
+    if (!sc->pages) {
+        free(sc);
+        return NULL;
+    }
     if (pthread_mutex_init(&sc->mu, NULL) != 0) {
         free(sc->pages);
         free(sc);
@@ -2872,20 +3200,19 @@ static void bp_sc_trim(bp_searchcache *sc) {
 }
 
 /* Look up page_idx and take a reference on a hit.  On success the caller owns
- * one reference to *out_entry and must pass it to bp_sc_release(). */
+ * one reference to *out_entry, may read *out_blob until it calls
+ * bp_sc_release(), and must call bp_sc_release() even if unpacking fails. */
 static int bp_sc_acquire(bp_searchcache *sc, int page_idx, bp_sc_page **out_entry,
-                         bp_text_span **out_spans, int *out_count) {
+                         const bp_sc_blob **out_blob) {
     *out_entry = NULL;
+    *out_blob = NULL;
     if (!sc || page_idx < 0 || page_idx >= sc->npages) return 0;
     pthread_mutex_lock(&sc->mu);
     bp_sc_page *e = &sc->pages[page_idx];
-    if (e->present) {
+    if (e->present && e->blob) {
         e->refs++;
-        bp_sc_lru_unlink(sc, e);
-        bp_sc_lru_push_front(sc, e);
         *out_entry = e;
-        *out_spans = e->spans;
-        *out_count = e->count;
+        *out_blob = e->blob;
         pthread_mutex_unlock(&sc->mu);
         return 1;
     }
@@ -2893,35 +3220,53 @@ static int bp_sc_acquire(bp_searchcache *sc, int page_idx, bp_sc_page **out_entr
     return 0;
 }
 
-/* Offer freshly extracted, ordered spans.  On success the cache takes
- * ownership and returns the entry with one reference for the caller (release
- * with bp_sc_release()).  On NULL the caller still owns spans and frees it. */
+/* Cheap room check so pages are not serialised and compressed after the
+ * cache has filled or while the slot is pinned. */
+static int bp_sc_has_room(bp_searchcache *sc, int page_idx) {
+    if (!sc || page_idx < 0 || page_idx >= sc->npages) return 0;
+    int room = 0;
+    pthread_mutex_lock(&sc->mu);
+    bp_sc_page *e = &sc->pages[page_idx];
+    size_t minimum = bp_sc_charge_for(sizeof(bp_sc_blob));
+    if (!e->present && !e->retired && e->refs == 0 &&
+        minimum <= sc->budget && sc->used <= sc->budget - minimum) {
+        room = 1;
+    }
+    pthread_mutex_unlock(&sc->mu);
+    return room;
+}
+
+/* Offer freshly extracted, ordered spans.  The cache serialises and retains
+ * them only when its charge still fits the budget; the caller keeps ownership
+ * of its spans either way.  On success returns the entry with one reference
+ * for the caller (release with bp_sc_release()). */
 static bp_sc_page *bp_sc_offer(bp_searchcache *sc, int page_idx,
-                               bp_text_span *spans, int count) {
-    if (!sc || page_idx < 0 || page_idx >= sc->npages) return NULL;
-    size_t charge = bp_sc_charge(spans, count);
+                               const bp_text_span *spans, int count) {
+    if (!bp_sc_has_room(sc, page_idx)) return NULL;
+    bp_sc_blob *blob = NULL;
+    size_t blob_len = 0;
+    if (bp_sc_encode(spans, count, &blob, &blob_len) != 0) return NULL;
+    size_t charge = bp_sc_charge_for(blob_len);
+    if (charge == SIZE_MAX || charge > sc->budget) {
+        free(blob);
+        return NULL;
+    }
     pthread_mutex_lock(&sc->mu);
     bp_sc_page *e = &sc->pages[page_idx];
     /* A retired entry still owns its slot until its last reference is
      * released; never reuse that slot under an in-flight search. */
-    if (e->present || e->retired || e->refs != 0 || charge > sc->budget) {
+    if (e->present || e->retired || e->refs != 0 ||
+        charge > sc->budget || sc->used > sc->budget - charge) {
         pthread_mutex_unlock(&sc->mu);
+        free(blob);
         return NULL;
     }
-    while (sc->used + charge > sc->budget && sc->tail) {
-        bp_sc_drop(sc, sc->tail);
-    }
-    if (sc->used + charge > sc->budget) {
-        pthread_mutex_unlock(&sc->mu);
-        return NULL;
-    }
-    e->spans = spans;
-    e->count = count;
+    e->blob = blob;
     e->charge = charge;
-    e->refs = 1;          /* caller continues reading under this reference */
+    e->refs = 1;          /* caller may unpack it until bp_sc_release() */
     e->present = 1;
     e->retired = 0;
-    bp_sc_lru_push_front(sc, e);
+    bp_sc_list_push_front(sc, e);
     sc->used += charge;
     pthread_mutex_unlock(&sc->mu);
     return e;
@@ -2930,19 +3275,16 @@ static bp_sc_page *bp_sc_offer(bp_searchcache *sc, int page_idx,
 /* Drop one search's reference.  A retired entry is freed outside the lock. */
 static void bp_sc_release(bp_searchcache *sc, bp_sc_page *e) {
     if (!sc || !e) return;
-    bp_text_span *free_spans = NULL;
-    int free_count = 0;
+    bp_sc_blob *free_blob = NULL;
     pthread_mutex_lock(&sc->mu);
     if (e->refs > 0) e->refs--;
     if (e->refs == 0 && e->retired) {
-        free_spans = e->spans;
-        free_count = e->count;
-        e->spans = NULL;
-        e->count = 0;
+        free_blob = e->blob;
+        e->blob = NULL;
         e->retired = 0;
     }
     pthread_mutex_unlock(&sc->mu);
-    if (free_spans || free_count > 0) bp_free_text_spans(free_spans, free_count);
+    free(free_blob);
 }
 
 /* ==================== Atomic Cache Slot Attachment ==================== */
@@ -3083,25 +3425,54 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
         bp_text_span *spans = NULL;
         int nspans = 0;
         bp_sc_page *held = NULL;
-        /* A hit holds a reference to retained ordered spans until after this
-         * page is matched, so eviction or trim cannot free them underneath. */
-        int cached = bp_sc_acquire(sc, p, &held, &spans, &nspans);
+        int cached = 0;
+        int packed = 0; /* spans is one owned decode allocation, free() it directly */
         pages_scanned++;
+        /* A hit holds a reference to the retained blob until after this page
+         * is matched, so trim cannot free it underneath the unpack. */
+        const bp_sc_blob *blob = NULL;
+        if (bp_sc_acquire(sc, p, &held, &blob)) {
+            if (bp_sc_decode(blob, &spans, &nspans, &packed) == 0) {
+                cached = 1;
+            } else {
+                /* Corrupt or exhausted unpack: fall back to fresh extraction. */
+                bp_sc_release(sc, held);
+                held = NULL;
+                spans = NULL;
+                nspans = 0;
+            }
+        }
         if (!cached) {
-            int erc = bp_extract_text(doc, p, &spans, &nspans);
-            if (erc != 0) {
+            bp_extract_report xr;
+            memset(&xr, 0, sizeof(xr));
+            int erc = bp_extract_text_ex(doc, p, &spans, &nspans, &xr);
+            if (erc != BP_EXTRACT_STATUS_OK) {
+                /* INVALID/ALLOC and budget-truncated prefixes are failed pages:
+                 * never retain or search a silently incomplete page as if it
+                 * were complete.  The report marks the result incomplete and
+                 * the legacy wrapper returns -2. */
                 pages_failed++;
                 bp_free_text_spans(spans, nspans);
+                if (erc == BP_EXTRACT_STATUS_ALLOC) {
+                    stop_reason = BP_LAYOUT_STOP_ALLOC;
+                    broke = 1;
+                    break;
+                }
                 continue;
             }
             if (nspans > 0) bp_layout_order(spans, nspans);
-            /* On success the cache owns spans and held references them. */
+            /* The cache keeps its own compact copy; the caller still owns
+             * these extracted spans and matches them directly. */
             held = bp_sc_offer(sc, p, spans, nspans);
         }
         int src = bp_search_ordered(spans, nspans, q, qlen, q_has_dash, pi_kmp, p, max_hits,
                                     &hits, &hit_len, &hit_cap, &hit_limit);
         if (held) bp_sc_release(sc, held);
-        else bp_free_text_spans(spans, nspans);
+        if (cached) {
+            if (packed) free(spans); /* direct hits point into the retained blob */
+        } else {
+            bp_free_text_spans(spans, nspans);
+        }
         if (src != 0) {
             stop_reason = BP_LAYOUT_STOP_ALLOC;
             broke = 1;

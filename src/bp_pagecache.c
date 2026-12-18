@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Bounded, lazy, per-document exact page render cache.  See bp_pagecache.h for
- * the key, admission, budget and concurrency contract. */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L /* clock_gettime(CLOCK_MONOTONIC) under -std=c11 */
+#endif
+/* Bounded, cost-gated, per-document exact page render cache.  See
+ * bp_pagecache.h for the key, admission, storage, budget and concurrency
+ * contract. */
 /* Standalone test builds of this file (tests/pagecache.c) define
  * BP_PAGECACHE_STANDALONE: they exercise the cache in isolation and do not
  * link the renderer, so the public bp_render_page() wrapper is omitted. The
@@ -11,14 +15,50 @@
 #endif
 #include "bp_pagecache.h"
 
+#include <limits.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define BP_PAGECACHE_MAX_ENTRIES 64u
 #define BP_PAGECACHE_SEEN_SLOTS 16u
+
+/* Compact lossless storage.  An image is cut into 32x32 RGBA tiles.  A tile
+ * that is one repeated colour (margins, rules, solid panels) costs only the
+ * descriptor, a tile with at most 256 distinct colours is stored as a palette
+ * plus 4-bit or 8-bit indices, and anything else is stored raw.  Decoding
+ * reproduces every RGBA byte exactly; nothing here is lossy or re-rendered. */
+#define BP_PC_TILE 32
+#define BP_PC_TILE_SHIFT 5
+#define BP_PC_TILE_PIX (BP_PC_TILE * BP_PC_TILE)
+#define BP_PC_TILE_NONE 0xFFFFFFFFu
+#define BP_PC_KIND_RAW 0u
+#define BP_PC_KIND_PAL16 1u
+#define BP_PC_KIND_PAL256 2u
+#define BP_PC_MAX_COLORS 256u
+#define BP_PC_HASH_SLOTS 512u
+
+/* Cost gate.  Images smaller than this get the original lazy admission
+ * (fingerprint on first sight, retain on the second) because their store and
+ * re-render costs are both too small to measure reliably.  Larger images are
+ * timed: retaining one is only worth it when the measured render took longer
+ * than the estimated compact-store cost, and a first-sight speculative store
+ * needs a wider margin because it may be wasted on a page never seen again. */
+#define BP_PC_COST_GATE_BYTES ((size_t)256u * 1024u)
+#define BP_PC_SPEC_MIN_BYTES ((size_t)256u * 1024u)
+#define BP_PC_STORE_BASE_NS 50000ull
+#define BP_PC_SPEC_BASE_NS 1000000ull
+#define BP_PC_BYTES_PER_NS 5ull /* tile encode/decode rate, ~5 GB/s */
+
+/* After this many evictions without a single hit the recent history is a
+ * one-off scan, so stop paying speculative stores.  A hit (real reuse) or a
+ * trim clears the streak.  Lazy stores after a proven repeat tolerate a
+ * longer streak before they are suppressed too. */
+#define BP_PC_SPEC_EVICT_STREAK 2u
+#define BP_PC_LAZY_EVICT_STREAK 8u
 
 /* A first occurrence only leaves one of these fingerprints in a small ring.
  * Fingerprints are an admission filter, never an identity check: a collision
@@ -33,15 +73,21 @@ typedef struct bp_pagecache_key {
     const char *font_dir; /* borrowed for a lookup; owned by an entry */
 } bp_pagecache_key;
 
+typedef struct bp_pc_tile {
+    uint32_t a;   /* uniform tile colour; unused for non-uniform tiles */
+    uint32_t off; /* byte offset into the tile stream, or BP_PC_TILE_NONE */
+} bp_pc_tile;
+
 typedef struct bp_pagecache_entry {
     bp_pagecache_key key;
     char *font_dir_owned;
-    uint8_t *rgba;
-    size_t bytes;   /* pixel bytes, also the copy length */
-    size_t charge;  /* bytes + this entry + owned font-dir path */
+    uint8_t *storage;     /* tile descriptors followed by the compact tile stream */
+    size_t bytes;         /* retained compact bytes (descriptors + stream) */
+    size_t charge;        /* bytes + this entry + owned font-dir path */
+    int tw, th;           /* tile grid */
     uint64_t lru;
-    unsigned pins;  /* concurrent hits copying rgba; pinned entries are not freed */
-    bool retired;   /* trimmed while pinned: free on last release, never reuse */
+    unsigned pins;        /* concurrent hits decoding; pinned entries are not freed */
+    bool retired;         /* trimmed while pinned: free on last release, never reuse */
 } bp_pagecache_entry;
 
 struct bp_pagecache {
@@ -50,12 +96,14 @@ struct bp_pagecache {
     size_t len;
     size_t cap;
     size_t bytes;
-    size_t charged;
+    size_t charged; /* entry charges plus pending store reservations */
+    size_t pending; /* part of charged reserved by stores still being encoded */
     size_t budget;
     uint64_t tick;
     uint64_t seen[BP_PAGECACHE_SEEN_SLOTS];
     uint8_t seen_valid[BP_PAGECACHE_SEEN_SLOTS];
     unsigned seen_next;
+    unsigned evict_streak; /* evictions since the last hit or trim */
     size_t hits;
     size_t misses;
     size_t stores;
@@ -160,11 +208,214 @@ static uint64_t pc_key_fingerprint(const bp_pagecache_key *k) {
     return h;
 }
 
+/* ==================== Compact Tile Codec ==================== */
+
+static inline uint32_t pc_ld32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline void pc_st32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+
+static size_t pc_tile_grid(int wpx, int hpx, int *tw_out, int *th_out) {
+    /* wpx/hpx are positive and bounded by the per-entry cap, so ceil division
+     * without an additive overflow is safe. */
+    int tw = (wpx - 1) / BP_PC_TILE + 1;
+    int th = (hpx - 1) / BP_PC_TILE + 1;
+    *tw_out = tw;
+    *th_out = th;
+    return (size_t)tw * (size_t)th;
+}
+
+/* Encode src (wpx * hpx RGBA8888) into one compact allocation holding the
+ * tile descriptor array followed by the tile stream.  Returns NULL on
+ * allocation failure.  On success *storage_bytes is the exact allocation
+ * size and is never larger than ntiles * sizeof(tile) + raw bytes + ntiles
+ * (the raw per-tile kind byte accounts for the last term). */
+static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
+                                int *tw_out, int *th_out, size_t *storage_bytes) {
+    int tw = 0, th = 0;
+    size_t ntiles = pc_tile_grid(wpx, hpx, &tw, &th);
+    size_t raw_bytes = (size_t)wpx * (size_t)hpx * 4u;
+    size_t dstart = ntiles * sizeof(bp_pc_tile);
+    size_t upper = dstart + raw_bytes + ntiles;
+    if (upper < dstart || upper < raw_bytes) return NULL; /* overflow guard */
+    uint8_t *buf = (uint8_t *)malloc(upper);
+    if (!buf) return NULL;
+    bp_pc_tile *tiles = (bp_pc_tile *)buf;
+    size_t sp = dstart;
+
+    uint32_t colors[BP_PC_MAX_COLORS];
+    uint8_t idx[BP_PC_TILE_PIX];
+    uint32_t keys[BP_PC_HASH_SLOTS];
+    uint16_t vals[BP_PC_HASH_SLOTS];
+
+    for (int ty = 0; ty < th; ty++) {
+        for (int tx = 0; tx < tw; tx++) {
+            int x0 = tx * BP_PC_TILE, y0 = ty * BP_PC_TILE;
+            int cw = wpx - x0 < BP_PC_TILE ? wpx - x0 : BP_PC_TILE;
+            int ch = hpx - y0 < BP_PC_TILE ? hpx - y0 : BP_PC_TILE;
+            int np = cw * ch;
+            bp_pc_tile *t = &tiles[(size_t)ty * (size_t)tw + (size_t)tx];
+            const uint8_t *p0 = src + ((size_t)y0 * (size_t)wpx + (size_t)x0) * 4u;
+
+            uint32_t c0 = pc_ld32(p0);
+            bool uniform = true;
+            for (int y = 0; y < ch && uniform; y++) {
+                const uint8_t *row = p0 + (size_t)y * (size_t)wpx * 4u;
+                for (int x = 0; x < cw; x++) {
+                    if (pc_ld32(row + (size_t)x * 4u) != c0) {
+                        uniform = false;
+                        break;
+                    }
+                }
+            }
+            if (uniform) {
+                t->a = c0;
+                t->off = BP_PC_TILE_NONE;
+                continue;
+            }
+
+            /* Try a palette.  A tile with more than 256 distinct colours
+             * falls back to raw; the probe table is half empty at that cap. */
+            memset(vals, 0xFF, sizeof(vals));
+            unsigned ncol = 0;
+            bool fits = true;
+            for (int y = 0; y < ch && fits; y++) {
+                const uint8_t *row = p0 + (size_t)y * (size_t)wpx * 4u;
+                for (int x = 0; x < cw; x++) {
+                    uint32_t c = pc_ld32(row + (size_t)x * 4u);
+                    uint32_t slot = (c * 2654435761u) >> 23;
+                    int found = -1;
+                    while (vals[slot] != 0xFFFFu) {
+                        if (keys[slot] == c) {
+                            found = (int)vals[slot];
+                            break;
+                        }
+                        slot = (slot + 1u) & (BP_PC_HASH_SLOTS - 1u);
+                    }
+                    if (found < 0) {
+                        if (ncol >= BP_PC_MAX_COLORS) {
+                            fits = false;
+                            break;
+                        }
+                        found = (int)ncol;
+                        keys[slot] = c;
+                        vals[slot] = (uint16_t)ncol;
+                        colors[ncol++] = c;
+                    }
+                    idx[(size_t)y * (size_t)cw + (size_t)x] = (uint8_t)found;
+                }
+            }
+
+            t->off = (uint32_t)(sp - dstart);
+            bool use_pal = false;
+            if (fits) {
+                size_t payload = (ncol <= 16u) ? (size_t)((np + 1) / 2) : (size_t)np;
+                size_t pal_bytes = 3u + (size_t)ncol * 4u + payload;
+                use_pal = pal_bytes < (size_t)np * 4u;
+            }
+            if (use_pal) {
+                buf[sp++] = (ncol <= 16u) ? (uint8_t)BP_PC_KIND_PAL16 : (uint8_t)BP_PC_KIND_PAL256;
+                uint16_t nc = (uint16_t)ncol;
+                memcpy(buf + sp, &nc, 2);
+                sp += 2;
+                memcpy(buf + sp, colors, (size_t)ncol * 4u);
+                sp += (size_t)ncol * 4u;
+                if (ncol <= 16u) {
+                    for (int k = 0; k < np; k += 2) {
+                        uint8_t b = (uint8_t)(idx[k] & 15u);
+                        if (k + 1 < np) b |= (uint8_t)((idx[k + 1] & 15u) << 4);
+                        buf[sp++] = b;
+                    }
+                } else {
+                    for (int k = 0; k < np; k++) buf[sp++] = idx[k];
+                }
+            } else {
+                buf[sp++] = (uint8_t)BP_PC_KIND_RAW;
+                for (int y = 0; y < ch; y++) {
+                    memcpy(buf + sp, p0 + (size_t)y * (size_t)wpx * 4u, (size_t)cw * 4u);
+                    sp += (size_t)cw * 4u;
+                }
+            }
+        }
+    }
+
+    /* Trim the upper-bound allocation (typically a large fraction of it was
+     * never touched).  If shrinking fails the larger block stays valid. */
+    uint8_t *shrunk = (uint8_t *)realloc(buf, sp);
+    if (shrunk) buf = shrunk;
+    *tw_out = tw;
+    *th_out = th;
+    *storage_bytes = sp;
+    return buf;
+}
+
+/* Decode a compact entry into a wpx * hpx RGBA8888 caller buffer, byte-exact. */
+static void pc_tiles_decode(const bp_pagecache_entry *e, int wpx, int hpx, uint8_t *out) {
+    const bp_pc_tile *tiles = (const bp_pc_tile *)e->storage;
+    const uint8_t *stream = e->storage + (size_t)e->tw * (size_t)e->th * sizeof(bp_pc_tile);
+    int tw = e->tw, th = e->th;
+
+    for (int ty = 0; ty < th; ty++) {
+        for (int tx = 0; tx < tw; tx++) {
+            int x0 = tx * BP_PC_TILE, y0 = ty * BP_PC_TILE;
+            int cw = wpx - x0 < BP_PC_TILE ? wpx - x0 : BP_PC_TILE;
+            int ch = hpx - y0 < BP_PC_TILE ? hpx - y0 : BP_PC_TILE;
+            const bp_pc_tile *t = &tiles[(size_t)ty * (size_t)tw + (size_t)tx];
+            uint8_t *o0 = out + ((size_t)y0 * (size_t)wpx + (size_t)x0) * 4u;
+
+            if (t->off == BP_PC_TILE_NONE) {
+                for (int y = 0; y < ch; y++) {
+                    uint8_t *row = o0 + (size_t)y * (size_t)wpx * 4u;
+                    for (int x = 0; x < cw; x++) pc_st32(row + (size_t)x * 4u, t->a);
+                }
+                continue;
+            }
+            const uint8_t *p = stream + t->off;
+            if (p[0] == BP_PC_KIND_RAW) {
+                const uint8_t *src = p + 1;
+                for (int y = 0; y < ch; y++) {
+                    memcpy(o0 + (size_t)y * (size_t)wpx * 4u,
+                           src + (size_t)y * (size_t)cw * 4u, (size_t)cw * 4u);
+                }
+                continue;
+            }
+            uint16_t nc = 0;
+            memcpy(&nc, p + 1, 2);
+            const uint8_t *palp = p + 3;
+            uint32_t pal[BP_PC_MAX_COLORS];
+            if (nc == 0 || nc > BP_PC_MAX_COLORS) continue; /* corrupt entry guard */
+            memcpy(pal, palp, (size_t)nc * 4u);
+            const uint8_t *ip = palp + (size_t)nc * 4u;
+            if (p[0] == BP_PC_KIND_PAL16) {
+                for (int y = 0; y < ch; y++) {
+                    uint8_t *row = o0 + (size_t)y * (size_t)wpx * 4u;
+                    size_t base = (size_t)y * (size_t)cw;
+                    for (int x = 0; x < cw; x++) {
+                        size_t k = base + (size_t)x;
+                        uint8_t b = ip[k >> 1];
+                        unsigned ci = (k & 1u) ? (unsigned)(b >> 4) : (unsigned)(b & 15u);
+                        pc_st32(row + (size_t)x * 4u, pal[ci & 15u]);
+                    }
+                }
+            } else {
+                for (int y = 0; y < ch; y++) {
+                    uint8_t *row = o0 + (size_t)y * (size_t)wpx * 4u;
+                    const uint8_t *irow = ip + (size_t)y * (size_t)cw;
+                    for (int x = 0; x < cw; x++) pc_st32(row + (size_t)x * 4u, pal[irow[x]]);
+                }
+            }
+        }
+    }
+}
+
 /* ==================== Entry / List Helpers (mu held) ==================== */
 
 static void pc_entry_free(bp_pagecache_entry *e) {
     if (!e) return;
-    free(e->rgba);
+    free(e->storage);
     free(e->font_dir_owned);
     free(e);
 }
@@ -190,7 +441,7 @@ static size_t pc_find_entry(const bp_pagecache *pc, const bp_pagecache_key *key)
 }
 
 /* Remove the least-recently-used unpinned entry.  Returns false when every
- * remaining entry is pinned by an in-flight hit copy. */
+ * remaining entry is pinned by an in-flight hit decode. */
 static bool pc_evict_one(bp_pagecache *pc) {
     size_t victim = SIZE_MAX;
     uint64_t oldest = UINT64_MAX;
@@ -205,6 +456,7 @@ static bool pc_evict_one(bp_pagecache *pc) {
     if (victim == SIZE_MAX) return false;
     pc_remove_at(pc, victim);
     pc->evictions++;
+    if (pc->evict_streak < UINT_MAX) pc->evict_streak++;
     return true;
 }
 
@@ -226,61 +478,70 @@ static bool pc_make_room(bp_pagecache *pc, size_t charge) {
     return true;
 }
 
-/* Record an admission observation.  First sighting stores the fingerprint and
- * returns false (do not retain pixels); a repeat consumes it and returns true. */
-static bool pc_seen_admit(bp_pagecache *pc, uint64_t fp) {
+/* Find and consume a previous observation.  A first sighting returns false;
+ * the caller then decides whether to record the fingerprint or speculate. */
+static bool pc_seen_take(bp_pagecache *pc, uint64_t fp) {
     for (unsigned i = 0; i < BP_PAGECACHE_SEEN_SLOTS; i++) {
         if (pc->seen_valid[i] && pc->seen[i] == fp) {
             pc->seen_valid[i] = 0;
             return true;
         }
     }
+    return false;
+}
+
+static void pc_seen_record(bp_pagecache *pc, uint64_t fp) {
     unsigned slot = pc->seen_next;
     pc->seen[slot] = fp;
     pc->seen_valid[slot] = 1;
     pc->seen_next = (slot + 1u) % BP_PAGECACHE_SEEN_SLOTS;
-    return false;
 }
 
-static bool pc_entry_charge(const bp_pagecache_key *key, size_t bytes,
-                            size_t *charge_out, size_t *font_len_out) {
-    size_t font_len = key->font_dir ? strlen(key->font_dir) : 0u;
-    size_t meta = sizeof(bp_pagecache_entry);
-    if (font_len != 0u) {
-        if (font_len > SIZE_MAX - meta - 1u) return false;
-        meta += font_len + 1u;
-    }
-    if (bytes > SIZE_MAX - meta) return false;
-    *charge_out = bytes + meta;
-    *font_len_out = font_len;
-    return true;
+static uint64_t pc_now_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-/* Build a detached candidate entry outside the cache lock. */
-static bp_pagecache_entry *pc_entry_new(const bp_pagecache_key *key,
-                                        const uint8_t *src, size_t bytes,
-                                        size_t charge, size_t font_len) {
+/* Estimated time to build/read back the compact representation of an image. */
+static uint64_t pc_store_est_ns(size_t bytes) {
+    return BP_PC_STORE_BASE_NS + (uint64_t)bytes / BP_PC_BYTES_PER_NS;
+}
+
+/* Wider margin for a speculative first-sight store that may never be reused. */
+static uint64_t pc_spec_est_ns(size_t bytes) {
+    return BP_PC_SPEC_BASE_NS + (uint64_t)bytes / BP_PC_BYTES_PER_NS;
+}
+
+/* Take ownership of storage and wrap it in a candidate entry.  Frees storage
+ * itself on failure, so the caller only has to free the returned entry. */
+static bp_pagecache_entry *pc_entry_wrap(const bp_pagecache_key *key, uint8_t *storage,
+                                         size_t storage_bytes, int tw, int th,
+                                         size_t font_len) {
     bp_pagecache_entry *e = (bp_pagecache_entry *)calloc(1, sizeof(*e));
-    if (!e) return NULL;
+    if (!e) {
+        free(storage);
+        return NULL;
+    }
     e->key = *key;
     e->key.font_dir = NULL;
+    size_t extra = 0;
     if (key->font_dir && font_len != 0u) {
         e->font_dir_owned = (char *)malloc(font_len + 1u);
         if (!e->font_dir_owned) {
-            pc_entry_free(e);
+            free(e);
+            free(storage);
             return NULL;
         }
         memcpy(e->font_dir_owned, key->font_dir, font_len + 1u);
         e->key.font_dir = e->font_dir_owned;
+        extra = font_len + 1u;
     }
-    e->rgba = (uint8_t *)malloc(bytes);
-    if (!e->rgba) {
-        pc_entry_free(e);
-        return NULL;
-    }
-    memcpy(e->rgba, src, bytes);
-    e->bytes = bytes;
-    e->charge = charge;
+    e->storage = storage;
+    e->bytes = storage_bytes;
+    e->charge = storage_bytes + sizeof(*e) + extra;
+    e->tw = tw;
+    e->th = th;
     return e;
 }
 
@@ -332,14 +593,15 @@ void bp_pagecache_trim(bp_pagecache *pc) {
         if (e->pins == 0) {
             pc_remove_at(pc, i);
         } else {
-            /* An in-flight hit still reads rgba; retire so its release frees
-             * the entry and no later lookup can reuse it. */
+            /* An in-flight hit still decodes storage; retire so its release
+             * frees the entry and no later lookup can reuse it. */
             e->retired = true;
             i++;
         }
     }
     memset(pc->seen_valid, 0, sizeof(pc->seen_valid));
     pc->seen_next = 0;
+    pc->evict_streak = 0;
     pthread_mutex_unlock(&pc->mu);
 }
 
@@ -363,10 +625,9 @@ void bp_pagecache_get_stats(bp_pagecache *pc, bp_pagecache_stats *out) {
 
 /* ==================== Lookup / Insert / Release ==================== */
 
-/* Pin and return the cached image for key, or NULL on a miss.  Pixels stay
- * immutable until pc_release(pc, pixels) is called. */
-static const uint8_t *pc_acquire(bp_pagecache *pc, const bp_pagecache_key *key,
-                                 size_t budget_bytes, size_t *bytes_out) {
+/* Pin and return the cached entry for key, or NULL on a miss. */
+static bp_pagecache_entry *pc_acquire(bp_pagecache *pc, const bp_pagecache_key *key,
+                                      size_t budget_bytes) {
     pthread_mutex_lock(&pc->mu);
     pc->budget = budget_bytes;
     pc_enforce_budget(pc);
@@ -376,21 +637,20 @@ static const uint8_t *pc_acquire(bp_pagecache *pc, const bp_pagecache_key *key,
         e->pins++;
         e->lru = ++pc->tick;
         pc->hits++;
-        *bytes_out = e->bytes;
-        const uint8_t *pixels = e->rgba;
+        pc->evict_streak = 0; /* proven reuse: speculation is worthwhile again */
         pthread_mutex_unlock(&pc->mu);
-        return pixels;
+        return e;
     }
     pc->misses++;
     pthread_mutex_unlock(&pc->mu);
     return NULL;
 }
 
-static void pc_release(bp_pagecache *pc, const uint8_t *pixels) {
+static void pc_release(bp_pagecache *pc, bp_pagecache_entry *entry) {
     pthread_mutex_lock(&pc->mu);
     for (size_t i = 0; i < pc->len; i++) {
         bp_pagecache_entry *e = pc->entries[i];
-        if (e->rgba != pixels) continue;
+        if (e != entry) continue;
         if (e->pins != 0) e->pins--;
         if (e->pins == 0 && e->retired) pc_remove_at(pc, i);
         break;
@@ -400,11 +660,41 @@ static void pc_release(bp_pagecache *pc, const uint8_t *pixels) {
     pthread_mutex_unlock(&pc->mu);
 }
 
-/* Offer a successful render to the cache.  The first sighting of a key only
- * records its fingerprint; a repeat allocates and copies the image.  All
- * allocation and copying happen outside the mutex. */
-static void pc_commit(bp_pagecache *pc, const bp_pagecache_key *key,
-                      const uint8_t *src, size_t bytes, size_t budget_bytes) {
+static void pc_cancel_reservation(bp_pagecache *pc, size_t charge) {
+    pthread_mutex_lock(&pc->mu);
+    if (pc->pending >= charge) pc->pending -= charge;
+    if (pc->charged >= charge) pc->charged -= charge;
+    pc_enforce_budget(pc);
+    pthread_mutex_unlock(&pc->mu);
+}
+
+/* Offer a successful render to the cache.
+ *
+ * Small images keep the lazy contract: first sight records a fingerprint and
+ * returns; a repeat stores.  Large images are cost-gated using the measured
+ * render time (timed == true).  A first sight stores immediately only when
+ * the render was expensive enough that a re-render would clearly cost more
+ * than the compact store, and only while recent history shows no scan of
+ * evictions without hits; otherwise it leaves a fingerprint.  A repeat stores
+ * when a re-render is estimated to cost at least the compact store, which
+ * makes the next visit a tile decode instead of a render.  All encoding runs
+ * outside the mutex.  When the budget has room, the upper-bound charge is
+ * reserved first so concurrent stores cannot overshoot the budget; in a tight
+ * budget the candidate is encoded first and room is made atomically at insert
+ * (transient overshoot is bounded by one compact entry). */
+static void pc_commit(bp_pagecache *pc, const bp_pagecache_key *key, int wpx, int hpx,
+                      const uint8_t *src, size_t raw_bytes, size_t budget_bytes,
+                      bool timed, uint64_t render_ns) {
+    int tw = 0, th = 0;
+    size_t ntiles = pc_tile_grid(wpx, hpx, &tw, &th);
+    size_t font_len = key->font_dir ? strlen(key->font_dir) : 0u;
+    size_t dstart = ntiles * sizeof(bp_pc_tile);
+    size_t upper_storage = dstart + raw_bytes + ntiles;
+    if (upper_storage < dstart || upper_storage < raw_bytes) return;
+    size_t extra = (key->font_dir && font_len != 0u) ? font_len + 1u : 0u;
+    if (upper_storage > SIZE_MAX - sizeof(bp_pagecache_entry) - extra) return;
+    size_t upper_charge = upper_storage + sizeof(bp_pagecache_entry) + extra;
+
     pthread_mutex_lock(&pc->mu);
     pc->budget = budget_bytes;
     pc_enforce_budget(pc);
@@ -413,19 +703,63 @@ static void pc_commit(bp_pagecache *pc, const bp_pagecache_key *key,
         pthread_mutex_unlock(&pc->mu);
         return;
     }
-    bool admit = pc_seen_admit(pc, pc_key_fingerprint(key));
-    pthread_mutex_unlock(&pc->mu);
-    if (!admit) return;
+    uint64_t fp = pc_key_fingerprint(key);
+    bool seen = pc_seen_take(pc, fp);
+    if (!timed) {
+        if (!seen) {
+            pc_seen_record(pc, fp);
+            pthread_mutex_unlock(&pc->mu);
+            return;
+        }
+    } else if (seen) {
+        if (render_ns < pc_store_est_ns(raw_bytes) ||
+            pc->evict_streak >= BP_PC_LAZY_EVICT_STREAK) {
+            pthread_mutex_unlock(&pc->mu);
+            return;
+        }
+    } else {
+        bool speculate = raw_bytes >= BP_PC_SPEC_MIN_BYTES &&
+                         render_ns >= pc_spec_est_ns(raw_bytes) &&
+                         pc->evict_streak < BP_PC_SPEC_EVICT_STREAK;
+        if (!speculate) {
+            pc_seen_record(pc, fp);
+            pthread_mutex_unlock(&pc->mu);
+            return;
+        }
+    }
 
-    size_t charge = 0, font_len = 0;
-    if (!pc_entry_charge(key, bytes, &charge, &font_len)) return;
-    bp_pagecache_entry *candidate = pc_entry_new(key, src, bytes, charge, font_len);
-    if (!candidate) return;
+    /* Reserve only when the store fits without evicting anyone and the
+     * entry table has room; otherwise encode first and evict at insert. */
+    bool reserved = false;
+    if (upper_charge <= pc->budget && pc->len < BP_PAGECACHE_MAX_ENTRIES &&
+        pc->charged <= pc->budget - upper_charge) {
+        pc->charged += upper_charge;
+        pc->pending += upper_charge;
+        reserved = true;
+    }
+    pthread_mutex_unlock(&pc->mu);
+
+    int etw = 0, eth = 0;
+    size_t storage_bytes = 0;
+    uint8_t *storage = pc_tiles_encode(src, wpx, hpx, &etw, &eth, &storage_bytes);
+    if (!storage) {
+        if (reserved) pc_cancel_reservation(pc, upper_charge);
+        return;
+    }
+    bp_pagecache_entry *candidate = pc_entry_wrap(key, storage, storage_bytes, etw, eth, font_len);
+    if (!candidate) {
+        if (reserved) pc_cancel_reservation(pc, upper_charge);
+        return;
+    }
 
     pthread_mutex_lock(&pc->mu);
+    if (reserved) {
+        pc->pending -= upper_charge;
+        pc->charged -= upper_charge;
+        pc_enforce_budget(pc);
+    }
     /* Re-check under the lock: a concurrent commit may have inserted the key
-     * or lowered the budget while the copy was in progress. */
-    pc_enforce_budget(pc);
+     * or lowered the budget while the encode was in progress. */
     if (pc_find_entry(pc, key) != SIZE_MAX || !pc_make_room(pc, candidate->charge)) {
         pthread_mutex_unlock(&pc->mu);
         pc_entry_free(candidate);
@@ -517,21 +851,24 @@ int bp_pagecache_render(bp_pagecache **slot, int page_idx, int wpx, int hpx,
 
     bp_pagecache *pc = pc_slot_load(slot);
     if (pc) {
-        size_t cached_bytes = 0;
-        const uint8_t *pixels = pc_acquire(pc, &key, budget_bytes, &cached_bytes);
-        if (pixels) {
-            if (cached_bytes == bytes) {
-                memcpy(rgba_out, pixels, bytes);
-                pc_release(pc, pixels);
-                return 0;
-            }
-            /* Dimensions are part of the key, so this cannot happen; if the
-             * cache were ever corrupted, fall back to the render path. */
-            pc_release(pc, pixels);
+        bp_pagecache_entry *entry = pc_acquire(pc, &key, budget_bytes);
+        if (entry) {
+            pc_tiles_decode(entry, wpx, hpx, rgba_out);
+            pc_release(pc, entry);
+            return 0;
         }
     }
 
+    /* Only large images are timed: the two clock reads are negligible next
+     * to a render that is expensive enough for the cost gate to matter. */
+    bool timed = bytes >= BP_PC_COST_GATE_BYTES;
+    uint64_t t0 = timed ? pc_now_ns() : 0;
     int rc = render(render_ctx, page_idx, wpx, hpx, opts, rgba_out);
+    uint64_t render_ns = 0;
+    if (timed && rc == 0) {
+        uint64_t t1 = pc_now_ns();
+        render_ns = t1 > t0 ? t1 - t0 : 0;
+    }
     if (rc != 0) return rc; /* failures are neither admitted nor stored */
 
     if (!pc) {
@@ -539,7 +876,7 @@ int bp_pagecache_render(bp_pagecache **slot, int page_idx, int wpx, int hpx,
         if (!fresh) return rc; /* cache allocation is optional; result is valid */
         pc = pc_slot_install(slot, fresh);
     }
-    pc_commit(pc, &key, rgba_out, bytes, budget_bytes);
+    pc_commit(pc, &key, wpx, hpx, rgba_out, bytes, budget_bytes, timed, render_ns);
     return rc;
 }
 

@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Tests and microbenchmark for src/bp_pagecache.c.
  *
- * The cache stores opaque RGBA bytes, so a synthetic render callback that
- * hashes the effective visual options into its pixels is enough to exercise
- * everything the cache does: exact keys, lazy admission, one-off and giant
- * bypass, budgets, LRU eviction, trim and concurrent reuse.
+ * The cache accepts opaque RGBA bytes and retains them losslessly as compact
+ * tiles, so a synthetic render callback that hashes the effective visual
+ * options into its pixels is enough to exercise everything the cache does:
+ * exact keys and pixels, lazy and cost-gated admission, compact tile types,
+ * one-off/no-reuse and giant bypass, budgets, LRU eviction, trim, concurrent
+ * reuse and the microbenchmark.
  *
  * Build and run from the top of the tree (no engine archive needed).
  * BP_PAGECACHE_STANDALONE omits the bp_render_page() wrapper in
@@ -395,7 +397,7 @@ static void test_lazy_giant_and_failure_bypass(void) {
     CHECK(calls_now(&octx) == 41);
     expect_output(buf, 39, T_W, T_H, NULL, "first repeat");
     bp_pagecache_get_stats(slot, &s);
-    CHECK(s.entries == 1 && s.stores == 1 && s.bytes == T_BYTES);
+    CHECK(s.entries == 1 && s.stores == 1 && s.bytes > 0 && s.bytes <= T_BYTES + 64u);
     CHECK(s.hits == 0);
 
     exercise_cached_hit(&slot, &octx, buf, T_BYTES, 39, T_W, T_H, NULL,
@@ -427,7 +429,7 @@ static void test_exact_keys(void) {
     CHECK(calls_now(&ctx) == 2);
     bp_pagecache_stats s;
     bp_pagecache_get_stats(slot, &s);
-    CHECK(s.entries == 1 && s.stores == 1 && s.bytes == T_BYTES);
+    CHECK(s.entries == 1 && s.stores == 1 && s.bytes > 0 && s.bytes <= T_BYTES + 64u);
 
     /* Every option set below is a different spelling of the same image: it
      * must hit the base entry without calling the renderer. */
@@ -858,6 +860,289 @@ static void test_concurrency(void) {
     bp_pagecache_destroy(slot);
 }
 
+/* ==================== Compact Tiles, Cost Gate, No-Reuse ==================== */
+
+static uint64_t mono_raw_ns(void) {
+    struct timespec ts;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void fill_structured(uint8_t *out, int page, int wpx, int hpx) {
+    for (int y = 0; y < hpx; y++) {
+        for (int x = 0; x < wpx; x++) {
+            uint32_t c;
+            if (y * 4 < hpx) {
+                c = 0xFFFFFFFFu; /* solid tiles: no payload */
+            } else if (y * 2 < hpx) {
+                uint32_t idx = (uint32_t)((x / 5 + y / 3 + page) % 12);
+                c = 0xFF000000u | (idx * 0x0015243Au); /* <= 12 colours: pal16 */
+            } else if (y * 4 < hpx * 3) {
+                uint32_t idx = (uint32_t)((x * 3 + y * 5 + page) % 96);
+                c = 0xFF000000u | (idx * 0x00010203u); /* 96 colours: pal256 */
+            } else {
+                uint64_t m = mix64(((uint64_t)(uint32_t)page << 40) ^
+                                   ((uint64_t)y << 20) ^ (uint64_t)x);
+                c = 0xFF000000u | (uint32_t)m; /* > 256 colours: raw tiles */
+            }
+            memcpy(out + ((size_t)y * (size_t)wpx + (size_t)x) * 4u, &c, 4);
+        }
+    }
+}
+
+enum { TIMED_STRUCTURED = 0, TIMED_RANDOM = 1, TIMED_FLAT = 2, TIMED_NOP = 3 };
+
+typedef struct TimedCtx {
+    atomic_int calls;
+    uint64_t delay_ns;
+    int mode;
+} TimedCtx;
+
+static void timed_ctx_init(TimedCtx *t, int mode, uint64_t delay_ns) {
+    atomic_init(&t->calls, 0);
+    t->mode = mode;
+    t->delay_ns = delay_ns;
+}
+
+static int timed_calls(const TimedCtx *t) {
+    return atomic_load((atomic_int *)&t->calls);
+}
+
+static void spin_ns(uint64_t ns) {
+    uint64_t start = mono_raw_ns();
+    while (mono_raw_ns() - start < ns) {
+    }
+}
+
+static int timed_render(void *vctx, int page_idx, int wpx, int hpx,
+                        const bp_render_opts *opts, uint8_t *rgba_out) {
+    (void)opts;
+    TimedCtx *t = (TimedCtx *)vctx;
+    atomic_fetch_add(&t->calls, 1);
+    if (t->mode == TIMED_STRUCTURED) {
+        fill_structured(rgba_out, page_idx, wpx, hpx);
+    } else if (t->mode == TIMED_RANDOM) {
+        fill_pattern(rgba_out, page_idx, wpx, hpx, NULL);
+    } else if (t->mode == TIMED_FLAT) {
+        size_t n = (size_t)wpx * (size_t)hpx * 4u;
+        uint32_t c = 0xFF000000u | (uint32_t)page_idx;
+        for (size_t i = 0; i < n; i += 4u) memcpy(rgba_out + i, &c, 4);
+    }
+    if (t->delay_ns) spin_ns(t->delay_ns);
+    return 0;
+}
+
+/* Lossless storage: solid, <=16-colour, <=256-colour and >256-colour tiles,
+ * including partial boundary tiles at odd dimensions, must decode bit-exactly
+ * and retain far fewer bytes than the raw RGBA image. */
+static void test_compact_tiles_exact(void) {
+    const int W = 257, H = 193;
+    const size_t raw = (size_t)W * (size_t)H * 4u;
+    CHECK(raw < 256u * KIB); /* below the timing gate: deterministic lazy path */
+    uint8_t *out = (uint8_t *)malloc(raw);
+    uint8_t *expected = (uint8_t *)malloc(raw);
+    CHECK(out != NULL && expected != NULL);
+    fill_structured(expected, 7, W, H);
+
+    TimedCtx t;
+    timed_ctx_init(&t, TIMED_STRUCTURED, 0);
+    bp_pagecache *slot = NULL;
+    bp_pagecache_stats s;
+
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 7, W, H, NULL, out, 8u * MIB,
+                              timed_render, &t) == 0);
+    CHECK(timed_calls(&t) == 1 && memcmp(out, expected, raw) == 0);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 0 && s.stores == 0);
+
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 7, W, H, NULL, out, 8u * MIB,
+                              timed_render, &t) == 0);
+    CHECK(timed_calls(&t) == 2 && memcmp(out, expected, raw) == 0);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 1 && s.stores == 1 && s.bytes > 0);
+    CHECK(s.bytes < raw * 3u / 4u); /* compact tiles, not raw pixels */
+    check_invariants(slot, 8u * MIB);
+
+    for (int pass = 0; pass < 3; pass++) {
+        memset(out, 0xA5, raw);
+        CHECK(bp_pagecache_render(&slot, 7, W, H, NULL, out, 8u * MIB,
+                                  timed_render, &t) == 0);
+        CHECK(timed_calls(&t) == 2);
+        CHECK(memcmp(out, expected, raw) == 0);
+    }
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.hits == 3);
+    bp_pagecache_destroy(slot);
+
+    /* Odd and minimal dimensions exercise every partial-tile path. */
+    const int dims[][2] = {{33, 17}, {65, 33}, {1, 1}, {3, 65}};
+    slot = NULL;
+    RenderCtx pctx;
+    ctx_init(&pctx);
+    for (size_t i = 0; i < sizeof(dims) / sizeof(dims[0]); i++) {
+        int w = dims[i][0], h = dims[i][1];
+        CHECK((size_t)w * (size_t)h * 4u <= raw);
+        exercise_distinct_key(&slot, &pctx, out, raw, (int)i, w, h, NULL,
+                              8u * MIB, "partial tiles");
+    }
+    bp_pagecache_destroy(slot);
+    free(out);
+    free(expected);
+}
+
+/* Large images are timed: a clearly expensive first render is retained at
+ * once and the repeat is a hit; a render near the store/re-render crossover
+ * is retained by the second call at the latest; a no-op cheap render is never
+ * retained, even when repeated. */
+static void test_cost_gated_admission(void) {
+    const int W = 640, H = 400; /* 1,024,000 bytes, above the 256 KiB gate */
+    const size_t raw = (size_t)W * (size_t)H * 4u;
+    uint8_t *out = (uint8_t *)malloc(raw);
+    uint8_t *expected = (uint8_t *)malloc(raw);
+    CHECK(out != NULL && expected != NULL);
+    const size_t budget = 16u * MIB;
+    bp_pagecache_stats s;
+
+    /* Expensive first sighting: 3 ms of forced work exceeds the speculative
+     * threshold (~1.26 ms for this image), so it is stored on the first call. */
+    fill_structured(expected, 1, W, H);
+    TimedCtx slow;
+    timed_ctx_init(&slow, TIMED_STRUCTURED, 3000000ull);
+    bp_pagecache *slot = NULL;
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 1, W, H, NULL, out, budget,
+                              timed_render, &slow) == 0);
+    CHECK(timed_calls(&slow) == 1 && memcmp(out, expected, raw) == 0);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 1 && s.stores == 1 && s.hits == 0);
+    CHECK(s.bytes > 0 && s.bytes < raw);
+    check_invariants(slot, budget);
+
+    for (int pass = 0; pass < 2; pass++) {
+        memset(out, 0xA5, raw);
+        CHECK(bp_pagecache_render(&slot, 1, W, H, NULL, out, budget,
+                                  timed_render, &slow) == 0);
+        CHECK(timed_calls(&slow) == 1 && memcmp(out, expected, raw) == 0);
+    }
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.hits == 2 && s.stores == 1);
+    bp_pagecache_destroy(slot);
+
+    /* Mid-cost render (0.7 ms): below the speculative threshold but above
+     * the compact-store estimate (~0.36 ms), so it must be cached by the
+     * second call at the latest and serve the third without rendering. */
+    TimedCtx mid;
+    timed_ctx_init(&mid, TIMED_FLAT, 700000ull);
+    slot = NULL;
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 2, W, H, NULL, out, budget,
+                              timed_render, &mid) == 0);
+    memcpy(expected, out, raw);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries <= 1);
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 2, W, H, NULL, out, budget,
+                              timed_render, &mid) == 0);
+    CHECK(memcmp(out, expected, raw) == 0);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 1 && s.stores == 1);
+    int calls_after_store = timed_calls(&mid);
+    CHECK(calls_after_store <= 2);
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 2, W, H, NULL, out, budget,
+                              timed_render, &mid) == 0);
+    CHECK(timed_calls(&mid) == calls_after_store);
+    CHECK(memcmp(out, expected, raw) == 0);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.hits >= 1);
+    bp_pagecache_destroy(slot);
+
+    /* Cheap large renders: no-op callback (measured in nanoseconds) repeated
+     * and one-off must never pay a store, even though the image is large. */
+    TimedCtx cheap;
+    timed_ctx_init(&cheap, TIMED_NOP, 0);
+    slot = NULL;
+    for (int i = 0; i < 32; i++) {
+        CHECK(bp_pagecache_render(&slot, i, W, H, NULL, out, budget,
+                                  timed_render, &cheap) == 0);
+    }
+    for (int i = 0; i < 4; i++) {
+        CHECK(bp_pagecache_render(&slot, 77, W, H, NULL, out, budget,
+                                  timed_render, &cheap) == 0);
+    }
+    CHECK(timed_calls(&cheap) == 36);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 0 && s.stores == 0 && s.bytes == 0 && s.charged_bytes == 0);
+    CHECK(s.hits == 0);
+    bp_pagecache_destroy(slot);
+    free(out);
+    free(expected);
+}
+
+/* Adversarial no-reuse: one-off expensive large pages fill only the budget
+ * (~2 entries) and consecutive eviction without reuse stops further
+ * speculative encodings; a real hit resets that signal.  One-off cheap renders
+ * of any image size retain nothing. */
+static void test_adversarial_no_reuse(void) {
+    const int W = 512, H = 256; /* 524,288 bytes */
+    const size_t raw = (size_t)W * (size_t)H * 4u;
+    const size_t budget = 1250000u; /* holds two incompressible compact pages */
+    uint8_t *out = (uint8_t *)malloc(raw);
+    CHECK(out != NULL);
+    bp_pagecache_stats s;
+
+    TimedCtx t;
+    timed_ctx_init(&t, TIMED_RANDOM, 1400000ull); /* > spec threshold (~1.13 ms) */
+    bp_pagecache *slot = NULL;
+    for (int page = 0; page < 8; page++) {
+        memset(out, 0xA5, raw);
+        CHECK(bp_pagecache_render(&slot, page, W, H, NULL, out, budget,
+                                  timed_render, &t) == 0);
+        CHECK(timed_calls(&t) == page + 1);
+        expect_output(out, page, W, H, NULL, "no-reuse page");
+    }
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 2 && s.stores == 4 && s.evictions == 2 && s.hits == 0);
+    CHECK(s.charged_bytes <= budget && s.bytes <= s.charged_bytes);
+    CHECK(timed_calls(&t) == 8);
+
+    /* A hit on a retained page resets scan resistance; the next expensive
+     * unseen page may be stored again (evicting the least recently used). */
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 2, W, H, NULL, out, budget,
+                              timed_render, &t) == 0);
+    CHECK(timed_calls(&t) == 8);
+    expect_output(out, 2, W, H, NULL, "no-reuse hit");
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.hits == 1);
+
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 8, W, H, NULL, out, budget,
+                              timed_render, &t) == 0);
+    CHECK(timed_calls(&t) == 9);
+    expect_output(out, 8, W, H, NULL, "post-hit page");
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 2 && s.stores == 5 && s.evictions == 3);
+    CHECK(s.charged_bytes <= budget);
+    bp_pagecache_destroy(slot);
+
+    /* Cheap one-off scan over large keys: no entry, allocation or charge. */
+    TimedCtx cheap;
+    timed_ctx_init(&cheap, TIMED_NOP, 0);
+    slot = NULL;
+    for (int i = 0; i < 400; i++) {
+        CHECK(bp_pagecache_render(&slot, 1000 + i, W, H, NULL, out, 4u * MIB,
+                                  timed_render, &cheap) == 0);
+    }
+    CHECK(timed_calls(&cheap) == 400);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 0 && s.stores == 0 && s.bytes == 0 && s.charged_bytes == 0);
+    bp_pagecache_destroy(slot);
+    free(out);
+}
+
 /* ==================== Microbenchmark ==================== */
 
 static double now_ns(void) {
@@ -916,26 +1201,31 @@ static void test_benchmark(void) {
     double t1 = now_ns();
     double uncached_ns = (t1 - t0) / (double)BENCH_RENDER_ITERS;
 
-    /* Populate: first render observes, second stores, third is the hit. */
+    /* Populate: an expensive large render may be retained on first sighting
+     * (cost gate) or on the repeat; by the third call the cache must hit. */
     RenderCtx hit_ctx;
     ctx_init(&hit_ctx);
     bp_pagecache *slot = NULL;
-    for (int i = 0; i < 3; i++) {
+    bp_pagecache_stats s;
+    for (int i = 0; i < 8; i++) {
         CHECK(bp_pagecache_render(&slot, 0, BENCH_W, BENCH_H, NULL, buf,
                                   BENCH_BUDGET, heavy_render, &hit_ctx) == 0);
+        if (slot != NULL) {
+            bp_pagecache_get_stats(slot, &s);
+            if (s.hits > 0) break;
+        }
     }
-    CHECK(calls_now(&hit_ctx) == 2);
+    CHECK(calls_now(&hit_ctx) <= 4);
     CHECK(slot != NULL);
-    bp_pagecache_stats s;
     bp_pagecache_get_stats(slot, &s);
-    CHECK(s.entries == 1 && s.stores == 1 && s.hits == 1 && s.bytes == BENCH_BYTES);
+    CHECK(s.entries == 1 && s.stores == 1 && s.hits >= 1 && s.bytes > 0);
 
-    /* Warm the hit path, then time pure cache hits (lookup + pinned memcpy). */
+    /* Warm the hit path, then time pure cache hits (lookup + pinned tile decode). */
     for (int i = 0; i < 8; i++) {
         CHECK(bp_pagecache_render(&slot, 0, BENCH_W, BENCH_H, NULL, buf,
                                   BENCH_BUDGET, heavy_render, &hit_ctx) == 0);
     }
-    CHECK(calls_now(&hit_ctx) == 2);
+    int populate_calls = calls_now(&hit_ctx);
     uint64_t sink = 0;
     t0 = now_ns();
     for (int i = 0; i < BENCH_HIT_ITERS; i++) {
@@ -945,7 +1235,7 @@ static void test_benchmark(void) {
     }
     t1 = now_ns();
     double hit_ns = (t1 - t0) / (double)BENCH_HIT_ITERS;
-    CHECK(calls_now(&hit_ctx) == 2);
+    CHECK(calls_now(&hit_ctx) == populate_calls);
     CHECK(sink != UINT64_MAX);
     double speedup = uncached_ns / hit_ns;
     printf("benchmark (synthetic callback, %dx%d): uncached render %.1f us/call, "
@@ -953,7 +1243,7 @@ static void test_benchmark(void) {
            BENCH_W, BENCH_H, uncached_ns / 1000.0, hit_ns / 1000.0, speedup,
            100.0 * hit_ns / uncached_ns);
     CHECK(hit_ns > 0.0 && uncached_ns > 0.0);
-    if (!PC_TSAN) CHECK(speedup > 1.5); /* TSan slows the pinned memcpy path far more */
+    if (!PC_TSAN) CHECK(speedup > 1.5); /* TSan slows the pinned decode path far more */
     bp_pagecache_destroy(slot);
     slot = NULL;
 
@@ -1026,6 +1316,9 @@ int main(void) {
     test_budget_lru_and_trim();
     test_entry_cap();
     test_concurrency();
+    test_compact_tiles_exact();
+    test_cost_gated_admission();
+    test_adversarial_no_reuse();
     test_benchmark();
     printf("pagecache: PASS\n");
     return 0;

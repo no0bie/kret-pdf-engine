@@ -12,10 +12,12 @@ extern "C" {
 #endif
 
 /*
- * Bounded, lazy, per-document exact page render cache.
+ * Bounded, cost-gated, per-document exact page render cache.
  *
- * A cache entry is the exact RGBA8888 byte image a render produces for one
- * canonical key:
+ * A cache entry decodes to the exact RGBA8888 byte image a render produces
+ * for one canonical key; pixels are stored losslessly in compact 32x32 tiles
+ * (solid tiles as one colour, low-colour tiles as a palette, the rest raw):
+
  *   - page_idx, output width and height (pixels);
  *   - effective background colour (bg_rgba == 0 means opaque white, the
  *     renderer default, so it is the same key as 0xFFFFFFFF);
@@ -27,22 +29,35 @@ extern "C" {
  * field must be added to this module's key normalisation, equality and
  * fingerprint functions.
  *
- * Admission is lazy.  The cache object is created only after the first
- * eligible render succeeds, and the first occurrence of a key only records a
- * small fingerprint.  Pixels are copied and retained on the second occurrence;
- * a one-off page therefore never gets a pixel allocation or copy.  Images
- * larger than bp_pagecache_max_entry_bytes(budget_bytes) (giant pages), invalid
- * dimensions and a zero budget bypass the cache before the slot is touched.
+ * Admission is cost-gated and keeps the cold path cheap.  The cache object is
+ * created only after the first eligible render succeeds.  Images smaller than
+ * 256 KiB of RGBA are admitted lazily: the first occurrence of a key records
+ * only a small fingerprint and the second retains the compact tiles, so a
+ * one-off page gets no allocation or copy.  Larger images are timed with a
+ * monotonic clock after a miss: a first occurrence retains tiles only when the
+ * render took clearly long enough that a re-render would cost more than the
+ * compact store (so cheap pages and one-off scans never pay it), and a repeat
+ * retains only when re-rendering is estimated to cost at least the store.
+ * After consecutive evictions without a hit, speculation pauses until a hit or
+ * trim resets the scan signal; correct results never depend on admission.
+ * Images larger than bp_pagecache_max_entry_bytes(budget_bytes) (giant pages),
+ * invalid dimensions and a zero budget bypass the cache before the slot is
+ * touched.
  *
- * The budget covers retained pixel bytes plus each entry's metadata, and the
- * entry count is capped independently.  trim drops all unpinned entries and
- * forgets admission fingerprints; a pinned entry (being copied by a concurrent
- * hit) is retired instead and freed when that copy releases it.
+ * The budget covers retained compact tile bytes (tile descriptors plus
+ * encoded stream) plus each entry's metadata, and the entry count is capped
+ * independently.  A store reserves its upper-bound charge when the budget has
+ * room so concurrent stores cannot overshoot it; in a tight budget the compact
+ * candidate is encoded first and room is made atomically at insert, bounding
+ * transient overshoot to one compact entry.  trim drops all unpinned entries
+ * and forgets admission fingerprints; a pinned entry (being decoded by a
+ * concurrent hit) is retired instead and freed when that hit releases it.
  *
  * Concurrency.  bp_pagecache_render() may be called concurrently through the
  * same cache slot.  Slot attachment, lookup, insertion and trim are
  * synchronized internally; the render callback itself runs unlocked on a
- * miss.  A hit pins its entry while copying and releases it afterwards.
+ * miss, and tile encoding/decoding runs unlocked on pinned or candidate data.
+ * A hit pins its entry while decoding and releases it afterwards.
  * Destroy is only valid after all calls using the cache have returned.  The
  * slot must be used only through this API (it is attached with atomic
  * compare-exchange) until it is passed to bp_pagecache_destroy().
@@ -59,10 +74,10 @@ typedef int (*bp_pagecache_render_fn)(void *render_ctx, int page_idx,
 
 typedef struct bp_pagecache_stats {
     size_t budget_bytes;   /* current total budget */
-    size_t bytes;          /* retained pixel bytes */
-    size_t charged_bytes;  /* retained pixel bytes + entry metadata */
+    size_t bytes;          /* retained compact tile bytes (descriptors + stream) */
+    size_t charged_bytes;  /* compact tile bytes + entry metadata + reservations */
     size_t entries;        /* allocated entries, including retired pinned ones */
-    size_t hits;           /* cache hits served by copying a pinned entry */
+    size_t hits;           /* cache hits served by decoding a pinned entry */
     size_t misses;         /* lookups that missed (only while a cache exists) */
     size_t stores;         /* entries inserted */
     size_t evictions;      /* entries removed by the budget / entry-count limit */
@@ -88,8 +103,9 @@ void bp_pagecache_destroy(bp_pagecache *pc);
 void bp_pagecache_trim(bp_pagecache *pc);
 
 /* Render page_idx into rgba_out using *slot as the per-document cache pointer.
- * A hit copies the retained image and returns 0 without calling render.  A
- * miss calls render(); only a successful result is offered to the cache.  The
+ * A hit decodes the retained tiles into rgba_out and returns 0 without calling
+ * render.  A miss calls render(); only a successful result is offered to the
+ * cache.  The
  * return value of a miss is render()'s return value.  slot may be NULL for a
  * pure pass-through, and ineligible calls never read or write *slot. */
 int bp_pagecache_render(bp_pagecache **slot, int page_idx, int wpx, int hpx,
