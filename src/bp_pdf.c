@@ -20,6 +20,7 @@
 #include "bp_internal.h"
 #include "bp_docfonts.h"
 #include "bp_pagecache.h"
+#include "bp_prefetch.h"
 #include "bp_layout.h"
 #include "bp_par_flate.h"
 #if defined(__AVX2__)
@@ -2610,6 +2611,12 @@ void bp_trim_caches(bp_doc *doc) {
     /* bp_docfonts_trim() takes doc->cache_mu itself, so it runs after the
      * unlock above. Programs still referenced by a live arena stay alive. */
     bp_docfonts_trim(doc);
+    /* Explicit prefetch trim: drop queued speculative neighbours and release
+     * the reusable render buffer. An in-flight step (possible only if the
+     * owner is stepping from another thread) discards its pass and frees its
+     * buffer when the callback returns. NULL for documents that never opted
+     * in, so the default path does no prefetch work. */
+    if (doc->prefetch) bp_prefetch_trim(doc->prefetch);
     /* The page cache has its own lock and an atomically attached slot (a
      * concurrent lazy render may install one), so trim through the slot API
      * rather than reading doc->pagecache directly. */
@@ -2633,6 +2640,14 @@ void bp_close(bp_doc *doc) {
      * no-op when the cache was never created (including early bp_close() on
      * a partially opened bp_doc), and does not create one. */
     bp_docfonts_destroy(doc);
+    /* Join any prefetch step before the page cache it renders through is
+     * destroyed. bp_prefetch_destroy() waits for a step that is inside its
+     * render callback to return; doc->prefetch is NULL unless the viewer
+     * opted in, so this is a single NULL check by default. */
+    if (doc->prefetch) {
+        bp_prefetch_destroy(doc->prefetch);
+        doc->prefetch = NULL;
+    }
     /* Free retained page images before the document goes away. The slot is
      * detached atomically so a stale cache pointer can never be reached
      * through the document afterwards. */
@@ -2682,6 +2697,58 @@ void bp_close(bp_doc *doc) {
 #if defined(__linux__) && defined(__GLIBC__)
     (void)malloc_trim(0);
 #endif
+}
+
+/* ==================== Opt-In Manual-Navigation Adjacent Prefetch ==================== */
+
+static int bp_doc_prefetch_render(void *ctx, int page_idx, int wpx, int hpx,
+                                  const bp_render_opts *opts, uint8_t *rgba_out) {
+    return bp_render_page((bp_doc *)ctx, page_idx, wpx, hpx, opts, rgba_out);
+}
+
+/* Cooperative and opt-in: the object is created by the first valid manual
+ * navigation request and never before, so viewers that do not ask for
+ * prefetch keep prefetch == NULL and pay nothing. The render callback is
+ * bp_render_page() on the same document. It runs only inside
+ * bp_doc_prefetch_step(), which the owner calls on its rendering thread (or
+ * inside the same per-document serialization used for foreground renders),
+ * never on a background thread: one bp_doc is not a concurrent-render API. */
+int bp_doc_prefetch_note_manual_nav(bp_doc *doc, int page_idx, int wpx, int hpx,
+                                    const bp_render_opts *opts, int direction) {
+    if (!doc) return 0;
+    /* Impossible requests create nothing, but still cancel older speculative
+     * work if a prefetch object already exists. */
+    if (doc->page_count <= 1 || page_idx < 0 || page_idx >= doc->page_count) {
+        if (doc->prefetch) bp_prefetch_cancel(doc->prefetch);
+        return 0;
+    }
+    if (!doc->prefetch) {
+        /* Tight-memory documents keep no page images (budget 0), so prefetch
+         * stays a no-op and does not even allocate its small object. */
+        size_t budget = bp_pagecache_budget(doc->mem_budget_bytes);
+        if (budget == 0) return 0;
+        bp_prefetch *pf = bp_prefetch_create(budget, bp_doc_prefetch_render, doc);
+        if (!pf) return 0;
+        doc->prefetch = pf;
+    }
+    return bp_prefetch_note_manual_nav(doc->prefetch, page_idx, doc->page_count,
+                                       wpx, hpx, opts, direction);
+}
+
+/* At most one bounded render pass per call: one bp_render_page() of one
+ * adjacent page, never two callbacks at once. Returns 1 when a pass ran (call
+ * again while idle), 0 when there is nothing to do, the work was superseded
+ * or the pass could not be allocated, and negative when the render failed. */
+int bp_doc_prefetch_step(bp_doc *doc) {
+    if (!doc || !doc->prefetch) return 0;
+    bp_prefetch_status st = bp_prefetch_step(doc->prefetch);
+    if (st == BP_PREFETCH_PROGRESS || st == BP_PREFETCH_DONE) return 1;
+    if (st == BP_PREFETCH_FAILED) return -1;
+    return 0;
+}
+
+void bp_doc_prefetch_cancel(bp_doc *doc) {
+    if (doc && doc->prefetch) bp_prefetch_cancel(doc->prefetch);
 }
 
 int bp_page_count(const bp_doc *doc) {

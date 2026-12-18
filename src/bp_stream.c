@@ -792,7 +792,8 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
 
     size_t off = stm_val->u.stream.data_off;
     size_t len = stm_val->u.stream.data_len;
-    if (off > doc->data_len || len > doc->data_len - off) return NULL;
+    const uint8_t *mem = stm_val->u.stream.mem_data;
+    if (!mem && (off > doc->data_len || len > doc->data_len - off)) return NULL;
 
     const bp_val *dict = stm_val->u.stream.dict;
     bp_val *filter_val = dict ? bp_dict_get_resolved(doc, arena, dict, "Filter") : NULL;
@@ -830,7 +831,9 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
     uint8_t *cur = (uint8_t *)malloc(len ? len : 1);
     if (!cur) return NULL;
     if (len > 0) {
-        if (doc->owns_mmap && doc->fd >= 0 && len > 1024u * 1024u) {
+        if (mem) {
+            memcpy(cur, mem, len);
+        } else if (doc->owns_mmap && doc->fd >= 0 && len > 1024u * 1024u) {
             if (bp_pread_exact(doc->fd, cur, len, off) != (ssize_t)len) {
                 free(cur);
                 return NULL;
@@ -1065,6 +1068,192 @@ static void bp_parse_base_cs(bp_doc *doc, bp_arena *arena, bp_val *cs,
     }
 }
 
+/* Indexed palette base colour spaces can themselves be Separation or DeviceN.
+ * The lookup bytes are then tint values that pass through the tint transform
+ * to an alternate space before conversion to RGB. Compile the transform chain
+ * once per image and reuse it for every palette entry. */
+#define BP_PAL_MAX_COMPS 16
+#define BP_PAL_MAX_DEPTH 8
+
+typedef struct bp_pal_cs {
+    bp_cs_type basic;          /* gray/rgb/cmyk/lab conversion at the leaves */
+    int comps;                 /* input components: lookup stride for this space */
+    bp_ps_func *tint;          /* non-NULL for Separation / DeviceN */
+    struct bp_pal_cs *alt;     /* alternate space reached through tint */
+} bp_pal_cs;
+
+static void bp_pal_cs_default(bp_pal_cs *cs) {
+    memset(cs, 0, sizeof(*cs));
+    cs->basic = BP_CS_RGB;
+    cs->comps = 3;
+}
+
+static void bp_pal_cs_destroy(bp_pal_cs *cs) {
+    if (!cs) return;
+    if (cs->tint) bp_func_free(cs->tint);
+    if (cs->alt) {
+        bp_pal_cs_destroy(cs->alt);
+        free(cs->alt);
+    }
+    memset(cs, 0, sizeof(*cs));
+}
+
+static bool bp_pal_cs_parse(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
+                            bp_pal_cs *out, int depth) {
+    bp_pal_cs cur;
+    bool ok = false;
+    bp_pal_cs_default(&cur);
+    if (depth > BP_PAL_MAX_DEPTH) goto done;
+    cs_val = bp_resolve(doc, arena, cs_val);
+    if (!cs_val) goto done;
+
+    if (cs_val->type == BP_VAL_NAME) {
+        if (bp_name_eq(cs_val, "DeviceGray", "G")) {
+            cur.basic = BP_CS_GRAY; cur.comps = 1; ok = true;
+        } else if (bp_name_eq(cs_val, "DeviceRGB", "RGB")) {
+            cur.basic = BP_CS_RGB; cur.comps = 3; ok = true;
+        } else if (bp_name_eq(cs_val, "DeviceCMYK", "CMYK")) {
+            cur.basic = BP_CS_CMYK; cur.comps = 4; ok = true;
+        }
+        goto done;
+    }
+
+    if (cs_val->type != BP_VAL_ARRAY || cs_val->u.arr.len <= 0) goto done;
+    bp_val *head = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
+    if (!head) goto done;
+
+    if (bp_name_eq(head, "DeviceGray", "G") || bp_name_eq(head, "CalGray", NULL)) {
+        cur.basic = BP_CS_GRAY; cur.comps = 1; ok = true;
+    } else if (bp_name_eq(head, "DeviceRGB", "RGB") || bp_name_eq(head, "CalRGB", NULL)) {
+        cur.basic = BP_CS_RGB; cur.comps = 3; ok = true;
+    } else if (bp_name_eq(head, "DeviceCMYK", "CMYK")) {
+        cur.basic = BP_CS_CMYK; cur.comps = 4; ok = true;
+    } else if (bp_name_eq(head, "Lab", NULL)) {
+        cur.basic = BP_CS_LAB; cur.comps = 3; ok = true;
+    } else if (bp_name_eq(head, "ICCBased", NULL)) {
+        int n = 3;
+        bp_val *icc = (cs_val->u.arr.len >= 2)
+                          ? bp_resolve(doc, arena, cs_val->u.arr.items[1]) : NULL;
+        if (icc) {
+            const bp_val *icc_dict = (icc->type == BP_VAL_STREAM) ? icc->u.stream.dict : icc;
+            n = (int)bp_val_int(bp_dict_get_resolved(doc, arena, icc_dict, "N"), 3);
+        }
+        if (n == 1) { cur.basic = BP_CS_GRAY; cur.comps = 1; }
+        else if (n == 4) { cur.basic = BP_CS_CMYK; cur.comps = 4; }
+        else { cur.basic = BP_CS_RGB; cur.comps = 3; }
+        ok = true;
+    } else if (bp_name_eq(head, "Separation", NULL) || bp_name_eq(head, "DeviceN", NULL)) {
+        bool is_devicen = bp_name_eq(head, "DeviceN", NULL);
+        if (cs_val->u.arr.len < 4) goto done;
+        int n_in = 1;
+        if (is_devicen) {
+            bp_val *names = bp_resolve(doc, arena, cs_val->u.arr.items[1]);
+            if (!names || names->type != BP_VAL_ARRAY || names->u.arr.len <= 0 ||
+                names->u.arr.len > BP_PAL_MAX_COMPS) {
+                goto done;
+            }
+            n_in = (int)names->u.arr.len;
+        }
+        cur.alt = (bp_pal_cs *)calloc(1, sizeof(*cur.alt));
+        if (!cur.alt) goto done;
+        /* An unrecognized alternate keeps the parser's RGB default. */
+        (void)bp_pal_cs_parse(doc, arena, cs_val->u.arr.items[2], cur.alt, depth + 1);
+        cur.tint = bp_func_compile(doc, arena, cs_val->u.arr.items[3]);
+        if (!cur.tint) goto done;
+        cur.comps = n_in;
+        cur.basic = cur.alt->basic;
+        ok = true;
+    }
+
+done:
+    if (!ok) {
+        bp_pal_cs_destroy(&cur);
+        bp_pal_cs_default(&cur);
+    }
+    *out = cur;
+    return ok;
+}
+
+/* Convert lookup bytes to the base space's input components. Tint spaces take
+ * values in [0,1]; a direct Lab palette stores calibrated L/a/b bytes. */
+static void bp_pal_lookup_values(const bp_pal_cs *cs, const uint8_t *src,
+                                 double vals[BP_PAL_MAX_COMPS]) {
+    memset(vals, 0, (size_t)BP_PAL_MAX_COMPS * sizeof(*vals));
+    if (!cs) return;
+    for (int i = 0; i < cs->comps && i < BP_PAL_MAX_COMPS; i++) {
+        vals[i] = (double)src[i] / 255.0;
+    }
+    if (!cs->tint && cs->basic == BP_CS_LAB && cs->comps >= 3) {
+        vals[0] = (double)((float)src[0] * (100.0f / 255.0f));
+        vals[1] = (double)((int)src[1] - 128);
+        vals[2] = (double)((int)src[2] - 128);
+    }
+}
+
+static uint8_t bp_pal_quant(double v) {
+    if (!(v > 0.0)) v = 0.0;
+    if (v > 1.0) v = 1.0;
+    return (uint8_t)(v * 255.0 + 0.5);
+}
+
+static void bp_pal_to_rgb(const bp_pal_cs *cs, const double *vals, int n_vals,
+                          uint8_t rgb[3], int depth) {
+    rgb[0] = rgb[1] = rgb[2] = 0;
+    if (!cs || depth > BP_PAL_MAX_DEPTH + 2) return;
+
+    if (cs->tint) {
+        double in[BP_PAL_MAX_COMPS], altv[BP_PAL_MAX_COMPS];
+        int n_alt = cs->alt ? cs->alt->comps : 0;
+        if (!cs->alt || cs->comps <= 0 || cs->comps > BP_PAL_MAX_COMPS ||
+            n_alt <= 0 || n_alt > BP_PAL_MAX_COMPS) {
+            return;
+        }
+        memset(in, 0, sizeof(in));
+        memset(altv, 0, sizeof(altv));
+        for (int i = 0; i < cs->comps && i < n_vals; i++) {
+            in[i] = bp_clampd(vals[i], 0.0, 1.0);
+        }
+        bp_func_eval(cs->tint, in, cs->comps, altv, n_alt);
+        bp_pal_to_rgb(cs->alt, altv, n_alt, rgb, depth + 1);
+        return;
+    }
+
+    float fr = 0.0f, fg = 0.0f, fb = 0.0f;
+    switch (cs->basic) {
+    case BP_CS_GRAY:
+        if (n_vals >= 1) rgb[0] = rgb[1] = rgb[2] = bp_pal_quant(vals[0]);
+        break;
+    case BP_CS_RGB:
+        if (n_vals >= 3) {
+            rgb[0] = bp_pal_quant(vals[0]);
+            rgb[1] = bp_pal_quant(vals[1]);
+            rgb[2] = bp_pal_quant(vals[2]);
+        }
+        break;
+    case BP_CS_CMYK:
+        if (n_vals >= 4) {
+            bp_cmyk_to_rgb((float)bp_clampd(vals[0], 0.0, 1.0),
+                           (float)bp_clampd(vals[1], 0.0, 1.0),
+                           (float)bp_clampd(vals[2], 0.0, 1.0),
+                           (float)bp_clampd(vals[3], 0.0, 1.0), &fr, &fg, &fb);
+            rgb[0] = (uint8_t)(fr * 255.0f + 0.5f);
+            rgb[1] = (uint8_t)(fg * 255.0f + 0.5f);
+            rgb[2] = (uint8_t)(fb * 255.0f + 0.5f);
+        }
+        break;
+    case BP_CS_LAB:
+        if (n_vals >= 3) {
+            bp_lab_to_rgb((float)vals[0], (float)vals[1], (float)vals[2], &fr, &fg, &fb);
+            rgb[0] = (uint8_t)(fr * 255.0f + 0.5f);
+            rgb[1] = (uint8_t)(fg * 255.0f + 0.5f);
+            rgb[2] = (uint8_t)(fb * 255.0f + 0.5f);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_image_info *info) {
     info->cs_type = BP_CS_INDEXED;
     info->comps = 1;
@@ -1074,8 +1263,11 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
 
     if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 4) return;
     bp_val *base_cs = bp_resolve(doc, arena, cs->u.arr.items[1]);
-    int base_comps = 3;
-    bp_parse_base_cs(doc, arena, base_cs, &info->base_cs, &base_comps);
+    bp_pal_cs base;
+    (void)bp_pal_cs_parse(doc, arena, base_cs, &base, 0);
+    info->base_cs = base.basic;
+    int base_comps = base.comps;
+    if (base_comps <= 0 || base_comps > BP_PAL_MAX_COMPS) base_comps = 3;
 
     int hival = (int)bp_val_int(bp_resolve(doc, arena, cs->u.arr.items[2]), 255);
     if (hival < 0) hival = 0;
@@ -1098,35 +1290,18 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
     if (tbl && tbl_len > 0) {
         for (int idx = 0; idx <= hival; idx++) {
             size_t off = (size_t)idx * (size_t)base_comps;
-            if (off + (size_t)base_comps > tbl_len) break;
-            uint8_t r = 0, g = 0, b = 0;
-            if (info->base_cs == BP_CS_GRAY) {
-                r = g = b = tbl[off];
-            } else if (info->base_cs == BP_CS_RGB) {
-                r = tbl[off]; g = tbl[off + 1]; b = tbl[off + 2];
-            } else if (info->base_cs == BP_CS_CMYK) {
-                float fr, fg, fb;
-                bp_cmyk_to_rgb(tbl[off] / 255.0f, tbl[off + 1] / 255.0f,
-                               tbl[off + 2] / 255.0f, tbl[off + 3] / 255.0f, &fr, &fg, &fb);
-                r = (uint8_t)(fr * 255.0f + 0.5f);
-                g = (uint8_t)(fg * 255.0f + 0.5f);
-                b = (uint8_t)(fb * 255.0f + 0.5f);
-            } else if (info->base_cs == BP_CS_LAB) {
-                float fr, fg, fb;
-                float L = tbl[off] * (100.0f / 255.0f);
-                float a = (float)((int)tbl[off + 1] - 128);
-                float b_ch = (float)((int)tbl[off + 2] - 128);
-                bp_lab_to_rgb(L, a, b_ch, &fr, &fg, &fb);
-                r = (uint8_t)(fr * 255.0f + 0.5f);
-                g = (uint8_t)(fg * 255.0f + 0.5f);
-                b = (uint8_t)(fb * 255.0f + 0.5f);
-            }
-            info->palette[idx * 3 + 0] = r;
-            info->palette[idx * 3 + 1] = g;
-            info->palette[idx * 3 + 2] = b;
+            if (off > tbl_len || (size_t)base_comps > tbl_len - off) break;
+            double vals[BP_PAL_MAX_COMPS];
+            uint8_t rgb[3] = { 0, 0, 0 };
+            bp_pal_lookup_values(&base, tbl + off, vals);
+            bp_pal_to_rgb(&base, vals, base_comps, rgb, 0);
+            info->palette[idx * 3 + 0] = rgb[0];
+            info->palette[idx * 3 + 1] = rgb[1];
+            info->palette[idx * 3 + 2] = rgb[2];
         }
     }
     free(decoded);
+    bp_pal_cs_destroy(&base);
 }
 
 /* Fill dmin/dmax (and is_default_decode) for the current comps/bpc/colorspace.
@@ -4065,6 +4240,7 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
 
     if ((info.is_flate || info.is_raw) && info.bpc == 8 && !has_smask && !has_colorkey &&
         !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
+        !img_stm->u.stream.mem_data &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
         bp_icc_transform *gicc = NULL;
         bool gicc_active = false;

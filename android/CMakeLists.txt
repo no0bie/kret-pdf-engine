@@ -16,11 +16,11 @@ endif()
 get_filename_component(BESTPDF_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 file(GLOB BESTPDF_ENGINE_SOURCES CONFIGURE_DEPENDS
-    "${BESTPDF_ROOT}/engine/src/bp_*.c"
+    "${BESTPDF_ROOT}/src/bp_*.c"
 )
 
 if(NOT BESTPDF_ENGINE_SOURCES)
-    message(FATAL_ERROR "No BestPDF engine C sources found in ${BESTPDF_ROOT}/engine/src")
+    message(FATAL_ERROR "No BestPDF engine C sources found in ${BESTPDF_ROOT}/src")
 endif()
 
 set(BESTPDF_COMMON_CFLAGS
@@ -51,10 +51,10 @@ set(BESTPDF_COMMON_LDFLAGS
 add_library(bestpdf STATIC ${BESTPDF_ENGINE_SOURCES})
 target_include_directories(bestpdf
     PUBLIC
-        "${BESTPDF_ROOT}/engine/include"
+        "${BESTPDF_ROOT}/include"
     PRIVATE
-        "${BESTPDF_ROOT}/engine/src"
-        "${BESTPDF_ROOT}/engine/third_party"
+        "${BESTPDF_ROOT}/src"
+        "${BESTPDF_ROOT}/third_party"
 )
 target_compile_options(bestpdf PRIVATE ${BESTPDF_COMMON_CFLAGS})
 
@@ -63,7 +63,7 @@ add_library(bestpdf_jni SHARED
 )
 target_include_directories(bestpdf_jni
     PRIVATE
-        "${BESTPDF_ROOT}/engine/include"
+        "${BESTPDF_ROOT}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 target_compile_options(bestpdf_jni PRIVATE ${BESTPDF_COMMON_CFLAGS})

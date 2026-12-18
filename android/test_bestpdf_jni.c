@@ -1,4 +1,4 @@
-#include "bestpdf.h"
+#include "kret_pdf_engine.h"
 #include "jni_stub.h"
 
 #include <assert.h>
@@ -30,7 +30,7 @@ struct bp_doc {
 static int g_active_docs = 0;
 static int g_utf_allocs = 0;
 
-const char *bp_version(void) { return BESTPDF_VERSION; }
+const char *bp_version(void) { return KRET_PDF_ENGINE_VERSION; }
 
 bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
     if (!path || strcmp(path, "/bad/missing.pdf") == 0) {

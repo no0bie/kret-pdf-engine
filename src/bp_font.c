@@ -566,12 +566,13 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
  * count stays a prefix of the text) while advances are still accumulated. */
 static size_t font_extract_run(const bp_pdf_font *f, const uint8_t *bytes, size_t len,
                                double size, double tc, double tw, char *text, size_t capacity,
-                               double *advance) {
+                               double *advance, bool *text_truncated) {
     const bool simple = !f->cid, custom = f->cidmap != NULL;
     const bool vertical = bp_font_vertical(f);
     double advance_y = 0;
     size_t used = 0, i = 0;
     bool full = text == NULL;
+    bool cut = false;
     while (i < len) {
         uint32_t code, cid;
         size_t step;
@@ -607,7 +608,7 @@ static size_t font_extract_run(const bp_pdf_font *f, const uint8_t *bytes, size_
             for (size_t k = 0; k < ncp; k++) {
                 uint8_t buf[4];
                 size_t n = utf8(font_scalar(cps[k]), buf);
-                if (n > capacity - used) { full = true; break; }
+                if (n > capacity - used) { full = true; cut = true; break; }
                 memcpy(text + used, buf, n);
                 used += n;
             }
@@ -615,7 +616,19 @@ static size_t font_extract_run(const bp_pdf_font *f, const uint8_t *bytes, size_
         advance_y += font_step(f, cid, size, tc, tw, step == 1 && code == 32, vertical);
     }
     *advance = advance_y;
+    if (text_truncated) *text_truncated = cut;
     return used;
+}
+
+size_t bp_font_run_text(bp_pdf_font *f, const uint8_t *bytes, size_t len,
+                        double size, double tc, double tw, char *text, size_t capacity,
+                        double *advance, bool *text_truncated) {
+    double local_advance = 0;
+    if (!advance) advance = &local_advance;
+    if (text_truncated) *text_truncated = false;
+    if (!f || !bytes || len == 0) { *advance = 0; return 0; }
+    return font_extract_run(f, bytes, len, size, tc, tw, text, capacity, advance,
+                            text_truncated);
 }
 
 size_t bp_font_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
@@ -628,5 +641,82 @@ size_t bp_font_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
         font_paint_run(f, bytes, len, size, tc, tw, p, advance);
         return 0;
     }
-    return font_extract_run(f, bytes, len, size, tc, tw, text, capacity, advance);
+    return bp_font_run_text(f, bytes, len, size, tc, tw, text, capacity, advance, NULL);
+}
+
+/* Per-code decoding for the glyph walk. A code is read exactly as the
+ * painting and extraction paths read it; `consumed` counts bytes stepped
+ * over, including 1 skipped resync byte for an invalid custom-CMap code or
+ * trailing identity byte (valid == false, no glyph). */
+static size_t font_next_code(const bp_pdf_font *f, const uint8_t *bytes, size_t len,
+                             size_t at, uint32_t *code, uint32_t *cid, bool *valid) {
+    const bool simple = !f->cid, custom = f->cidmap != NULL;
+    *valid = false;
+    if (at >= len) return 0;
+    if (simple) {
+        *code = bytes[at];
+        *cid = *code;
+        *valid = true;
+        return 1;
+    }
+    if (!custom) {
+        if (at + 2 > len) return 0; /* trailing odd byte of a 2-byte code */
+        *code = ((uint32_t)bytes[at] << 8) | bytes[at + 1];
+        *cid = *code;
+        *valid = true;
+        return 2;
+    }
+    unsigned id = 0;
+    int n = bp_cidmap_next(f->cidmap, bytes + at, len - at, code, &id);
+    if (n <= 0) return 1; /* byte not in any codespace: resync by one byte */
+    *cid = id;
+    *valid = true;
+    return (size_t)n;
+}
+
+bool bp_font_walk_glyphs(const bp_pdf_font *f, const uint8_t *bytes, size_t len,
+                         double size, double tc, double tw,
+                         bp_font_glyph_fn emit, void *ctx, double *advance_out) {
+    if (advance_out) *advance_out = 0;
+    if (!f || !bytes || len == 0 || !emit) return true;
+    const bool vertical = bp_font_vertical(f);
+    double total = 0;
+    size_t i = 0;
+    while (i < len) {
+        uint32_t code = 0, cid = 0;
+        bool valid = false;
+        size_t step = font_next_code(f, bytes, len, i, &code, &cid, &valid);
+        i += step;
+        if (!valid) {
+            if (step == 0) break;
+            continue;
+        }
+        /* A ToUnicode destination may expand one code to a whole sequence
+         * (ligature, compatibility decomposition); emit all of it as one
+         * cluster. The buffer holds the maximum, four UTF-8 bytes each. */
+        uint32_t cps[BP_CMAP_MAX_SCALARS];
+        size_t ncp = f->unicode
+                         ? bp_cmap_sequence(f->unicode, code, (int)step, cps, BP_CMAP_MAX_SCALARS)
+                         : 0;
+        if (!ncp) {
+            cps[0] = font_fallback_cp(f, code, cid);
+            ncp = 1;
+        }
+        uint8_t cluster[BP_CMAP_MAX_SCALARS * 4u];
+        size_t clen = 0;
+        for (size_t k = 0; k < ncp; k++) {
+            uint8_t buf[4];
+            size_t n = utf8(font_scalar(cps[k]), buf);
+            memcpy(cluster + clen, buf, n);
+            clen += n;
+        }
+        double adv = font_step(f, cid, size, tc, tw, step == 1 && code == 32, vertical);
+        if (!emit(ctx, (const char *)cluster, clen, (uint32_t)ncp, code, adv)) {
+            if (advance_out) *advance_out = total;
+            return false;
+        }
+        total += adv;
+    }
+    if (advance_out) *advance_out = total;
+    return true;
 }

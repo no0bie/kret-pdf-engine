@@ -850,10 +850,8 @@ typedef struct pf_chunk_state {
     pf_huff_pair huff;
     uint8_t      dict_tmp[PF_WIN_SIZE];
 
-    uint8_t   prev_win_copy[PF_WIN_SIZE]; /* resolved tail snapshot handed to next chunk */
-    size_t    tail_win_len;               /* valid bytes in prev_win_copy */
-    const uint8_t *prev_win_ptr;          /* input window for this chunk's markers */
-    size_t    prev_win_copy_len;          /* valid input window bytes */
+    uint8_t   prev_win_copy[PF_WIN_SIZE];
+    size_t    prev_win_copy_len;
     uint8_t  *resolve_map;
     uint64_t  global_off;
 } pf_chunk_state;
@@ -2425,25 +2423,7 @@ static void pf_resolve_span_to(uint8_t *dst, const uint16_t *src, size_t n, cons
 #if defined(__AVX2__)
     {
         const __m256i hi_mask = _mm256_set1_epi16((short)0x8000);
-        int dense_left = 0;
         for (; i + 32u <= n; i += 32u) {
-            if (dense_left > 0) {
-                const uint16_t *sp = src + i;
-                __asm__("" : "+r"(sp));
-                for (size_t q = 0; q < 32u; q += 8u) {
-                    uint64_t o = (uint64_t)map[sp[q + 0u]]
-                               | ((uint64_t)map[sp[q + 1u]] << 8)
-                               | ((uint64_t)map[sp[q + 2u]] << 16)
-                               | ((uint64_t)map[sp[q + 3u]] << 24)
-                               | ((uint64_t)map[sp[q + 4u]] << 32)
-                               | ((uint64_t)map[sp[q + 5u]] << 40)
-                               | ((uint64_t)map[sp[q + 6u]] << 48)
-                               | ((uint64_t)map[sp[q + 7u]] << 56);
-                    memcpy(dst + i + q, &o, 8u);
-                }
-                dense_left--;
-                continue;
-            }
             __m256i v0 = _mm256_loadu_si256((const __m256i *)(src + i));
             __m256i v1 = _mm256_loadu_si256((const __m256i *)(src + i + 16u));
             __m256i vor = _mm256_or_si256(v0, v1);
@@ -2484,7 +2464,6 @@ static void pf_resolve_span_to(uint8_t *dst, const uint16_t *src, size_t n, cons
                                    | ((uint64_t)map[sp[q + 7u]] << 56);
                         memcpy(dst + i + q, &o, 8u);
                     }
-                    dense_left = 15;
                 }
             }
         }
@@ -2537,13 +2516,12 @@ static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
         final_ptr = c->out_buf;
     } else {
         uint8_t *map = pool->worker_rmap[t];
-        const uint8_t *win_src = c->prev_win_ptr;
         size_t win_valid_start = PF_WIN_SIZE - c->prev_win_copy_len;
         if (win_valid_start > 0) {
             memset(map + 0x8000u, 0, win_valid_start);
         }
         if (c->prev_win_copy_len > 0) {
-            memcpy(map + 0x8000u + win_valid_start, win_src, c->prev_win_copy_len);
+            memcpy(map + 0x8000u + win_valid_start, c->prev_win_copy, c->prev_win_copy_len);
         }
 
         if (c->used_zng) {
@@ -2728,7 +2706,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     if (!pool) return -1;
 
     bool use_ws = opts->work_steal && (nthreads >= 4);
-    int n_chunks = use_ws ? ((nthreads - 1) * 1 + 1) : nthreads;
+    int n_chunks = use_ws ? (nthreads + nthreads / 2) : nthreads;
     if (n_chunks > PF_MAX_CHUNKS) n_chunks = PF_MAX_CHUNKS;
 
     pool->num_threads = nthreads;
@@ -2776,11 +2754,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
     if (sub_chunk < 128u * 1024u) sub_chunk = 128u * 1024u;
-    if (use_ws) {
-        size_t base_chunks = (size_t)nthreads + (size_t)(nthreads / 2);
-        sub_chunk = (sub_chunk * (base_chunks + 1u)) / (size_t)(n_chunks + 1);
-        if (sub_chunk < 32u * 1024u) sub_chunk = 32u * 1024u;
-    }
     /* Thread 0 runs libz/zlib-ng Z_NO_FLUSH (~1.5x faster than speculative uint16 decode) */
     size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
     size_t wave_comp_bytes = t0_chunk + (size_t)(n_chunks - 1) * sub_chunk;
@@ -2975,7 +2948,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         size_t cur_expected_bit = start_rel_bit;
         bool wave_stream_end = false;
         size_t wave_end_rel_bit = 0;
-        int last_k = -1;
 
         for (int k = 0; k < k_act; k++) {
             pf_chunk_state *c = &pool->chunks[k];
@@ -2996,11 +2968,10 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
                 break;
             }
 
-            /* Input window is the previous active chunk's resolved tail snapshot
-             * (or the wave-boundary window for the first chunk).  No 32 KiB
-             * copy per chunk: each chunk only writes its own tail snapshot. */
-            c->prev_win_ptr = (last_k < 0) ? pool->prev_win : pool->chunks[last_k].prev_win_copy;
-            c->prev_win_copy_len = (last_k < 0) ? pool->prev_win_len : pool->chunks[last_k].tail_win_len;
+            c->prev_win_copy_len = pool->prev_win_len;
+            if (pool->prev_win_len > 0) {
+                memcpy(c->prev_win_copy, pool->prev_win, pool->prev_win_len);
+            }
 
             c->global_off = global_out;
             global_out += (uint64_t)c->out_len;
@@ -3008,22 +2979,22 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
             if (c->out_len >= PF_WIN_SIZE) {
                 size_t tail_off = c->out_len - PF_WIN_SIZE;
                 if (c->used_zng && tail_off >= c->spec_prefix_len) {
-                    memcpy(c->prev_win_copy, c->out_buf + tail_off, PF_WIN_SIZE);
+                    memcpy(pool->prev_win, c->out_buf + tail_off, PF_WIN_SIZE);
                 } else {
                     uint8_t *rmap = pool->worker_rmap[0];
                     size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
                     if (wvs > 0) memset(rmap + 0x8000u, 0, wvs);
                     if (c->prev_win_copy_len > 0) {
-                        memcpy(rmap + 0x8000u + wvs, c->prev_win_ptr, c->prev_win_copy_len);
+                        memcpy(rmap + 0x8000u + wvs, c->prev_win_copy, c->prev_win_copy_len);
                     }
                     if (c->used_zng) {
                         for (size_t i = 0; i < PF_WIN_SIZE; i++) {
                             size_t idx = tail_off + i;
-                            c->prev_win_copy[i] = (idx < c->spec_prefix_len) ? rmap[c->spec_buf[idx]] : c->out_buf[idx];
+                            pool->prev_win[i] = (idx < c->spec_prefix_len) ? rmap[c->spec_buf[idx]] : c->out_buf[idx];
                         }
                     } else {
                         const uint16_t *tp = c->spec_buf + tail_off;
-                        uint8_t *pw = c->prev_win_copy;
+                        uint8_t *pw = pool->prev_win;
                         for (size_t i = 0; i < PF_WIN_SIZE; i += 8u) {
                             uint64_t o = (uint64_t)rmap[tp[i + 0u]]
                                        | ((uint64_t)rmap[tp[i + 1u]] << 8)
@@ -3037,34 +3008,27 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
                         }
                     }
                 }
-                c->tail_win_len = PF_WIN_SIZE;
+                pool->prev_win_len = PF_WIN_SIZE;
             } else if (c->out_len > 0) {
                 size_t keep = PF_WIN_SIZE - c->out_len;
-                if (keep > c->prev_win_copy_len) keep = c->prev_win_copy_len;
+                if (keep > pool->prev_win_len) keep = pool->prev_win_len;
                 if (keep > 0) {
-                    memcpy(c->prev_win_copy,
-                           c->prev_win_ptr + c->prev_win_copy_len - keep, keep);
+                    memmove(pool->prev_win, pool->prev_win + pool->prev_win_len - keep, keep);
                 }
                 if (c->used_zng) {
                     for (size_t i = 0; i < c->out_len; i++) {
-                        c->prev_win_copy[keep + i] = (i < c->spec_prefix_len)
-                            ? pf_resolve_elem(c->spec_buf[i], c->prev_win_ptr, c->prev_win_copy_len)
+                        pool->prev_win[keep + i] = (i < c->spec_prefix_len)
+                            ? pf_resolve_elem(c->spec_buf[i], c->prev_win_copy, c->prev_win_copy_len)
                             : c->out_buf[i];
                     }
                 } else {
                     for (size_t i = 0; i < c->out_len; i++) {
-                        c->prev_win_copy[keep + i] = pf_resolve_elem(c->spec_buf[i],
-                                                                 c->prev_win_ptr, c->prev_win_copy_len);
+                        pool->prev_win[keep + i] = pf_resolve_elem(c->spec_buf[i],
+                                                                 c->prev_win_copy, c->prev_win_copy_len);
                     }
                 }
-                c->tail_win_len = keep + c->out_len;
-            } else {
-                c->tail_win_len = c->prev_win_copy_len; /* keep previous window */
-                if (c->prev_win_copy_len > 0) {
-                    memcpy(c->prev_win_copy, c->prev_win_ptr, c->prev_win_copy_len);
-                }
+                pool->prev_win_len = keep + c->out_len;
             }
-            last_k = k;
 
             cur_expected_bit = c->end_bit;
             wave_end_rel_bit = c->end_bit;
@@ -3081,16 +3045,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         if (pool->consume_err != 0) {
             final_rc = -1;
             break;
-        }
-
-        /* Carry the wave's final resolved window to the next wave (one 32 KiB
-         * copy per wave instead of one per chunk). */
-        if (last_k >= 0) {
-            size_t carry = pool->chunks[last_k].tail_win_len;
-            if (carry > 36u * 1024u) carry = 36u * 1024u; /* water-tight clamp vs. PF_WIN_SIZE */
-            if (carry > PF_WIN_SIZE) carry = PF_WIN_SIZE;
-            if (carry > 0) memcpy(pool->prev_win, pool->chunks[last_k].prev_win_copy, carry);
-            pool->prev_win_len = carry;
         }
 
         if (opts->on_wave) {

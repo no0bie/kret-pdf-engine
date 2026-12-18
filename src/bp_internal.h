@@ -290,6 +290,7 @@ struct bp_val {
             bp_val *dict;
             size_t data_off;   /* Offset into doc->data */
             size_t data_len;   /* Compressed/raw length in bytes */
+            const uint8_t *mem_data; /* Non-NULL: payload lives in memory (inline images), data_off unused */
             int obj_num;
         } stream;
     } u;
@@ -452,6 +453,12 @@ typedef struct bp_pagecache bp_pagecache;
  * for trim/destroy. */
 typedef struct bp_searchcache bp_searchcache;
 
+/* Opt-in bounded adjacent page prefetch (bp_prefetch.c / bp_prefetch.h).
+ * Created lazily by the first valid bp_doc_prefetch_note_manual_nav(), trimmed
+ * by bp_trim_caches() and joined/freed by bp_close(). NULL unless the viewer
+ * opted in, so the default render path pays nothing. */
+typedef struct bp_prefetch bp_prefetch;
+
 struct bp_doc {
     const uint8_t *data;
     size_t data_len;
@@ -492,6 +499,7 @@ struct bp_doc {
     bp_docfonts *docfonts;     /* LAZY decoded embedded-font program cache; NULL until first use */
     bp_pagecache *pagecache;   /* LAZY bounded exact page render cache; NULL until a repeat render */
     bp_searchcache *searchcache; /* LAZY bounded ordered-span document search cache */
+    bp_prefetch *prefetch;     /* OPT-IN lazy adjacent page prefetch; NULL until a manual-navigation request */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 };

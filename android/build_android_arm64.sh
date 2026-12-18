@@ -30,9 +30,9 @@ COMMON_CFLAGS=(
     -Wextra
     -Werror
     -D_POSIX_C_SOURCE=200809L
-    -I"${ROOT_DIR}/engine/include"
-    -I"${ROOT_DIR}/engine/src"
-    -I"${ROOT_DIR}/engine/third_party"
+    -I"${ROOT_DIR}/include"
+    -I"${ROOT_DIR}/src"
+    -I"${ROOT_DIR}/third_party"
     -I"${SCRIPT_DIR}"
 )
 
@@ -72,8 +72,8 @@ if [[ ${#SYSROOT_LDFLAGS[@]} -eq 0 ]]; then
     )
 fi
 
-# Optional bundled zlib if present under engine/third_party/zlib or ZLIB_DIR
-ZLIB_DIR="${ZLIB_DIR:-${ROOT_DIR}/engine/third_party/zlib}"
+# Optional bundled zlib if present under third_party/zlib or ZLIB_DIR
+ZLIB_DIR="${ZLIB_DIR:-${ROOT_DIR}/third_party/zlib}"
 if [[ -d "${ZLIB_DIR}" ]]; then
     COMMON_CFLAGS+=(-I"${ZLIB_DIR}")
     for zsrc in "${ZLIB_DIR}"/*.c; do
@@ -87,14 +87,14 @@ elif [[ ${#SYSROOT_LDFLAGS[@]} -eq 2 && "${SYSROOT_LDFLAGS[0]}" == "-nostdlib" ]
 fi
 
 shopt -s nullglob
-ENGINE_SRCS=("${ROOT_DIR}/engine/src"/bp_*.c)
+ENGINE_SRCS=("${ROOT_DIR}/src"/bp_*.c)
 shopt -u nullglob
 
 ENGINE_OBJS=()
 for src in "${ENGINE_SRCS[@]}"; do
     base="$(basename "${src}" .c)"
     obj="${OBJ_DIR}/${base}.o"
-    echo "[cc ${TARGET}] engine/src/${base}.c"
+    echo "[cc ${TARGET}] src/${base}.c"
     "${ZIG_BIN}" cc "${COMMON_CFLAGS[@]}" -c "${src}" -o "${obj}"
     ENGINE_OBJS+=("${obj}")
 done
@@ -105,7 +105,7 @@ if [[ ${#ENGINE_OBJS[@]} -gt 0 ]]; then
     echo "[ar ${TARGET}] ${STATIC_LIB}"
     "${ZIG_BIN}" ar rcs "${STATIC_LIB}" "${ENGINE_OBJS[@]}"
 else
-    echo "[warn] No engine/src/*.c files found yet; skipping libbestpdf.a archive"
+    echo "[warn] No src/*.c files found yet; skipping libbestpdf.a archive"
 fi
 
 JNI_OBJ="${OBJ_DIR}/bestpdf_jni.o"

@@ -1,4 +1,4 @@
-#include "bestpdf.h"
+#include "kret_pdf_engine.h"
 
 #if defined(__has_include)
 #  if __has_include(<jni.h>) && !defined(BESTPDF_USE_JNI_STUB)

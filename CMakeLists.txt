@@ -19,6 +19,7 @@ add_library(kret_pdf_engine
     src/bp_jbig2.c
     src/bp_docfonts.c
     src/bp_pagecache.c
+    src/bp_prefetch.c
     src/bp_icc.c
     src/bp_layout.c
     src/bp_mesh_pat.c
@@ -49,6 +50,16 @@ target_include_directories(kret_pdf_engine
 
 if(APPLE)
     target_compile_definitions(kret_pdf_engine PRIVATE _DARWIN_C_SOURCE)
+endif()
+
+# The public API has no __declspec(dllexport); export all symbols for a Windows
+# DLL and keep the libkret_pdf_engine.dll name the web binding loads.
+if(WIN32)
+    set_target_properties(kret_pdf_engine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    get_target_property(KRET_PDF_TARGET_TYPE kret_pdf_engine TYPE)
+    if(KRET_PDF_TARGET_TYPE STREQUAL "SHARED_LIBRARY")
+        set_target_properties(kret_pdf_engine PROPERTIES PREFIX "lib")
+    endif()
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

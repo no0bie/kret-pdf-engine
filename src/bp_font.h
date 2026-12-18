@@ -57,4 +57,31 @@ typedef struct {
 size_t bp_font_run(bp_pdf_font *font, const uint8_t *bytes, size_t len,
                    double size, double tc, double tw, bp_font_paint *paint,
                    char *text, size_t capacity, double *advance);
+
+/* Extraction with an explicit truncation result. Same decoding and advance as
+ * bp_font_run(paint == NULL); *text_truncated is set true only when at least
+ * one decoded scalar did not fit `capacity`, so an exact fit stays complete. */
+size_t bp_font_run_text(bp_pdf_font *font, const uint8_t *bytes, size_t len,
+                        double size, double tc, double tw, char *text, size_t capacity,
+                        double *advance, bool *text_truncated);
+
+/* Per-glyph extraction walk. For every character code decoded from `bytes`
+ * (simple 1-byte, Identity 2-byte, or custom CMap codes) calls `emit` with:
+ *   utf8/utf8_len   the full UTF-8 cluster for that code; every scalar of a
+ *                   multi-character ToUnicode mapping is included, and a
+ *                   missing mapping falls back to one Unicode scalar
+ *   codepoint_count number of scalars written to utf8 (>= 1)
+ *   code            the PDF character code
+ *   advance         displacement along the writing direction in text space,
+ *                   including size, Tc and Tw, before Tz: +x for horizontal
+ *                   fonts, y for vertical fonts (normally negative)
+ * Incomplete trailing codes and bytes outside a custom CMap's codespace are
+ * skipped exactly as in bp_font_run(). Returns true after consuming `bytes`;
+ * false when `emit` returned false (the caller aborted, e.g. budget/allocation).
+ * `advance_out` receives the sum of advances passed to emit, even on abort. */
+typedef bool (*bp_font_glyph_fn)(void *ctx, const char *utf8, size_t utf8_len,
+                                 uint32_t codepoint_count, uint32_t code, double advance);
+bool bp_font_walk_glyphs(const bp_pdf_font *font, const uint8_t *bytes, size_t len,
+                         double size, double tc, double tw,
+                         bp_font_glyph_fn emit, void *ctx, double *advance_out);
 #endif
