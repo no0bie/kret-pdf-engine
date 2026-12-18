@@ -1,0 +1,247 @@
+[
+  {
+    "filename": "fluke-87v-ex-users-manual.pdf",
+    "url": "https://media.fluke.com/b62034b8-77ab-4322-9ad8-b10800c2b662_original%20file.pdf",
+    "sha256": "305caca796c5327792f624871fa914d81c6bf308b7e6ba45f5658b54e6978fa7",
+    "pages": 64,
+    "title": "Fluke 87V Ex True-rms Multimeter Users Manual"
+  },
+  {
+    "filename": "fluke-83-85-87-service-manual.pdf",
+    "url": "https://media.fluke.com/c2b3d103-68f9-4539-81f4-b10800beccbf_original%20file.pdf",
+    "sha256": "0ae558d9f46893602b31e7a6a21f0d5a070b553e7dc0fc2ccf15f64ac95a812c",
+    "pages": 99,
+    "title": "Fluke 83/85/87 1000V Multimeter Service Manual"
+  },
+  {
+    "filename": "fluke-87v-max-users-manual.pdf",
+    "url": "https://media.fluke.com/d6882a66-83b2-4309-9ea7-b10800c2b791_original%20file.pdf",
+    "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+    "pages": 52,
+    "title": "Fluke 87V MAX True-rms Digital Multimeter Users Manual"
+  },
+  {
+    "filename": "tektronix-tbs1000b-user-manual.pdf",
+    "url": "https://download.tek.com/manual/TBS1000B-User-Manual-077088601_2.pdf",
+    "sha256": "4eb96b6303f283e81858079470fdd86fe2efacf73a59f33704a1faf423419741",
+    "pages": 174,
+    "title": "Tektronix TBS1000B and TBS1000B-EDU Series Digital Storage Oscilloscopes User Manual"
+  },
+  {
+    "filename": "tektronix-tbs1000b-service-manual.pdf",
+    "url": "https://download.tek.com/manual/TBS1000B-TBS1000BEDU-Digital-Storage-Oscilloscopes-Service-Manual_EN-US.pdf",
+    "sha256": "ea9bc9aa3e320ab1ff8c2d5c9c2155236362d7056c4cc77846cce12599a226d4",
+    "pages": 33,
+    "title": "Tektronix TBS1000B and TBS1000B-EDU Series Digital Storage Oscilloscopes Service Manual"
+  },
+  {
+    "filename": "rigol-ds1000z-e-user-guide.pdf",
+    "url": "https://www.rigol.com/dam/global/downloads/brochures/en/user-manual/oscillosopes/DS1000ZE_UserGuide_EN.pdf",
+    "sha256": "97e10851937e21e6abd2d5e13d6cd63e0ccc8b3ce78f68c565c5ef33d3f859e8",
+    "pages": 224,
+    "title": "Rigol DS1000Z-E Series Digital Oscilloscope User Guide"
+  },
+  {
+    "filename": "rigol-ds1000z-programming-guide.pdf",
+    "url": "https://www.rigol.com/dam/global/downloads/brochures/en/program-guide/oscilloscopes/DS1000Z_ProgrammingGuide_EN.pdf",
+    "sha256": "c83f9970ef087738d07471192616b5ca5bdbd04093c36a98cc4842029dec4e95",
+    "pages": 260,
+    "title": "Rigol MSO1000Z/DS1000Z Series Digital Oscilloscope Programming Guide"
+  },
+  {
+    "filename": "siglent-sds2000x-plus-user-manual.pdf",
+    "url": "https://siglentna.com/wp-content/uploads/dlm_uploads/2024/09/SDS2000X-Plus_UserManual_EN01E.pdf",
+    "sha256": "ee2c51adeb529ffed531faf9c3a5e0f08ddce415d88efbeeee9987bd19e91abb",
+    "pages": 260,
+    "title": "Siglent SDS2000X Plus Series Digital Oscilloscope User Manual"
+  },
+  {
+    "filename": "rohde-schwarz-nge100-power-supply-user-manual.pdf",
+    "url": "https://scdn.rohde-schwarz.com/ur/pws/dl_downloads/dl_common_library/dl_manuals/dl_user_manual/NGE100_User_Manual_en_04_Web.pdf",
+    "sha256": "5c09e067be3cfbd3a7925f9fd9a24601759c5653fb50ca3f6806787bb21028ad",
+    "pages": 114,
+    "title": "Rohde & Schwarz NGE100 Power Supply User Manual"
+  },
+  {
+    "filename": "anritsu-site-master-s3xxe-user-guide.pdf",
+    "url": "https://dl.cdn-anritsu.com/en-us/test-measurement/files/Manuals/Users-Guide/10580-00252W.pdf",
+    "sha256": "834c575139e684f21fab5bd097b8e6d15c01043848702a7ce3b7f0b3029682d5",
+    "pages": 128,
+    "title": "Anritsu Site Master S3xxE (S331E/S332E/S361E/S362E) Cable and Antenna Analyzer User Guide"
+  },
+  {
+    "filename": "hioki-rm3545-instruction-manual.pdf",
+    "url": "https://www.hioki.com/download/30233",
+    "sha256": "267827cbffc3780d7e4d49a0d4c66e27763161f21050e84f78125448d17ac6f8",
+    "pages": 368,
+    "title": "Hioki RM3545/RM3545-01/RM3545-02 Resistance Meter Instruction Manual"
+  },
+  {
+    "filename": "gwinstek-gds-1000u-series-user-manual.pdf",
+    "url": "https://www.gwinstek.com/en-US/download/downloadFile/2147",
+    "sha256": "73ac8d0e5016c1e1b71e1cec9ecb597f04a15032539f9da0b367938c43b775b9",
+    "pages": 131,
+    "title": "GW Instek GDS-1000-U Series Digital Storage Oscilloscope User Manual"
+  },
+  {
+    "filename": "siemens-simatic-s7-1200-system-manual.pdf",
+    "url": "https://cache.industry.siemens.com/dl/files/829/109814829/att_1120874/v1/s71200_system_manual_en-US_en-US.pdf",
+    "sha256": "2858fe1bb0a9d4b3a15c48ff8521108c0702a040276d458bf41856a6640cd2df",
+    "pages": 1374,
+    "title": "Siemens SIMATIC S7-1200 Programmable Controller System Manual (V4.6)"
+  },
+  {
+    "filename": "mitsubishi-fr-e800-instruction-manual-function.pdf",
+    "url": "https://www.mitsubishielectric.com/dl/fa/document/manual/inv/ib0600868eng/ib0600868engs.pdf",
+    "sha256": "621993e241c5f35579ae543c11c106315274814eead0c0f71c5a32dc21e44cb8",
+    "pages": 688,
+    "title": "Mitsubishi Electric FR-E800 Inverter Instruction Manual (Function)"
+  },
+  {
+    "filename": "mitsubishi-fr-e800-instruction-manual-connection.pdf",
+    "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/inv/ib0600865eng/ib0600865engt.pdf",
+    "sha256": "22de9a8266da5f9dad725c4eb6e4a92d803e1ee557e82afceab09e76c0a09e92",
+    "pages": 248,
+    "title": "Mitsubishi Electric FR-E800 Inverter Instruction Manual (Connection)"
+  },
+  {
+    "filename": "mitsubishi-fr-e800-instruction-manual-maintenance.pdf",
+    "url": "https://dl.mitsubishielectric.com/dl/fa/document/manual/inv/ib0600874eng/ib0600874engn.pdf",
+    "sha256": "ca33a03a4c8c6773025270d663bda6d12b07c59f216c7b1d25bfef27926404e4",
+    "pages": 78,
+    "title": "Mitsubishi Electric FR-E800 Inverter Instruction Manual (Maintenance)"
+  },
+  {
+    "filename": "yaskawa-v1000-technical-manual.pdf",
+    "url": "https://www.yaskawa.com/delegate/getAttachment?documentId=SIEPC71060618&cmd=documents&openNewTab=true&documentName=SIEPC71060618.pdf",
+    "sha256": "3f73966039bc367dd8f5b1ca8fd9dd033dbcfe481d71c825c21ae8b9372079f1",
+    "pages": 512,
+    "title": "Yaskawa AC Drive V1000 Compact Vector Control Drive Technical Manual"
+  },
+  {
+    "filename": "schneider-altivar-machine-atv320-programming-manual.pdf",
+    "url": "https://download.se.com/files?p_Doc_Ref=NVE41295",
+    "sha256": "f5e9bb48167a2787e3186b37a3878e57777debd814ff280b781ecc9271d6d7d5",
+    "pages": 460,
+    "title": "Schneider Electric Altivar Machine ATV320 Variable Speed Drives Programming Manual"
+  },
+  {
+    "filename": "abb-acs580-standard-control-program-firmware-manual.pdf",
+    "url": "https://library.e.abb.com/public/e61bd38148024a94947662a2002d3a37/EN_ACS580_standard_control_program_FW_E_A5.pdf",
+    "sha256": "61beaeabffff17b31d2b6cca31c6ff8b2f05fc0351bb1d26aaf8f4154a1975e0",
+    "pages": 492,
+    "title": "ABB ACS580 Standard Control Program Firmware Manual"
+  },
+  {
+    "filename": "omron-e5cc-digital-temperature-controllers-users-manual.pdf",
+    "url": "https://files.omron.eu/downloads/latest/manual/en/h174_e5_c_-_digital_temperature_controllers_users_manual_en.pdf?v=1",
+    "sha256": "3493de5896053c920c321a61d7bd4c8e1297f92cd5314461d109c1db9c7640c4",
+    "pages": 442,
+    "title": "Omron E5CC/E5EC Digital Temperature Controllers User's Manual (H174)"
+  },
+  {
+    "filename": "weg-cfw300-frequency-inverter-user-manual.pdf",
+    "url": "https://static.weg.net/medias/downloadcenter/h01/hd8/WEG-CFW300-user-manual-10003325037-en-es-pt.pdf",
+    "sha256": "5583b84682999ce1b0d3ffedc3ab63751046eb90188c887fe2137914f84321cb",
+    "pages": 153,
+    "title": "WEG CFW300 Frequency Inverter User Manual"
+  },
+  {
+    "filename": "brother-ql-810w-ql-820nwb-users-guide.pdf",
+    "url": "https://download.brother.com/welcome/docp100287/ql810w_ql820nwb_use_ug_06.pdf",
+    "sha256": "470ceedc783fd0f1031da870d7a8113cc56e13987a57b80c0ff596b3f549eafe",
+    "pages": 214,
+    "title": "Brother QL-810W/QL-820NWB Label Printer User's Guide"
+  },
+  {
+    "filename": "zebra-zt411-zt421-user-guide.pdf",
+    "url": "https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/product/zt411-zt421-ug-en.pdf",
+    "sha256": "7c1b5e8a509bb1132863706d65edbe87697935e7d50c760470f3a1e0b159f9f1",
+    "pages": 235,
+    "title": "Zebra ZT411/ZT421 Industrial Printer User Guide"
+  },
+  {
+    "filename": "hp-laserjet-pro-m304-m305-m404-m405-user-guide.pdf",
+    "url": "https://h10032.www1.hp.com/ctg/Manual/c06177490.pdf",
+    "sha256": "0c345cdf61c743019213f42da927fcd1ad797f907d4ee585d878df423c595731",
+    "pages": 140,
+    "title": "HP LaserJet Pro M304-M305, M404-M405 User Guide"
+  },
+  {
+    "filename": "epson-et-2850-users-guide.pdf",
+    "url": "https://files.support.epson.com/docid/cpd6/cpd60206.pdf",
+    "sha256": "e639949231c3ca7198993524942f5afc714eb75584a1b49148928552b47a9c83",
+    "pages": 259,
+    "title": "Epson ET-2850 User's Guide"
+  },
+  {
+    "filename": "dymo-labelwriter-550-series-user-guide.pdf",
+    "url": "https://download.dymo.com/dymo/user-guides/LabelWriter/LW550Series/LW550_UserGuide.en.pdf",
+    "sha256": "f4519544f4b2717b5d36f431fae6ee69a91cbb8320ca21206d04b984a88a5084",
+    "pages": 21,
+    "title": "Dymo LabelWriter 550 / 550 Turbo / 5XL User Guide"
+  },
+  {
+    "filename": "xerox-versalink-c405-user-guide.pdf",
+    "url": "https://download.support.xerox.com/pub/docs/VLC405/userdocs/any-os/en_GB/VersaLink_C405_mfp_ug_en-US.pdf",
+    "sha256": "df867c63d0baefb01872c96f8377b287558bddccdfd110e86dc06d2225b2b3c5",
+    "pages": 274,
+    "title": "Xerox VersaLink C405 Color Multifunction Printer User Guide"
+  },
+  {
+    "filename": "kyocera-ecosys-ma2100cwfx-operation-guide.pdf",
+    "url": "https://cdam.kyoceradocumentsolutions.com/content/dam/gdam_dc/dc_global/document/manual/product_081/ECOSYSMA2100cwfx_ENUS_202312.pdf",
+    "sha256": "5109b7c1c67bf310132aa3709e287c08eee23ddba55243e2357b466eaea75709",
+    "pages": 406,
+    "title": "Kyocera ECOSYS MA2100cwfx/MA2100cfx Operation Guide"
+  },
+  {
+    "filename": "nikon-d850-users-manual.pdf",
+    "url": "https://download.nikonimglib.com/archive7/dWDIo00NKDs4065tTNP93ROKMF83/D850UMNSG_NSGTH(En)07.pdf",
+    "sha256": "99373811340c422fc874c1f98773f0c2af87a57341dd9c74895dc48f368546e1",
+    "pages": 400,
+    "title": "Nikon D850 Digital Camera User's Manual"
+  },
+  {
+    "filename": "fujifilm-x-t5-owners-manual.pdf",
+    "url": "https://fujifilm-dsc.com/en/manual/x-t5/x-t5_manual_en_s_f.pdf",
+    "sha256": "ebdf4d58b7deffb3a324ef3b555fe02e7234cbe54a2bdf866be21281db425504",
+    "pages": 432,
+    "title": "Fujifilm X-T5 Digital Camera Owner's Manual"
+  },
+  {
+    "filename": "panasonic-lumix-dc-s5-owners-manual-basic.pdf",
+    "url": "https://help.na.panasonic.com/wp-content/uploads/2024/02/DCS5_DVQX2063ZA_ENG.pdf",
+    "sha256": "3c3e95a613b24f04fbf69cee1115d314087fd89e8b6f422c0196b1bbd1b5b069",
+    "pages": 196,
+    "title": "Panasonic LUMIX DC-S5 Digital Camera Owner's Manual (Basic)"
+  },
+  {
+    "filename": "dji-mavic-3-user-manual.pdf",
+    "url": "https://dl.djicdn.com/downloads/DJI_Mavic_3/202406UM/DJI_Mavic_3_User_Manual_v2.3_en.pdf",
+    "sha256": "3c42d34964d29af7b6ebe5b03a0561b2bf9f66a3abc258741044d71c386a7fe4",
+    "pages": 90,
+    "title": "DJI Mavic 3 User Manual (v2.3)"
+  },
+  {
+    "filename": "hikvision-network-camera-user-manual.pdf",
+    "url": "https://assets.hikvision.com/prd/public/all/doc/m000051183/UD21022B-E_Network-Camera_User-Manual_5.5.111_20240204.pdf",
+    "sha256": "1100ed130df6ca07e3032dc0411bdc3f2174e9f7b697d32feef5448bb4ddcc72",
+    "pages": 128,
+    "title": "Hikvision Network Camera User Manual (V5.5.111)"
+  },
+  {
+    "filename": "axis-p13-series-network-camera-user-manual.pdf",
+    "url": "https://help.axis.com/download/um_p1364_T10108300_2405.pdf",
+    "sha256": "ea72c27177b0c63270d60110f2a5b73d07e92847e7f7be9e3b1171d9581280d2",
+    "pages": 24,
+    "title": "Axis P13 Network Camera Series User Manual (AXIS P1364 / P1365 Mk II)"
+  },
+  {
+    "filename": "flir-edge-series-user-manual.pdf",
+    "url": "https://docs.flir.com/T810603/en-US/latest/T810603_en-US_AI_FLIR-Edge_UM.pdf",
+    "sha256": "5d08324e301506c35f7758b210df3103b5c7a5421b1b109d64bbd04669a6f512",
+    "pages": 16,
+    "title": "FLIR Edge Series Thermal Camera User's Manual"
+  }
+]
