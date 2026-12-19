@@ -587,13 +587,15 @@ static inline uint8_t bp_paeth(uint8_t a, uint8_t b, uint8_t c) {
     return (pb <= pc) ? b : c;
 }
 
-static void bp_unfilter_png_row(uint8_t ftype, const uint8_t * restrict src,
-                                const uint8_t * restrict prev, uint8_t * restrict dst,
+/* src and dst (and prev) may alias: bp_apply_predictor() unfilters in place,
+ * with dst up to one byte below src. */
+static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
+                                const uint8_t *prev, uint8_t *dst,
                                 size_t row_bytes, size_t bpp) {
     switch (ftype) {
         default:
         case 0: /* None */
-            if (dst != src) memcpy(dst, src, row_bytes);
+            if (dst != src) memmove(dst, src, row_bytes);
             break;
         case 1: /* Sub */
             if (bpp == 3 && row_bytes >= 3) {
@@ -631,7 +633,7 @@ static void bp_unfilter_png_row(uint8_t ftype, const uint8_t * restrict src,
             break;
         case 2: /* Up */
             if (!prev) {
-                if (dst != src) memcpy(dst, src, row_bytes);
+                if (dst != src) memmove(dst, src, row_bytes);
             } else {
                 for (size_t i = 0; i < row_bytes; i++) {
                     dst[i] = (uint8_t)(src[i] + prev[i]);

@@ -7128,7 +7128,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
         uint64_t bg64 = (uint64_t)bg32 | ((uint64_t)bg32 << 32);
         uint64_t bgv[4] = { bg64, bg64, bg64, bg64 };
         size_t i = 0;
-        for (; i + 4u <= npx; i += 4u) memcpy(rgba_out + i * 4u, bgv, 32);
+        for (; i + 8u <= npx; i += 8u) memcpy(rgba_out + i * 4u, bgv, 32);
         for (; i < npx; i++) memcpy(rgba_out + i * 4u, &bg32, 4);
     }
 

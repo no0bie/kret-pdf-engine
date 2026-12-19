@@ -49,9 +49,9 @@
  * needs a wider margin because it may be wasted on a page never seen again. */
 #define BP_PC_COST_GATE_BYTES ((size_t)256u * 1024u)
 #define BP_PC_SPEC_MIN_BYTES ((size_t)256u * 1024u)
-#define BP_PC_STORE_BASE_NS 50000ull
+#define BP_PC_STORE_BASE_NS 100000ull
 #define BP_PC_SPEC_BASE_NS 1000000ull
-#define BP_PC_BYTES_PER_NS 5ull /* tile encode/decode rate, ~5 GB/s */
+#define BP_PC_BYTES_PER_NS 4ull /* tile encode/decode rate, ~4 GB/s */
 
 /* After this many evictions without a single hit the recent history is a
  * one-off scan, so stop paying speculative stores.  A hit (real reuse) or a
@@ -670,13 +670,15 @@ static void pc_cancel_reservation(bp_pagecache *pc, size_t charge) {
 
 /* Offer a successful render to the cache.
  *
- * Lazy admission: a first sight only records a fingerprint and returns; a
- * repeat stores.  Speculatively encoding a page on first sight is pure
- * overhead when the page is never looked at again (one-shot renders), so
- * only proven reuse admits a page.  Large images (timed == true) are further
- * cost-gated on the measured render time: a repeat stores when a re-render
- * is estimated to cost at least the compact store, which makes the next
- * visit a tile decode instead of a render.  All encoding runs
+ * Admission: images below the timing gate are lazy, so a first sight only
+ * records a fingerprint and a repeat stores.  Large images (timed == true)
+ * are cost-gated on the measured render time: a first sight is retained
+ * speculatively only when the render took clearly longer than the compact
+ * store estimate, so cheap pages and one-off scans never pay for a store; a
+ * repeat stores when a re-render is estimated to cost at least the store.
+ * Consecutive evictions without a hit mark the history as a one-off scan and
+ * pause speculation until a hit or trim clears the streak, with lazy stores
+ * on proven repeats tolerating a longer streak.  All encoding runs
  * outside the mutex.  When the budget has room, the upper-bound charge is
  * reserved first so concurrent stores cannot overshoot the budget; in a tight
  * budget the candidate is encoded first and room is made atomically at insert
@@ -705,16 +707,22 @@ static void pc_commit(bp_pagecache *pc, const bp_pagecache_key *key, int wpx, in
     uint64_t fp = pc_key_fingerprint(key);
     bool seen = pc_seen_take(pc, fp);
     if (!seen) {
-        /* First sight only leaves a fingerprint.  Speculatively encoding a
-         * page that may never be looked at again is pure overhead for
-         * one-shot renders; proven reuse (a hit, or the second sight below)
-         * is what admits a page to the cache. */
-        pc_seen_record(pc, fp);
-        pthread_mutex_unlock(&pc->mu);
-        return;
-    }
-    if (timed && (render_ns < pc_store_est_ns(raw_bytes) ||
-                  pc->evict_streak >= BP_PC_LAZY_EVICT_STREAK)) {
+        /* First sight: small images only leave a fingerprint, so a one-off
+         * page gets no allocation or copy.  A large render that clearly took
+         * longer than the compact store estimate is worth retaining at once,
+         * unless consecutive evictions without a hit mark a one-off scan. */
+        bool speculate = timed && render_ns >= pc_spec_est_ns(raw_bytes) &&
+                         pc->evict_streak < BP_PC_SPEC_EVICT_STREAK;
+        if (!speculate) {
+            pc_seen_record(pc, fp);
+            pthread_mutex_unlock(&pc->mu);
+            return;
+        }
+    } else if (timed && (render_ns < pc_store_est_ns(raw_bytes) ||
+                         pc->evict_streak >= BP_PC_LAZY_EVICT_STREAK)) {
+        /* Repeat sighting: store only when a re-render is estimated to cost
+         * at least the compact store; proven reuse tolerates a longer
+         * eviction streak than first-sight speculation. */
         pthread_mutex_unlock(&pc->mu);
         return;
     }
