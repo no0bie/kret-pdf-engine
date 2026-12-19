@@ -46,30 +46,35 @@ typedef z_stream bp_pf_zstream;
 
 #define PF_MAX_THREADS        32
 #define PF_MAX_CHUNKS         64
-#define PF_DEFAULT_CHUNK_COMP (1024u * 1024u)
+#define PF_DEFAULT_CHUNK_COMP (512u * 1024u)
 #define PF_SEARCH_BITS        (256u * 1024u * 8u)
-#define PF_TAIL_BYTES         (1024u * 1024u)
+#define PF_TAIL_BYTES         (512u * 1024u)
 #define PF_WIN_SIZE           32768u
 #define PF_LIT_BITS           11
 #define PF_LIT_SIZE           (1u << PF_LIT_BITS)
 #define PF_LIT_MASK           (PF_LIT_SIZE - 1u)
-#define PF_LIT_MAX            (PF_LIT_SIZE + 2560u)
-#define PF_DIST_BITS          9
+#define PF_LIT_MAX            (PF_LIT_SIZE + 2048u)
+#define PF_DIST_BITS          10
 #define PF_DIST_SIZE          (1u << PF_DIST_BITS)
 #define PF_DIST_MASK          (PF_DIST_SIZE - 1u)
 #define PF_DIST_MAX           (PF_DIST_SIZE + 1024u)
 #define PF_MARKER_BIT         0x8000u
 
 #define PF_ENTRY_LIT          0x80000000u
+#define PF_ENTRY_EXCEPT       0x40000000u
 #define PF_ENTRY_SUB          0x40000000u
-#define PF_ENTRY_EOB          0x20000000u
+#define PF_ENTRY_EOB          0x60000000u
+#define PF_ENTRY_ERR          0x60000000u
+#define PF_DIST_ERR           0xC0000000u
 
 #if defined(__GNUC__) || defined(__clang__)
 #define PF_LIKELY(x)   __builtin_expect(!!(x), 1)
 #define PF_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define PF_NOINLINE    __attribute__((noinline))
 #else
 #define PF_LIKELY(x)   (x)
 #define PF_UNLIKELY(x) (x)
+#define PF_NOINLINE
 #endif
 
 /* ==================== RFC 1951 Tables ==================== */
@@ -216,20 +221,35 @@ static int pf_cl_huff_build(pf_cl_huff *h, const uint8_t *lens, int num_syms) {
     return 0;
 }
 
-typedef struct pf_lit_huff {
-    uint32_t table[PF_LIT_MAX];
-    int      non_zero;
-} pf_lit_huff;
+typedef struct pf_huff_pair {
+    uint32_t ltab[PF_LIT_MAX];
+    uint32_t dtab[PF_DIST_MAX];
+    int      lit_nz;
+    int      dist_nz;
+} pf_huff_pair;
 
-typedef struct pf_dist_huff {
-    uint32_t table[PF_DIST_MAX];
-    int      non_zero;
-} pf_dist_huff;
+static const uint8_t pf_rev8[256] = {
+    0x00,0x80,0x40,0xC0,0x20,0xA0,0x60,0xE0,0x10,0x90,0x50,0xD0,0x30,0xB0,0x70,0xF0,
+    0x08,0x88,0x48,0xC8,0x28,0xA8,0x68,0xE8,0x18,0x98,0x58,0xD8,0x38,0xB8,0x78,0xF8,
+    0x04,0x84,0x44,0xC4,0x24,0xA4,0x64,0xE4,0x14,0x94,0x54,0xD4,0x34,0xB4,0x74,0xF4,
+    0x0C,0x8C,0x4C,0xCC,0x2C,0xAC,0x6C,0xEC,0x1C,0x9C,0x5C,0xDC,0x3C,0xBC,0x7C,0xFC,
+    0x02,0x82,0x42,0xC2,0x22,0xA2,0x62,0xE2,0x12,0x92,0x52,0xD2,0x32,0xB2,0x72,0xF2,
+    0x0A,0x8A,0x4A,0xCA,0x2A,0xAA,0x6A,0xEA,0x1A,0x9A,0x5A,0xDA,0x3A,0xBA,0x7A,0xFA,
+    0x06,0x86,0x46,0xC6,0x26,0xA6,0x66,0xE6,0x16,0x96,0x56,0xD6,0x36,0xB6,0x76,0xF6,
+    0x0E,0x8E,0x4E,0xCE,0x2E,0xAE,0x6E,0xEE,0x1E,0x9E,0x5E,0xDE,0x3E,0xBE,0x7E,0xFE,
+    0x01,0x81,0x41,0xC1,0x21,0xA1,0x61,0xE1,0x11,0x91,0x51,0xD1,0x31,0xB1,0x71,0xF1,
+    0x09,0x89,0x49,0xC9,0x29,0xA9,0x69,0xE9,0x19,0x99,0x59,0xD9,0x39,0xB9,0x79,0xF9,
+    0x05,0x85,0x45,0xC5,0x25,0xA5,0x65,0xE5,0x15,0x95,0x55,0xD5,0x35,0xB5,0x75,0xF5,
+    0x0D,0x8D,0x4D,0xCD,0x2D,0xAD,0x6D,0xED,0x1D,0x9D,0x5D,0xDD,0x3D,0xBD,0x7D,0xFD,
+    0x03,0x83,0x43,0xC3,0x23,0xA3,0x63,0xE3,0x13,0x93,0x53,0xD3,0x33,0xB3,0x73,0xF3,
+    0x0B,0x8B,0x4B,0xCB,0x2B,0xAB,0x6B,0xEB,0x1B,0x9B,0x5B,0xDB,0x3B,0xBB,0x7B,0xFB,
+    0x07,0x87,0x47,0xC7,0x27,0xA7,0x67,0xE7,0x17,0x97,0x57,0xD7,0x37,0xB7,0x77,0xF7,
+    0x0F,0x8F,0x4F,0xCF,0x2F,0xAF,0x6F,0xEF,0x1F,0x9F,0x5F,0xDF,0x3F,0xBF,0x7F,0xFF
+};
 
 static inline uint32_t pf_bitrev(uint32_t c, int len) {
-    uint32_t rev = 0;
-    for (int k = 0; k < len; k++) rev = (rev << 1) | ((c >> k) & 1u);
-    return rev;
+    uint32_t r = ((uint32_t)pf_rev8[c & 255u] << 8) | (uint32_t)pf_rev8[(c >> 8) & 255u];
+    return r >> (16 - len);
 }
 
 static inline uint32_t pf_encode_litlen(int sym, int len) {
@@ -241,18 +261,20 @@ static inline uint32_t pf_encode_litlen(int sym, int len) {
     }
     if (sym <= 285) {
         int lidx = sym - 257;
+        /* Byte 0 = ltot (len + extra, 1..20), Byte 1 = len (1..15), High 16 = base (3..258) */
         return ((uint32_t)pf_len_base[lidx] << 16) |
-               ((uint32_t)pf_len_extra[lidx] << 8) | (uint32_t)len;
+               ((uint32_t)len << 8) | (uint32_t)(len + pf_len_extra[lidx]);
     }
-    return 0u;
+    return PF_ENTRY_ERR;
 }
 
 static inline uint32_t pf_encode_dist(int dsym, int len) {
     if (dsym <= 29) {
+        /* Byte 0 = dtot (len + extra, 1..28), Byte 1 = len (1..15), High 16 = base (1..24577) */
         return ((uint32_t)pf_dist_base[dsym] << 16) |
-               ((uint32_t)pf_dist_extra[dsym] << 8) | (uint32_t)len;
+               ((uint32_t)len << 8) | (uint32_t)(len + pf_dist_extra[dsym]);
     }
-    return 0u;
+    return PF_DIST_ERR;
 }
 
 static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bits,
@@ -288,7 +310,10 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
     *non_zero_out = non_zero;
     uint32_t fast_size = 1u << fast_bits;
     uint32_t fast_mask = fast_size - 1u;
-    memset(table, 0, (size_t)fast_size * sizeof(uint32_t));
+    uint32_t err_val = is_dist ? PF_DIST_ERR : PF_ENTRY_ERR;
+    if (non_zero == 0 || (non_zero == 1 && max_len == 1)) {
+        for (uint32_t i = 0; i < fast_size; i++) table[i] = err_val;
+    }
     if (non_zero == 0) return 0;
 
     uint32_t nc[16] = {0};
@@ -332,7 +357,7 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
             uint32_t sz = 1u << sb;
             if (next_sub + sz > max_entries) return -1;
             table[pfx] = sub_flag | (next_sub << 16) | sb;
-            memset(table + next_sub, 0, sz * sizeof(uint32_t));
+            for (uint32_t q = 0; q < sz; q++) table[next_sub + q] = err_val;
             next_sub += sz;
         }
         for (int sym = 0; sym < num_syms; sym++) {
@@ -355,10 +380,30 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
     return 0;
 }
 
-static pf_lit_huff  pf_fixed_lit;
-static pf_dist_huff pf_fixed_dist;
+static pf_huff_pair pf_fixed_huff;
+static pf_huff_pair pf_fixed_huff_lit2;
 static uint16_t     pf_kraft4[4096];
 static pthread_once_t pf_fixed_once = PTHREAD_ONCE_INIT;
+
+static void pf_pack_lit_pairs(uint32_t * restrict ltab) {
+    uint32_t orig[PF_LIT_SIZE];
+    memcpy(orig, ltab, sizeof(orig));
+    for (uint32_t i = 0; i < PF_LIT_SIZE; i++) {
+        uint32_t e1 = orig[i];
+        if ((int32_t)e1 < 0) {
+            uint32_t l1 = (uint8_t)e1;
+            uint32_t e2 = orig[i >> l1];
+            uint32_t l2 = (uint8_t)e2;
+            if ((int32_t)e2 < 0 && l1 + l2 <= PF_LIT_BITS) {
+                uint32_t s1 = (e1 >> 8) & 0xFFu;
+                uint32_t s2 = (e2 >> 8) & 0xFFu;
+                ltab[i] = PF_ENTRY_LIT | (2u << 24) | (s2 << 16) | (s1 << 8) | (l1 + l2);
+            } else {
+                ltab[i] = e1 | (1u << 24);
+            }
+        }
+    }
+}
 
 static void pf_init_fixed_trees(void) {
     static const uint8_t k7[8] = { 0, 64, 32, 16, 8, 4, 2, 1 };
@@ -366,7 +411,7 @@ static void pf_init_fixed_trees(void) {
         unsigned l0 = v & 7u, l1 = (v >> 3) & 7u, l2 = (v >> 6) & 7u, l3 = (v >> 9) & 7u;
         unsigned ks = (unsigned)k7[l0] + (unsigned)k7[l1] + (unsigned)k7[l2] + (unsigned)k7[l3];
         unsigned nz = (l0 != 0u) + (l1 != 0u) + (l2 != 0u) + (l3 != 0u);
-        pf_kraft4[v] = (uint16_t)((nz << 10) | ks);
+        pf_kraft4[v] = (uint16_t)((nz << 11) | ks);
     }
     uint8_t lit_lens[288];
     uint8_t dist_lens[32];
@@ -375,15 +420,36 @@ static void pf_init_fixed_trees(void) {
     for (int i = 256; i <= 279; i++) lit_lens[i] = 7;
     for (int i = 280; i <= 287; i++) lit_lens[i] = 8;
     for (int i = 0; i < 32; i++) dist_lens[i] = 5;
-    pf_huff_build_common(pf_fixed_lit.table, PF_LIT_MAX, PF_LIT_BITS,
-                         lit_lens, 288, 2, false, &pf_fixed_lit.non_zero);
-    pf_huff_build_common(pf_fixed_dist.table, PF_DIST_MAX, PF_DIST_BITS,
-                         dist_lens, 32, 1, true, &pf_fixed_dist.non_zero);
+    pf_huff_build_common(pf_fixed_huff.ltab, PF_LIT_MAX, PF_LIT_BITS,
+                         lit_lens, 288, 2, false, &pf_fixed_huff.lit_nz);
+    pf_huff_build_common(pf_fixed_huff.dtab, PF_DIST_MAX, PF_DIST_BITS,
+                         dist_lens, 32, 1, true, &pf_fixed_huff.dist_nz);
+    pf_fixed_huff_lit2 = pf_fixed_huff;
+    pf_pack_lit_pairs(pf_fixed_huff_lit2.ltab);
 }
 
-static int pf_parse_dynamic_trees(const uint8_t *buf, size_t buf_len,
-                                  size_t *bit_pos, size_t bit_limit,
-                                  pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
+static bool pf_huff_lens_valid(const uint8_t *lens, int num_syms, int mode) {
+    uint16_t bl_count[16] = {0};
+    for (int i = 0; i < num_syms; i++) {
+        if (lens[i] > 15u) return false;
+        bl_count[lens[i]]++;
+    }
+    bl_count[0] = 0;
+    int left = 1, max_len = 0, non_zero = 0;
+    for (int l = 1; l <= 15; l++) {
+        if (bl_count[l] > 0) max_len = l;
+        non_zero += bl_count[l];
+        left = (left << 1) - bl_count[l];
+        if (left < 0) return false;
+    }
+    if (mode == 1)
+        return non_zero == 0 || (non_zero == 1 && max_len == 1) || left == 0;
+    return non_zero > 0 && (left == 0 || (non_zero == 1 && max_len == 1));
+}
+
+static int pf_parse_dynamic_trees_ex(const uint8_t *buf, size_t buf_len,
+                                     size_t *bit_pos, size_t bit_limit,
+                                     pf_huff_pair *hp, bool build_tables) {
     if (*bit_pos + 14u > bit_limit) return -1;
     uint64_t hdr = pf_peek57(buf, buf_len, *bit_pos);
     *bit_pos += 14u;
@@ -408,74 +474,142 @@ static int pf_parse_dynamic_trees(const uint8_t *buf, size_t buf_len,
     uint8_t lens[286 + 30];
     int total = hlit + hdist;
     int idx = 0;
-    while (idx < total) {
-        if (*bit_pos >= bit_limit) return -1;
-        uint64_t w = pf_peek57(buf, buf_len, *bit_pos);
-        uint16_t e = cl_h.table[w & 127u];
-        unsigned clen = e & 0xFu;
-        if (clen == 0 || *bit_pos + clen > bit_limit) return -1;
-        *bit_pos += clen;
-        int sym = (int)(e >> 4);
-        if (sym < 16) {
-            lens[idx++] = (uint8_t)sym;
-        } else {
-            int rep = 0;
-            uint8_t val = 0;
-            if (sym == 16) {
-                if (idx == 0) return -1;
-                uint32_t ex = pf_read_bits(buf, buf_len, bit_pos, bit_limit, 2);
-                if (ex == UINT32_MAX) return -1;
-                rep = 3 + (int)ex;
-                val = lens[idx - 1];
-            } else if (sym == 17) {
-                uint32_t ex = pf_read_bits(buf, buf_len, bit_pos, bit_limit, 3);
-                if (ex == UINT32_MAX) return -1;
-                rep = 3 + (int)ex;
-                val = 0;
-            } else {
-                uint32_t ex = pf_read_bits(buf, buf_len, bit_pos, bit_limit, 7);
-                if (ex == UINT32_MAX) return -1;
-                rep = 11 + (int)ex;
-                val = 0;
+    size_t bp = *bit_pos;
+    const uint8_t *in_p = buf + (bp >> 3);
+    const uint8_t *in_end = buf + buf_len;
+    const uint8_t *in_safe = (buf_len >= 16u) ? (in_end - 16u) : buf;
+    if (PF_LIKELY(in_p <= in_safe)) {
+        unsigned rem = (unsigned)(bp & 7u);
+        uint64_t bb = pf_load_le64(in_p) >> rem;
+        int cnt = 64 - (int)rem;
+        in_p += 8;
+        while (idx < total) {
+            if (cnt < 24) {
+                if (PF_LIKELY(in_p <= in_safe)) {
+                    bb |= pf_load_le64(in_p) << cnt;
+                    in_p += (63 - cnt) >> 3;
+                    cnt |= 56;
+                } else {
+                    *bit_pos = (size_t)(in_p - buf) * 8u - (size_t)cnt;
+                    goto slow_cl_loop;
+                }
             }
-            if (idx + rep > total) return -1;
-            for (int k = 0; k < rep; k++) lens[idx++] = val;
+            uint16_t e = cl_h.table[bb & 127u];
+            unsigned clen = e & 0xFu;
+            if (PF_UNLIKELY(clen == 0)) return -1;
+            bb >>= clen;
+            cnt -= (int)clen;
+            int sym = (int)(e >> 4);
+            if (sym < 16) {
+                lens[idx++] = (uint8_t)sym;
+            } else {
+                int rep;
+                uint8_t val;
+                if (sym == 16) {
+                    if (PF_UNLIKELY(idx == 0)) return -1;
+                    rep = 3 + (int)(bb & 3u);
+                    bb >>= 2; cnt -= 2;
+                    val = lens[idx - 1];
+                } else if (sym == 17) {
+                    rep = 3 + (int)(bb & 7u);
+                    bb >>= 3; cnt -= 3;
+                    val = 0;
+                } else {
+                    rep = 11 + (int)(bb & 127u);
+                    bb >>= 7; cnt -= 7;
+                    val = 0;
+                }
+                if (PF_UNLIKELY(idx + rep > total)) return -1;
+                for (int k = 0; k < rep; k++) lens[idx++] = val;
+            }
+        }
+        *bit_pos = (size_t)(in_p - buf) * 8u - (size_t)cnt;
+    } else {
+slow_cl_loop:
+        while (idx < total) {
+            if (*bit_pos >= bit_limit) return -1;
+            uint64_t w = pf_peek57(buf, buf_len, *bit_pos);
+            uint16_t e = cl_h.table[w & 127u];
+            unsigned clen = e & 0xFu;
+            if (clen == 0 || *bit_pos + clen > bit_limit) return -1;
+            *bit_pos += clen;
+            int sym = (int)(e >> 4);
+            if (sym < 16) {
+                lens[idx++] = (uint8_t)sym;
+            } else {
+                int rep = 0;
+                uint8_t val = 0;
+                if (sym == 16) {
+                    if (idx == 0) return -1;
+                    uint32_t ex = pf_read_bits(buf, buf_len, bit_pos, bit_limit, 2);
+                    if (ex == UINT32_MAX) return -1;
+                    rep = 3 + (int)ex;
+                    val = lens[idx - 1];
+                } else if (sym == 17) {
+                    uint32_t ex = pf_read_bits(buf, buf_len, bit_pos, bit_limit, 3);
+                    if (ex == UINT32_MAX) return -1;
+                    rep = 3 + (int)ex;
+                    val = 0;
+                } else {
+                    uint32_t ex = pf_read_bits(buf, buf_len, bit_pos, bit_limit, 7);
+                    if (ex == UINT32_MAX) return -1;
+                    rep = 11 + (int)ex;
+                    val = 0;
+                }
+                if (idx + rep > total) return -1;
+                for (int k = 0; k < rep; k++) lens[idx++] = val;
+            }
         }
     }
 
     if (lens[256] == 0) return -1;
-    if (pf_huff_build_common(lit_h->table, PF_LIT_MAX, PF_LIT_BITS,
-                             lens, hlit, 2, false, &lit_h->non_zero) != 0) return -1;
-    if (pf_huff_build_common(dist_h->table, PF_DIST_MAX, PF_DIST_BITS,
-                             lens + hlit, hdist, 1, true, &dist_h->non_zero) != 0) return -1;
+    if (!build_tables) {
+        /* A candidate header is only worth a full decode when both trees pass
+         * the same completeness rules that pf_huff_build_common enforces. */
+        if (!pf_huff_lens_valid(lens, hlit, 2)) return -1;
+        if (!pf_huff_lens_valid(lens + hlit, hdist, 1)) return -1;
+        return 0;
+    }
+    if (pf_huff_build_common(hp->ltab, PF_LIT_MAX, PF_LIT_BITS,
+                             lens, hlit, 2, false, &hp->lit_nz) != 0) return -1;
+    if (pf_huff_build_common(hp->dtab, PF_DIST_MAX, PF_DIST_BITS,
+                             lens + hlit, hdist, 1, true, &hp->dist_nz) != 0) return -1;
     return 0;
+}
+
+static int pf_parse_dynamic_trees(const uint8_t *buf, size_t buf_len,
+                                  size_t *bit_pos, size_t bit_limit,
+                                  pf_huff_pair *hp) {
+    return pf_parse_dynamic_trees_ex(buf, buf_len, bit_pos, bit_limit, hp, true);
 }
 
 /* ==================== RFC 1951 Block Finder ==================== */
 
 static inline uint32_t pf_lookup_lit(const uint32_t *tab, uint64_t bb) {
     uint32_t e = tab[bb & PF_LIT_MASK];
-    if (PF_UNLIKELY(e & PF_ENTRY_SUB)) {
+    if (PF_UNLIKELY((e & 0x60000000u) == 0x40000000u)) {
         uint32_t sb = e & 15u;
-        uint32_t soff = (e >> 16) & 0x3FFFu;
+        uint32_t soff = (e >> 16) & 0x1FFFu;
         e = tab[soff + ((bb >> PF_LIT_BITS) & ((1u << sb) - 1u))];
     }
-    return e;
+    return (e == PF_ENTRY_ERR) ? 0u : e;
 }
 
 static inline uint32_t pf_lookup_dist(const uint32_t *tab, uint64_t bb) {
     uint32_t e = tab[bb & PF_DIST_MASK];
-    if (PF_UNLIKELY(e & PF_ENTRY_LIT)) {
+    if (PF_UNLIKELY((int32_t)e < 0)) {
+        if (PF_UNLIKELY(e & 0x40000000u)) return 0u;
         uint32_t sb = e & 15u;
         uint32_t soff = (e >> 16) & 0x3FFFu;
         e = tab[soff + ((bb >> PF_DIST_BITS) & ((1u << sb) - 1u))];
+        if (PF_UNLIKELY((int32_t)e < 0)) return 0u;
     }
     return e;
 }
 
 static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size_t bit_limit,
                             int max_blocks, size_t max_verify_bytes,
-                            pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
+                            pf_huff_pair *hp_tmp) {
     size_t out_bytes = 0;
 
     for (int blk = 0; blk < max_blocks; blk++) {
@@ -500,14 +634,12 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
             continue;
         }
 
-        const pf_lit_huff *lh = &pf_fixed_lit;
-        const pf_dist_huff *dh = &pf_fixed_dist;
+        const pf_huff_pair *hp = &pf_fixed_huff;
         if (btype == 2u) {
-            if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, lit_h, dist_h) != 0) {
+            if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, hp_tmp) != 0) {
                 return false;
             }
-            lh = lit_h;
-            dh = dist_h;
+            hp = hp_tmp;
         }
 
         const uint8_t *in_p = buf + (pos >> 3);
@@ -543,25 +675,31 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
                     }
                 }
             }
-            uint32_t e = pf_lookup_lit(lh->table, bb);
+            uint32_t e = pf_lookup_lit(hp->ltab, bb);
             if (e == 0) return false;
-            int len = (int)(e & 15u);
-            if (cnt < len) return false;
-            bb >>= len;
-            cnt -= len;
             syms++;
             if (e & PF_ENTRY_LIT) {
+                int len = (int)(uint8_t)e;
+                if (cnt < len) return false;
+                bb >>= len;
+                cnt -= len;
                 out_bytes++;
             } else if (e & PF_ENTRY_EOB) {
+                int len = (int)(uint8_t)e;
+                if (cnt < len) return false;
+                bb >>= len;
+                cnt -= len;
                 break;
             } else {
-                uint32_t lex = (e >> 8) & 15u;
-                uint32_t lbase = (e >> 16) & 511u;
-                if (cnt < (int)lex) return false;
-                uint32_t ex = (uint32_t)(bb & ((1ULL << lex) - 1ULL));
-                bb >>= lex;
-                cnt -= (int)lex;
-                if (dh->non_zero == 0) return false;
+                uint32_t ltot = (uint8_t)e;
+                uint32_t llen = (uint8_t)(e >> 8);
+                uint32_t lex = ltot - llen;
+                uint32_t lbase = e >> 16;
+                if (cnt < (int)ltot) return false;
+                uint32_t ex = (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+                bb >>= ltot;
+                cnt -= (int)ltot;
+                if (hp->dist_nz == 0) return false;
                 if (cnt < 28) {
                     if (in_p + 8 <= in_end) {
                         bb |= pf_load_le64(in_p) << cnt;
@@ -574,16 +712,15 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
                         }
                     }
                 }
-                uint32_t de = pf_lookup_dist(dh->table, bb);
+                uint32_t de = pf_lookup_dist(hp->dtab, bb);
                 if (de == 0) return false;
-                int dlen = (int)(de & 15u);
-                uint32_t dex = (de >> 8) & 15u;
-                if (cnt < dlen + (int)dex) return false;
-                bb >>= dlen + (int)dex;
-                cnt -= dlen + (int)dex;
+                uint32_t dtot = (uint8_t)de;
+                if (cnt < (int)dtot) return false;
+                bb >>= dtot;
+                cnt -= (int)dtot;
                 out_bytes += lbase + ex;
             }
-            if (out_bytes >= max_verify_bytes && syms >= 1024u) return true;
+            if (out_bytes >= max_verify_bytes && syms >= 256u) return true;
         }
         pos = (size_t)(in_p - buf) * 8u - (size_t)cnt;
         if (bfinal) return true;
@@ -593,8 +730,16 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
 
 static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                                   size_t b_start, size_t b_end, size_t *found_bit,
-                                  pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
+                                  pf_huff_pair *hp_tmp) {
     static const uint8_t pf_kraft7[8] = { 0, 64, 32, 16, 8, 4, 2, 1 };
+    static const uint64_t pf_cl_mask[20] = {
+        0ULL,
+        (1ULL << 3) - 1ULL,  (1ULL << 6) - 1ULL,  (1ULL << 9) - 1ULL,  (1ULL << 12) - 1ULL,
+        (1ULL << 15) - 1ULL, (1ULL << 18) - 1ULL, (1ULL << 21) - 1ULL, (1ULL << 24) - 1ULL,
+        (1ULL << 27) - 1ULL, (1ULL << 30) - 1ULL, (1ULL << 33) - 1ULL, (1ULL << 36) - 1ULL,
+        (1ULL << 39) - 1ULL, (1ULL << 42) - 1ULL, (1ULL << 45) - 1ULL, (1ULL << 48) - 1ULL,
+        (1ULL << 51) - 1ULL, (1ULL << 54) - 1ULL, (1ULL << 57) - 1ULL
+    };
     size_t bit_limit = buf_len * 8u;
     if (b_end > bit_limit) b_end = bit_limit;
     if (b_start >= b_end) return false;
@@ -603,62 +748,70 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
     size_t safe_byte_lim = (buf_len >= 16u) ? (buf_len - 16u) : 0u;
     while (b < b_end) {
         size_t byte_idx = b >> 3;
-        if (PF_LIKELY(byte_idx < safe_byte_lim && (b & 7u) == 0 && b + 8u <= b_end)) {
+        if (PF_LIKELY(byte_idx < safe_byte_lim && (b & 7u) == 0 && b + 48u <= b_end)) {
             uint64_t w0 = pf_load_le64(buf + byte_idx);
             uint64_t w1 = pf_load_le64(buf + byte_idx + 8u);
-            for (unsigned sh = 0; sh < 8u; sh++, b++) {
-                uint64_t w = w0 >> sh;
-                uint32_t hdr = (uint32_t)(w & 7u);
-                if (hdr == 4u) {
+            /* Scan 48 bits (6 bytes) at once for bfinal=0, btype=2 (bits ...100 -> hdr==4) */
+            uint64_t m_dyn = (~w0) & (~(w0 >> 1)) & (w0 >> 2) & ((1ULL << 48) - 1ULL);
+            /* SWAR stored-block prefilter: checks sp[0]^sp[2]==0xFF && sp[1]^sp[3]==0xFF for k=1..6 */
+            uint64_t st_a = (w0 >> 8)  | (w1 << 56);
+            uint64_t st_c = (w0 >> 24) | (w1 << 40);
+            uint64_t st_d = ~(st_a ^ st_c);
+            uint64_t st_z = (st_d - 0x0101010101010101ULL) & (~st_d) & 0x8080808080808080ULL;
+            bool maybe_stored = ((st_z & (st_z >> 8)) & 0x0000808080808080ULL) != 0ULL;
+            if (PF_UNLIKELY(maybe_stored)) {
+                for (unsigned sh = 0; sh < 48u; sh++) {
+                    uint64_t w = (sh < 64u) ? (w0 >> sh) : 0u;
+                    if ((w & 7u) == 0u) {
+                        size_t bb = b + sh;
+                        size_t byte_p = (bb + 10u) >> 3;
+                        unsigned pad_bits = (unsigned)(byte_p * 8u - (bb + 3u));
+                        if (((w >> 3) & ((1ULL << pad_bits) - 1ULL)) == 0 && byte_p + 4u <= buf_len) {
+                            uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
+                            uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
+                            if (slen == (uint16_t)(~snlen) && slen >= 128u &&
+                                byte_p + 4u + (size_t)slen + 4u <= buf_len &&
+                                pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
+                                                bit_limit, 2, 4096u, hp_tmp)) {
+                                *found_bit = bb;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            while (m_dyn != 0ULL) {
+                unsigned sh = (unsigned)__builtin_ctzll(m_dyn);
+                m_dyn &= m_dyn - 1ULL;
+                uint64_t w = (sh == 0u) ? w0 : ((w0 >> sh) | (w1 << (64u - sh)));
+                unsigned hclen = 4u + (unsigned)((w >> 13) & 15u);
+                unsigned sh17 = sh + 17u;
+                uint64_t cl_bits = (sh17 < 64u)
+                    ? ((w0 >> sh17) | (w1 << (64u - sh17)))
+                    : (w1 >> (sh17 - 64u));
+                /* Branchless full-hclen Kraft sum: 5 L1 lookups, 0 intermediate branches */
+                uint64_t mcl = cl_bits & pf_cl_mask[hclen];
+                uint32_t acc = (uint32_t)pf_kraft4[mcl & 4095u]
+                             + (uint32_t)pf_kraft4[(mcl >> 12) & 4095u]
+                             + (uint32_t)pf_kraft4[(mcl >> 24) & 4095u]
+                             + (uint32_t)pf_kraft4[(mcl >> 36) & 4095u]
+                             + (uint32_t)pf_kraft4[(mcl >> 48) & 511u];
+                if (PF_UNLIKELY((acc & 2047u) == 128u)) {
                     uint32_t hlit_raw  = (uint32_t)((w >> 3) & 31u);
                     uint32_t hdist_raw = (uint32_t)((w >> 8) & 31u);
-                    if (hlit_raw > 29u || hdist_raw > 29u) continue;
-                    unsigned hclen = 4u + (unsigned)((w >> 13) & 15u);
-                    uint64_t cl_bits = (w0 >> (sh + 17u)) | (w1 << (47u - sh));
-                    /* Fast 4-symbol-at-a-time Kraft sum via 4 KiB L1 lookup table */
-                    uint32_t acc = pf_kraft4[cl_bits & 4095u];
-                    unsigned kraft = acc & 1023u;
-                    unsigned nz = acc >> 10;
-                    if (kraft > 128u) continue;
-                    unsigned i = 4u;
-                    cl_bits >>= 12;
-                    while (i + 4u <= hclen) {
-                        uint32_t a2 = pf_kraft4[cl_bits & 4095u];
-                        kraft += a2 & 1023u;
-                        nz += a2 >> 10;
-                        if (kraft > 128u) goto next_bit_fast;
-                        cl_bits >>= 12;
-                        i += 4u;
-                    }
-                    while (i < hclen) {
-                        unsigned l = (unsigned)(cl_bits & 7u);
-                        if (l) { nz++; kraft += pf_kraft7[l]; }
-                        cl_bits >>= 3;
-                        i++;
-                    }
-                    if (kraft != 128u && !(kraft == 64u && nz == 1u)) continue;
-                    if (pf_verify_block(buf, buf_len, b, bit_limit, 2, 16384u, lit_h, dist_h)) {
-                        *found_bit = b;
-                        return true;
-                    }
-                } else if (hdr == 0u) {
-                    size_t byte_p = (b + 10u) >> 3;
-                    unsigned pad_bits = (unsigned)(byte_p * 8u - (b + 3u));
-                    if (((w >> 3) & ((1ULL << pad_bits) - 1ULL)) != 0) continue;
-                    if (byte_p + 4u > buf_len) continue;
-                    uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
-                    uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
-                    if (slen == (uint16_t)(~snlen) && slen >= 128u &&
-                        byte_p + 4u + (size_t)slen + 4u <= buf_len) {
-                        if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                            bit_limit, 2, 4096u, lit_h, dist_h)) {
-                            *found_bit = b;
+                    if (hlit_raw <= 29u && hdist_raw <= 29u) {
+                        size_t tp = b + sh + 3u;
+                        if (pf_parse_dynamic_trees_ex(buf, buf_len, &tp, bit_limit,
+                                                      hp_tmp, false) == 0 &&
+                            pf_verify_block(buf, buf_len, b + sh, bit_limit, 2,
+                                            4096u, hp_tmp)) {
+                            *found_bit = b + sh;
                             return true;
                         }
                     }
                 }
-next_bit_fast: ;
             }
+            b += 48u;
             continue;
         }
         uint64_t w = pf_peek57(buf, buf_len, b);
@@ -680,7 +833,7 @@ next_bit_fast: ;
                         }
                     }
                     if ((kraft == 128u || (kraft == 64u && nz == 1u)) &&
-                        pf_verify_block(buf, buf_len, b, bit_limit, 2, 16384u, lit_h, dist_h)) {
+                        pf_verify_block(buf, buf_len, b, bit_limit, 2, 16384u, hp_tmp)) {
                         *found_bit = b;
                         return true;
                     }
@@ -695,7 +848,7 @@ next_bit_fast: ;
                 if (slen == (uint16_t)(~snlen) && slen >= 128u &&
                     byte_p + 4u + (size_t)slen + 4u <= buf_len) {
                     if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                        bit_limit, 2, 4096u, lit_h, dist_h)) {
+                                        bit_limit, 2, 4096u, hp_tmp)) {
                         *found_bit = b;
                         return true;
                     }
@@ -721,16 +874,17 @@ typedef struct pf_chunk_state {
     int      err;
     size_t   end_bit;
 
+    uint16_t *spec_raw;
     uint16_t *spec_buf;
     size_t    spec_cap;
     size_t    spec_prefix_len;
 
+    uint8_t  *out_raw;
     uint8_t  *out_buf;
     size_t    out_cap;
     size_t    out_len;
 
-    pf_lit_huff  lit_h;
-    pf_dist_huff dist_h;
+    pf_huff_pair huff;
     uint8_t      dict_tmp[PF_WIN_SIZE];
 
     uint8_t   prev_win_copy[PF_WIN_SIZE];
@@ -741,32 +895,40 @@ typedef struct pf_chunk_state {
 
 static int pf_ensure_spec_cap(pf_chunk_state *c, size_t need) {
     if (need <= c->spec_cap) return 0;
-    size_t ncap = c->spec_cap ? c->spec_cap : (256u * 1024u);
+    size_t ncap = c->spec_cap ? c->spec_cap : (64u * 1024u);
     while (ncap < need) {
-        size_t step = (ncap >= 1024u * 1024u) ? (ncap >> 2) : ncap;
-        if (step < 256u * 1024u) step = 256u * 1024u;
+        size_t step = (ncap >= 512u * 1024u) ? (ncap >> 2) : ncap;
+        if (step < 64u * 1024u) step = 64u * 1024u;
         if (ncap > SIZE_MAX - step) { ncap = need; break; }
         ncap += step;
     }
-    uint16_t *nb = (uint16_t *)realloc(c->spec_buf, ncap * sizeof(uint16_t));
+    bool was_null = (c->spec_raw == NULL);
+    uint16_t *nb = (uint16_t *)realloc(c->spec_raw, (PF_WIN_SIZE + ncap + 32u) * sizeof(uint16_t));
     if (!nb) return -1;
-    c->spec_buf = nb;
+    if (was_null) {
+        for (uint32_t i = 0; i < PF_WIN_SIZE; i++) {
+            nb[i] = (uint16_t)(PF_MARKER_BIT | i);
+        }
+    }
+    c->spec_raw = nb;
+    c->spec_buf = nb + PF_WIN_SIZE;
     c->spec_cap = ncap;
     return 0;
 }
 
 static int pf_ensure_out_cap(pf_chunk_state *c, size_t need) {
     if (need <= c->out_cap) return 0;
-    size_t ncap = c->out_cap ? c->out_cap : (2u * 1024u * 1024u);
+    size_t ncap = c->out_cap ? c->out_cap : (256u * 1024u);
     while (ncap < need) {
-        size_t step = (ncap >= 2u * 1024u * 1024u) ? (ncap >> 2) : ncap;
-        if (step < 512u * 1024u) step = 512u * 1024u;
+        size_t step = (ncap >= 1024u * 1024u) ? (ncap >> 2) : ncap;
+        if (step < 256u * 1024u) step = 256u * 1024u;
         if (ncap > SIZE_MAX - step) { ncap = need; break; }
         ncap += step;
     }
-    uint8_t *nb = (uint8_t *)realloc(c->out_buf, ncap);
+    uint8_t *nb = (uint8_t *)realloc(c->out_raw, PF_WIN_SIZE + ncap + 32u);
     if (!nb) return -1;
-    c->out_buf = nb;
+    c->out_raw = nb;
+    c->out_buf = nb + PF_WIN_SIZE;
     c->out_cap = ncap;
     return 0;
 }
@@ -966,6 +1128,872 @@ static int pf_zng_decode_from(pf_chunk_state *c,
     return 0;
 }
 
+/* Compact noinline hot loops: keeps register pressure low (zero spills in hot loop)
+ * and keeps the inner decode kernel small enough to stay resident in L1I / op-cache.
+ * Returns: 1 = EOB reached, 0 = safe input/output boundary hit, -1 = invalid code. */
+static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
+                                        const uint8_t **in_pp,
+                                        const uint8_t *in_safe_end,
+                                        uint8_t **out_pp,
+                                        uint8_t *out_safe_end,
+                                        uint64_t *bbp,
+                                        int *cntp) {
+    const uint32_t * restrict ltab = hp->ltab;
+    const uint32_t * restrict dtab = hp->dtab;
+    const uint8_t *in_p = *in_pp;
+    uint8_t *out_p = *out_pp;
+    uint64_t bb = *bbp;
+    unsigned cnt = (unsigned)*cntp;
+    if (in_p > in_safe_end || out_p >= out_safe_end) return 0;
+
+    uint32_t e = ltab[bb & PF_LIT_MASK];
+    while (in_p <= in_safe_end && out_p < out_safe_end) {
+        if ((int32_t)e < 0) {
+            unsigned len = (uint8_t)e;
+            bb >>= len;
+            cnt -= len;
+            *out_p++ = (uint8_t)(e >> 8);
+            e = ltab[bb & PF_LIT_MASK];
+            if ((int32_t)e < 0) {
+                len = (uint8_t)e;
+                bb >>= len;
+                cnt -= len;
+                *out_p++ = (uint8_t)(e >> 8);
+                e = ltab[bb & PF_LIT_MASK];
+                if ((int32_t)e < 0) {
+                    len = (uint8_t)e;
+                    bb >>= len;
+                    cnt -= len;
+                    *out_p++ = (uint8_t)(e >> 8);
+                    e = ltab[bb & PF_LIT_MASK];
+                    if ((int32_t)e < 0) {
+                        len = (uint8_t)e;
+                        bb >>= len;
+                        cnt -= len;
+                        *out_p++ = (uint8_t)(e >> 8);
+                        bb |= pf_load_le64(in_p) << cnt;
+                        in_p += (63u - cnt) >> 3;
+                        cnt |= 56u;
+                        e = ltab[bb & PF_LIT_MASK];
+                        continue;
+                    }
+                }
+            }
+            bb |= pf_load_le64(in_p) << cnt;
+            in_p += (63u - cnt) >> 3;
+            cnt |= 56u;
+        }
+        if (PF_UNLIKELY(e & PF_ENTRY_EXCEPT)) {
+            if (PF_UNLIKELY(e & 0x20000000u)) {
+                unsigned len = (uint8_t)e;
+                if (PF_UNLIKELY(len == 0)) return -1;
+                bb >>= len;
+                cnt -= len;
+                *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+                return 1;
+            }
+            uint32_t sb = (uint8_t)e;
+            uint32_t soff = (e >> 16) & 0x1FFFu;
+            e = ltab[soff + ((bb >> PF_LIT_BITS) & ((1u << sb) - 1u))];
+            if ((int32_t)e < 0) {
+                unsigned len = (uint8_t)e;
+                bb >>= len;
+                cnt -= len;
+                *out_p++ = (uint8_t)(e >> 8);
+                bb |= pf_load_le64(in_p) << cnt;
+                in_p += (63u - cnt) >> 3;
+                cnt |= 56u;
+                e = ltab[bb & PF_LIT_MASK];
+                continue;
+            }
+            if (PF_UNLIKELY(e & 0x20000000u)) {
+                unsigned len = (uint8_t)e;
+                if (PF_UNLIKELY(len == 0)) return -1;
+                bb >>= len;
+                cnt -= len;
+                *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+                return 1;
+            }
+        }
+        uint32_t ltot = (uint8_t)e;
+        uint32_t llen = (uint8_t)(e >> 8);
+        uint32_t mlen = e >> 16;
+        uint64_t bb_d = bb >> (e & 63u);
+        uint32_t de = dtab[bb_d & PF_DIST_MASK];
+        uint32_t lex = ltot - llen;
+#ifdef __BMI2__
+        mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
+#else
+        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+#endif
+        cnt -= ltot;
+#if defined(__GNUC__) || defined(__clang__)
+        __asm__("" : "+r"(cnt));
+#endif
+        if (PF_UNLIKELY((int32_t)de < 0)) {
+            if (PF_UNLIKELY(de & 0x40000000u)) return -1;
+            uint32_t sb = (uint8_t)de;
+            uint32_t soff = (de >> 16) & 0x3FFFu;
+            de = dtab[soff + ((bb_d >> PF_DIST_BITS) & ((1u << sb) - 1u))];
+            if (PF_UNLIKELY((int32_t)de < 0)) return -1;
+        }
+        uint32_t dtot = (uint8_t)de;
+        uint32_t dlen = (uint8_t)(de >> 8);
+        uint32_t dbase = de >> 16;
+        bb = bb_d >> (de & 63u);
+        cnt -= dtot;
+
+        bb |= pf_load_le64(in_p) << cnt;
+        in_p += (63u - cnt) >> 3;
+        cnt |= 56u;
+        e = ltab[bb & PF_LIT_MASK];
+
+        uint32_t dex = dtot - dlen;
+#ifdef __BMI2__
+        uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
+#else
+        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+#endif
+
+        const uint8_t *src_p = out_p - dist;
+#if defined(__AVX2__)
+        /* Expand overlapping matches from the last 16 history bytes.
+         * For larger distances use the identity shuffle. */
+        {
+            static const uint8_t repeat[17][16] = {
+#define PF_REP(i) (16-(i)), (16-(i)+1%(i)), (16-(i)+2%(i)), (16-(i)+3%(i)), \
+                  (16-(i)+4%(i)), (16-(i)+5%(i)), (16-(i)+6%(i)), (16-(i)+7%(i)), \
+                  (16-(i)+8%(i)), (16-(i)+9%(i)), (16-(i)+10%(i)), (16-(i)+11%(i)), \
+                  (16-(i)+12%(i)), (16-(i)+13%(i)), (16-(i)+14%(i)), (16-(i)+15%(i))
+                {0}, {PF_REP(1)}, {PF_REP(2)}, {PF_REP(3)}, {PF_REP(4)}, {PF_REP(5)},
+                {PF_REP(6)}, {PF_REP(7)}, {PF_REP(8)}, {PF_REP(9)}, {PF_REP(10)},
+                {PF_REP(11)}, {PF_REP(12)}, {PF_REP(13)}, {PF_REP(14)}, {PF_REP(15)}, {PF_REP(16)}
+#undef PF_REP
+            };
+            unsigned index = dist < 16u ? dist : 16u;
+            __m128i mask = _mm_loadu_si128((const __m128i *)repeat[index]);
+            const uint8_t *history = dist < 16u ? out_p - 16 : src_p;
+            __m128i word = _mm_loadu_si128((const __m128i *)history);
+            word = _mm_shuffle_epi8(word, mask);
+            _mm_storeu_si128((__m128i *)out_p, word);
+            if (PF_UNLIKELY(mlen > 16u)) {
+                for (uint32_t k = 16u; k < mlen; k += 16u) {
+                    word = dist < 16u ? _mm_shuffle_epi8(word, mask)
+                                      : _mm_loadu_si128((const __m128i *)(src_p + k));
+                    _mm_storeu_si128((__m128i *)(out_p + k), word);
+                }
+            }
+        }
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+        {
+            static const uint8_t pfn_rep[16][16] = {
+#define PF_REP(i) (16-(i)), (16-(i)+1%(i)), (16-(i)+2%(i)), (16-(i)+3%(i)), \
+                  (16-(i)+4%(i)), (16-(i)+5%(i)), (16-(i)+6%(i)), (16-(i)+7%(i)), \
+                  (16-(i)+8%(i)), (16-(i)+9%(i)), (16-(i)+10%(i)), (16-(i)+11%(i)), \
+                  (16-(i)+12%(i)), (16-(i)+13%(i)), (16-(i)+14%(i)), (16-(i)+15%(i))
+                {PF_REP(1)}, {PF_REP(2)}, {PF_REP(3)}, {PF_REP(4)}, {PF_REP(5)},
+                {PF_REP(6)}, {PF_REP(7)}, {PF_REP(8)}, {PF_REP(9)}, {PF_REP(10)},
+                {PF_REP(11)}, {PF_REP(12)}, {PF_REP(13)}, {PF_REP(14)}, {PF_REP(15)}
+#undef PF_REP
+            };
+            if (dist < 16u) {
+                uint8x16_t pmask = vld1q_u8(pfn_rep[dist - 1u]);
+                uint8x16_t word = vqtbl1q_u8(vld1q_u8(out_p - 16), pmask);
+                uint32_t step = 16u - (16u % dist);
+                for (uint32_t k = 0; k < mlen; k += step) vst1q_u8(out_p + k, word);
+            } else {
+                uint32_t k = 0;
+                do {
+                    vst1q_u8(out_p + k, vld1q_u8(src_p + k));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        }
+#else
+        if (PF_LIKELY(dist >= 32u)) {
+            memcpy(out_p, src_p, 32u);
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do { memcpy(out_p + k, src_p + k, 32u); k += 32u; } while (k < mlen);
+            }
+        } else if (dist >= 16u) {
+            memcpy(out_p, src_p, 16u);
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do { memcpy(out_p + k, src_p + k, 16u); k += 16u; } while (k < mlen);
+            }
+        } else if (dist >= 8u) {
+            memcpy(out_p, src_p, 8u);
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do { memcpy(out_p + k, src_p + k, 8u); k += 8u; } while (k < mlen);
+            }
+        } else if (dist == 3u) {
+            uint8_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];
+            uint64_t p0 = (uint64_t)v0 | ((uint64_t)v1 << 8) | ((uint64_t)v2 << 16) | ((uint64_t)v0 << 24)
+                        | ((uint64_t)v1 << 32) | ((uint64_t)v2 << 40) | ((uint64_t)v0 << 48) | ((uint64_t)v1 << 56);
+            uint64_t p1 = (uint64_t)v2 | ((uint64_t)v0 << 8) | ((uint64_t)v1 << 16) | ((uint64_t)v2 << 24)
+                        | ((uint64_t)v0 << 32) | ((uint64_t)v1 << 40) | ((uint64_t)v2 << 48) | ((uint64_t)v0 << 56);
+            uint64_t p2 = (uint64_t)v1 | ((uint64_t)v2 << 8) | ((uint64_t)v0 << 16) | ((uint64_t)v1 << 24)
+                        | ((uint64_t)v2 << 32) | ((uint64_t)v0 << 40) | ((uint64_t)v1 << 48) | ((uint64_t)v2 << 56);
+            uint32_t k = 0;
+            do {
+                memcpy(out_p + k + 0u,  &p0, 8u);
+                memcpy(out_p + k + 8u,  &p1, 8u);
+                memcpy(out_p + k + 16u, &p2, 8u);
+                k += 24u;
+            } while (k < mlen);
+        } else if (dist >= 4u) {
+            uint32_t k = 0;
+            do { memcpy(out_p + k, src_p + k, 4u); k += 4u; } while (k < mlen);
+        } else if (dist == 1u) {
+            memset(out_p, src_p[0], mlen);
+        } else {
+            for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
+        }
+#endif
+        out_p += mlen;
+    }
+    *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+    return 0;
+}
+
+static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp,
+                                                const uint8_t **in_pp,
+                                                const uint8_t *in_safe_end,
+                                                uint8_t *dst_base,
+                                                uint8_t **out_pp,
+                                                uint8_t *out_safe_end,
+                                                uint64_t *bbp,
+                                                int *cntp) {
+    const uint32_t * restrict ltab = hp->ltab;
+    const uint32_t * restrict dtab = hp->dtab;
+    const uint8_t *in_p = *in_pp;
+    uint8_t *out_p = *out_pp;
+    uint64_t bb = *bbp;
+    unsigned cnt = (unsigned)*cntp;
+    if (in_p > in_safe_end || out_p >= out_safe_end) return 0;
+
+    uint32_t e = ltab[bb & PF_LIT_MASK];
+    while (in_p <= in_safe_end && out_p < out_safe_end) {
+        if ((int32_t)e < 0) {
+            unsigned len = (uint8_t)e;
+            bb >>= len;
+            cnt -= len;
+            uint16_t p0 = (uint16_t)(e >> 8);
+            memcpy(out_p, &p0, 2u);
+            out_p += (e >> 24) & 3u;
+            e = ltab[bb & PF_LIT_MASK];
+            if ((int32_t)e < 0) {
+                len = (uint8_t)e;
+                bb >>= len;
+                cnt -= len;
+                uint16_t p1 = (uint16_t)(e >> 8);
+                memcpy(out_p, &p1, 2u);
+                out_p += (e >> 24) & 3u;
+                e = ltab[bb & PF_LIT_MASK];
+                if ((int32_t)e < 0) {
+                    len = (uint8_t)e;
+                    bb >>= len;
+                    cnt -= len;
+                    uint16_t p2 = (uint16_t)(e >> 8);
+                    memcpy(out_p, &p2, 2u);
+                    out_p += (e >> 24) & 3u;
+                    e = ltab[bb & PF_LIT_MASK];
+                    if ((int32_t)e < 0) {
+                        len = (uint8_t)e;
+                        bb >>= len;
+                        cnt -= len;
+                        uint16_t p3 = (uint16_t)(e >> 8);
+                        memcpy(out_p, &p3, 2u);
+                        out_p += (e >> 24) & 3u;
+                        bb |= pf_load_le64(in_p) << cnt;
+                        in_p += (63u - cnt) >> 3;
+                        cnt |= 56u;
+                        e = ltab[bb & PF_LIT_MASK];
+                        continue;
+                    }
+                }
+            }
+            bb |= pf_load_le64(in_p) << cnt;
+            in_p += (63u - cnt) >> 3;
+            cnt |= 56u;
+        }
+        if (PF_UNLIKELY(e & PF_ENTRY_EXCEPT)) {
+            if (PF_UNLIKELY(e & 0x20000000u)) {
+                unsigned len = (uint8_t)e;
+                if (PF_UNLIKELY(len == 0)) return -1;
+                bb >>= len;
+                cnt -= len;
+                *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+                return 1;
+            }
+            uint32_t sb = (uint8_t)e;
+            uint32_t soff = (e >> 16) & 0x1FFFu;
+            e = ltab[soff + ((bb >> PF_LIT_BITS) & ((1u << sb) - 1u))];
+            if ((int32_t)e < 0) {
+                unsigned len = (uint8_t)e;
+                bb >>= len;
+                cnt -= len;
+                *out_p++ = (uint8_t)(e >> 8);
+                bb |= pf_load_le64(in_p) << cnt;
+                in_p += (63u - cnt) >> 3;
+                cnt |= 56u;
+                e = ltab[bb & PF_LIT_MASK];
+                continue;
+            }
+            if (PF_UNLIKELY(e & 0x20000000u)) {
+                unsigned len = (uint8_t)e;
+                if (PF_UNLIKELY(len == 0)) return -1;
+                bb >>= len;
+                cnt -= len;
+                *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+                return 1;
+            }
+        }
+        uint32_t ltot = (uint8_t)e;
+        uint32_t llen = (uint8_t)(e >> 8);
+        uint32_t mlen = e >> 16;
+        uint64_t bb_d = bb >> (e & 63u);
+        uint32_t de = dtab[bb_d & PF_DIST_MASK];
+        uint32_t lex = ltot - llen;
+#ifdef __BMI2__
+        mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
+#else
+        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+#endif
+        cnt -= ltot;
+#if defined(__GNUC__) || defined(__clang__)
+        __asm__("" : "+r"(cnt));
+#endif
+        if (PF_UNLIKELY((int32_t)de < 0)) {
+            if (PF_UNLIKELY(de & 0x40000000u)) return -1;
+            uint32_t sb = (uint8_t)de;
+            uint32_t soff = (de >> 16) & 0x3FFFu;
+            de = dtab[soff + ((bb_d >> PF_DIST_BITS) & ((1u << sb) - 1u))];
+            if (PF_UNLIKELY((int32_t)de < 0)) return -1;
+        }
+        uint32_t dtot = (uint8_t)de;
+        uint32_t dlen = (uint8_t)(de >> 8);
+        uint32_t dbase = de >> 16;
+        bb = bb_d >> (de & 63u);
+        cnt -= dtot;
+
+        bb |= pf_load_le64(in_p) << cnt;
+        in_p += (63u - cnt) >> 3;
+        cnt |= 56u;
+        e = ltab[bb & PF_LIT_MASK];
+
+        uint32_t dex = dtot - dlen;
+#ifdef __BMI2__
+        uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
+#else
+        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+#endif
+
+        if (PF_UNLIKELY(dist > (size_t)(out_p - dst_base))) return -1;
+        const uint8_t *src_p = out_p - dist;
+        if (PF_LIKELY(dist >= 32u)) {
+            memcpy(out_p, src_p, 32u);
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do { memcpy(out_p + k, src_p + k, 32u); k += 32u; } while (k < mlen);
+            }
+        } else if (dist >= 16u) {
+            memcpy(out_p, src_p, 16u);
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do { memcpy(out_p + k, src_p + k, 16u); k += 16u; } while (k < mlen);
+            }
+        } else if (dist >= 8u) {
+            memcpy(out_p, src_p, 8u);
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do { memcpy(out_p + k, src_p + k, 8u); k += 8u; } while (k < mlen);
+            }
+        } else if (dist == 3u) {
+            uint8_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];
+            uint64_t p0 = (uint64_t)v0 | ((uint64_t)v1 << 8) | ((uint64_t)v2 << 16) | ((uint64_t)v0 << 24)
+                        | ((uint64_t)v1 << 32) | ((uint64_t)v2 << 40) | ((uint64_t)v0 << 48) | ((uint64_t)v1 << 56);
+            uint64_t p1 = (uint64_t)v2 | ((uint64_t)v0 << 8) | ((uint64_t)v1 << 16) | ((uint64_t)v2 << 24)
+                        | ((uint64_t)v0 << 32) | ((uint64_t)v1 << 40) | ((uint64_t)v2 << 48) | ((uint64_t)v0 << 56);
+            uint64_t p2 = (uint64_t)v1 | ((uint64_t)v2 << 8) | ((uint64_t)v0 << 16) | ((uint64_t)v1 << 24)
+                        | ((uint64_t)v2 << 32) | ((uint64_t)v0 << 40) | ((uint64_t)v1 << 48) | ((uint64_t)v2 << 56);
+            uint32_t k = 0;
+            do {
+                memcpy(out_p + k + 0u,  &p0, 8u);
+                memcpy(out_p + k + 8u,  &p1, 8u);
+                memcpy(out_p + k + 16u, &p2, 8u);
+                k += 24u;
+            } while (k < mlen);
+        } else if (dist == 1u) {
+            memset(out_p, src_p[0], mlen);
+        } else {
+            for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
+        }
+        out_p += mlen;
+    }
+    *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+    return 0;
+}
+
+static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
+                                          const uint8_t **in_pp,
+                                          const uint8_t *in_safe_end,
+                                          uint16_t **out_pp,
+                                          uint16_t *out_safe_end,
+                                          uint64_t *bbp,
+                                          int *cntp) {
+    const uint32_t * restrict ltab = hp->ltab;
+    const uint32_t * restrict dtab = hp->dtab;
+    const uint8_t *in_p = *in_pp;
+    uint16_t *out_p = *out_pp;
+    uint64_t bb = *bbp;
+    unsigned cnt = (unsigned)*cntp;
+    if (in_p > in_safe_end || out_p >= out_safe_end) return 0;
+
+    uint32_t e = ltab[bb & PF_LIT_MASK];
+    while (in_p <= in_safe_end && out_p < out_safe_end) {
+        if ((int32_t)e < 0) {
+            unsigned len = (uint8_t)e;
+            bb >>= len;
+            cnt -= len;
+            *out_p++ = (uint8_t)(e >> 8);
+            e = ltab[bb & PF_LIT_MASK];
+            if ((int32_t)e < 0) {
+                len = (uint8_t)e;
+                bb >>= len;
+                cnt -= len;
+                *out_p++ = (uint8_t)(e >> 8);
+                e = ltab[bb & PF_LIT_MASK];
+                if ((int32_t)e < 0) {
+                    len = (uint8_t)e;
+                    bb >>= len;
+                    cnt -= len;
+                    *out_p++ = (uint8_t)(e >> 8);
+                    e = ltab[bb & PF_LIT_MASK];
+                    if ((int32_t)e < 0) {
+                        len = (uint8_t)e;
+                        bb >>= len;
+                        cnt -= len;
+                        *out_p++ = (uint8_t)(e >> 8);
+                        bb |= pf_load_le64(in_p) << cnt;
+                        in_p += (63u - cnt) >> 3;
+                        cnt |= 56u;
+                        e = ltab[bb & PF_LIT_MASK];
+                        continue;
+                    }
+                }
+            }
+            bb |= pf_load_le64(in_p) << cnt;
+            in_p += (63u - cnt) >> 3;
+            cnt |= 56u;
+        }
+        if (PF_UNLIKELY(e & PF_ENTRY_EXCEPT)) {
+            if (PF_UNLIKELY(e & 0x20000000u)) {
+                unsigned len = (uint8_t)e;
+                if (PF_UNLIKELY(len == 0)) return -1;
+                bb >>= len;
+                cnt -= len;
+                *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+                return 1;
+            }
+            uint32_t sb = (uint8_t)e;
+            uint32_t soff = (e >> 16) & 0x1FFFu;
+            e = ltab[soff + ((bb >> PF_LIT_BITS) & ((1u << sb) - 1u))];
+            if ((int32_t)e < 0) {
+                unsigned len = (uint8_t)e;
+                bb >>= len;
+                cnt -= len;
+                *out_p++ = (uint8_t)(e >> 8);
+                bb |= pf_load_le64(in_p) << cnt;
+                in_p += (63u - cnt) >> 3;
+                cnt |= 56u;
+                e = ltab[bb & PF_LIT_MASK];
+                continue;
+            }
+            if (PF_UNLIKELY(e & 0x20000000u)) {
+                unsigned len = (uint8_t)e;
+                if (PF_UNLIKELY(len == 0)) return -1;
+                bb >>= len;
+                cnt -= len;
+                *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+                return 1;
+            }
+        }
+        uint32_t ltot = (uint8_t)e;
+        uint32_t llen = (uint8_t)(e >> 8);
+        uint32_t mlen = e >> 16;
+        uint64_t bb_d = bb >> (e & 63u);
+        uint32_t de = dtab[bb_d & PF_DIST_MASK];
+        uint32_t lex = ltot - llen;
+#ifdef __BMI2__
+        mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
+#else
+        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+#endif
+        cnt -= ltot;
+#if defined(__GNUC__) || defined(__clang__)
+        __asm__("" : "+r"(cnt));
+#endif
+
+        if (PF_UNLIKELY((int32_t)de < 0)) {
+            if (PF_UNLIKELY(de & 0x40000000u)) return -1;
+            uint32_t sb = (uint8_t)de;
+            uint32_t soff = (de >> 16) & 0x3FFFu;
+            de = dtab[soff + ((bb_d >> PF_DIST_BITS) & ((1u << sb) - 1u))];
+            if (PF_UNLIKELY((int32_t)de < 0)) return -1;
+        }
+        uint32_t dtot = (uint8_t)de;
+        uint32_t dlen = (uint8_t)(de >> 8);
+        uint32_t dbase = de >> 16;
+        bb = bb_d >> (de & 63u);
+        cnt -= dtot;
+
+        /* Software-pipeline next refill + ltab lookup BEFORE match copy */
+        bb |= pf_load_le64(in_p) << cnt;
+        in_p += (63u - cnt) >> 3;
+        cnt |= 56u;
+        e = ltab[bb & PF_LIT_MASK];
+
+        uint32_t dex = dtot - dlen;
+#ifdef __BMI2__
+        uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
+#else
+        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+#endif
+
+        const uint16_t *src_p = out_p - dist;
+#if defined(__AVX2__)
+        /* Speculative symbols are 16-bit: shuffle byte pairs together so
+         * unresolved dictionary references propagate just like literals. */
+#define PF_PAIR(d,k) (16-2*(d)+2*((k)%(d))), (17-2*(d)+2*((k)%(d)))
+#define PF_ROW(d) { PF_PAIR(d,0), PF_PAIR(d,1), PF_PAIR(d,2), PF_PAIR(d,3), \
+                    PF_PAIR(d,4), PF_PAIR(d,5), PF_PAIR(d,6), PF_PAIR(d,7) }
+        static const uint8_t masks[9][16] = {
+            {0}, PF_ROW(1), PF_ROW(2), PF_ROW(3), PF_ROW(4),
+            PF_ROW(5), PF_ROW(6), PF_ROW(7), PF_ROW(8)
+        };
+#undef PF_ROW
+#undef PF_PAIR
+        const uint8_t *m = masks[dist < 8u ? dist : 8u];
+        __m128i mask = _mm_loadu_si128((const __m128i *)m);
+        const uint16_t *history = dist < 8u ? out_p - 8 : src_p;
+        __m128i word = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)history), mask);
+        _mm_storeu_si128((__m128i *)out_p, word);
+        for (uint32_t k = 8; k < mlen; k += 8) {
+            word = dist < 8u ? _mm_shuffle_epi8(word, mask)
+                             : _mm_loadu_si128((const __m128i *)(src_p + k));
+            _mm_storeu_si128((__m128i *)(out_p + k), word);
+        }
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+        /* Same speculative semantics on NEON: a small distance repeats the
+         * last d 16-bit symbols through a byte-table lookup; larger ones copy
+         * through a register so overlapping forward copies stay exact. */
+#define PF_PAIR(d,k) (16-2*(d)+2*((k)%(d))), (17-2*(d)+2*((k)%(d)))
+#define PF_ROW(d) { PF_PAIR(d,0), PF_PAIR(d,1), PF_PAIR(d,2), PF_PAIR(d,3), \
+                    PF_PAIR(d,4), PF_PAIR(d,5), PF_PAIR(d,6), PF_PAIR(d,7) }
+        static const uint8_t pfn_masks[8][16] = {
+            PF_ROW(1), PF_ROW(2), PF_ROW(3), PF_ROW(4),
+            PF_ROW(5), PF_ROW(6), PF_ROW(7), PF_ROW(8)
+        };
+#undef PF_ROW
+#undef PF_PAIR
+        if (dist < 8u) {
+            uint8x16_t pmask = vld1q_u8(pfn_masks[dist - 1u]);
+            uint8x16_t hist = vld1q_u8((const uint8_t *)(out_p - 8));
+            uint16x8_t word = vreinterpretq_u16_u8(vqtbl1q_u8(hist, pmask));
+            uint32_t step = 8u - (8u % dist);
+            for (uint32_t k = 0; k < mlen; k += step) vst1q_u16(out_p + k, word);
+        } else {
+            uint32_t k = 0;
+            do {
+                vst1q_u16(out_p + k, vld1q_u16(src_p + k));
+                k += 8u;
+            } while (k < mlen);
+        }
+#else
+        if (PF_LIKELY(dist >= 16u)) {
+            memcpy(out_p, src_p, 32u);
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    memcpy(out_p + k, src_p + k, 32u);
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else if (dist >= 8u) {
+            memcpy(out_p, src_p, 16u);
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    memcpy(out_p + k, src_p + k, 16u);
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 3u) {
+            uint16_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];
+            uint16_t pat12[12] = { v0, v1, v2, v0, v1, v2, v0, v1, v2, v0, v1, v2 };
+            uint32_t k = 0;
+            do {
+                memcpy(out_p + k, pat12, 24u);
+                k += 12u;
+            } while (k < mlen);
+        } else if (dist == 1u) {
+            uint16_t v0 = src_p[0];
+            uint64_t v4 = (uint64_t)v0 | ((uint64_t)v0 << 16)
+                        | ((uint64_t)v0 << 32) | ((uint64_t)v0 << 48);
+            uint32_t k = 0;
+            do {
+                memcpy(out_p + k, &v4, 8u);
+                memcpy(out_p + k + 4u, &v4, 8u);
+                k += 8u;
+            } while (k < mlen);
+        } else if (dist >= 4u) {
+            uint32_t k = 0;
+            do { memcpy(out_p + k, src_p + k, 8u); k += 4u; } while (k < mlen);
+        } else {
+            for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
+        }
+#endif
+        out_p += mlen;
+    }
+    *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
+    return 0;
+}
+
+static int pf_fast_u8_decode_from(pf_chunk_state *c,
+                                  const uint8_t *buf, size_t buf_len,
+                                  size_t start_bit, size_t out_start_pos,
+                                  const uint8_t *dict, size_t dict_len,
+                                  const size_t *stop_bits, int stop_start_idx, int n_stops,
+                                  bool is_last_thread, size_t wave_target_bit,
+                                  int fd, size_t file_buf_base_off, size_t file_end_off,
+                                  pf_wait_stops_fn wait_stops, void *wait_ctx, size_t fast_hint_bit) {
+    if (pf_ensure_out_cap(c, out_start_pos + 256u * 1024u) != 0) return -1;
+    if (out_start_pos == 0) {
+        if (dict && dict_len > 0) {
+            size_t dlen = dict_len > PF_WIN_SIZE ? PF_WIN_SIZE : dict_len;
+            if (dlen < PF_WIN_SIZE) memset(c->out_raw, 0, PF_WIN_SIZE - dlen);
+            memcpy(c->out_buf - dlen, dict + (dict_len - dlen), dlen);
+        } else {
+            memset(c->out_raw, 0, PF_WIN_SIZE);
+        }
+    }
+
+    size_t bit_limit = buf_len * 8u;
+    size_t pos = start_bit;
+    size_t out_pos = out_start_pos;
+    int stop_idx = stop_start_idx;
+    size_t deferred_stops[PF_MAX_CHUNKS] = {0};
+    bool stops_ready = (wait_stops == NULL);
+
+    for (;;) {
+        if (pos + 3u > bit_limit) {
+            /* Stream extends past wave buffer: fall back cleanly to zlib with fd streaming */
+            memcpy(c->dict_tmp, c->out_buf + out_pos - PF_WIN_SIZE, PF_WIN_SIZE);
+            if (!stops_ready) {
+                wait_stops(wait_ctx, deferred_stops, &stop_idx, &is_last_thread);
+                stop_bits = deferred_stops;
+            }
+            return pf_zng_decode_from(c, buf, buf_len, pos, out_pos,
+                                      c->dict_tmp, PF_WIN_SIZE,
+                                      stop_bits, stop_idx, n_stops,
+                                      is_last_thread, wave_target_bit,
+                                      fd, file_buf_base_off, file_end_off,
+                                      NULL, NULL, 0);
+        }
+        uint32_t hdr = pf_read_bits(buf, buf_len, &pos, bit_limit, 3);
+        if (hdr == UINT32_MAX) return -1;
+        unsigned bfinal = hdr & 1u;
+        unsigned btype  = (hdr >> 1) & 3u;
+        if (btype == 3u) return -1;
+
+        if (btype == 0u) {
+            size_t byte_p = (pos + 7u) >> 3;
+            if (byte_p + 4u > buf_len) goto fallback_zng;
+            uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
+            uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
+            if (slen != (uint16_t)(~snlen)) return -1;
+            byte_p += 4u;
+            if (byte_p + (size_t)slen > buf_len) goto fallback_zng;
+            if (pf_ensure_out_cap(c, out_pos + (size_t)slen + 280u) != 0) return -1;
+            memcpy(c->out_buf + out_pos, buf + byte_p, slen);
+            out_pos += slen;
+            pos = (byte_p + (size_t)slen) * 8u;
+        } else {
+            const pf_huff_pair *hp = &pf_fixed_huff;
+            if (btype == 2u) {
+                if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &c->huff) != 0) {
+                    return -1;
+                }
+                hp = &c->huff;
+            }
+            if (pf_ensure_out_cap(c, out_pos + 65536u) != 0) return -1;
+
+            const uint32_t * restrict ltab = hp->ltab;
+            const uint32_t * restrict dtab = hp->dtab;
+            const uint8_t *in_p = buf + (pos >> 3);
+            const uint8_t *in_end = buf + buf_len;
+            const uint8_t *in_safe_end = (buf_len >= 16u) ? (in_end - 16u) : buf;
+            unsigned bit_rem = (unsigned)(pos & 7u);
+            uint64_t bb = 0;
+            int cnt = 0;
+            if (in_p + 8 <= in_end) {
+                if (bit_rem == 0u) {
+                    bb = pf_load_le64(in_p);
+                    in_p += 7;
+                    cnt = 56;
+                } else {
+                    bb = pf_load_le64(in_p) >> bit_rem;
+                    in_p += 8;
+                    cnt = 64 - (int)bit_rem;
+                }
+            } else {
+                size_t rem = (in_p < in_end) ? (size_t)(in_end - in_p) : 0;
+                uint64_t w = 0;
+                for (size_t i = 0; i < rem; i++) w |= (uint64_t)in_p[i] << (i * 8u);
+                bb = w >> bit_rem;
+                in_p += rem;
+                cnt = (int)(rem * 8u) - (int)bit_rem;
+                if (cnt < 0) cnt = 0;
+            }
+
+            uint8_t *out_base = c->out_buf;
+            uint8_t *out_p = out_base + out_pos;
+            uint8_t *out_safe_end = out_base + ((c->out_cap >= 320u) ? (c->out_cap - 320u) : 0u);
+            for (;;) {
+                int frc = pf_u8_fast_block(hp, &in_p, in_safe_end, &out_p, out_safe_end, &bb, &cnt);
+                if (PF_UNLIKELY(frc < 0)) return -1;
+                out_pos = (size_t)(out_p - out_base);
+                if (frc > 0) goto u8_block_done;
+                if (in_p > in_safe_end) break;
+                if (pf_ensure_out_cap(c, out_pos + 65536u) != 0) return -1;
+                out_base = c->out_buf;
+                out_p = out_base + out_pos;
+                out_safe_end = out_base + (c->out_cap - 320u);
+            }
+            if (cnt < 64) bb &= (1ULL << cnt) - 1ULL;
+
+            /* Slow tail near end of wave buffer */
+            for (;;) {
+                if (PF_UNLIKELY(out_pos + 280u > c->out_cap)) {
+                    if (pf_ensure_out_cap(c, out_pos + 65536u) != 0) return -1;
+                }
+                if (cnt < 56) {
+                    if (in_p + 8 <= in_end) {
+                        bb |= pf_load_le64(in_p) << cnt;
+                        in_p += (63 - cnt) >> 3;
+                        cnt |= 56;
+                    } else {
+                        while (cnt <= 56 && in_p < in_end) {
+                            bb |= (uint64_t)(*in_p++) << cnt;
+                            cnt += 8;
+                        }
+                    }
+                }
+                uint32_t te = pf_lookup_lit(ltab, bb);
+                if (te == 0) return -1;
+                if (te & PF_ENTRY_LIT) {
+                    int tlen = (int)(uint8_t)te;
+                    if (cnt < tlen) goto fallback_zng;
+                    bb >>= tlen;
+                    cnt -= tlen;
+                    c->out_buf[out_pos++] = (uint8_t)(te >> 8);
+                } else if (te & PF_ENTRY_EOB) {
+                    int tlen = (int)(uint8_t)te;
+                    if (cnt < tlen) goto fallback_zng;
+                    bb >>= tlen;
+                    cnt -= tlen;
+                    break;
+                } else {
+                    uint32_t ltot = (uint8_t)te;
+                    uint32_t llen = (uint8_t)(te >> 8);
+                    uint32_t lex = ltot - llen;
+                    uint32_t lbase = te >> 16;
+                    if (cnt < (int)ltot) goto fallback_zng;
+                    uint32_t mlen = lbase + (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+                    bb >>= ltot;
+                    cnt -= (int)ltot;
+                    if (hp->dist_nz == 0) return -1;
+                    if (cnt < 28) {
+                        while (cnt <= 56 && in_p < in_end) {
+                            bb |= (uint64_t)(*in_p++) << cnt;
+                            cnt += 8;
+                        }
+                    }
+                    uint32_t de = pf_lookup_dist(dtab, bb);
+                    if (de == 0) return -1;
+                    uint32_t dtot = (uint8_t)de;
+                    uint32_t dlen = (uint8_t)(de >> 8);
+                    uint32_t dex = dtot - dlen;
+                    uint32_t dbase = de >> 16;
+                    if (cnt < (int)dtot) goto fallback_zng;
+                    uint32_t dist = dbase + (uint32_t)((bb >> dlen) & ((1ULL << dex) - 1ULL));
+                    bb >>= dtot;
+                    cnt -= (int)dtot;
+                    uint8_t *dst_p = c->out_buf + out_pos;
+                    const uint8_t *src_p = dst_p - dist;
+                    for (uint32_t k = 0; k < mlen; k++) dst_p[k] = src_p[k];
+                    out_pos += mlen;
+                }
+            }
+u8_block_done:
+            pos = (size_t)(in_p - buf) * 8u - (size_t)cnt;
+        }
+
+        if (bfinal) {
+            c->hit_stream_end = true;
+            c->end_bit = pos;
+            c->used_zng = true;
+            c->out_len = out_pos;
+            return 0;
+        }
+
+        if (!stops_ready) {
+            if (fast_hint_bit > 0 && pos < fast_hint_bit) {
+                continue;
+            }
+            wait_stops(wait_ctx, deferred_stops, &stop_idx, &is_last_thread);
+            stop_bits = deferred_stops;
+            stops_ready = true;
+        }
+
+        if (!is_last_thread) {
+            while (stop_idx < n_stops &&
+                   (stop_bits[stop_idx] == 0 || pos > stop_bits[stop_idx])) {
+                stop_idx++;
+            }
+            if ((stop_idx < n_stops && pos == stop_bits[stop_idx]) ||
+                (stop_idx >= n_stops && pos >= wave_target_bit)) {
+                c->end_bit = pos;
+                c->used_zng = true;
+                c->out_len = out_pos;
+                return 0;
+            }
+        } else {
+            if (pos >= wave_target_bit) {
+                c->end_bit = pos;
+                c->used_zng = true;
+                c->out_len = out_pos;
+                return 0;
+            }
+        }
+    }
+
+fallback_zng:
+    if (!stops_ready) {
+        wait_stops(wait_ctx, deferred_stops, &stop_idx, &is_last_thread);
+        stop_bits = deferred_stops;
+    }
+    return pf_zng_decode_from(c, buf, buf_len, start_bit, out_start_pos,
+                              dict, dict_len,
+                              stop_bits, stop_start_idx, n_stops,
+                              is_last_thread, wave_target_bit,
+                              fd, file_buf_base_off, file_end_off,
+                              NULL, NULL, 0);
+}
+
 /* ==================== Blazing-Fast Speculative Inflate ==================== */
 
 static int pf_spec_and_zng_decode(pf_chunk_state *c,
@@ -977,7 +2005,6 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
     size_t bit_limit = buf_len * 8u;
     size_t pos = start_bit;
     size_t out_pos = 0;
-    int64_t last_marker_pos = -1;
     bool track_markers = true;
     int stop_idx = c->thread_idx + 1;
 
@@ -1004,20 +2031,18 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
             out_pos += slen;
             pos = (byte_p + (size_t)slen) * 8u;
         } else {
-            const pf_lit_huff *lh = &pf_fixed_lit;
-            const pf_dist_huff *dh = &pf_fixed_dist;
+            const pf_huff_pair *hp = &pf_fixed_huff;
             if (btype == 2u) {
-                if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &c->lit_h, &c->dist_h) != 0) {
+                if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &c->huff) != 0) {
                     return -1;
                 }
-                lh = &c->lit_h;
-                dh = &c->dist_h;
+                hp = &c->huff;
             }
 
             if (pf_ensure_spec_cap(c, out_pos + 65536u) != 0) return -1;
 
-            const uint32_t * restrict ltab = lh->table;
-            const uint32_t * restrict dtab = dh->table;
+            const uint32_t * restrict ltab = hp->ltab;
+            const uint32_t * restrict dtab = hp->dtab;
             const uint8_t *in_p = buf + (pos >> 3);
             const uint8_t *in_end = buf + buf_len;
             const uint8_t *in_safe_end = (buf_len >= 16u) ? (in_end - 16u) : buf;
@@ -1025,9 +2050,15 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
             uint64_t bb = 0;
             int cnt = 0;
             if (in_p + 8 <= in_end) {
-                bb = pf_load_le64(in_p) >> bit_rem;
-                in_p += 8;
-                cnt = 64 - (int)bit_rem;
+                if (bit_rem == 0u) {
+                    bb = pf_load_le64(in_p);
+                    in_p += 7;
+                    cnt = 56;
+                } else {
+                    bb = pf_load_le64(in_p) >> bit_rem;
+                    in_p += 8;
+                    cnt = 64 - (int)bit_rem;
+                }
             } else {
                 size_t rem = (in_p < in_end) ? (size_t)(in_end - in_p) : 0;
                 uint64_t w = 0;
@@ -1038,148 +2069,22 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                 if (cnt < 0) cnt = 0;
             }
 
-            if (track_markers && out_pos >= 65536u &&
-                last_marker_pos >= (int64_t)out_pos - (int64_t)PF_WIN_SIZE) {
-                track_markers = false;
-            }
-
-            if (!track_markers && out_pos >= PF_WIN_SIZE) {
+            {
                 uint16_t *spec = c->spec_buf;
                 uint16_t *out_p = spec + out_pos;
-                uint16_t *out_safe_end = spec + ((c->spec_cap >= 280u) ? (c->spec_cap - 280u) : 0u);
-                if (in_p <= in_safe_end && cnt < 56) {
-                    bb |= pf_load_le64(in_p) << cnt;
-                    in_p += (63 - cnt) >> 3;
-                    cnt |= 56;
+                uint16_t *out_safe_end = spec + ((c->spec_cap >= 320u) ? (c->spec_cap - 320u) : 0u);
+                for (;;) {
+                    int frc = pf_spec_fast_block(hp, &in_p, in_safe_end, &out_p, out_safe_end, &bb, &cnt);
+                    if (PF_UNLIKELY(frc < 0)) return -1;
+                    out_pos = (size_t)(out_p - spec);
+                    if (frc > 0) goto block_done;
+                    if (in_p > in_safe_end) break;
+                    if (pf_ensure_spec_cap(c, out_pos + 65536u) != 0) return -1;
+                    spec = c->spec_buf;
+                    out_p = spec + out_pos;
+                    out_safe_end = spec + (c->spec_cap - 320u);
                 }
-                uint32_t e = ltab[bb & PF_LIT_MASK];
-                while (in_p <= in_safe_end) {
-                    if (PF_UNLIKELY(out_p >= out_safe_end)) {
-                        out_pos = (size_t)(out_p - spec);
-                        if (pf_ensure_spec_cap(c, out_pos + 65536u) != 0) return -1;
-                        spec = c->spec_buf;
-                        out_p = spec + out_pos;
-                        out_safe_end = spec + (c->spec_cap - 280u);
-                    }
-                    if ((int32_t)e < 0) {
-                        int len = (int)(e & 15u);
-                        bb >>= len;
-                        cnt -= len;
-                        *out_p++ = (uint8_t)(e >> 8);
-                        e = ltab[bb & PF_LIT_MASK];
-                        if ((int32_t)e < 0) {
-                            len = (int)(e & 15u);
-                            bb >>= len;
-                            cnt -= len;
-                            *out_p++ = (uint8_t)(e >> 8);
-                            if (cnt < 56) {
-                                bb |= pf_load_le64(in_p) << cnt;
-                                in_p += (63 - cnt) >> 3;
-                                cnt |= 56;
-                            }
-                            e = ltab[bb & PF_LIT_MASK];
-                            continue;
-                        }
-                        if (cnt < 56) {
-                            bb |= pf_load_le64(in_p) << cnt;
-                            in_p += (63 - cnt) >> 3;
-                            cnt |= 56;
-                        }
-                    }
-                    if (PF_UNLIKELY(e & PF_ENTRY_SUB)) {
-                        uint32_t sb = e & 15u;
-                        uint32_t soff = (e >> 16) & 0x3FFFu;
-                        e = ltab[soff + ((bb >> PF_LIT_BITS) & ((1u << sb) - 1u))];
-                        if ((int32_t)e < 0) {
-                            int len = (int)(e & 15u);
-                            bb >>= len;
-                            cnt -= len;
-                            *out_p++ = (uint8_t)(e >> 8);
-                            if (cnt < 56) {
-                                bb |= pf_load_le64(in_p) << cnt;
-                                in_p += (63 - cnt) >> 3;
-                                cnt |= 56;
-                            }
-                            e = ltab[bb & PF_LIT_MASK];
-                            continue;
-                        }
-                    }
-                    if (PF_UNLIKELY(e == 0)) return -1;
-                    if (PF_UNLIKELY(e & PF_ENTRY_EOB)) {
-                        int len = (int)(e & 15u);
-                        bb >>= len;
-                        cnt -= len;
-                        out_pos = (size_t)(out_p - spec);
-                        goto block_done;
-                    }
-                    uint32_t llen = e & 15u;
-                    uint32_t lex = (e >> 8) & 15u;
-                    uint32_t mlen = (e >> 16) & 511u;
-                    bb >>= llen;
-                    cnt -= (int)llen;
-                    if (PF_UNLIKELY(lex != 0u)) {
-                        mlen += (uint32_t)(bb & ((1ULL << lex) - 1ULL));
-                        bb >>= lex;
-                        cnt -= (int)lex;
-                    }
-
-                    if (PF_UNLIKELY(dh->non_zero == 0)) return -1;
-                    uint32_t de = dtab[bb & PF_DIST_MASK];
-                    if (PF_UNLIKELY(de & PF_ENTRY_LIT)) {
-                        uint32_t sb = de & 15u;
-                        uint32_t soff = (de >> 16) & 0x3FFFu;
-                        de = dtab[soff + ((bb >> PF_DIST_BITS) & ((1u << sb) - 1u))];
-                    }
-                    if (PF_UNLIKELY(de == 0)) return -1;
-                    uint32_t dlen = de & 15u;
-                    uint32_t dex = (de >> 8) & 15u;
-                    uint32_t dbase = (de >> 16) & 0x7FFFu;
-                    uint32_t dist = dbase + (uint32_t)((bb >> dlen) & ((1ULL << dex) - 1ULL));
-                    uint32_t dtot = dlen + dex;
-                    bb >>= dtot;
-                    cnt -= (int)dtot;
-
-                    /* Software-pipeline next refill + ltab lookup BEFORE match copy */
-                    if (PF_LIKELY(cnt < 56)) {
-                        bb |= pf_load_le64(in_p) << cnt;
-                        in_p += (63 - cnt) >> 3;
-                        cnt |= 56;
-                    }
-                    e = ltab[bb & PF_LIT_MASK];
-
-                    const uint16_t *src_p = out_p - dist;
-                    if (PF_LIKELY(dist >= 8u)) {
-                        memcpy(out_p, src_p, 16u);
-                        if (PF_UNLIKELY(mlen > 8u)) {
-                            uint32_t k = 8u;
-                            do {
-                                memcpy(out_p + k, src_p + k, 16u);
-                                k += 8u;
-                            } while (k < mlen);
-                        }
-                    } else if (dist == 3u) {
-                        uint16_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];
-                        uint32_t k = 0;
-                        do {
-                            out_p[k] = v0; out_p[k + 1u] = v1; out_p[k + 2u] = v2;
-                            k += 3u;
-                        } while (k < mlen);
-                    } else if (dist == 1u) {
-                        uint16_t v0 = src_p[0];
-                        uint64_t v4 = (uint64_t)v0 | ((uint64_t)v0 << 16)
-                                    | ((uint64_t)v0 << 32) | ((uint64_t)v0 << 48);
-                        uint32_t k = 0;
-                        for (; k + 4u <= mlen; k += 4u) memcpy(out_p + k, &v4, 8u);
-                        for (; k < mlen; k++) out_p[k] = v0;
-                    } else if (dist >= 4u) {
-                        uint32_t k = 0;
-                        do { memcpy(out_p + k, src_p + k, 8u); k += 4u; } while (k < mlen);
-                    } else {
-                        for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
-                    }
-                    out_p += mlen;
-                }
-                out_pos = (size_t)(out_p - spec);
+                if (cnt < 64) bb &= (1ULL << cnt) - 1ULL;
             }
 
             for (;;) {
@@ -1200,24 +2105,30 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                 }
                 uint32_t e = pf_lookup_lit(ltab, bb);
                 if (PF_UNLIKELY(e == 0)) return -1;
-                int len = (int)(e & 15u);
-                if (PF_UNLIKELY(cnt < len)) return -1;
-                bb >>= len;
-                cnt -= len;
                 if (e & PF_ENTRY_LIT) {
+                    int len = (int)(uint8_t)e;
+                    if (PF_UNLIKELY(cnt < len)) return -1;
+                    bb >>= len;
+                    cnt -= len;
                     c->spec_buf[out_pos++] = (uint8_t)(e >> 8);
                 } else if (e & PF_ENTRY_EOB) {
+                    int len = (int)(uint8_t)e;
+                    if (PF_UNLIKELY(cnt < len)) return -1;
+                    bb >>= len;
+                    cnt -= len;
                     break;
                 } else {
-                    uint32_t lex = (e >> 8) & 15u;
-                    uint32_t lbase = (e >> 16) & 511u;
-                    if (PF_UNLIKELY(cnt < (int)lex)) return -1;
-                    uint32_t ex = (uint32_t)(bb & ((1ULL << lex) - 1ULL));
-                    bb >>= lex;
-                    cnt -= (int)lex;
+                    uint32_t ltot = (uint8_t)e;
+                    uint32_t llen = (uint8_t)(e >> 8);
+                    uint32_t lex = ltot - llen;
+                    uint32_t lbase = e >> 16;
+                    if (PF_UNLIKELY(cnt < (int)ltot)) return -1;
+                    uint32_t ex = (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+                    bb >>= ltot;
+                    cnt -= (int)ltot;
                     uint32_t mlen = lbase + ex;
 
-                    if (PF_UNLIKELY(dh->non_zero == 0)) return -1;
+                    if (PF_UNLIKELY(hp->dist_nz == 0)) return -1;
                     if (cnt < 28) {
                         if (in_p + 8 <= in_end) {
                             bb |= pf_load_le64(in_p) << cnt;
@@ -1232,55 +2143,26 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                     }
                     uint32_t de = pf_lookup_dist(dtab, bb);
                     if (PF_UNLIKELY(de == 0)) return -1;
-                    int dlen = (int)(de & 15u);
-                    uint32_t dex = (de >> 8) & 15u;
-                    uint32_t dbase = (de >> 16) & 0x7FFFu;
-                    if (PF_UNLIKELY(cnt < dlen + (int)dex)) return -1;
-                    bb >>= dlen;
-                    cnt -= dlen;
-                    uint32_t dist = dbase + (uint32_t)(bb & ((1ULL << dex) - 1ULL));
-                    bb >>= dex;
-                    cnt -= (int)dex;
+                    uint32_t dtot = (uint8_t)de;
+                    uint32_t dlen = (uint8_t)(de >> 8);
+                    uint32_t dex = dtot - dlen;
+                    uint32_t dbase = de >> 16;
+                    if (PF_UNLIKELY(cnt < (int)dtot)) return -1;
+                    uint32_t dist = dbase + (uint32_t)((bb >> dlen) & ((1ULL << dex) - 1ULL));
+                    bb >>= dtot;
+                    cnt -= (int)dtot;
 
                     int64_t sidx = (int64_t)out_pos - (int64_t)dist;
                     if (PF_UNLIKELY(sidx < -(int64_t)PF_WIN_SIZE)) return -1;
 
                     uint16_t *dst_p = c->spec_buf + out_pos;
-                    if (sidx >= 0) {
-                        const uint16_t *src_p = c->spec_buf + sidx;
-                        if (!track_markers || sidx > last_marker_pos) {
-                            if (dist >= 8u && mlen <= 8u) {
-                                memcpy(dst_p, src_p, 16u);
-                            } else if (dist >= mlen) {
-                                memcpy(dst_p, src_p, (size_t)mlen * sizeof(uint16_t));
-                            } else {
-                                for (uint32_t k = 0; k < mlen; k++) dst_p[k] = src_p[k];
-                            }
-                        } else {
-                            uint16_t or_acc = 0;
-                            for (uint32_t k = 0; k < mlen; k++) {
-                                uint16_t v = src_p[k];
-                                or_acc |= v;
-                                dst_p[k] = v;
-                            }
-                            if (or_acc & PF_MARKER_BIT) {
-                                last_marker_pos = (int64_t)(out_pos + mlen - 1u);
-                            }
-                        }
-                        out_pos += mlen;
+                    const uint16_t *src_p = c->spec_buf + sidx;
+                    if (dist >= mlen) {
+                        memcpy(dst_p, src_p, (size_t)mlen * sizeof(uint16_t));
                     } else {
-                        for (uint32_t k = 0; k < mlen; k++, sidx++) {
-                            uint16_t v;
-                            if (sidx < 0) {
-                                v = (uint16_t)(PF_MARKER_BIT | (uint32_t)((int64_t)PF_WIN_SIZE + sidx));
-                                last_marker_pos = (int64_t)out_pos;
-                            } else {
-                                v = c->spec_buf[sidx];
-                                if (v & PF_MARKER_BIT) last_marker_pos = (int64_t)out_pos;
-                            }
-                            c->spec_buf[out_pos++] = v;
-                        }
+                        for (uint32_t k = 0; k < mlen; k++) dst_p[k] = src_p[k];
                     }
+                    out_pos += mlen;
                 }
             }
 block_done:
@@ -1319,23 +2201,69 @@ block_done:
             }
         }
 
-        if (track_markers && out_pos >= PF_WIN_SIZE &&
-            (last_marker_pos < 0 || (int64_t)out_pos - last_marker_pos >= (int64_t)PF_WIN_SIZE)) {
-            for (size_t i = 0; i < PF_WIN_SIZE; i++) {
-                c->dict_tmp[i] = (uint8_t)c->spec_buf[out_pos - PF_WIN_SIZE + i];
+        if (track_markers && out_pos >= PF_WIN_SIZE) {
+            const uint16_t *win_p = c->spec_buf + (out_pos - PF_WIN_SIZE);
+            bool has_marker = false;
+#if defined(__AVX2__)
+            {
+                __m256i acc = _mm256_setzero_si256();
+                const __m256i hi = _mm256_set1_epi16((short)0x8000);
+                for (size_t i = 0; i < PF_WIN_SIZE; i += 64u) {
+                    __m256i a0 = _mm256_loadu_si256((const __m256i *)(win_p + i));
+                    __m256i a1 = _mm256_loadu_si256((const __m256i *)(win_p + i + 16u));
+                    __m256i a2 = _mm256_loadu_si256((const __m256i *)(win_p + i + 32u));
+                    __m256i a3 = _mm256_loadu_si256((const __m256i *)(win_p + i + 48u));
+                    acc = _mm256_or_si256(acc, _mm256_or_si256(_mm256_or_si256(a0, a1), _mm256_or_si256(a2, a3)));
+                }
+                has_marker = !_mm256_testz_si256(acc, hi);
             }
-            size_t prefix_len = (last_marker_pos >= 0) ? (size_t)(last_marker_pos + 1) : 0u;
-            c->spec_prefix_len = prefix_len;
-            if (pf_ensure_out_cap(c, out_pos + 128u * 1024u) != 0) return -1;
-            for (size_t i = prefix_len; i < out_pos; i++) {
-                c->out_buf[i] = (uint8_t)c->spec_buf[i];
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+            {
+                uint16x8_t acc = vdupq_n_u16(0u);
+                for (size_t i = 0; i < PF_WIN_SIZE; i += 32u) {
+                    uint16x8_t a0 = vld1q_u16(win_p + i);
+                    uint16x8_t a1 = vld1q_u16(win_p + i + 8u);
+                    uint16x8_t a2 = vld1q_u16(win_p + i + 16u);
+                    uint16x8_t a3 = vld1q_u16(win_p + i + 24u);
+                    acc = vorrq_u16(acc, vorrq_u16(vorrq_u16(a0, a1), vorrq_u16(a2, a3)));
+                }
+                has_marker = (vmaxvq_u16(vandq_u16(acc, vdupq_n_u16(0x8000u))) != 0u);
             }
-            return pf_zng_decode_from(c, buf, buf_len, pos, out_pos,
-                                      c->dict_tmp, PF_WIN_SIZE,
-                                      stop_bits, stop_idx, n_stops,
-                                      is_last_thread, wave_target_bit,
-                                      fd, file_buf_base_off, file_end_off,
-                                      NULL, NULL, 0);
+#else
+            {
+                uint16_t acc = 0;
+                for (size_t i = 0; i < PF_WIN_SIZE; i++) acc |= win_p[i];
+                has_marker = (acc & PF_MARKER_BIT) != 0;
+            }
+#endif
+            if (!has_marker) {
+                for (size_t i = 0; i < PF_WIN_SIZE; i++) {
+                    c->dict_tmp[i] = (uint8_t)win_p[i];
+                }
+                size_t prefix_len = out_pos - PF_WIN_SIZE;
+                while (prefix_len > 0 && !(c->spec_buf[prefix_len - 1u] & PF_MARKER_BIT)) {
+                    prefix_len--;
+                }
+                c->spec_prefix_len = prefix_len;
+                if (pf_ensure_out_cap(c, out_pos + 128u * 1024u) != 0) return -1;
+                for (size_t i = prefix_len; i < out_pos; i++) {
+                    c->out_buf[i] = (uint8_t)c->spec_buf[i];
+                }
+                if (prefix_len == 0 && c->spec_cap > 256u * 1024u) {
+                    free(c->spec_raw);
+                    c->spec_raw = NULL;
+                    c->spec_buf = NULL;
+                    c->spec_cap = 0;
+                }
+                return pf_fast_u8_decode_from(c, buf, buf_len, pos, out_pos,
+                                              c->dict_tmp, PF_WIN_SIZE,
+                                              stop_bits, stop_idx, n_stops,
+                                              is_last_thread, wave_target_bit,
+                                              fd, file_buf_base_off, file_end_off,
+                                              NULL, NULL, 0);
+            } else if (out_pos >= 65536u) {
+                track_markers = false;
+            }
         }
     }
 }
@@ -1433,9 +2361,15 @@ typedef struct pf_pool {
     int            t_act;
     int            k_act;
     bool           work_steal;
+    bool           pass_chunk_idx;
+    size_t         stream_slice_align;
+    size_t         stream_slice_cap;
     pthread_t      tids[PF_MAX_THREADS];
     uint8_t       *worker_rmap[PF_MAX_THREADS];
-    pf_chunk_state chunks[PF_MAX_CHUNKS];
+    uint8_t       *worker_slice[PF_MAX_THREADS];
+    pf_chunk_state storage[PF_MAX_CHUNKS];
+    pf_chunk_state *chunks, *consume;
+    int consume_count;
 
     const uint8_t *wave_buf;
     size_t         wave_buf_len;
@@ -1518,7 +2452,7 @@ static void pf_find_one_chunk(pf_pool *pool, int k) {
     if (b_end > max_b) b_end = max_b;
     c->cand_found = pf_find_deflate_block(pool->wave_buf, pool->wave_buf_len,
                                           b_start, b_end, &c->cand_bit,
-                                          &c->lit_h, &c->dist_h);
+                                          &c->huff);
 }
 
 static void pf_decode_one_spec_chunk(pf_pool *pool, int k, const size_t *local_stops) {
@@ -1549,22 +2483,22 @@ static void pf_run_decode_task(pf_pool *pool, int t) {
         c->out_len = 0;
         if (pool->k_act == 1) {
             size_t dummy_stops[1] = { c->cand_bit };
-            c->err = pf_zng_decode_from(c, pool->wave_buf, pool->wave_buf_len,
-                                        c->cand_bit, 0,
-                                        pool->prev_win, pool->prev_win_len,
-                                        dummy_stops, 1, 1,
-                                        true, pool->wave_target_bit,
-                                        pool->fd, pool->file_buf_base_off, pool->file_end_off,
-                                        NULL, NULL, 0);
+            c->err = pf_fast_u8_decode_from(c, pool->wave_buf, pool->wave_buf_len,
+                                            c->cand_bit, 0,
+                                            pool->prev_win, pool->prev_win_len,
+                                            dummy_stops, 1, 1,
+                                            true, pool->wave_target_bit,
+                                            pool->fd, pool->file_buf_base_off, pool->file_end_off,
+                                            NULL, NULL, 0);
             return;
         }
-        c->err = pf_zng_decode_from(c, pool->wave_buf, pool->wave_buf_len,
-                                    c->cand_bit, 0,
-                                    pool->prev_win, pool->prev_win_len,
-                                    NULL, 1, pool->k_act,
-                                    false, pool->wave_target_bit,
-                                    pool->fd, pool->file_buf_base_off, pool->file_end_off,
-                                    pf_t0_wait_stops, pool, pool->chunks[1].target_bit);
+        c->err = pf_fast_u8_decode_from(c, pool->wave_buf, pool->wave_buf_len,
+                                        c->cand_bit, 0,
+                                        pool->prev_win, pool->prev_win_len,
+                                        NULL, 1, pool->k_act,
+                                        false, pool->wave_target_bit,
+                                        pool->fd, pool->file_buf_base_off, pool->file_end_off,
+                                        pf_t0_wait_stops, pool, pool->chunks[1].target_bit);
         if (pool->work_steal && c->err == 0 && !c->hit_stream_end) {
             /* Thread 0 joins work-stealing queue for any remaining chunks! */
             size_t local_stops[PF_MAX_CHUNKS] = {0};
@@ -1611,8 +2545,117 @@ static inline uint8_t pf_resolve_elem(uint16_t v, const uint8_t *win, size_t win
     return win[widx - win_valid_start];
 }
 
+/* Out-of-line scalar block resolver: avoids LLVM aliasing the AVX2/NEON vector
+ * loads with scalar loads (which would otherwise emit slow cross-domain vpextrq). */
+#if defined(__AVX2__)
+/* Out-of-line pack64 fallback for dense marker blocks (>10 of 32 marked) */
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+static PF_NOINLINE void pf_resolve_block16_pack64(uint8_t *dst, const uint16_t *src, const uint8_t *map) {
+    for (size_t q = 0; q < 16u; q += 8u) {
+        uint64_t o = (uint64_t)map[src[q + 0u]]
+                   | ((uint64_t)map[src[q + 1u]] << 8)
+                   | ((uint64_t)map[src[q + 2u]] << 16)
+                   | ((uint64_t)map[src[q + 3u]] << 24)
+                   | ((uint64_t)map[src[q + 4u]] << 32)
+                   | ((uint64_t)map[src[q + 5u]] << 40)
+                   | ((uint64_t)map[src[q + 6u]] << 48)
+                   | ((uint64_t)map[src[q + 7u]] << 56);
+        memcpy(dst + q, &o, 8u);
+    }
+}
+#endif
+
+static void pf_resolve_span_to(uint8_t *dst, const uint16_t *src, size_t n, const uint8_t *map) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    {
+        const __m256i hi_mask = _mm256_set1_epi16((short)0x8000);
+        for (; i + 32u <= n; i += 32u) {
+            __m256i v0 = _mm256_loadu_si256((const __m256i *)(src + i));
+            __m256i v1 = _mm256_loadu_si256((const __m256i *)(src + i + 16u));
+            __m256i vor = _mm256_or_si256(v0, v1);
+            if (PF_LIKELY(_mm256_testz_si256(vor, hi_mask))) {
+                __m256i p = _mm256_packus_epi16(v0, v1);
+                p = _mm256_permute4x64_epi64(p, 0xD8);
+                _mm256_storeu_si256((__m256i *)(dst + i), p);
+            } else {
+                uint32_t m0 = (uint32_t)_mm256_movemask_epi8(v0) & 0xAAAAAAAAu;
+                uint32_t m1 = (uint32_t)_mm256_movemask_epi8(v1) & 0xAAAAAAAAu;
+                if (__builtin_popcount(m0) + __builtin_popcount(m1) <= 10) {
+                    __m256i p = _mm256_packus_epi16(v0, v1);
+                    p = _mm256_permute4x64_epi64(p, 0xD8);
+                    _mm256_storeu_si256((__m256i *)(dst + i), p);
+                    const uint16_t *sp = src + i;
+                    __asm__("" : "+r"(sp));
+                    while (m0) {
+                        unsigned idx = (unsigned)__builtin_ctz(m0) >> 1;
+                        m0 &= m0 - 1u;
+                        dst[i + idx] = map[sp[idx]];
+                    }
+                    while (m1) {
+                        unsigned idx = (unsigned)__builtin_ctz(m1) >> 1;
+                        m1 &= m1 - 1u;
+                        dst[i + 16u + idx] = map[sp[16u + idx]];
+                    }
+                } else {
+                    const uint16_t *sp = src + i;
+                    __asm__("" : "+r"(sp));
+                    for (size_t q = 0; q < 32u; q += 8u) {
+                        uint64_t o = (uint64_t)map[sp[q + 0u]]
+                                   | ((uint64_t)map[sp[q + 1u]] << 8)
+                                   | ((uint64_t)map[sp[q + 2u]] << 16)
+                                   | ((uint64_t)map[sp[q + 3u]] << 24)
+                                   | ((uint64_t)map[sp[q + 4u]] << 32)
+                                   | ((uint64_t)map[sp[q + 5u]] << 40)
+                                   | ((uint64_t)map[sp[q + 6u]] << 48)
+                                   | ((uint64_t)map[sp[q + 7u]] << 56);
+                        memcpy(dst + i + q, &o, 8u);
+                    }
+                }
+            }
+        }
+    }
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+    {
+        const uint16x8_t hi_mask = vdupq_n_u16(0x8000u);
+        for (; i + 16u <= n; i += 16u) {
+            uint16x8_t v0 = vld1q_u16(src + i);
+            uint16x8_t v1 = vld1q_u16(src + i + 8u);
+            uint16x8_t vor = vorrq_u16(v0, v1);
+            if (vmaxvq_u16(vandq_u16(vor, hi_mask)) == 0u) {
+                uint8x16_t p = vcombine_u8(vmovn_u16(v0), vmovn_u16(v1));
+                vst1q_u8(dst + i, p);
+            } else {
+                pf_resolve_block16_pack64(dst + i, src + i, map);
+            }
+        }
+    }
+#endif
+    for (; i + 16u <= n; i += 16u) {
+        uint64_t o0 = (uint64_t)map[src[i + 0u]]
+                    | ((uint64_t)map[src[i + 1u]] << 8)
+                    | ((uint64_t)map[src[i + 2u]] << 16)
+                    | ((uint64_t)map[src[i + 3u]] << 24)
+                    | ((uint64_t)map[src[i + 4u]] << 32)
+                    | ((uint64_t)map[src[i + 5u]] << 40)
+                    | ((uint64_t)map[src[i + 6u]] << 48)
+                    | ((uint64_t)map[src[i + 7u]] << 56);
+        uint64_t o1 = (uint64_t)map[src[i + 8u]]
+                    | ((uint64_t)map[src[i + 9u]] << 8)
+                    | ((uint64_t)map[src[i + 10u]] << 16)
+                    | ((uint64_t)map[src[i + 11u]] << 24)
+                    | ((uint64_t)map[src[i + 12u]] << 32)
+                    | ((uint64_t)map[src[i + 13u]] << 40)
+                    | ((uint64_t)map[src[i + 14u]] << 48)
+                    | ((uint64_t)map[src[i + 15u]] << 56);
+        memcpy(dst + i, &o0, 8u);
+        memcpy(dst + i + 8u, &o1, 8u);
+    }
+    for (; i < n; i++) dst[i] = map[src[i]];
+}
+
 static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
-    pf_chunk_state *c = &pool->chunks[k];
+    pf_chunk_state *c = &pool->consume[k];
     if (c->absorbed || c->out_len == 0) return;
 
     const uint8_t *final_ptr = NULL;
@@ -1632,74 +2675,63 @@ static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
             const uint16_t *src = c->spec_buf;
             uint8_t *dst = c->out_buf;
             size_t n = c->spec_prefix_len;
-            for (size_t i = 0; i < n; i++) dst[i] = map[src[i]];
+            pf_resolve_span_to(dst, src, n, map);
             final_ptr = c->out_buf;
+        } else if (pool->stream_slice_align > 0 && pool->worker_slice[t] && pool->on_chunk) {
+            /* L2-hot streaming resolve: avoids writing resolved bytes back to DRAM */
+            uint8_t *sbuf = pool->worker_slice[t];
+            size_t cap = pool->stream_slice_cap;
+            size_t align = pool->stream_slice_align;
+            const uint16_t *src = c->spec_buf;
+            size_t n = c->out_len;
+            size_t off = 0;
+            uint64_t goff = c->global_off;
+            size_t mod = (size_t)(goff % (uint64_t)align);
+            if (mod != 0 && off < n) {
+                size_t first = align - mod;
+                if (first > cap) first = cap;
+                if (first > n) first = n;
+                pf_resolve_span_to(sbuf, src, first, map);
+                if (pool->on_chunk(t, goff, sbuf, first, pool->user_ctx) != 0) {
+                    pthread_mutex_lock(&pool->mu);
+                    pool->consume_err = -1;
+                    pthread_mutex_unlock(&pool->mu);
+                    return;
+                }
+                off += first;
+            }
+            while (off < n) {
+                size_t take = n - off;
+                if (take > cap) take = cap;
+                pf_resolve_span_to(sbuf, src + off, take, map);
+                if (pool->on_chunk(t, goff + (uint64_t)off, sbuf, take, pool->user_ctx) != 0) {
+                    pthread_mutex_lock(&pool->mu);
+                    pool->consume_err = -1;
+                    pthread_mutex_unlock(&pool->mu);
+                    return;
+                }
+                off += take;
+            }
+            return;
         } else {
-            const uint16_t * restrict src = c->spec_buf;
-            uint8_t * restrict dst = (uint8_t *)c->spec_buf;
+            const uint16_t *src = c->spec_buf;
+            uint8_t *dst = (uint8_t *)c->spec_buf;
             size_t n = c->out_len;
             size_t i = 0;
-            /* Sample head to see if markers are dense (avoid doomed SIMD branch on large streams) */
-            uint16_t sample_or = 0;
-            size_t sample_n = n < 128u ? n : 128u;
-            for (size_t s = 0; s < sample_n; s++) sample_or |= src[s];
-            if ((sample_or & 0x8000u) == 0u) {
-#if defined(__AVX2__)
-                const __m256i hi_mask = _mm256_set1_epi16((short)0x8000);
-                for (; i + 32u <= n; i += 32u) {
-                    __m256i v0 = _mm256_loadu_si256((const __m256i *)(src + i));
-                    __m256i v1 = _mm256_loadu_si256((const __m256i *)(src + i + 16u));
-                    __m256i vor = _mm256_or_si256(v0, v1);
-                    if (PF_LIKELY(_mm256_testz_si256(vor, hi_mask))) {
-                        __m256i p = _mm256_packus_epi16(v0, v1);
-                        p = _mm256_permute4x64_epi64(p, 0xD8);
-                        _mm256_storeu_si256((__m256i *)(dst + i), p);
-                    } else {
-                        for (size_t j = 0; j < 32u; j++) dst[i + j] = map[src[i + j]];
-                    }
-                }
-#elif defined(__ARM_NEON) || defined(__aarch64__)
-                const uint16x8_t hi_mask = vdupq_n_u16(0x8000u);
-                for (; i + 16u <= n; i += 16u) {
-                    uint16x8_t v0 = vld1q_u16(src + i);
-                    uint16x8_t v1 = vld1q_u16(src + i + 8u);
-                    uint16x8_t vor = vorrq_u16(v0, v1);
-                    if (PF_LIKELY(vmaxvq_u16(vandq_u16(vor, hi_mask)) == 0u)) {
-                        uint8x16_t p = vcombine_u8(vmovn_u16(v0), vmovn_u16(v1));
-                        vst1q_u8(dst + i, p);
-                    } else {
-                        for (size_t j = 0; j < 16u; j++) dst[i + j] = map[src[i + j]];
-                    }
-                }
-#endif
+            if (n >= 32u) {
+                uint8_t head32[32];
+                for (size_t j = 0; j < 32u; j++) head32[j] = map[src[j]];
+                memcpy(dst, head32, 32u);
+                i = 32u;
             }
-            for (; i + 16u <= n; i += 16u) {
-                uint64_t o0 = (uint64_t)map[src[i + 0u]]
-                            | ((uint64_t)map[src[i + 1u]] << 8)
-                            | ((uint64_t)map[src[i + 2u]] << 16)
-                            | ((uint64_t)map[src[i + 3u]] << 24)
-                            | ((uint64_t)map[src[i + 4u]] << 32)
-                            | ((uint64_t)map[src[i + 5u]] << 40)
-                            | ((uint64_t)map[src[i + 6u]] << 48)
-                            | ((uint64_t)map[src[i + 7u]] << 56);
-                uint64_t o1 = (uint64_t)map[src[i + 8u]]
-                            | ((uint64_t)map[src[i + 9u]] << 8)
-                            | ((uint64_t)map[src[i + 10u]] << 16)
-                            | ((uint64_t)map[src[i + 11u]] << 24)
-                            | ((uint64_t)map[src[i + 12u]] << 32)
-                            | ((uint64_t)map[src[i + 13u]] << 40)
-                            | ((uint64_t)map[src[i + 14u]] << 48)
-                            | ((uint64_t)map[src[i + 15u]] << 56);
-                memcpy(dst + i, &o0, 8u);
-                memcpy(dst + i + 8u, &o1, 8u);
-            }
-            for (; i < n; i++) dst[i] = map[src[i]];
+            pf_resolve_span_to(dst + i, src + i, n - i, map);
             final_ptr = dst;
         }
     }
 
     if (pool->on_chunk) {
-        if (pool->on_chunk(t, c->global_off, final_ptr, c->out_len, pool->user_ctx) != 0) {
+        int cb_id = pool->pass_chunk_idx ? k : t;
+        if (pool->on_chunk(cb_id, c->global_off, final_ptr, c->out_len, pool->user_ctx) != 0) {
             pthread_mutex_lock(&pool->mu);
             pool->consume_err = -1;
             pthread_mutex_unlock(&pool->mu);
@@ -1711,7 +2743,7 @@ static void pf_run_consume_task(pf_pool *pool, int t) {
     if (pool->work_steal) {
         for (;;) {
             int k = atomic_fetch_add_explicit(&pool->next_cons, 1, memory_order_relaxed);
-            if (k >= pool->k_act) break;
+            if (k >= pool->consume_count) break;
             pf_consume_one_chunk(pool, t, k);
         }
     } else {
@@ -1747,6 +2779,7 @@ static void *pf_worker_main(void *arg) {
         if (t < t_act) {
             if (ph == PF_PHASE_DECODE) {
                 pf_run_decode_task(pool, t);
+                if (pool->consume_count) pf_run_consume_task(pool, t);
             } else if (ph == PF_PHASE_CONSUME) {
                 pf_run_consume_task(pool, t);
             }
@@ -1773,6 +2806,7 @@ static void pf_dispatch_phase(pf_pool *pool, pf_phase ph) {
 
     if (ph == PF_PHASE_DECODE) {
         pf_run_decode_task(pool, 0);
+        if (pool->consume_count) pf_run_consume_task(pool, 0);
     } else if (ph == PF_PHASE_CONSUME) {
         pf_run_consume_task(pool, 0);
     }
@@ -1821,11 +2855,31 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     if (!pool) return -1;
 
     bool use_ws = opts->work_steal && (nthreads >= 4);
-    int n_chunks = use_ws ? (nthreads + nthreads / 2) : nthreads;
-    if (n_chunks > PF_MAX_CHUNKS) n_chunks = PF_MAX_CHUNKS;
+    /* Four chunks per thread (capped at two banks): the chasing decoder runs
+     * at the same per-byte speed as the speculative decoder, so every chunk
+     * gets equal compressed size (thread 0 included); more small work units
+     * shorten the tail wait at each wave barrier. */
+    int n_chunks = use_ws ? (nthreads * 4) : nthreads;
+    if (n_chunks > PF_MAX_CHUNKS / 2) n_chunks = PF_MAX_CHUNKS / 2;
+    /* Two disjoint banks for large streamed images. The worker that finishes
+     * decoding first can process the previous bank with its own scratch. */
+    bool pipeline = use_ws && opts->stream_slice_align && !opts->pass_chunk_idx &&
+                    chunk_comp >= 1024u * 1024u && n_chunks <= PF_MAX_CHUNKS / 2;
+    /* Share the configured compressed chunk budget between the banks. */
+    if (pipeline) chunk_comp /= 2;
+    pool->chunks = pool->storage;
 
     pool->num_threads = nthreads;
     pool->work_steal = use_ws;
+    pool->pass_chunk_idx = opts->pass_chunk_idx;
+    if (opts->stream_slice_align > 0 && !opts->pass_chunk_idx && opts->stream_slice_align <= 524288u) {
+        size_t target = 262144u;
+        size_t cap = (opts->stream_slice_align <= target)
+            ? ((target / opts->stream_slice_align) * opts->stream_slice_align)
+            : opts->stream_slice_align;
+        pool->stream_slice_align = opts->stream_slice_align;
+        pool->stream_slice_cap = cap;
+    }
     pool->fd = opts->use_pread ? opts->fd : -1;
     pool->file_end_off = opts->file_off + opts->src_len;
     pool->on_chunk = opts->on_chunk;
@@ -1838,11 +2892,12 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     for (int k = 0; k < n_chunks; k++) {
         pool->chunks[k].thread_idx = k;
+        if (pipeline) pool->storage[n_chunks + k].thread_idx = k;
     }
     for (int t = 0; t < nthreads; t++) {
-        uint8_t *rmap = (uint8_t *)malloc(65536u);
+        uint8_t *rmap = (uint8_t *)malloc(65536u + 4u);
         if (!rmap) {
-            for (int j = 0; j < t; j++) free(pool->worker_rmap[j]);
+            for (int j = 0; j < t; j++) { free(pool->worker_rmap[j]); free(pool->worker_slice[j]); }
             pthread_mutex_destroy(&pool->mu);
             pthread_cond_destroy(&pool->cond_work);
             pthread_cond_destroy(&pool->cond_main);
@@ -1851,13 +2906,19 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
             return -1;
         }
         for (int v = 0; v < 256; v++) rmap[v] = (uint8_t)v;
+        memset(rmap + 65536u, 0, 4u);
         pool->worker_rmap[t] = rmap;
+        if (pool->stream_slice_cap > 0) {
+            pool->worker_slice[t] = (uint8_t *)malloc(pool->stream_slice_cap);
+        }
     }
 
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
-    if (sub_chunk < 256u * 1024u) sub_chunk = 256u * 1024u;
-    /* Thread 0 runs libz/zlib-ng Z_NO_FLUSH (~1.5x faster than speculative uint16 decode) */
-    size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
+    if (sub_chunk < 128u * 1024u) sub_chunk = 128u * 1024u;
+    /* Thread 0 decodes the wave's first chunk from a real dictionary with the
+     * same u8 decoder kernel at the same speed as the speculative chunks, so
+     * it gets the same compressed size as every other chunk. */
+    size_t t0_chunk = use_ws ? sub_chunk : (sub_chunk + sub_chunk / 2u);
     size_t wave_comp_bytes = t0_chunk + (size_t)(n_chunks - 1) * sub_chunk;
     size_t wave_in_cap = wave_comp_bytes + PF_TAIL_BYTES + 256u * 1024u;
 
@@ -1888,7 +2949,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
             pthread_cond_destroy(&reader.cond_done);
             pread_fallback = (uint8_t *)malloc(wave_in_cap);
             if (!pread_fallback) {
-                for (int t = 0; t < nthreads; t++) free(pool->worker_rmap[t]);
+                for (int t = 0; t < nthreads; t++) { free(pool->worker_rmap[t]); free(pool->worker_slice[t]); }
                 pthread_mutex_destroy(&pool->mu);
                 pthread_cond_destroy(&pool->cond_work);
                 pthread_cond_destroy(&pool->cond_main);
@@ -1934,7 +2995,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
             pthread_cond_destroy(&reader.cond_done);
         }
         free(pread_fallback);
-        for (int t = 0; t < nthreads; t++) free(pool->worker_rmap[t]);
+        for (int t = 0; t < nthreads; t++) { free(pool->worker_rmap[t]); free(pool->worker_slice[t]); }
         pthread_mutex_destroy(&pool->mu);
         pthread_cond_destroy(&pool->cond_work);
         pthread_cond_destroy(&pool->cond_main);
@@ -2013,12 +3074,13 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
         size_t start_rel_bit = (size_t)(global_bit & 7ULL);
         int k_act = 1;
-        if (rem_bytes <= t0_chunk + 256u * 1024u) {
+        size_t min_tail = sub_chunk < (256u * 1024u) ? sub_chunk : (256u * 1024u);
+        if (rem_bytes <= t0_chunk + min_tail) {
             k_act = 1;
         } else {
             for (int k = 1; k < n_chunks; k++) {
                 size_t cand_off = t0_chunk + (size_t)(k - 1) * sub_chunk;
-                if (cand_off + 256u * 1024u < rem_bytes) {
+                if (cand_off + min_tail < rem_bytes) {
                     k_act = k + 1;
                 } else {
                     break;
@@ -2045,6 +3107,14 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         atomic_store_explicit(&pool->next_dec, 1, memory_order_relaxed);
         if (pool->t_act > 1) pool->wave_bar_target = pool->bar_gen + 1u;
         pf_dispatch_phase(pool, PF_PHASE_DECODE);
+        /* Workers have joined. Only the previous wave is visible to the
+         * consumer; global_out still describes that wave, not the new one. */
+        if (pool->consume_count) {
+            if (pool->consume_err) { final_rc = -1; break; }
+            int rc = opts->on_wave ? opts->on_wave(global_out, opts->ctx) : 0;
+            if (rc) { final_rc = rc == 2 ? 0 : -1; break; }
+            pool->consume_count = 0;
+        }
 
         size_t cur_expected_bit = start_rel_bit;
         bool wave_stream_end = false;
@@ -2140,35 +3210,37 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
         if (final_rc != 0) break;
 
+        pool->consume = pool->chunks;
+        pool->consume_count = k_act;
         pool->consume_err = 0;
         atomic_store_explicit(&pool->next_cons, 0, memory_order_relaxed);
-        pf_dispatch_phase(pool, PF_PHASE_CONSUME);
-        if (pool->consume_err != 0) {
-            final_rc = -1;
-            break;
+        /* Never queue the last or a partial wave: drain it synchronously.
+         * The dictionary above was copied before either bank can be reused. */
+        if (pipeline && !wave_stream_end && k_act == n_chunks &&
+            rem_bytes > 2 * wave_comp_bytes + PF_TAIL_BYTES) {
+            pool->chunks = pool->chunks == pool->storage ? pool->storage + n_chunks : pool->storage;
+        } else {
+            pf_dispatch_phase(pool, PF_PHASE_CONSUME);
+            pool->consume_count = 0;
+            if (pool->consume_err) { final_rc = -1; break; }
+            int rc = opts->on_wave ? opts->on_wave(global_out, opts->ctx) : 0;
+            if (rc) { final_rc = rc == 2 ? 0 : -1; break; }
         }
 
-        if (opts->on_wave) {
-            int wrc = opts->on_wave(global_out, opts->ctx);
-            if (wrc == 2) {
-                final_rc = 0;
-                break;
-            }
-            if (wrc != 0) {
-                final_rc = -1;
-                break;
-            }
-        }
-
-        for (int k = 0; k < k_act; k++) {
+        size_t keep_out = chunk_comp * 16u;
+        if (keep_out < 1u * 1024u * 1024u) keep_out = 1u * 1024u * 1024u;
+        if (keep_out > 12u * 1024u * 1024u) keep_out = 12u * 1024u * 1024u;
+        size_t keep_spec = keep_out / 2u;
+        /* Trim the idle bank only, never the queued output. */
+        for (int k = 0; k < n_chunks; k++) {
             pf_chunk_state *c = &pool->chunks[k];
-            if (c->out_cap > 24u * 1024u * 1024u) {
-                uint8_t *shrunk = (uint8_t *)realloc(c->out_buf, 12u * 1024u * 1024u);
-                if (shrunk) { c->out_buf = shrunk; c->out_cap = 12u * 1024u * 1024u; }
+            if (c->out_cap > keep_out * 2u) {
+                uint8_t *shrunk = (uint8_t *)realloc(c->out_raw, PF_WIN_SIZE + keep_out + 32u);
+                if (shrunk) { c->out_raw = shrunk; c->out_buf = shrunk + PF_WIN_SIZE; c->out_cap = keep_out; }
             }
-            if (c->spec_cap > 12u * 1024u * 1024u) {
-                uint16_t *shrunk = (uint16_t *)realloc(c->spec_buf, 6u * 1024u * 1024u * sizeof(uint16_t));
-                if (shrunk) { c->spec_buf = shrunk; c->spec_cap = 6u * 1024u * 1024u; }
+            if (c->spec_cap > keep_spec * 2u) {
+                uint16_t *shrunk = (uint16_t *)realloc(c->spec_raw, (PF_WIN_SIZE + keep_spec + 32u) * sizeof(uint16_t));
+                if (shrunk) { c->spec_raw = shrunk; c->spec_buf = shrunk + PF_WIN_SIZE; c->spec_cap = keep_spec; }
             }
         }
 
@@ -2213,12 +3285,13 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         pthread_join(pool->tids[t], NULL);
     }
 
-    for (int k = 0; k < n_chunks; k++) {
-        free(pool->chunks[k].spec_buf);
-        free(pool->chunks[k].out_buf);
+    for (int k = 0; k < (pipeline ? 2 * n_chunks : n_chunks); k++) {
+        free(pool->storage[k].spec_raw);
+        free(pool->storage[k].out_raw);
     }
     for (int t = 0; t < nthreads; t++) {
         free(pool->worker_rmap[t]);
+        free(pool->worker_slice[t]);
     }
     pthread_mutex_destroy(&pool->mu);
     pthread_cond_destroy(&pool->cond_work);
@@ -2228,4 +3301,165 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     if (total_out_bytes) *total_out_bytes = global_out;
     return final_rc;
+}
+
+int bp_fast_zlib_inflate_into(const uint8_t *src, size_t src_len,
+                              uint8_t *dst, size_t dst_cap, size_t *out_len) {
+    if (!src || !dst || !out_len || src_len < 6u) return -1;
+    uint8_t cmf = src[0], flg = src[1];
+    if ((cmf & 0x0Fu) != 8u || (cmf >> 4) > 7u) return 1;
+    if ((((unsigned)cmf << 8) | (unsigned)flg) % 31u != 0u) return 1;
+    if (flg & 0x20u) return 1; /* preset dictionary -> fallback */
+
+    pthread_once(&pf_fixed_once, pf_init_fixed_trees);
+
+    const uint8_t *buf = src + 2u;
+    size_t buf_len = src_len - 2u;
+    size_t bit_limit = buf_len * 8u;
+    size_t pos = 0;
+    size_t out_pos = 0;
+
+    pf_huff_pair dyn_huff;
+
+    for (;;) {
+        if (pos + 3u > bit_limit) return -1;
+        uint32_t hdr = pf_read_bits(buf, buf_len, &pos, bit_limit, 3);
+        if (hdr == UINT32_MAX) return -1;
+        unsigned bfinal = hdr & 1u;
+        unsigned btype  = (hdr >> 1) & 3u;
+        if (btype == 3u) return -1;
+
+        if (btype == 0u) {
+            size_t byte_p = (pos + 7u) >> 3;
+            if (byte_p + 4u > buf_len) return -1;
+            uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
+            uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
+            if (slen != (uint16_t)(~snlen)) return -1;
+            byte_p += 4u;
+            if (byte_p + (size_t)slen > buf_len) return -1;
+            if (out_pos + (size_t)slen > dst_cap) return 1;
+            memcpy(dst + out_pos, buf + byte_p, slen);
+            out_pos += slen;
+            pos = (byte_p + (size_t)slen) * 8u;
+        } else {
+            const pf_huff_pair *hp = &pf_fixed_huff_lit2;
+            if (btype == 2u) {
+                if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &dyn_huff) != 0) {
+                    return -1;
+                }
+                pf_pack_lit_pairs(dyn_huff.ltab);
+                hp = &dyn_huff;
+            }
+
+            const uint32_t * restrict ltab = hp->ltab;
+            const uint32_t * restrict dtab = hp->dtab;
+            const uint8_t *in_p = buf + (pos >> 3);
+            const uint8_t *in_end = buf + buf_len;
+            const uint8_t *in_safe_end = (buf_len >= 16u) ? (in_end - 16u) : buf;
+            unsigned bit_rem = (unsigned)(pos & 7u);
+            uint64_t bb = 0;
+            int cnt = 0;
+            if (in_p + 8 <= in_end) {
+                if (bit_rem == 0u) {
+                    bb = pf_load_le64(in_p);
+                    in_p += 7;
+                    cnt = 56;
+                } else {
+                    bb = pf_load_le64(in_p) >> bit_rem;
+                    in_p += 8;
+                    cnt = 64 - (int)bit_rem;
+                }
+            } else {
+                size_t rem = (in_p < in_end) ? (size_t)(in_end - in_p) : 0;
+                uint64_t w = 0;
+                for (size_t i = 0; i < rem; i++) w |= (uint64_t)in_p[i] << (i * 8u);
+                bb = w >> bit_rem;
+                in_p += rem;
+                cnt = (int)(rem * 8u) - (int)bit_rem;
+                if (cnt < 0) cnt = 0;
+            }
+
+            uint8_t *out_p = dst + out_pos;
+            uint8_t *out_safe_end = dst + ((dst_cap >= 320u) ? (dst_cap - 320u) : 0u);
+            int frc = pf_u8_checked_fast_block(hp, &in_p, in_safe_end, dst, &out_p, out_safe_end, &bb, &cnt);
+            if (PF_UNLIKELY(frc < 0)) return -1;
+            out_pos = (size_t)(out_p - dst);
+            if (frc > 0) goto single_block_done;
+            if (cnt < 64) bb &= (1ULL << cnt) - 1ULL;
+
+            /* Careful tail near end of input or output buffer */
+            for (;;) {
+                if (cnt < 56) {
+                    if (in_p + 8 <= in_end) {
+                        bb |= pf_load_le64(in_p) << cnt;
+                        in_p += (63 - cnt) >> 3;
+                        cnt |= 56;
+                    } else {
+                        while (cnt <= 56 && in_p < in_end) {
+                            bb |= (uint64_t)(*in_p++) << cnt;
+                            cnt += 8;
+                        }
+                    }
+                }
+                uint32_t te = pf_lookup_lit(ltab, bb);
+                if (te == 0) return -1;
+                if (te & PF_ENTRY_LIT) {
+                    int tlen = (int)(uint8_t)te;
+                    if (cnt < tlen) return -1;
+                    bb >>= tlen;
+                    cnt -= tlen;
+                    unsigned nlit = (te >> 24) & 3u;
+                    if (nlit == 0u) nlit = 1u;
+                    if (out_pos + (size_t)nlit > dst_cap) return 1;
+                    dst[out_pos++] = (uint8_t)(te >> 8);
+                    if (nlit == 2u) dst[out_pos++] = (uint8_t)(te >> 16);
+                } else if (te & PF_ENTRY_EOB) {
+                    int tlen = (int)(uint8_t)te;
+                    if (cnt < tlen) return -1;
+                    bb >>= tlen;
+                    cnt -= tlen;
+                    break;
+                } else {
+                    uint32_t ltot = (uint8_t)te;
+                    uint32_t llen = (uint8_t)(te >> 8);
+                    uint32_t lex = ltot - llen;
+                    uint32_t lbase = te >> 16;
+                    if (cnt < (int)ltot) return -1;
+                    uint32_t mlen = lbase + (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+                    bb >>= ltot;
+                    cnt -= (int)ltot;
+                    if (hp->dist_nz == 0) return -1;
+                    if (cnt < 28) {
+                        while (cnt <= 56 && in_p < in_end) {
+                            bb |= (uint64_t)(*in_p++) << cnt;
+                            cnt += 8;
+                        }
+                    }
+                    uint32_t de = pf_lookup_dist(dtab, bb);
+                    if (de == 0) return -1;
+                    uint32_t dtot = (uint8_t)de;
+                    uint32_t dlen = (uint8_t)(de >> 8);
+                    uint32_t dex = dtot - dlen;
+                    uint32_t dbase = de >> 16;
+                    if (cnt < (int)dtot) return -1;
+                    uint32_t dist = dbase + (uint32_t)((bb >> dlen) & ((1ULL << dex) - 1ULL));
+                    bb >>= dtot;
+                    cnt -= (int)dtot;
+                    if (dist > out_pos) return -1;
+                    if (out_pos + mlen > dst_cap) return 1;
+                    uint8_t *dst_p = dst + out_pos;
+                    const uint8_t *src_p = dst_p - dist;
+                    for (uint32_t k = 0; k < mlen; k++) dst_p[k] = src_p[k];
+                    out_pos += mlen;
+                }
+            }
+single_block_done:
+            pos = (size_t)(in_p - buf) * 8u - (size_t)cnt;
+        }
+
+        if (bfinal) {
+            *out_len = out_pos;
+            return 0;
+        }
+    }
 }

@@ -2,7 +2,13 @@
 #ifndef BP_INTERNAL_H
 #define BP_INTERNAL_H
 
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "kret_pdf_engine.h"
+
+#define BP_MAX_CS_COMPS 8
 #include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -62,6 +68,22 @@ static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t of
 #define M_PI 3.14159265358979323846
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define BP_ALWAYS_INLINE static inline __attribute__((always_inline))
+#define BP_NOINLINE      __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define BP_ALWAYS_INLINE static __forceinline
+#define BP_NOINLINE      __declspec(noinline)
+#else
+#define BP_ALWAYS_INLINE static inline
+#define BP_NOINLINE
+#endif
+
+/* Finite-value float min/max: compiles to single vminss/vmaxss (x86) or fminnm/fmaxnm (ARM64)
+ * without IEEE NaN branch checks when built with -fno-finite-math-only. */
+BP_ALWAYS_INLINE float bp_minf(float a, float b) { return a < b ? a : b; }
+BP_ALWAYS_INLINE float bp_maxf(float a, float b) { return a > b ? a : b; }
+
 /* ==================== Arena / Memory Helpers ==================== */
 
 typedef struct bp_arena_block {
@@ -72,11 +94,13 @@ typedef struct bp_arena_block {
 } bp_arena_block;
 
 typedef struct bp_arena {
+    struct bp_pdf_font *pdf_fonts;
     bp_arena_block *head;
     size_t default_cap;
 } bp_arena;
 
 static inline void bp_arena_init(bp_arena *a, size_t block_cap) {
+    a->pdf_fonts = NULL;
     a->head = NULL;
     a->default_cap = block_cap ? block_cap : (64 * 1024);
 }
@@ -107,7 +131,10 @@ static inline char *bp_arena_strdup(bp_arena *a, const char *s, size_t n) {
     return p;
 }
 
+void bp_pdf_fonts_free(struct bp_pdf_font *fonts);
 static inline void bp_arena_free(bp_arena *a) {
+    if (a->pdf_fonts) bp_pdf_fonts_free(a->pdf_fonts);
+    a->pdf_fonts = NULL;
     bp_arena_block *b = a->head;
     while (b) {
         bp_arena_block *next = b->next;
@@ -263,6 +290,7 @@ struct bp_val {
             bp_val *dict;
             size_t data_off;   /* Offset into doc->data */
             size_t data_len;   /* Compressed/raw length in bytes */
+            const uint8_t *mem_data; /* Non-NULL: payload lives in memory (inline images), data_off unused */
             int obj_num;
         } stream;
     } u;
@@ -348,8 +376,45 @@ typedef struct bp_surface {
     int w, h;
     float *rgba;               /* Straight RGBA float [0..1], 4 floats per pixel (or premultiplied during group compositing) */
     bool premul;
-    uint8_t *rgba8_direct;     /* Optional direct-to-RGBA8888 output (zero float surface for giant images on tiny RAM) */
+    uint8_t *rgba8_direct;     /* Direct-to-RGBA8888 output (zero 16 MiB float surface) */
+    uint16_t *rgba16;          /* Optional lazy RGBA16 [0..65535] buffer for multi-layer translucent blending */
+    int translucent_strokes;   /* Counter to lazily promote rgba8_direct -> rgba16 on repeated translucent strokes */
+    bool all_opaque;           /* True when destination alpha is uniformly 255 across the surface */
+    void *sbatch;              /* Optional deferred straight-stroke batch for L2-tiled parallel float32 blending */
+    int sbatch_threads;        /* Thread hint for sbatch flush */
 } bp_surface;
+
+void bp_surface_flush_sbatch(bp_surface *surf, int num_threads);
+void bp_surface_free_sbatch(bp_surface *surf);
+
+static inline void bp_surface_flush_rgba16(bp_surface *surf) {
+    if (!surf) return;
+    if (surf->sbatch) bp_surface_flush_sbatch(surf, surf->sbatch_threads);
+    if (!surf->rgba16 || !surf->rgba8_direct) return;
+    size_t n = (size_t)surf->w * (size_t)surf->h * 4u;
+    const uint16_t * restrict s = surf->rgba16;
+    uint8_t * restrict d = surf->rgba8_direct;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t v = ((uint32_t)s[i] + 64u) >> 7;
+        d[i] = v > 255u ? 255u : (uint8_t)v;
+    }
+    free(surf->rgba16);
+    surf->rgba16 = NULL;
+}
+
+static inline bool bp_surface_promote_rgba16(bp_surface *surf) {
+    if (!surf || surf->rgba || !surf->rgba8_direct || surf->premul || !surf->all_opaque) return false;
+    if (surf->rgba16) return true;
+    size_t n = (size_t)surf->w * (size_t)surf->h * 4u;
+    uint16_t *buf = (uint16_t *)malloc(n * sizeof(uint16_t));
+    if (!buf) return false;
+    const uint8_t * restrict s = surf->rgba8_direct;
+    for (size_t i = 0; i < n; i++) {
+        buf[i] = (uint16_t)((uint32_t)s[i] << 7);
+    }
+    surf->rgba16 = buf;
+    return true;
+}
 
 /* Form XObject render cache entry */
 typedef struct bp_form_cache_entry {
@@ -365,11 +430,43 @@ typedef struct bp_shading_cache_entry {
     int obj_num;
     int w, h;
     bp_mat ctm;
-    float *rgba;               /* Straight RGBA float [0..1] */
+    uint8_t *rgba;             /* Straight RGBA8 [0..255] (4x smaller than float32) */
 } bp_shading_cache_entry;
 
 /* Font cache */
 typedef struct bp_font_cache bp_font_cache;
+
+/* Per-document decoded font-program cache (bp_docfonts.c). Created lazily by
+ * the first bp_docfonts_program_acquire() or bp_docfonts_set_limits(); owned
+ * and freed by bp_close() via bp_docfonts_destroy(). */
+typedef struct bp_docfonts bp_docfonts;
+
+/* Bounded per-document exact page render cache (bp_pagecache.c). Created
+ * lazily by bp_render_page(), trimmed by bp_trim_caches() and destroyed by
+ * bp_close(). The document owns the slot; touch it only through the
+ * pagecache API, whose slot operations are atomic. */
+typedef struct bp_pagecache bp_pagecache;
+
+/* Bounded per-document search cache (bp_layout.c). Lazily created by the first
+ * document search, trimmed by bp_trim_caches() and destroyed by bp_close().
+ * The slot is attached atomically; use the bp_layout_searchcache_* helpers
+ * for trim/destroy. */
+typedef struct bp_searchcache bp_searchcache;
+
+/* Opt-in bounded adjacent page prefetch (bp_prefetch.c / bp_prefetch.h).
+ * Created lazily by the first valid bp_doc_prefetch_note_manual_nav(), trimmed
+ * by bp_trim_caches() and joined/freed by bp_close(). NULL unless the viewer
+ * opted in, so the default render path pays nothing. */
+typedef struct bp_prefetch bp_prefetch;
+
+/* Bounded per-document reusable page display list (bp_dlist.c). Lazily
+ * attached through bp_dlist_slot_acquire(), trimmed by bp_trim_caches() and
+ * destroyed by bp_close(). NULL until a render opts in, so documents that
+ * never render pay nothing. */
+typedef struct bp_dlist bp_dlist;
+bp_dlist *bp_dlist_slot_acquire(bp_dlist **slot, size_t doc_mem_budget_bytes);
+void bp_dlist_trim_slot(bp_dlist **slot);
+void bp_dlist_destroy_slot(bp_dlist **slot);
 
 struct bp_doc {
     const uint8_t *data;
@@ -408,6 +505,11 @@ struct bp_doc {
     int sh_cache_cap;
 
     bp_font_cache *fonts;
+    bp_docfonts *docfonts;     /* LAZY decoded embedded-font program cache; NULL until first use */
+    bp_pagecache *pagecache;   /* LAZY bounded exact page render cache; NULL until a repeat render */
+    bp_searchcache *searchcache; /* LAZY bounded ordered-span document search cache */
+    bp_prefetch *prefetch;     /* OPT-IN lazy adjacent page prefetch; NULL until a manual-navigation request */
+    bp_dlist *dlist;           /* LAZY bounded reusable page display list; NULL until a render needs it */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 };
@@ -455,6 +557,12 @@ static inline float bp_clampf(float x, float lo, float hi) {
     return x < lo ? lo : (x > hi ? hi : x);
 }
 
+static inline uint8_t bp_f32_to_u8(float x) {
+    if (x <= 0.0f) return 0u;
+    if (x >= 1.0f) return 255u;
+    return (uint8_t)(x * 255.0f + 0.5f);
+}
+
 static inline double bp_clampd(double x, double lo, double hi) {
     return x < lo ? lo : (x > hi ? hi : x);
 }
@@ -487,6 +595,10 @@ int64_t bp_doc_read_bytes(bp_doc *doc, uint8_t *dst, size_t want, size_t off);
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads);
+int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                                 bp_mat ctm, float alpha, bp_blend_mode bm,
+                                 bp_surface *surf, int num_threads,
+                                 float fill_r, float fill_g, float fill_b);
 
 /* bp_ps.c */
 typedef struct bp_ps_func bp_ps_func;
@@ -631,6 +743,10 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+typedef struct { int lo, hi; } bp_clip_row;
+bool bp_clip_shrink(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask,
+                    bp_surface *surf, bp_clip_row *rows, const uint8_t *previous,
+                    int *act_y0, int *act_y1);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h);
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,

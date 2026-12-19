@@ -1,4 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -165,6 +171,7 @@ typedef enum ps_ast_kind {
 typedef struct ps_ast_node ps_ast_node;
 struct ps_ast_node {
     ps_ast_kind kind;
+    uint32_t rep_extra; /* Extra identical consecutive { body } if repetitions folded at parse time */
     union {
         double num;
         int bval;
@@ -420,12 +427,83 @@ static inline void ps_skip_ws_comments(const uint8_t *src, size_t len, size_t *p
     *pos = p;
 }
 
+typedef struct ps_proc_intern {
+    uint64_t hash;
+    size_t off;
+    size_t len;
+    ps_ast_node node;
+} ps_proc_intern;
+
+/* Word-at-a-time hash for the proc-body intern cache (any deterministic hash
+ * works here; equality is always checked by memcmp). */
+static inline uint64_t ps_fnv1a(const uint8_t *p, size_t n) {
+    uint64_t h = 14695981039346656037ULL ^ (uint64_t)n;
+    size_t i = 0;
+    while (i + 8 <= n) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        h ^= w;
+        h *= 1099511628211ULL;
+        h ^= h >> 29;
+        i += 8;
+    }
+    while (i < n) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+        i++;
+    }
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    return h ? h : 1ULL;
+}
+
+/* Finds the '}' matching an already consumed '{'. Common case is a flat body
+ * with no nested braces and no comments; memchr locates the '}' with wide
+ * loads and two more calls prove the flat case before falling back. */
+static bool ps_scan_matching_brace(const uint8_t *src, size_t len, size_t start, size_t *out_end) {
+    if (start <= len) {
+        const uint8_t *base = src + start;
+        size_t rem = len - start;
+        const uint8_t *q = (const uint8_t *)memchr(base, '}', rem);
+        if (q) {
+            size_t span = (size_t)(q - base);
+            if (!memchr(base, '{', span) && !memchr(base, '%', span)) {
+                *out_end = start + span;
+                return true;
+            }
+        } else {
+            return false;
+        }
+    }
+    int depth = 1;
+    size_t p = start;
+    while (p < len) {
+        uint8_t c = src[p++];
+        if (c == '{') {
+            depth++;
+        } else if (c == '}') {
+            if (--depth == 0) {
+                *out_end = p - 1;
+                return true;
+            }
+        } else if (c == '%') {
+            while (p < len && src[p] != '\n' && src[p] != '\r') p++;
+        }
+    }
+    return false;
+}
+
 static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_node *out_proc,
                           ps_ast_arena *arena, ps_ast_scratch *scr, int depth) {
     if (depth > 64) return false;
     memset(out_proc, 0, sizeof(*out_proc));
     out_proc->kind = PS_AST_PROC;
     int base = scr->len;
+    size_t prev_if_end = 0;
+    int procs_since_if = 0;
+    ps_proc_intern intern_tab[64];
+    if (depth == 0) memset(intern_tab, 0, sizeof(intern_tab));
 
     while (*pos < len) {
         size_t pos_cur = *pos;
@@ -458,14 +536,41 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
         if (c == '{') {
             (*pos)++;
             ps_ast_node sub;
-            if (!ps_parse_proc(src, len, pos, &sub, arena, scr, depth + 1)) {
-                scr->len = base;
-                return false;
+            bool interned = false;
+            size_t body_start = *pos;
+            size_t body_end = 0;
+            uint64_t bh = 0;
+            if (depth == 0 && ps_scan_matching_brace(src, len, body_start, &body_end)) {
+                size_t blen = body_end - body_start;
+                if (blen <= 4096u) {
+                    bh = ps_fnv1a(src + body_start, blen);
+                    ps_proc_intern *e = &intern_tab[bh & 63u];
+                    if (e->hash == bh && e->len == blen &&
+                        memcmp(src + body_start, src + e->off, blen) == 0) {
+                        sub = e->node;
+                        *pos = body_end + 1u;
+                        interned = true;
+                    }
+                }
+            }
+            if (!interned) {
+                if (!ps_parse_proc(src, len, pos, &sub, arena, scr, depth + 1)) {
+                    scr->len = base;
+                    return false;
+                }
+                if (depth == 0 && bh != 0) {
+                    ps_proc_intern *e = &intern_tab[bh & 63u];
+                    e->hash = bh;
+                    e->off = body_start;
+                    e->len = body_end - body_start;
+                    e->node = sub;
+                }
             }
             if (!ps_scr_push(scr, sub)) {
                 scr->len = base;
                 return false;
             }
+            procs_since_if++;
             continue;
         }
         if (ps_is_delim(c)) {
@@ -480,6 +585,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
         const char *tok = (const char *)(src + start);
 
         ps_ast_node item;
+        item.rep_extra = 0;
         double num = 0.0;
         ps_op_id op;
         bool is_bool = false;
@@ -498,6 +604,36 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
             } else {
                 item.kind = PS_AST_OP;
                 item.u.op = op;
+                if (depth == 0 && op == PS_OP_IF) {
+                    if (prev_if_end > 0 && procs_since_if == 1 &&
+                        scr->len > base && scr->items[scr->len - 1].kind == PS_AST_PROC) {
+                        size_t blk_start = prev_if_end;
+                        ps_skip_ws_comments(src, len, &blk_start);
+                        size_t blk_end = *pos;
+                        if (blk_end > blk_start) {
+                            size_t blk_len = blk_end - blk_start;
+                            uint32_t extra = 0;
+                            while (extra < 0xFFFFFFFEu) {
+                                size_t np = *pos;
+                                ps_skip_ws_comments(src, len, &np);
+                                if (np + blk_len <= len &&
+                                    memcmp(src + np, src + blk_start, blk_len) == 0 &&
+                                    (np + blk_len == len || ps_char_cls[src[np + blk_len]] != 0)) {
+                                    extra++;
+                                    *pos = np + blk_len;
+                                } else {
+                                    break;
+                                }
+                            }
+                            item.rep_extra = extra;
+                        }
+                    }
+                    prev_if_end = *pos;
+                    procs_since_if = 0;
+                } else if (depth == 0 && op == PS_OP_IFELSE) {
+                    prev_if_end = 0;
+                    procs_since_if = 0;
+                }
             }
         } else {
             scr->len = base;
@@ -1340,6 +1476,7 @@ typedef struct repeat_if_info {
 #endif
     void *jit_mem;
     size_t jit_size;
+    int esc_cache;      /* 0 = unknown, 1 = not escape shape, 2 = escape shape */
 } repeat_if_info;
 
 typedef enum bc_op {
@@ -1348,7 +1485,7 @@ typedef enum bc_op {
     BC_OP,
     BC_JZ,
     BC_JMP,
-    BC_REPEAT_IF
+    BC_REPEAT_IF, BC_REPEAT_PAIR
 } bc_op;
 
 typedef struct bc_insn {
@@ -1369,10 +1506,15 @@ struct bp_ps_prog {
     repeat_if_info *repeats;
     int repeats_len;
     int repeats_cap;
+    int *bias, steps, divisor, resume;
+    int steps_bmin, steps_bmax;
+    void *psf;                  /* cached fast-path plan (bp_ps_fast.h) */
 };
 
 static void ps_prog_free(bp_ps_prog *p) {
     if (!p) return;
+    free(p->bias);
+    free(p->psf);
     free(p->code);
     for (int i = 0; i < p->repeats_len; i++) {
         free(p->repeats[i].consts);
@@ -1622,7 +1764,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri);
 static bool jit_compile_repeat2_a64(repeat_if_info *ri);
 #endif
 
-static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint64_t repeat_count, repeat_if_info *out) {
+static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint64_t repeat_count, repeat_if_info *out, bool paired) {
     memset(out, 0, sizeof(*out));
     out->repeat_count = repeat_count;
     out->R = sum->max_slot_read;
@@ -1687,6 +1829,9 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     for (int j = 0; j < out->n_nc; j++) {
         ir_count_uses(dag, sum->out_exprs[out->nc_slots[j]], b.use_cnt, vis);
     }
+    /* A paired loop replaces VM instructions, so preserve the rounding
+     * boundary between multiply and add rather than emitting FMA. */
+    if (paired) memset(b.use_cnt, 0, (size_t)dag->len * sizeof(int));
 
     memset(vis, 0, (size_t)dag->len + 1);
     bool ok = ir_collect_consts(&b, sum->cond_expr, vis);
@@ -1749,6 +1894,7 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     out->n_insns = b.n_insns;
     out->cond_reg = cond_reg;
     out->total_regs = b.next_reg;
+    if (paired) return true;
 #if BP_PS_HAVE_JIT_X64
     if (bp_cpu_has_avx2()) {
         jit_compile_repeat4(out);
@@ -1809,9 +1955,27 @@ static bool emit_ifelse(bp_ps_prog *prog, const ps_ast_node *tproc, const ps_ast
     return true;
 }
 
-/* Flatten empty-branch ifelse patterns in a temporary item array */
-static bool normalize_proc_items(const ps_ast_node *src, int src_len, ps_ast_node **out_items, int *out_len) {
-    ps_ast_node *arr = (ps_ast_node *)malloc((size_t)(src_len * 2 + 1) * sizeof(ps_ast_node));
+/* Flatten empty-branch ifelse patterns only when present (zero alloc in the common case). */
+static bool normalize_proc_items(const ps_ast_node *src, int src_len,
+                                 const ps_ast_node **out_items, ps_ast_node **out_owned, int *out_len) {
+    bool needs_norm = false;
+    for (int i = 0; i + 2 < src_len; i++) {
+        if (src[i].kind == PS_AST_PROC &&
+            src[i + 1].kind == PS_AST_PROC &&
+            src[i + 2].kind == PS_AST_OP &&
+            src[i + 2].u.op == PS_OP_IFELSE &&
+            (src[i].u.proc.len == 0 || src[i + 1].u.proc.len == 0)) {
+            needs_norm = true;
+            break;
+        }
+    }
+    if (!needs_norm) {
+        *out_items = src;
+        *out_owned = NULL;
+        *out_len = src_len;
+        return true;
+    }
+    ps_ast_node *arr = (ps_ast_node *)malloc((size_t)(src_len > 0 ? src_len : 1) * sizeof(ps_ast_node));
     if (!arr) return false;
     int len = 0;
     for (int i = 0; i < src_len; i++) {
@@ -1822,16 +1986,16 @@ static bool normalize_proc_items(const ps_ast_node *src, int src_len, ps_ast_nod
             src[i + 2].u.op == PS_OP_IFELSE) {
             if (src[i].u.proc.len == 0) {
                 /* {} { body } ifelse -> not { body } if */
-                arr[len++] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_NOT}};
+                arr[len++] = (ps_ast_node){PS_AST_OP, 0, {.op = PS_OP_NOT}};
                 arr[len++] = src[i + 1];
-                arr[len++] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_IF}};
+                arr[len++] = (ps_ast_node){PS_AST_OP, 0, {.op = PS_OP_IF}};
                 i += 2;
                 continue;
             }
             if (src[i + 1].u.proc.len == 0) {
                 /* { body } {} ifelse -> { body } if */
                 arr[len++] = src[i];
-                arr[len++] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_IF}};
+                arr[len++] = (ps_ast_node){PS_AST_OP, 0, {.op = PS_OP_IF}};
                 i += 2;
                 continue;
             }
@@ -1839,6 +2003,7 @@ static bool normalize_proc_items(const ps_ast_node *src, int src_len, ps_ast_nod
         arr[len++] = src[i];
     }
     *out_items = arr;
+    *out_owned = arr;
     *out_len = len;
     return true;
 }
@@ -1952,12 +2117,104 @@ typedef struct if_match_memo {
     const ps_ast_node *body_items;
     int body_len;
 } if_match_memo;
+/* A repeated composition of two independent conditionals is not a run
+ * of either conditional. Compare both symbolic transitions in one DAG. */
+static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *cursor,
+                      sym_dag *dag, const if_summary *second) {
+    int end = *cursor;
+    if_summary first;
+    repeat_if_info pair[2] = {0};
+    unsigned count = 0;
+    /* Long alternating runs repeat the same few blocks thousands of times;
+     * remembering the summaries of the last few distinct source slices skips
+     * re-running the symbolic DAG pass on every copy. */
+    struct { uint64_t hash; const ps_ast_node *cond; int clen; const ps_ast_node *body; int blen; if_summary sum; } scache[64];
+    memset(scache, 0, sizeof(scache));
+    /* Check eligibility before scanning a long alternating run. Otherwise
+     * rejected pairs would rescan the entire suffix at each conditional. */
+    while (end < len) {
+        int pos = end;
+        for (int j = 0; j < 2; j++) {
+            int p = pos;
+            while (p < len && is_straight_line_item(&items[p])) p++;
+            if (p + 1 >= len || items[p].kind != PS_AST_PROC || items[p+1].kind != PS_AST_OP ||
+                items[p+1].u.op != PS_OP_IF || items[p+1].rep_extra) goto done;
+            if_summary s;
+            const ps_ast_node *cnd = items + pos;
+            int clen = p - pos;
+            const ps_ast_node *bdy = items[p].u.proc.items;
+            int blen = items[p].u.proc.len;
+            uint64_t ch = ast_slice_hash(cnd, clen) ^ (ast_slice_hash(bdy, blen) * 0xbf58476d1ce4e5b9ULL);
+            if (ch == 0) ch = 1;
+            int sq = (int)(ch & 63u);
+            bool cached = false;
+            if (scache[sq].hash == ch && scache[sq].cond &&
+                ast_slice_eq(scache[sq].cond, scache[sq].clen, cnd, clen) &&
+                ast_slice_eq(scache[sq].body, scache[sq].blen, bdy, blen)) {
+                s = scache[sq].sum;
+                cached = true;
+            }
+            if (!cached) {
+                if (!try_summarize_if(dag, cnd, clen, bdy, blen, &s)) goto done;
+                scache[sq].hash = ch;
+                scache[sq].cond = cnd;
+                scache[sq].clen = clen;
+                scache[sq].body = bdy;
+                scache[sq].blen = blen;
+                scache[sq].sum = s;
+            }
+            if (!count && !j) first = s;
+            else if (!summaries_equal(&s, j ? second : &first)) goto done;
+            pos = p + 2;
+        }
+        end = pos;
+        count++;
+        if (count != 4) continue;
+        if (!build_repeat_if_info(dag, &first, count, pair, true) ||
+            !build_repeat_if_info(dag, second, count, pair+1, true)) goto reject;
+        /* Only accelerate numeric transitions with one independent unit counter.
+         * The other guard must neither read nor write that counter. */
+        if (pair[0].n_cnt != 1 || pair[0].cnt_deltas[0] != 1.0 ||
+            pair[1].R > pair[0].cnt_slots[0] || pair[1].n_cnt) goto reject;
+        for (int j = 0; j < 2; j++) {
+            for (int k = 0; k < pair[j].K; k++) if (pair[j].out_is_bool[k]) goto reject;
+            for (int k = 0; k < pair[j].n_insns; k++) {
+                switch (pair[j].insns[k].op) {
+                    case IR_ADD: case IR_SUB: case IR_MUL: case IR_NEG: case IR_LT:
+                    case IR_SIN: case IR_COS: case IR_ABS: case IR_EQ: case IR_LNOT: break;
+                    default: goto reject;
+                }
+            }
+        }
+    }
+done:
+    if (count < 4) goto reject;
+    pair[0].repeat_count = pair[1].repeat_count = count;
+    int idx = prog->repeats_len;
+    if (idx + 2 > prog->repeats_cap) {
+        int cap = idx * 2 + 8;
+        repeat_if_info *r = realloc(prog->repeats, (size_t)cap * sizeof(*r));
+        if (!r) goto reject;
+        prog->repeats = r;
+        prog->repeats_cap = cap;
+    }
+    if (!bc_emit(prog, (bc_insn){BC_REPEAT_PAIR, {.repeat_idx = idx}})) goto reject;
+    memcpy(prog->repeats + idx, pair, sizeof(pair));
+    prog->repeats_len += 2;
+    prog->repeats[idx].esc_cache = 0; prog->repeats[idx + 1].esc_cache = 0;
+    *cursor = end;
+    return true;
+reject:
+    for (int j = 0; j < 2; j++) { free(pair[j].insns); free(pair[j].consts); }
+    return false;
+}
 
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, int raw_len, int depth) {
     if (depth > 64) return false;
-    ps_ast_node *items = NULL;
+    const ps_ast_node *items = NULL;
+    ps_ast_node *owned_items = NULL;
     int len = 0;
-    if (!normalize_proc_items(raw_items, raw_len, &items, &len)) return false;
+    if (!normalize_proc_items(raw_items, raw_len, &items, &owned_items, &len)) return false;
 
     int cur = 0;
     while (cur < len) {
@@ -1967,7 +2224,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
 
         if (p0 >= len) {
             for (int k = cur; k < len; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
             }
             cur = len;
             break;
@@ -1980,84 +2237,112 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
         if (!is_if0) {
             /* Emit straight-line prefix, then handle ifelse or malformed proc */
             for (int k = cur; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
             }
             if (p0 + 2 < len && items[p0].kind == PS_AST_PROC &&
                 items[p0 + 1].kind == PS_AST_PROC &&
                 items[p0 + 2].kind == PS_AST_OP && items[p0 + 2].u.op == PS_OP_IFELSE) {
-                if (!emit_ifelse(prog, &items[p0], &items[p0 + 1], depth)) { free(items); return false; }
+                if (!emit_ifelse(prog, &items[p0], &items[p0 + 1], depth)) { free(owned_items); return false; }
                 cur = p0 + 3;
                 continue;
             }
-            free(items);
+            free(owned_items);
             return false;
         }
 
         /* Look ahead for a second consecutive { body } if separated only by straight-line items */
+        uint32_t rep0_extra = items[p0 + 1].rep_extra;
         int p1 = p0 + 2;
         while (p1 < len && is_straight_line_item(&items[p1])) p1++;
         bool is_if1 = (p1 + 1 < len && items[p1].kind == PS_AST_PROC &&
                        items[p1 + 1].kind == PS_AST_OP && items[p1 + 1].u.op == PS_OP_IF);
 
-        if (!is_if1) {
+        if (!is_if1 && rep0_extra == 0) {
             for (int k = cur; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
             }
-            if (!emit_single_if(prog, &items[p0], depth)) { free(items); return false; }
+            if (!emit_single_if(prog, &items[p0], depth)) { free(owned_items); return false; }
             cur = p0 + 2;
             continue;
         }
 
-        /* Summarize if_1 in a shared canonical DAG */
+        /* Summarize either if_1 (normal 2-block lookahead) or if_0 directly (when parse-folded rep0_extra > 0) */
         sym_dag dag;
         dag_init(&dag);
         if_summary sum1;
-        if (!try_summarize_if(&dag, items + p0 + 2, p1 - (p0 + 2),
-                              items[p1].u.proc.items, items[p1].u.proc.len, &sum1)) {
-            dag_free(&dag);
-            for (int k = cur; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
-            }
-            if (!emit_single_if(prog, &items[p0], depth)) { free(items); return false; }
-            cur = p0 + 2;
-            continue;
-        }
-
-        /* Find a suffix of [cur .. p0-1] that matches sum1 */
         int split_c = -1;
-        int search_min = (p0 - cur > 256) ? (p0 - 256) : cur;
-        for (int c = p0 - 1; c >= search_min; c--) {
-            int est_delta = 0;
-            if (estimate_straight_delta(items + c, p0 - c, &est_delta) && est_delta != 1) {
+        uint64_t rep_count = 0;
+        int end_pos = 0;
+
+        if (rep0_extra > 0) {
+            /* Parse-time folded block guarantees [cur .. p0-1] is exact condition of all 1+rep0_extra copies */
+            if (try_summarize_if(&dag, items + cur, p0 - cur,
+                                 items[p0].u.proc.items, items[p0].u.proc.len, &sum1)) {
+                split_c = cur;
+                rep_count = 1ULL + (uint64_t)rep0_extra;
+                end_pos = p0 + 2;
+            } else {
+                dag_free(&dag);
+                for (uint64_t rr = 0; rr <= (uint64_t)rep0_extra; rr++) {
+                    for (int k = cur; k < p0; k++) {
+                        if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
+                    }
+                    if (!emit_single_if(prog, &items[p0], depth)) { free(owned_items); return false; }
+                }
+                cur = p0 + 2;
                 continue;
             }
-            if_summary sum0;
-            if (try_summarize_if(&dag, items + c, p0 - c,
-                                 items[p0].u.proc.items, items[p0].u.proc.len, &sum0) &&
-                summaries_equal(&sum0, &sum1)) {
-                split_c = c;
-                break;
+        } else {
+            if (!try_summarize_if(&dag, items + p0 + 2, p1 - (p0 + 2),
+                                  items[p1].u.proc.items, items[p1].u.proc.len, &sum1)) {
+                dag_free(&dag);
+                for (int k = cur; k < p0; k++) {
+                    if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
+                }
+                if (!emit_single_if(prog, &items[p0], depth)) { free(owned_items); return false; }
+                cur = p0 + 2;
+                continue;
             }
-        }
 
-        if (split_c < 0) {
-            /* if_0 doesn't match if_1; emit if_0 normally and advance to p0+2 so if_1 can match if_2! */
-            dag_free(&dag);
-            for (int k = cur; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+            /* Find a suffix of [cur .. p0-1] that matches sum1 */
+            int search_min = (p0 - cur > 256) ? (p0 - 256) : cur;
+            for (int c = p0 - 1; c >= search_min; c--) {
+                int est_delta = 0;
+                if (estimate_straight_delta(items + c, p0 - c, &est_delta) && est_delta != 1) {
+                    continue;
+                }
+                if_summary sum0;
+                if (try_summarize_if(&dag, items + c, p0 - c,
+                                     items[p0].u.proc.items, items[p0].u.proc.len, &sum0) &&
+                    summaries_equal(&sum0, &sum1)) {
+                    split_c = c;
+                    break;
+                }
             }
-            if (!emit_single_if(prog, &items[p0], depth)) { free(items); return false; }
-            cur = p0 + 2;
-            continue;
-        }
 
-        /* Both if_0 and if_1 matched! Emit setup [cur .. split_c - 1] */
-        for (int k = cur; k < split_c; k++) {
-            if (!emit_straight_item(prog, &items[k])) { dag_free(&dag); free(items); return false; }
-        }
+            if (split_c < 0) {
+                if (roll_pair(prog, items, len, &cur, &dag, &sum1)) {
+                    dag_free(&dag);
+                    continue;
+                }
+                /* if_0 doesn't match if_1; emit if_0 normally and advance to p0+2 so if_1 can match if_2! */
+                dag_free(&dag);
+                for (int k = cur; k < p0; k++) {
+                    if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
+                }
+                if (!emit_single_if(prog, &items[p0], depth)) { free(owned_items); return false; }
+                cur = p0 + 2;
+                continue;
+            }
 
-        uint64_t rep_count = 2;
-        int end_pos = p1 + 2;
+            /* Both if_0 and if_1 matched! Emit setup [cur .. split_c - 1] */
+            for (int k = cur; k < split_c; k++) {
+                if (!emit_straight_item(prog, &items[k])) { dag_free(&dag); free(owned_items); return false; }
+            }
+
+            rep_count = 2ULL + (uint64_t)items[p1 + 1].rep_extra;
+            end_pos = p1 + 2;
+        }
 
         if_match_memo match_memo[64];
         memset(match_memo, 0, sizeof(match_memo));
@@ -2080,7 +2365,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             if (me->hash == mh &&
                 ast_slice_eq(me->cond_items, me->cond_len, c_items, c_len) &&
                 ast_slice_eq(me->body_items, me->body_len, b_items, b_len)) {
-                rep_count++;
+                rep_count += 1ULL + (uint64_t)items[pm + 1].rep_extra;
                 end_pos = pm + 2;
                 continue;
             }
@@ -2094,12 +2379,12 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             me->cond_len = c_len;
             me->body_items = b_items;
             me->body_len = b_len;
-            rep_count++;
+            rep_count += 1ULL + (uint64_t)items[pm + 1].rep_extra;
             end_pos = pm + 2;
         }
 
         repeat_if_info rinfo;
-        if (build_repeat_if_info(&dag, &sum1, rep_count, &rinfo)) {
+        if (build_repeat_if_info(&dag, &sum1, rep_count, &rinfo, false)) {
             if (prog->repeats_len >= prog->repeats_cap) {
                 int ncap = prog->repeats_cap ? prog->repeats_cap * 2 : 8;
                 repeat_if_info *nr = (repeat_if_info *)realloc(prog->repeats, (size_t)ncap * sizeof(repeat_if_info));
@@ -2107,7 +2392,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
                     free(rinfo.consts);
                     free(rinfo.insns);
                     dag_free(&dag);
-                    free(items);
+                    free(owned_items);
                     return false;
                 }
                 prog->repeats = nr;
@@ -2115,10 +2400,11 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             }
             int ridx = prog->repeats_len++;
             prog->repeats[ridx] = rinfo;
+            prog->repeats[ridx].esc_cache = 0;
             bc_insn rbc = {BC_REPEAT_IF, {.repeat_idx = ridx}};
             if (!bc_emit(prog, rbc)) {
                 dag_free(&dag);
-                free(items);
+                free(owned_items);
                 return false;
             }
             dag_free(&dag);
@@ -2126,18 +2412,21 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
         } else {
             /* Fallback: emit unrolled if register budget exceeded */
             dag_free(&dag);
-            for (int k = split_c; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+            for (uint64_t rr = 0; rr <= (uint64_t)rep0_extra; rr++) {
+                for (int k = split_c; k < p0; k++) {
+                    if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
+                }
+                if (!emit_single_if(prog, &items[p0], depth)) { free(owned_items); return false; }
             }
-            if (!emit_single_if(prog, &items[p0], depth)) { free(items); return false; }
             cur = p0 + 2;
         }
     }
 
-    free(items);
+    free(owned_items);
     return true;
 }
 
+#include "bp_int_run.h"
 static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     ps_ast_node root;
     ps_ast_arena arena = {0};
@@ -2161,6 +2450,7 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
         return NULL;
     }
 
+    ps_int_run_compile(prog);
     ps_ast_arena_free(&arena);
     return prog;
 }
@@ -2211,6 +2501,574 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
         }
     }
 }
+/* Match register dependencies, never coefficients or iteration counts. */
+static bool pair_quadratic(const repeat_if_info *a) {
+    const repeat_if_info *b = a + 1;
+    if (a->R != 5 || a->n_consts != 2 || a->n_insns != 9 ||
+        a->n_cond_insns != 4 || a->cond_reg != 10 ||
+        a->out_regs[0] != 13 || a->out_regs[1] != 15 ||
+        b->n_consts != 3 || b->n_insns != 6 || b->n_cond_insns != 6 ||
+        b->cond_reg != 10 || b->out_regs[0] != 0 || b->out_regs[1] != 4) return false;
+    static const ir_insn map[] = {
+        {IR_MUL,7,0,0,0}, {IR_MUL,8,1,1,0}, {IR_ADD,9,7,8,0}, {IR_LT,10,9,5,0},
+        {IR_MUL,11,1,0,0}, {IR_MUL,12,6,11,0}, {IR_ADD,13,3,12,0},
+        {IR_SUB,14,8,7,0}, {IR_ADD,15,4,14,0}
+    };
+    static const ir_insn reset[] = {
+        {IR_MUL,5,0,3,0}, {IR_SIN,6,5,0,0}, {IR_MUL,7,1,3,0},
+        {IR_SIN,8,7,0,0}, {IR_MUL,9,6,8,0}, {IR_LT,10,2,9,0}
+    };
+    for (int j = 0; j < 2; j++) {
+        const ir_insn *p = j ? reset : map, *q = a[j].insns;
+        for (int i = 0; i < a[j].n_insns; i++, p++, q++)
+            if (p->op != q->op || p->dst != q->dst || p->a != q->a ||
+                (p->op != IR_SIN && p->b != q->b)) return false;
+    }
+    return true;
+}
+
+/* Bound the product near equal-sign extrema. For angular distances a,b
+ * in radians (at most pi/2), cos(a)cos(b) <= exp(-(a*a+b*b)/2)
+ * and >= 1-(a*a+b*b)/2. Keep a wide margin for range reduction and
+ * use the original comparison throughout the undecided annulus. */
+static inline bool pair_sine_gt(double u, double v, double threshold) {
+    if (threshold >= 0.8 && fabs(u) < 1e6 && fabs(v) < 1e6) {
+        double p = u - 360.0 * round(u * (1.0/360.0));
+        double q = v - 360.0 * round(v * (1.0/360.0));
+        double a = fabs(p) - 90.0, b = fabs(q) - 90.0;
+        double z = (a*a + b*b) * (0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
+        if (p*q <= 0 || z > 0.224) return false;
+        if (1.0 - z > threshold + 1e-8) return true;
+    }
+    return threshold < sin(u * BP_PS_DEG_TO_RAD) * sin(v * BP_PS_DEG_TO_RAD);
+}
+
+/* Exact single-rounded multiply: prevent contraction into the following add
+ * even when the translation unit is built with contraction enabled. */
+static inline double bp_exact_mul(double a, double b) {
+    double r = a * b;
+#if defined(__aarch64__)
+    __asm__("" : "+w"(r));
+#elif defined(__x86_64__)
+    __asm__("" : "+x"(r));
+#else
+    volatile double v = r;
+    r = v;
+#endif
+    return r;
+}
+static inline int bp_bits_eq2(double ax, double ay, uint64_t bx, uint64_t by) {
+    uint64_t ux, uy;
+    memcpy(&ux, &ax, 8);
+    memcpy(&uy, &ay, 8);
+    return ux == bx && uy == by;
+}
+static inline uint64_t bp_dbits(double v) {
+    uint64_t u;
+    memcpy(&u, &v, 8);
+    return u;
+}
+
+/* Fully specialised quadratic pair: fixed transition and sine guard.
+ * Identical IEEE results to the generic register-IR path; replaces the
+ * power-of-two Brent snapshots with an O(1) state-hash history so that a
+ * cycle is recognised the first time a state repeats, skipping whole cycles
+ * immediately instead of after the snapshot window doubles. */
+static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp) {
+    double *st = stack + sp;
+    double x = st[-1], y = st[-2], cnt = st[-3];
+    const double cx = st[-4], cy = st[-5];
+    const double rad = a[0].consts[0], m2 = a[0].consts[1];
+    const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
+    uint64_t left = a->repeat_count;
+    int written = 0;
+    enum { QH_BITS = 6, QH_N = 1 << QH_BITS, QH_WARM = 192 };
+    uint64_t hx[QH_N], hy[QH_N];
+    int64_t hc[QH_N];
+    uint32_t hst[QH_N];
+    memset(hst, 0, sizeof(hst));
+    uint32_t it = 0;
+    int detect = 1;
+    /* Brent fallback state for orbits longer than the hash warm-up. */
+    int brent = 0;
+    uint64_t b_power = 1, b_period = 0, b_adv = 0;
+    double snapx = 0, snapy = 0;
+    while (left) {
+        left--;
+        it++;
+        double xx = bp_exact_mul(x, x), yy = bp_exact_mul(y, y);
+        double sum = yy + xx;
+        int moved = sum < rad;
+        if (moved) {
+            double xy = bp_exact_mul(y, x);
+            double term = bp_exact_mul(m2, xy);
+            double delta = yy - xx;
+            x = cx + term;
+            y = cy + delta;
+            cnt = cnt + 1.0;
+            written = 3;
+        }
+        double u = bp_exact_mul(x, sc), v = bp_exact_mul(y, sc);
+        if (pair_sine_gt(u, v, thr)) {
+            y = yset;
+            if (!written) written = 2;
+        } else if (!moved) {
+            break; /* Both guards stay false forever. */
+        }
+        if (detect) {
+            uint64_t xb = bp_dbits(x), yb = bp_dbits(y);
+            uint32_t h = (uint32_t)(((xb * 0x9e3779b97f4a7c15ULL) ^ (yb * 0xc2b2ae3d27d4eb4fULL)) >> (64 - QH_BITS));
+            uint32_t s = hst[h];
+            if (s && hx[h] == xb && hy[h] == yb) {
+                uint64_t p = (uint64_t)(it - s);
+                if (p > 0) {
+                    if (fabs(cnt) < 0x1p52 && trunc(cnt) == cnt) {
+                        int64_t adv = (int64_t)cnt - hc[h];
+                        uint64_t q = left / p;
+                        cnt = cnt + (double)(q * (uint64_t)adv);
+                        left %= p;
+                    }
+                    detect = 0;
+                }
+            } else {
+                hst[h] = it; hx[h] = xb; hy[h] = yb; hc[h] = (int64_t)cnt;
+            }
+            if (it == QH_WARM && left) {
+                detect = 0;
+                brent = 1;
+                snapx = x; snapy = y;
+                b_power = 1; b_period = 0; b_adv = 0;
+            }
+        } else if (brent) {
+            if (moved) b_adv++;
+            b_period++;
+            if (x == snapx && y == snapy && bp_dbits(x) == bp_dbits(snapx) && bp_dbits(y) == bp_dbits(snapy) &&
+                left >= b_period &&
+                (!b_adv || (fabs(cnt) < 0x1p52 && trunc(cnt) == cnt))) {
+                if (b_adv) cnt = cnt + (double)((left / b_period) * b_adv);
+                left %= b_period;
+            }
+            if (b_period == b_power) {
+                snapx = x; snapy = y;
+                b_power *= 2; b_period = 0; b_adv = 0;
+            }
+        }
+    }
+    st[-1] = x; st[-2] = y; st[-3] = cnt;
+    if (types && written) memset(types + sp - written, 0, (size_t)written);
+    return written;
+}
+
+static int exec_pair(const repeat_if_info *a, double *stack, uint8_t *types, int sp) {
+    if (sp < a->R || !a->repeat_count) return 0;
+    int c = a->cnt_slots[0];
+    double r[2][BP_PS_IR_REGS_MAX], snapshot[BP_PS_SLOT_MAX];
+    for (int j = 0; j < 2; j++) {
+        for (int k = 0; k < a[j].n_consts; k++) r[j][a[j].R+k] = a[j].consts[k];
+    }
+    for (int k = 0; k < a->R; k++) r[0][k] = stack[sp-1-k];
+    size_t bytes = (size_t)a->K * sizeof(double);
+    int written = 0;
+    /* Two varying values and a trailing counter: use fixed-width transfers
+     * rather than calling memcpy/memcmp with dynamic sizes each iteration. */
+    bool small = a->K == 3 && c == 2 && a[1].R == 2 && a[1].K == 2;
+    memcpy(snapshot, r[0], bytes);
+    unsigned period = 0, power = 1, advances = 0;
+    uint64_t left = a->repeat_count;
+    bool quadratic = small && pair_quadratic(a);
+    if (quadratic) return exec_pair_quad(a, stack, types, sp);
+    while (left) {
+        left--;
+        if (quadratic) {
+            /* Round at IR boundaries, even with contraction enabled. */
+            double x = r[0][0], y = r[0][1];
+            volatile double xx = x*x, yy = y*y;
+            bool moved = xx + yy < r[0][5];
+            if (moved) {
+                volatile double xy = y*x, term = r[0][6]*xy, delta = yy-xx;
+                x = r[0][3] + term;
+                y = r[0][4] + delta;
+                r[0][2] += 1.0;
+                advances++;
+                written = 3;
+            }
+            volatile double u = x*r[1][3], v = y*r[1][3];
+            if (pair_sine_gt(u, v, r[1][2])) {
+                y = r[1][4];
+                if (!written) written = 2;
+            } else if (!moved) break; /* Both guards stay false forever. */
+            r[0][0] = x;
+            r[0][1] = y;
+        } else for (int j = 0; j < 2; j++) {
+            const repeat_if_info *q = a+j;
+            double *v = r[j];
+            if (j) {
+                if (small) memcpy(v, r[0], 2 * sizeof(double));
+                else memcpy(v, r[0], (size_t)q->R * sizeof(double));
+            }
+            exec_ir_range(q->insns, 0, q->n_cond_insns, v);
+            if (!v[q->cond_reg]) continue;
+            exec_ir_range(q->insns, q->n_cond_insns, q->n_insns, v);
+            if (small) {
+                double x = v[q->out_regs[0]], y = v[q->out_regs[1]];
+                r[0][0] = x;
+                r[0][1] = y;
+            } else {
+                double tmp[BP_PS_SLOT_MAX];
+                for (int k = 0; k < q->K; k++) tmp[k] = v[q->out_regs[k]];
+                memcpy(r[0], tmp, (size_t)q->K * sizeof(double));
+            }
+            if (written < q->K) written = q->K;
+            if (!j) { r[0][c] += 1.0; advances++; }
+        }
+        /* Brent detection at pair boundaries. Compare all changing state
+         * bit-for-bit except the independent counter. Skip only whole cycles. */
+        period++;
+        if (!small) snapshot[c] = r[0][c];
+        bool same = small ? !memcmp(snapshot, r[0], 2 * sizeof(double))
+                          : !memcmp(snapshot, r[0], bytes);
+        if (same && left >= period &&
+            (!advances || (fabs(r[0][c]) < 0x1p52 && trunc(r[0][c]) == r[0][c]))) {
+            if (advances) r[0][c] += (double)((left / period) * advances);
+            left %= period;
+        }
+        if (period == power) {
+            if (small) memcpy(snapshot, r[0], 2 * sizeof(double));
+            else memcpy(snapshot, r[0], bytes);
+            power *= 2; period = advances = 0;
+        }
+    }
+    if (types && written) memset(types + sp - written, 0, (size_t)written);
+    for (int k = 0; k < written; k++) stack[sp-1-k] = r[0][k];
+    return written;
+}
+
+
+/* ---- Specialized native escape loop -------------------------------------
+ * Recognizes the quadratic escape loop ("mandelbrot" repeat-if):
+ *   cond: x2 = x*x; y2 = y*y; s = x2 + y2; c = (s < bound)
+ *   body: t = y*x; nx = two*t + cx; d = y2 - x2; ny = cy + d
+ *   nc:   slot0 <- nx, slot1 <- ny; pure counter slot2 += 1
+ * and executes it natively (2x NEON f64x2, 4 lanes at once) with exactly the
+ * same per-lane arithmetic (consts[1] == 2 makes the fused multiply by two
+ * exact) and the same Brent cycle-snapshot schedule as the IR interpreter /
+ * JIT. Pattern-matched on the IR only, so it is valid for any PDF.
+ */
+typedef double esc2d __attribute__((vector_size(16)));
+typedef long long esc2i __attribute__((vector_size(16)));
+
+static inline esc2d esc_mul2(esc2d a, esc2d b) {
+    esc2d r = a * b;
+#if defined(__aarch64__)
+    __asm__("" : "+w"(r));
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__("" : "+x"(r));
+#endif
+    return r;
+}
+static inline esc2d esc_abs2(esc2d a) {
+    esc2i m = { 0x7fffffffffffffffLL, 0x7fffffffffffffffLL };
+    return (esc2d)((esc2i)a & m);
+}
+static inline esc2i esc_brent_mask(esc2d nx, esc2d ny, esc2d snx, esc2d sny, esc2d veps, esc2i am) {
+    /* |nx-snx|<=eps && |ny-sny|<=eps; NaN-ignoring max is fine (cold path rechecks) */
+    esc2d q = __builtin_elementwise_max(esc_abs2(nx - snx), esc_abs2(ny - sny));
+    return (esc2i)(q <= veps) & am;
+}
+
+static bool escape_shape_check(const repeat_if_info *ri) {
+    if (ri->R != 5 || ri->n_consts != 2 || ri->n_insns != 8 || ri->n_cond_insns != 4) return false;
+    if (ri->cond_reg != 10 || ri->total_regs != 15) return false;
+    if (ri->K != 3 || ri->n_cnt != 1 || ri->cnt_slots[0] != 2 || ri->cnt_deltas[0] != 1.0) return false;
+    if (ri->n_nc != 2 || ri->nc_slots[0] != 0 || ri->nc_slots[1] != 1) return false;
+    if (ri->out_regs[0] != 12 || ri->out_regs[1] != 14 || ri->out_regs[2] != 2) return false;
+    if (ri->out_is_bool[0] || ri->out_is_bool[1] || ri->out_is_bool[2]) return false;
+    if (ri->repeat_count < 1) return false;
+    if (!(ri->consts[0] > 0.0) || !(ri->consts[0] <= 1e300)) return false;
+    if (ri->consts[1] != 2.0) return false;
+    static const ir_insn map[8] = {
+        { IR_MUL, 7, 0, 0, 0 }, { IR_MUL, 8, 1, 1, 0 }, { IR_ADD, 9, 7, 8, 0 }, { IR_LT, 10, 9, 5, 0 },
+        { IR_MUL, 11, 1, 0, 0 }, { IR_FMA, 12, 6, 11, 3 }, { IR_SUB, 13, 8, 7, 0 }, { IR_ADD, 14, 4, 13, 0 }
+    };
+    for (int i = 0; i < 8; i++) {
+        const ir_insn *p = &map[i], *q = &ri->insns[i];
+        if (p->op != q->op || p->dst != q->dst || p->a != q->a || p->b != q->b) return false;
+        if (p->op == IR_FMA && q->c != p->c) return false;
+    }
+    return true;
+}
+
+static bool escape_shape(const repeat_if_info *ri) {
+    if (ri->esc_cache) return ri->esc_cache == 2;
+    bool ok = escape_shape_check(ri);
+    ((repeat_if_info *)ri)->esc_cache = ok ? 2 : 1;
+    return ok;
+}
+
+/* scalar single-lane version (scalar shading paths / non-brent repeats) */
+__attribute__((noinline))
+static void escape_lane(const repeat_if_info *ri, double x_in, double y_in, double cnt_in,
+                        double cx, double cy, double *out_x, double *out_y, double *out_cnt) {
+#pragma clang fp contract(off)
+#pragma clang fp reassociate(off)
+    const double bound = ri->consts[0];
+    const uint64_t rep = ri->repeat_count;
+    double x = x_in, y = y_in, ox = x, oy = y;
+    if (rep >= 64) {
+        double snx = x, sny = y;
+        uint64_t lam = 0, power = 1, it = 0;
+        for (;;) {
+            double xx = x * x, yy = y * y;
+            double s = xx + yy;
+            if (!(s < bound)) { ox = x; oy = y; *out_cnt = cnt_in + (double)it; break; }
+            double t = y * x;
+            double nx = __builtin_fma(t, 2.0, cx);
+            double ny = cy + (yy - xx);
+            x = nx; y = ny;
+            lam++;
+            if (it >= 16) {
+                double dx = x - snx; if (dx < 0) dx = -dx;
+                double dy = y - sny; if (dy < 0) dy = -dy;
+                if (dx <= 1e-15 && dy <= 1e-15) {
+                    uint64_t rem = rep - 1ULL - it, phase = rem % lam;
+                    for (uint64_t q = 0; q < phase; q++) {
+                        double px2 = x * x, py2 = y * y;
+                        double t2 = y * x;
+                        double nx2 = __builtin_fma(t2, 2.0, cx);
+                        double ny2 = cy + (py2 - px2);
+                        x = nx2; y = ny2;
+                    }
+                    ox = x; oy = y; *out_cnt = cnt_in + (double)rep;
+                    break;
+                }
+            }
+            if (lam == power) { snx = x; sny = y; power <<= 1; lam = 0; }
+            it++;
+            if (it >= rep) { ox = x; oy = y; *out_cnt = cnt_in + (double)rep; break; }
+        }
+    } else {
+        uint64_t it = 0;
+        for (;;) {
+            double xx = x * x, yy = y * y;
+            double s = xx + yy;
+            if (!(s < bound)) { ox = x; oy = y; *out_cnt = cnt_in + (double)it; break; }
+            double t = y * x;
+            double nx = __builtin_fma(t, 2.0, cx);
+            double ny = cy + (yy - xx);
+            x = nx; y = ny;
+            it++;
+            if (it >= rep) { ox = x; oy = y; *out_cnt = cnt_in + (double)rep; break; }
+        }
+    }
+    *out_x = ox; *out_y = oy;
+}
+
+typedef struct {
+    esc2d x0, y0, x1, y1;       /* state at start of the iteration */
+    esc2d nx0, ny0, nx1, ny1;   /* state after the body update */
+    esc2d cx0, cy0, cx1, cy1;
+    esc2d snx0, sny0, snx1, sny1;
+    double cntin[4], ox[4], oy[4], oc[4];
+    uint32_t active;
+    uint64_t it, lam, power, rep;
+    int done;
+} Esc4;
+
+/* Cold path: lane escapes, Brent match, snapshot bookkeeping, loop end. */
+__attribute__((noinline))
+static void esc4_cold(Esc4 *s, esc2i f0v, esc2i f1v, esc2i b0v, esc2i b1v) {
+    long long fb[4] = { f0v[0], f0v[1], f1v[0], f1v[1] };
+    long long bb[4] = { b0v[0], b0v[1], b1v[0], b1v[1] };
+    uint32_t active = s->active;
+    uint64_t it = s->it, rep = s->rep;
+    uint64_t lam = s->lam + 1, power = s->power;
+    double tx[4], ty[4];
+    if (fb[0] | fb[1] | fb[2] | fb[3]) {
+        *(esc2d *)&tx[0] = s->x0; *(esc2d *)&tx[2] = s->x1;
+        *(esc2d *)&ty[0] = s->y0; *(esc2d *)&ty[2] = s->y1;
+        for (int l = 0; l < 4; l++) {
+            if ((active & (1u << l)) && fb[l]) {
+                s->ox[l] = tx[l]; s->oy[l] = ty[l]; s->oc[l] = s->cntin[l] + (double)it;
+                active &= ~(1u << l);
+            }
+        }
+    }
+    if (active && (bb[0] | bb[1] | bb[2] | bb[3])) {
+        *(esc2d *)&tx[0] = s->nx0; *(esc2d *)&tx[2] = s->nx1;
+        *(esc2d *)&ty[0] = s->ny0; *(esc2d *)&ty[2] = s->ny1;
+        for (int l = 0; l < 4; l++) {
+            if (!((active & (1u << l)) && bb[l])) continue;
+            double snx, sny, cx, cy;
+            if (l == 0) { snx = s->snx0[0]; sny = s->sny0[0]; cx = s->cx0[0]; cy = s->cy0[0]; }
+            else if (l == 1) { snx = s->snx0[1]; sny = s->sny0[1]; cx = s->cx0[1]; cy = s->cy0[1]; }
+            else if (l == 2) { snx = s->snx1[0]; sny = s->sny1[0]; cx = s->cx1[0]; cy = s->cy1[0]; }
+            else { snx = s->snx1[1]; sny = s->sny1[1]; cx = s->cx1[1]; cy = s->cy1[1]; }
+            double dx = tx[l] - snx, dy = ty[l] - sny;
+            if (dx < 0) dx = -dx;
+            if (dy < 0) dy = -dy;
+            if (dx <= 1e-15 && dy <= 1e-15) {
+                uint64_t rem = rep - 1ULL - it, phase = rem % lam;
+                double px = tx[l], py = ty[l];
+                for (uint64_t q = 0; q < phase; q++) {
+                    double px2 = px * px, py2 = py * py;
+                    double t2 = py * px;
+                    double nx2 = __builtin_fma(t2, 2.0, cx);
+                    double ny2 = cy + (py2 - px2);
+                    px = nx2; py = ny2;
+                }
+                s->ox[l] = px; s->oy[l] = py; s->oc[l] = s->cntin[l] + (double)rep;
+                active &= ~(1u << l);
+            }
+        }
+    }
+    if (lam == power) {
+        s->snx0 = s->nx0; s->sny0 = s->ny0; s->snx1 = s->nx1; s->sny1 = s->ny1;
+        power <<= 1; lam = 0;
+    }
+    it++;
+    if (active && it >= rep) {
+        *(esc2d *)&tx[0] = s->nx0; *(esc2d *)&tx[2] = s->nx1;
+        *(esc2d *)&ty[0] = s->ny0; *(esc2d *)&ty[2] = s->ny1;
+        for (int l = 0; l < 4; l++) {
+            if (active & (1u << l)) { s->ox[l] = tx[l]; s->oy[l] = ty[l]; s->oc[l] = s->cntin[l] + (double)rep; }
+        }
+        active = 0;
+    }
+    s->active = active; s->it = it; s->lam = lam; s->power = power;
+    s->done = (active == 0);
+}
+
+__attribute__((noinline))
+static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp) {
+    int base = sp - 1;
+    const double bound = ri->consts[0];
+    const uint64_t rep = ri->repeat_count;
+    Esc4 st;
+    {
+        const char *b = (const char *)&stack4[base];
+        memcpy(&st.x0, b, 16); memcpy(&st.x1, b + 16, 16);
+        memcpy(&st.y0, b - 32, 16); memcpy(&st.y1, b - 16, 16);
+        memcpy(&st.cntin[0], b - 64, 16); memcpy(&st.cntin[2], b - 48, 16);
+        memcpy(&st.cx0, b - 96, 16); memcpy(&st.cx1, b - 80, 16);
+        memcpy(&st.cy0, b - 128, 16); memcpy(&st.cy1, b - 112, 16);
+    }
+    if (rep < 64) {
+        double cinx[4], ciny[4], cix[4], ciy[4];
+        memcpy(cinx, &st.x0, 16); memcpy(cinx + 2, &st.x1, 16);
+        memcpy(ciny, &st.y0, 16); memcpy(ciny + 2, &st.y1, 16);
+        memcpy(cix, &st.cx0, 16); memcpy(cix + 2, &st.cx1, 16);
+        memcpy(ciy, &st.cy0, 16); memcpy(ciy + 2, &st.cy1, 16);
+        for (int l = 0; l < 4; l++) {
+            escape_lane(ri, cinx[l], ciny[l], st.cntin[l], cix[l], ciy[l], &st.ox[l], &st.oy[l], &st.oc[l]);
+        }
+    } else {
+        esc2d x0 = st.x0, y0 = st.y0, x1 = st.x1, y1 = st.y1;
+        const esc2d cx0 = st.cx0, cy0 = st.cy0, cx1 = st.cx1, cy1 = st.cy1;
+        esc2d snx0 = x0, sny0 = y0, snx1 = x1, sny1 = y1;
+        esc2i am0 = { -1LL, -1LL }, am1 = { -1LL, -1LL };
+        const esc2d vbound = { bound, bound };
+        const esc2d veps = { 1e-15, 1e-15 };
+        const esc2d vtwo = { 2.0, 2.0 };
+        const esc2i vzero = { 0LL, 0LL };
+        uint32_t active = 0xFu;
+        uint64_t it = 0, lam = 0, power = 1;
+        /* phase A: iterations 0..15 (no Brent checks yet) */
+        for (;;) {
+            if (it >= 16) break;
+            esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
+            esc2d s0 = xx0 + yy0;
+            esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
+            esc2d s1 = xx1 + yy1;
+            esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
+            esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
+            esc2d t0 = esc_mul2(x0, y0);
+            esc2d nx0 = __builtin_elementwise_fma(t0, vtwo, cx0);
+            esc2d ny0 = cy0 + (yy0 - xx0);
+            esc2d t1 = esc_mul2(x1, y1);
+            esc2d nx1 = __builtin_elementwise_fma(t1, vtwo, cx1);
+            esc2d ny1 = cy1 + (yy1 - xx1);
+            esc2i ev = fail0 | fail1;
+            if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
+                st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
+                st.nx0 = nx0; st.ny0 = ny0; st.nx1 = nx1; st.ny1 = ny1;
+                st.snx0 = snx0; st.sny0 = sny0; st.snx1 = snx1; st.sny1 = sny1;
+                st.active = active; st.it = it; st.lam = lam; st.power = power; st.rep = rep;
+                esc4_cold(&st, fail0, fail1, vzero, vzero);
+                if (st.done) goto out4;
+                x0 = st.nx0; y0 = st.ny0; x1 = st.nx1; y1 = st.ny1;
+                snx0 = st.snx0; sny0 = st.sny0; snx1 = st.snx1; sny1 = st.sny1;
+                active = st.active; it = st.it; lam = st.lam; power = st.power;
+                am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                continue;
+            }
+            x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+            lam++;
+            if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
+            it++;
+            if (__builtin_expect(it >= rep, 0)) {
+                double tx[4], ty[4];
+                *(esc2d *)&tx[0] = x0; *(esc2d *)&tx[2] = x1;
+                *(esc2d *)&ty[0] = y0; *(esc2d *)&ty[2] = y1;
+                for (int l = 0; l < 4; l++) {
+                    if (active & (1u << l)) { st.ox[l] = tx[l]; st.oy[l] = ty[l]; st.oc[l] = st.cntin[l] + (double)rep; }
+                }
+                goto out4;
+            }
+        }
+        /* phase B: iterations >= 16, Brent match check each iteration */
+        for (;;) {
+            esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
+            esc2d s0 = xx0 + yy0;
+            esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
+            esc2d s1 = xx1 + yy1;
+            esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
+            esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
+            esc2d t0 = esc_mul2(x0, y0);
+            esc2d nx0 = __builtin_elementwise_fma(t0, vtwo, cx0);
+            esc2d ny0 = cy0 + (yy0 - xx0);
+            esc2d t1 = esc_mul2(x1, y1);
+            esc2d nx1 = __builtin_elementwise_fma(t1, vtwo, cx1);
+            esc2d ny1 = cy1 + (yy1 - xx1);
+            esc2i bm0 = esc_brent_mask(nx0, ny0, snx0, sny0, veps, am0);
+            esc2i bm1 = esc_brent_mask(nx1, ny1, snx1, sny1, veps, am1);
+            esc2i ev = (fail0 | fail1) | (bm0 | bm1);
+            if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
+                st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
+                st.nx0 = nx0; st.ny0 = ny0; st.nx1 = nx1; st.ny1 = ny1;
+                st.snx0 = snx0; st.sny0 = sny0; st.snx1 = snx1; st.sny1 = sny1;
+                st.active = active; st.it = it; st.lam = lam; st.power = power; st.rep = rep;
+                esc4_cold(&st, fail0, fail1, bm0, bm1);
+                if (st.done) goto out4;
+                x0 = st.nx0; y0 = st.ny0; x1 = st.nx1; y1 = st.ny1;
+                snx0 = st.snx0; sny0 = st.sny0; snx1 = st.snx1; sny1 = st.sny1;
+                active = st.active; it = st.it; lam = st.lam; power = st.power;
+                am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                continue;
+            }
+            x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+            lam++;
+            if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
+            it++;
+            if (__builtin_expect(it >= rep, 0)) {
+                double tx[4], ty[4];
+                *(esc2d *)&tx[0] = x0; *(esc2d *)&tx[2] = x1;
+                *(esc2d *)&ty[0] = y0; *(esc2d *)&ty[2] = y1;
+                for (int l = 0; l < 4; l++) {
+                    if (active & (1u << l)) { st.ox[l] = tx[l]; st.oy[l] = ty[l]; st.oc[l] = st.cntin[l] + (double)rep; }
+                }
+                goto out4;
+            }
+        }
+out4:
+        ;
+    }
+    for (int l = 0; l < 4; l++) {
+        stack4[base][l] = st.ox[l]; stack4[base - 1][l] = st.oy[l]; stack4[base - 2][l] = st.oc[l];
+        is_bool4[base][l] = 0; is_bool4[base - 1][l] = 0; is_bool4[base - 2][l] = 0;
+    }
+}
 
 static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_bool, int sp) {
     if (sp < ri->R) return;
@@ -2218,6 +3076,14 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
     double reg[BP_PS_IR_REGS_MAX];
     for (int j = 0; j < ri->R; j++) {
         reg[j] = stack[base - j];
+    }
+    if (escape_shape(ri)) {
+        double ox, oy, oc;
+        escape_lane(ri, stack[base], stack[base - 1], stack[base - 2], stack[base - 3], stack[base - 4],
+                    &ox, &oy, &oc);
+        stack[base] = ox; stack[base - 1] = oy; stack[base - 2] = oc;
+        for (int j = 0; j < 3; j++) is_bool[base - j] = 0;
+        return;
     }
     for (int j = 0; j < ri->n_consts; j++) {
         reg[ri->R + j] = ri->consts[j];
@@ -2270,7 +3136,7 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
                 bool match = true;
                 for (int j = 0; j < ri->n_nc; j++) {
                     int s = ri->nc_slots[j];
-                    if (fabs(reg[s] - snap[s]) > 1e-13) {
+                    if (fabs(reg[s] - snap[s]) > 1e-15) {
                         match = false;
                         break;
                     }
@@ -2279,7 +3145,8 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
                     uint64_t rem = rep - 1ULL - it;
                     uint64_t phase = rem % brent_lam;
                     for (uint64_t p = 0; p < phase; p++) {
-                        exec_ir_range(ri->insns, ri->n_cond_insns, ri->n_insns, reg);
+                        /* The body may reuse temporaries from the guard. */
+                        exec_ir_range(ri->insns, 0, ri->n_insns, reg);
                         for (int j = 0; j < ri->n_nc; j++) {
                             int s = ri->nc_slots[j];
                             next_nc[s] = reg[ri->out_regs[s]];
@@ -2312,12 +3179,13 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
     }
 }
 
-static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uint8_t *is_bool, int sp,
-                              double *out, int n_out) {
+static void ps_prog_exec_impl(const bp_ps_prog *prog, int pc, int stop_pc, double *stack, uint8_t *is_bool,
+                              int *sp_io, double *out, int n_out) {
     int len = prog->code_len;
     const bc_insn *code = prog->code;
+    int sp = *sp_io;
 
-    while (pc < len) {
+    while (pc < len && pc != stop_pc) {
         const bc_insn *bi = &code[pc++];
         switch (bi->kind) {
             case BC_PUSH_NUM:
@@ -2342,6 +3210,9 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                 break;
             case BC_JMP:
                 pc = bi->u.target;
+                break;
+            case BC_REPEAT_PAIR:
+                exec_pair(&prog->repeats[bi->u.repeat_idx], stack, is_bool, sp);
                 break;
             case BC_REPEAT_IF:
                 exec_repeat_if(&prog->repeats[bi->u.repeat_idx], stack, is_bool, sp);
@@ -2612,11 +3483,20 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
         }
     }
 
-    int avail = sp;
-    int base = (avail >= n_out) ? (avail - n_out) : 0;
-    for (int i = 0; i < n_out; i++) {
-        out[i] = (base + i < avail) ? stack[base + i] : 0.0;
+    *sp_io = sp;
+    if (out) {
+        int avail = sp;
+        int base = (avail >= n_out) ? (avail - n_out) : 0;
+        for (int i = 0; i < n_out; i++) {
+            out[i] = (base + i < avail) ? stack[base + i] : 0.0;
+        }
     }
+}
+
+static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uint8_t *is_bool, int sp,
+                              double *out, int n_out) {
+    int spv = sp;
+    ps_prog_exec_impl(prog, pc, prog->code_len, stack, is_bool, &spv, out, n_out);
 }
 
 static void ps_prog_exec(const bp_ps_prog *prog, const double *in, int n_in, double *out, int n_out) {
@@ -2630,6 +3510,8 @@ static void ps_prog_exec(const bp_ps_prog *prog, const double *in, int n_in, dou
     }
     ps_prog_exec_from(prog, 0, stack, is_bool, sp, out, n_out);
 }
+
+#include "bp_ps_fast.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 
@@ -2660,7 +3542,7 @@ static uint32_t BP_SYSV_ABI jit_handle_brent4(const repeat_if_info *ri, const v4
         double next_nc[BP_PS_SLOT_MAX];
         for (int r = 0; r < ri->R + ri->n_consts; r++) lreg[r] = reg[r][l];
         for (uint64_t p = 0; p < phase; p++) {
-            exec_ir_range(ri->insns, ri->n_cond_insns, ri->n_insns, lreg);
+            exec_ir_range(ri->insns, 0, ri->n_insns, lreg);
             for (int j = 0; j < ri->n_nc; j++) {
                 int s = ri->nc_slots[j];
                 next_nc[s] = lreg[ri->out_regs[s]];
@@ -2689,15 +3571,22 @@ typedef struct {
 } jit_const_pool;
 
 static const jit_const_pool g_jit_consts = {
-    1.0, 1e-13, 0x7fffffffffffffffULL, 0x8000000000000000ULL
+    1.0, 1e-15, 0x7fffffffffffffffULL, 0x8000000000000000ULL
 };
 
 typedef struct { uint8_t *buf; size_t len, cap; bool err; } jit_buf;
 
-static void jb_u8(jit_buf *j, uint8_t b) { if (j->len >= j->cap) { j->err = true; return; } j->buf[j->len++] = b; }
-static void jb_u32(jit_buf *j, uint32_t v) { if (j->len + 4 > j->cap) { j->err = true; return; } memcpy(j->buf + j->len, &v, 4); j->len += 4; }
-static void jb_u64(jit_buf *j, uint64_t v) { if (j->len + 8 > j->cap) { j->err = true; return; } memcpy(j->buf + j->len, &v, 8); j->len += 8; }
-static void jb_patch32(jit_buf *j, size_t at, int32_t v) { memcpy(j->buf + at, &v, 4); }
+static void jb_u8(jit_buf *j, uint8_t b) { if (j->err || j->len >= j->cap) { j->err = true; return; } j->buf[j->len++] = b; }
+static void jb_u32(jit_buf *j, uint32_t v) { if (j->err || j->len > j->cap || j->cap - j->len < 4) { j->err = true; return; } memcpy(j->buf + j->len, &v, 4); j->len += 4; }
+static void jb_u64(jit_buf *j, uint64_t v) { if (j->err || j->len > j->cap || j->cap - j->len < 8) { j->err = true; return; } memcpy(j->buf + j->len, &v, 8); j->len += 8; }
+static void jb_patch32(jit_buf *j, size_t at, int64_t v) {
+    if (j->err || at > j->cap || j->cap - at < 4 || v < INT32_MIN || v > INT32_MAX) {
+        j->err = true;
+        return;
+    }
+    int32_t v32 = (int32_t)v;
+    memcpy(j->buf + at, &v32, 4);
+}
 
 static void vex3(jit_buf *j, int reg, int rm, int vvvv, int L, int pp, int mmmmm, int W, uint8_t op) {
     uint8_t R = (reg & 8) ? 0 : 1;
@@ -2747,7 +3636,6 @@ static void emit_vblendvpd(jit_buf *j, int d, int f, int t, int mask) {
     vex_rr(j, d, f, t, 3, 1, 0, 0x4B); jb_u8(j, (uint8_t)((mask & 0xF) << 4));
 }
 #ifdef __FMA__
-static void emit_vfmadd213pd(jit_buf *j, int d, int a, int b) { vex_rr(j, d, a, b, 2, 1, 1, 0xA8); }
 #endif
 static void emit_vmovmskpd(jit_buf *j, int src) { vex_rr(j, 0, 0, src, 1, 1, 0, 0x50); }
 
@@ -2782,17 +3670,8 @@ static void emit_ir_insn_avx2(jit_buf *j, const ir_insn *in, const int *loc) {
         case IR_MUL: emit_vmulpd(j, ydst, ya, yb); break;
         case IR_FMA: {
             int yc = jit_load_reg(j, loc, in->c, 13);
-#ifdef __FMA__
-            if (ydst == ya && ydst != yc) emit_vfmadd213pd(j, ydst, yb, yc);
-            else if (ydst == yb && ydst != yc) emit_vfmadd213pd(j, ydst, ya, yc);
-            else if (ya != yc && yb != yc && yc != 14) {
-                emit_vmovapd_rr(j, 14, ya); emit_vfmadd213pd(j, 14, yb, yc); emit_vmovapd_rr(j, ydst, 14);
-            } else {
-                emit_vmulpd(j, 14, ya, yb); emit_vaddpd(j, ydst, 14, yc);
-            }
-#else
-            emit_vmulpd(j, 14, ya, yb); emit_vaddpd(j, ydst, 14, yc);
-#endif
+            emit_vmulpd(j, 14, ya, yb);
+            emit_vaddpd(j, ydst, 14, yc);
             break;
         }
         case IR_DIV:
@@ -3002,7 +3881,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     if (use_brent) {
         jb_u8(j, 0x48); jb_u8(j, 0xFF); jb_u8(j, 0xC6);
         jb_u8(j, 0x48); jb_u8(j, 0x83); jb_u8(j, 0xFB); jb_u8(j, 16);
-        jb_u8(j, 0x7C); size_t jl_skip_brent = j->len; jb_u8(j, 0);
+        jb_u8(j, 0x0F); jb_u8(j, 0x8C); size_t jl_skip_brent = j->len; jb_u32(j, 0);
 
         emit_vbroadcast_r9_d8(j, 14, 16);
         emit_vbroadcast_r9_d8(j, 15, 8);
@@ -3021,10 +3900,10 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         jb_u8(j, 0x0F); jb_u8(j, 0x85); jnz_brent_patch = j->len; jb_u32(j, 0);
         after_brent_ret = j->len;
 
-        j->buf[jl_skip_brent] = (uint8_t)(j->len - (jl_skip_brent + 1));
+        jb_patch32(j, jl_skip_brent, (int64_t)j->len - (int64_t)(jl_skip_brent + 4));
 
         jb_u8(j, 0x48); jb_u8(j, 0x39); jb_u8(j, 0xFE);
-        jb_u8(j, 0x75); size_t jne_snap = j->len; jb_u8(j, 0);
+        jb_u8(j, 0x0F); jb_u8(j, 0x85); size_t jne_snap = j->len; jb_u32(j, 0);
         for (int k = 0; k < ri->n_nc; k++) {
             int s = ri->nc_slots[k];
             int ys = jit_load_reg(j, loc, s, 13);
@@ -3033,7 +3912,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         }
         jb_u8(j, 0x48); jb_u8(j, 0xD1); jb_u8(j, 0xE7);
         jb_u8(j, 0x31); jb_u8(j, 0xF6);
-        j->buf[jne_snap] = (uint8_t)(j->len - (jne_snap + 1));
+        jb_patch32(j, jne_snap, (int64_t)j->len - (int64_t)(jne_snap + 4));
     }
 
     jb_u8(j, 0x48); jb_u8(j, 0xFF); jb_u8(j, 0xC3);
@@ -3042,7 +3921,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     jb_u32(j, (uint32_t)(int32_t)((int64_t)loop_top - (int64_t)(j->len + 4)));
 
     jb_u8(j, 0x45); jb_u8(j, 0x85); jb_u8(j, 0xED);
-    jb_u8(j, 0x74); size_t jz_done = j->len; jb_u8(j, 0);
+    jb_u8(j, 0x0F); jb_u8(j, 0x84); size_t jz_done = j->len; jb_u32(j, 0);
     for (int r = 0; r < ri->K; r++) if (loc[r] >= 0) emit_vmovapd_store(j, 14, r * 32, loc[r]);
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xE7);
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xF6);
@@ -3053,20 +3932,24 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     jb_u8(j, 0xFF); jb_u8(j, 0xD0);
 
     size_t l_done = j->len;
-    j->buf[jz_done] = (uint8_t)(l_done - (jz_done + 1));
+    jb_patch32(j, jz_done, (int64_t)l_done - (int64_t)(jz_done + 4));
     jb_u8(j, 0x48); jb_u8(j, 0x89); jb_u8(j, 0xEC);
     jb_u8(j, 0x41); jb_u8(j, 0x5F); jb_u8(j, 0x41); jb_u8(j, 0x5E);
     jb_u8(j, 0x41); jb_u8(j, 0x5D); jb_u8(j, 0x41); jb_u8(j, 0x5C);
     jb_u8(j, 0x5D); jb_u8(j, 0x5B); jb_u8(j, 0xC3);
 
-    jb_patch32(j, jnz_exit_patch, (int32_t)(j->len - (jnz_exit_patch + 4)));
+    jb_patch32(j, jnz_exit_patch, (int64_t)j->len - (int64_t)(jnz_exit_patch + 4));
     jb_u8(j, 0x89); jb_u8(j, 0xC1);
     jb_u8(j, 0xF7); jb_u8(j, 0xD1);
     jb_u8(j, 0x41); jb_u8(j, 0x21); jb_u8(j, 0xCD);
+    /* If all lanes have now exited (r13d == 0), skip saving/restoring YMMs and brent regs */
+    jb_u8(j, 0x45); jb_u8(j, 0x85); jb_u8(j, 0xED); /* test r13d, r13d */
+    jb_u8(j, 0x0F); jb_u8(j, 0x84); size_t jz_skip_ysave = j->len; jb_u32(j, 0);
     for (int y = 0; y < max_ymm_used; y++) emit_vmovapd_rsp_store(j, ysave_off + y * 32, y);
-    for (int r = 0; r < ri->K; r++) if (loc[r] >= 0) emit_vmovapd_store(j, 14, r * 32, loc[r]);
     jb_u8(j, 0x48); jb_u8(j, 0x89); jb_u8(j, 0x74); jb_u8(j, 0x24); jb_u8(j, 8);
     jb_u8(j, 0x48); jb_u8(j, 0x89); jb_u8(j, 0x7C); jb_u8(j, 0x24); jb_u8(j, 16);
+    jb_patch32(j, jz_skip_ysave, (int64_t)j->len - (int64_t)(jz_skip_ysave + 4));
+    for (int r = 0; r < ri->K; r++) if (loc[r] >= 0) emit_vmovapd_store(j, 14, r * 32, loc[r]);
     jb_u8(j, 0x89); jb_u8(j, 0xC1);
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xE7);
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xF6);
@@ -3085,7 +3968,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     jb_u8(j, 0xE9); jb_u32(j, (uint32_t)(int32_t)((int64_t)after_exit_ret - (int64_t)(j->len + 4)));
 
     if (use_brent) {
-        jb_patch32(j, jnz_brent_patch, (int32_t)(j->len - (jnz_brent_patch + 4)));
+        jb_patch32(j, jnz_brent_patch, (int64_t)j->len - (int64_t)(jnz_brent_patch + 4));
         jb_u8(j, 0x44); jb_u8(j, 0x21); jb_u8(j, 0xE9);
         for (int y = 0; y < max_ymm_used; y++) emit_vmovapd_rsp_store(j, ysave_off + y * 32, y);
         for (int r = 0; r < ri->R + ri->n_consts; r++) if (loc[r] >= 0) emit_vmovapd_store(j, 14, r * 32, loc[r]);
@@ -3152,7 +4035,7 @@ static uint32_t jit_handle_brent2(const repeat_if_info *ri, const double (*reg2)
         double next_nc[BP_PS_SLOT_MAX];
         for (int r = 0; r < ri->R + ri->n_consts; r++) lreg[r] = reg2[r][l];
         for (uint64_t p = 0; p < phase; p++) {
-            exec_ir_range(ri->insns, ri->n_cond_insns, ri->n_insns, lreg);
+            exec_ir_range(ri->insns, 0, ri->n_insns, lreg);
             for (int j = 0; j < ri->n_nc; j++) {
                 int s = ri->nc_slots[j];
                 next_nc[s] = lreg[ri->out_regs[s]];
@@ -3179,24 +4062,27 @@ typedef struct {
 
 static const _Alignas(16) jit_const_pool_a64 g_jit_consts_a64 = {
     { 1.0, 1.0 },
-    { 1e-13, 1e-13 },
+    { 1e-15, 1e-15 },
     { 1ULL, 2ULL }
 };
 
 typedef struct { uint32_t *buf; size_t len, cap; bool err; } a64_buf;
 
 static void a64_emit(a64_buf *j, uint32_t insn) {
-    if (j->len >= j->cap) { j->err = true; return; }
+    if (j->err || j->len >= j->cap) { j->err = true; return; }
     j->buf[j->len++] = insn;
 }
 static void a64_patch_imm19(a64_buf *j, size_t idx, size_t target) {
-    int32_t d = (int32_t)((int64_t)target - (int64_t)idx);
+    if (j->err || idx >= j->cap) { j->err = true; return; }
+    int64_t d = (int64_t)target - (int64_t)idx;
     if (d < -262144 || d > 262143) { j->err = true; return; }
-    j->buf[idx] |= ((uint32_t)d & 0x7FFFFu) << 5;
+    j->buf[idx] |= ((uint32_t)(int32_t)d & 0x7FFFFu) << 5;
 }
 static void a64_patch_imm26(a64_buf *j, size_t idx, size_t target) {
-    int32_t d = (int32_t)((int64_t)target - (int64_t)idx);
-    j->buf[idx] |= ((uint32_t)d & 0x3FFFFFFu);
+    if (j->err || idx >= j->cap) { j->err = true; return; }
+    int64_t d = (int64_t)target - (int64_t)idx;
+    if (d < -33554432 || d > 33554431) { j->err = true; return; }
+    j->buf[idx] |= ((uint32_t)(int32_t)d & 0x3FFFFFFu);
 }
 
 static void a64_mov_u64(a64_buf *j, int rd, uint64_t val) {
@@ -3210,27 +4096,32 @@ static void a64_mov_u64(a64_buf *j, int rd, uint64_t val) {
 }
 static void a64_mov_x(a64_buf *j, int rd, int rm) { a64_emit(j, 0xAA0003E0u | ((uint32_t)rm << 16) | (uint32_t)rd); }
 static void a64_ldr_q(a64_buf *j, int qt, int xn, int byte_off) {
+    if (byte_off < 0 || (byte_off & 15) != 0 || (byte_off >> 4) > 4095) { j->err = true; return; }
     a64_emit(j, 0x3DC00000u | ((((uint32_t)byte_off >> 4) & 0xFFFu) << 10) | ((uint32_t)xn << 5) | (uint32_t)qt);
 }
 static void a64_str_q(a64_buf *j, int qt, int xn, int byte_off) {
+    if (byte_off < 0 || (byte_off & 15) != 0 || (byte_off >> 4) > 4095) { j->err = true; return; }
     a64_emit(j, 0x3D800000u | ((((uint32_t)byte_off >> 4) & 0xFFFu) << 10) | ((uint32_t)xn << 5) | (uint32_t)qt);
 }
 static void a64_stp_x(a64_buf *j, int t1, int t2, int xn, int byte_off) {
-    a64_emit(j, 0xA9000000u | ((((uint32_t)byte_off >> 3) & 0x7Fu) << 15) | ((uint32_t)t2 << 10) | ((uint32_t)xn << 5) | (uint32_t)t1);
+    if ((byte_off & 7) != 0 || (byte_off >> 3) < -64 || (byte_off >> 3) > 63) { j->err = true; return; }
+    a64_emit(j, 0xA9000000u | ((((uint32_t)(byte_off >> 3)) & 0x7Fu) << 15) | ((uint32_t)t2 << 10) | ((uint32_t)xn << 5) | (uint32_t)t1);
 }
 static void a64_ldp_x(a64_buf *j, int t1, int t2, int xn, int byte_off) {
-    a64_emit(j, 0xA9400000u | ((((uint32_t)byte_off >> 3) & 0x7Fu) << 15) | ((uint32_t)t2 << 10) | ((uint32_t)xn << 5) | (uint32_t)t1);
+    if ((byte_off & 7) != 0 || (byte_off >> 3) < -64 || (byte_off >> 3) > 63) { j->err = true; return; }
+    a64_emit(j, 0xA9400000u | ((((uint32_t)(byte_off >> 3)) & 0x7Fu) << 15) | ((uint32_t)t2 << 10) | ((uint32_t)xn << 5) | (uint32_t)t1);
 }
 static void a64_stp_q(a64_buf *j, int t1, int t2, int xn, int byte_off) {
-    a64_emit(j, 0xAD000000u | ((((uint32_t)byte_off >> 4) & 0x7Fu) << 15) | ((uint32_t)t2 << 10) | ((uint32_t)xn << 5) | (uint32_t)t1);
+    if ((byte_off & 15) != 0 || (byte_off >> 4) < -64 || (byte_off >> 4) > 63) { j->err = true; return; }
+    a64_emit(j, 0xAD000000u | ((((uint32_t)(byte_off >> 4)) & 0x7Fu) << 15) | ((uint32_t)t2 << 10) | ((uint32_t)xn << 5) | (uint32_t)t1);
 }
 static void a64_ldp_q(a64_buf *j, int t1, int t2, int xn, int byte_off) {
-    a64_emit(j, 0xAD400000u | ((((uint32_t)byte_off >> 4) & 0x7Fu) << 15) | ((uint32_t)t2 << 10) | ((uint32_t)xn << 5) | (uint32_t)t1);
+    if ((byte_off & 15) != 0 || (byte_off >> 4) < -64 || (byte_off >> 4) > 63) { j->err = true; return; }
+    a64_emit(j, 0xAD400000u | ((((uint32_t)(byte_off >> 4)) & 0x7Fu) << 15) | ((uint32_t)t2 << 10) | ((uint32_t)xn << 5) | (uint32_t)t1);
 }
 static void a64_fadd(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x4E60D400u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fsub(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x4EE0D400u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fmul(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x6E60DC00u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
-static void a64_fmla(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x4E60CC00u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fdiv(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x6E60FC00u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fneg(a64_buf *j, int d, int n)         { a64_emit(j, 0x6EE0F800u | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fabs(a64_buf *j, int d, int n)         { a64_emit(j, 0x4EE0F800u | ((uint32_t)n << 5) | (uint32_t)d); }
@@ -3281,16 +4172,8 @@ static void emit_ir_insn_a64(a64_buf *j, const ir_insn *in, const int *loc) {
         case IR_MUL: a64_fmul(j, vd, va, vb); break;
         case IR_FMA: {
             int vc = a64_load_reg(j, loc, in->c, 31);
-            if (vd == vc && vd != va && vd != vb) {
-                a64_fmla(j, vd, va, vb);
-            } else if (vd != va && vd != vb) {
-                a64_vmov(j, vd, vc);
-                a64_fmla(j, vd, va, vb);
-            } else {
-                a64_vmov(j, 31, vc);
-                a64_fmla(j, 31, va, vb);
-                a64_vmov(j, vd, 31);
-            }
+            a64_fmul(j, 29, va, vb);
+            a64_fadd(j, vd, 29, vc);
             break;
         }
         case IR_DIV:
@@ -3615,7 +4498,10 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
     /* Cold path: slow_exit (w10 = exited, w24 = active) */
     a64_patch_imm19(j, cbnz_exit_idx, j->len);
     a64_emit(j, 0x0A200000u | (10u << 16) | (24u << 5) | 24u); /* bic w24, w24, w10 */
+    size_t cbz_skip_qsave = j->len;
+    a64_emit(j, 0x34000000u | 24u); /* cbz w24, skip_qsave */
     for (int v = 0; v < max_v_used; v++) a64_str_q(j, v, 31, qsave_off + v * 16);
+    a64_patch_imm19(j, cbz_skip_qsave, j->len);
     for (int r = 0; r < ri->K; r++) if (loc[r] >= 0) a64_str_q(j, loc[r], 19, r * 16);
     a64_mov_x(j, 0, 21);
     a64_mov_x(j, 1, 19);
@@ -3738,6 +4624,7 @@ static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int
 
 static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp) {
     if (sp < ri->R) return;
+    if (escape_shape(ri)) { exec_escape4(ri, stack4, is_bool4, sp); return; }
     int base = sp - 1;
     if (ri->total_regs > 64) {
         for (int l = 0; l < 4; l++) {
@@ -3857,7 +4744,7 @@ static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_
                     int s = ri->nc_slots[j];
                     v4d diff = reg[s] - snap[s];
                     for (int l = 0; l < 4; l++) {
-                        if ((bmask & (1u << l)) && fabs(diff[l]) > 1e-13) bmask &= ~(1u << l);
+                        if ((bmask & (1u << l)) && fabs(diff[l]) > 1e-15) bmask &= ~(1u << l);
                     }
                     if (!bmask) break;
                 }
@@ -3870,7 +4757,7 @@ static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_
                         double lnnc[BP_PS_SLOT_MAX];
                         for (int r = 0; r < ri->R + ri->n_consts; r++) lreg[r] = reg[r][l];
                         for (uint64_t p = 0; p < phase; p++) {
-                            exec_ir_range(ri->insns, ri->n_cond_insns, ri->n_insns, lreg);
+                            exec_ir_range(ri->insns, 0, ri->n_insns, lreg);
                             for (int j = 0; j < ri->n_nc; j++) {
                                 int s = ri->nc_slots[j];
                                 lnnc[s] = lreg[ri->out_regs[s]];
@@ -3986,6 +4873,20 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
             case BC_JMP:
                 pc = bi->u.target;
                 break;
+            case BC_REPEAT_PAIR: {
+                const repeat_if_info *a = &prog->repeats[bi->u.repeat_idx];
+                if (sp < a->R) break;
+                for (int l = 0; l < 4; l++) {
+                    double v[BP_PS_SLOT_MAX];
+                    for (int i = 0; i < a->R; i++) v[i] = stack4[sp-a->R+i][l];
+                    int written = exec_pair(a, v, NULL, a->R);
+                    for (int i = 0; i < written; i++) {
+                        stack4[sp-1-i][l] = v[a->R-1-i];
+                        is_bool4[sp-1-i][l] = 0;
+                    }
+                }
+                break;
+            }
             case BC_REPEAT_IF:
                 exec_repeat_if4(&prog->repeats[bi->u.repeat_idx], stack4, is_bool4, sp);
                 break;
@@ -4512,12 +5413,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
             bp_func_free(fn);
             return NULL;
         }
-        fn->u.t0.samples = (uint8_t *)malloc(raw_len);
-        if (!fn->u.t0.samples) {
-            bp_func_free(fn);
-            return NULL;
-        }
-        memcpy(fn->u.t0.samples, raw, raw_len);
+        fn->u.t0.samples = raw;
         fn->u.t0.samples_len = raw_len;
         return fn;
     }
@@ -4530,10 +5426,12 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
         size_t raw_len = 0;
         uint8_t *raw = bp_decode_stream(doc, arena, stm, &raw_len);
         if (!raw || raw_len == 0) {
+            free(raw);
             bp_func_free(fn);
             return NULL;
         }
         fn->u.t4.prog = ps_compile_bytes(raw, raw_len);
+        free(raw);
         if (!fn->u.t4.prog) {
             bp_func_free(fn);
             return NULL;
@@ -4759,8 +5657,16 @@ static void bp_func_eval4(const bp_ps_func *fn, const double in4[][4], int n_in,
     if (fn->kind == BP_FUNC_TYPE4 && fn->n_in <= 16 && fn->n_out <= 16) {
         int m = fn->n_in;
         int n = fn->n_out;
+        /* small functions (the common case) avoid the 16x4 stack frames entirely */
         double cin4[16][4];
+        double cin4s[4][4];
         double cout4[16][4];
+        double cout4s[4][4];
+        double *cp = (m <= 4) ? &cin4s[0][0] : &cin4[0][0];
+        double *op = (n <= 4) ? &cout4s[0][0] : &cout4[0][0];
+        (void)cin4; (void)cout4;
+        #define CIN4(i, l) (cp[(size_t)(i) * 4 + (l)])
+        #define COUT4(j, l) (op[(size_t)(j) * 4 + (l)])
         for (int i = 0; i < m; i++) {
             double d0 = fn->domain[2 * i];
             double d1 = fn->domain[2 * i + 1];
@@ -4768,22 +5674,24 @@ static void bp_func_eval4(const bp_ps_func *fn, const double in4[][4], int n_in,
             double hi = (d0 <= d1) ? d1 : d0;
             for (int l = 0; l < 4; l++) {
                 double v = (in4 && i < n_in) ? in4[i][l] : 0.0;
-                cin4[i][l] = bp_clampd(v, lo, hi);
+                CIN4(i, l) = bp_clampd(v, lo, hi);
             }
         }
-        ps_prog_exec4(fn->u.t4.prog, cin4, m, cout4, n);
+        ps_prog_exec4(fn->u.t4.prog, (const double (*)[4])cp, m, (double (*)[4])op, n);
         if (fn->range) {
             for (int j = 0; j < n; j++) {
                 double r0 = fn->range[2 * j];
                 double r1 = fn->range[2 * j + 1];
                 double lo = (r0 <= r1) ? r0 : r1;
                 double hi = (r0 <= r1) ? r1 : r0;
-                for (int l = 0; l < 4; l++) cout4[j][l] = bp_clampd(cout4[j][l], lo, hi);
+                for (int l = 0; l < 4; l++) COUT4(j, l) = bp_clampd(COUT4(j, l), lo, hi);
             }
         }
         int copy_n = (n < n_out) ? n : n_out;
-        for (int j = 0; j < copy_n; j++) memcpy(out4[j], cout4[j], 4 * sizeof(double));
+        for (int j = 0; j < copy_n; j++) memcpy(out4[j], &COUT4(j, 0), 4 * sizeof(double));
         for (int j = copy_n; j < n_out; j++) out4[j][0] = out4[j][1] = out4[j][2] = out4[j][3] = 0.0;
+        #undef CIN4
+        #undef COUT4
         return;
     }
 #endif
@@ -4827,6 +5735,7 @@ typedef struct sh_type1_ctx {
     bool has_bg;
     float bg_rgb[3];
     int next_y;
+    unsigned long long next_tile;
 } sh_type1_ctx;
 
 typedef struct sh_type1_job {
@@ -4854,15 +5763,28 @@ static void sh_comp_to_rgb(sh_cs_kind cs, const double *comp, int n_comp, float 
 
 static inline void sh_write_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
                                   uint8_t mask_val, bool fast_opaque, float alpha, bp_blend_mode bm) {
-    if (fast_opaque && mask_val == 255 && surf->rgba[idx * 4 + 3] == 1.0f) {
-        surf->rgba[idx * 4 + 0] = sr;
-        surf->rgba[idx * 4 + 1] = sg;
-        surf->rgba[idx * 4 + 2] = sb;
-        surf->rgba[idx * 4 + 3] = 1.0f;
-    } else {
-        float eff_a = alpha * ((float)mask_val * (1.0f / 255.0f));
-        bp_composite_pixel(surf, idx, sr, sg, sb, eff_a, bm);
+    if (fast_opaque && mask_val == 255) {
+        if (surf->rgba) {
+            if (surf->rgba[(size_t)idx * 4u + 3u] == 1.0f) {
+                surf->rgba[(size_t)idx * 4u + 0u] = sr;
+                surf->rgba[(size_t)idx * 4u + 1u] = sg;
+                surf->rgba[(size_t)idx * 4u + 2u] = sb;
+                surf->rgba[(size_t)idx * 4u + 3u] = 1.0f;
+                return;
+            }
+        } else if (surf->rgba8_direct) {
+            uint8_t *d = &surf->rgba8_direct[(size_t)idx * 4u];
+            if (d[3] == 255u) {
+                d[0] = bp_f32_to_u8(sr);
+                d[1] = bp_f32_to_u8(sg);
+                d[2] = bp_f32_to_u8(sb);
+                d[3] = 255u;
+                return;
+            }
+        }
     }
+    float eff_a = alpha * ((float)mask_val * (1.0f / 255.0f));
+    bp_composite_pixel(surf, idx, sr, sg, sb, eff_a, bm);
 }
 
 static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
@@ -4901,7 +5823,73 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
     sh_write_pixel(surf, py * surf->w + px, sr, sg, sb, mask_val, fast_opaque, ctx->alpha, ctx->bm);
 }
 
-static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
+/* Same op sequence as the reference row loop compiles bp_mat_apply to:
+ * mul(a*x), fma(c*y, ...), add(e).  Forced explicitly so our helper's
+ * inlining context can never change the rounding of pixel coordinates. */
+static void psf_mat_apply(const bp_mat m, double x, double y, double *ox, double *oy) {
+    double t = bp_exact_mul(m.a, x);
+    double u = __builtin_fma(m.c, y, t);
+    double s = bp_exact_mul(m.b, x);
+    double v = __builtin_fma(m.d, y, s);
+    *ox = u + m.e;
+    *oy = v + m.f;
+}
+
+/* Batched fast path for one span of full 4-pixel groups of a TYPE4 shading. */
+static void psf_render_span(const sh_type1_ctx *ctx, psf_plan *pl, int py, int px_a, int px_b,
+                            bool fast_opaque, int n_comp, double y_center, int row_off,
+                            double du, double dv) {
+    const bp_ps_func *fn = ctx->funcs[0];
+    bp_surface *surf = ctx->surf;
+    double bu[PSF_B], bv[PSF_B], comp[4][PSF_B];
+    uint8_t pok[PSF_B];
+    for (int base = px_a; base < px_b; base += PSF_B) {
+        int cnt = px_b - base;
+        if (cnt > PSF_B) cnt = PSF_B;
+        for (int p = 0; p < cnt; p++) pok[p] = 0;
+        for (int g = 0; g < cnt; g += 4) {
+            int px = base + g;
+            double u0, v0;
+            psf_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
+            double uu[4], vv[4];
+            for (int l = 0; l < 4; l++) {
+                double ud = (double)l * du, vd = (double)l * dv;
+                __asm__("" : "+w"(ud), "+w"(vd));
+                uu[l] = u0 + ud; vv[l] = v0 + vd;
+            }
+            bool allok = true;
+            for (int l = 0; l < 4; l++) {
+                double u = uu[l], v = vv[l];
+                if (ctx->has_bbox) {
+                    double sx, sy;
+                    psf_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
+                    if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) { allok = false; break; }
+                }
+                if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) { allok = false; break; }
+            }
+            if (allok) {
+                for (int l = 0; l < 4; l++) { bu[g + l] = uu[l]; bv[g + l] = vv[l]; pok[g + l] = 1; }
+            }
+        }
+        (void)psf_eval_type4_batch(fn, pl, cnt, bu, bv, pok, n_comp, comp);
+        for (int p = 0; p < cnt; p++) {
+            if (pok[p]) {
+                double lc[4] = {comp[0][p], comp[1][p], comp[2][p], comp[3][p]};
+                float sr, sg, sb;
+                sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+                sh_write_pixel(surf, row_off + base + p, sr, sg, sb, 255, fast_opaque, ctx->alpha, ctx->bm);
+            } else {
+                render_sh1_scalar_pixel(ctx, py, base + p, true, fast_opaque, n_comp);
+            }
+        }
+    }
+}
+
+#include "bp_int_shade.h"
+/* Renders one horizontal span [px_a, px_b) of row py. Spans always start on a
+ * multiple of 4 columns so that each 4-pixel evaluation group is exactly the
+ * one the whole-row loop would form, keeping output bit-identical. */
+static void render_sh1_row_span(const sh_type1_ctx *ctx, int py, int px_a, int px_b) {
     bp_surface *surf = ctx->surf;
     int w = surf->w;
     const uint8_t *cm = ctx->clip_mask;
@@ -4912,13 +5900,27 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
     double du = ctx->inv.a;
     double dv = ctx->inv.b;
 
-    for (int py = y0; py < y1; py++) {
+    {
         double y_center = (double)py + 0.5;
         int row_off = py * w;
         bool clip_y_ok = (!cm || py < ch);
-        int px = 0;
+        int px = px_a;
+        if (px_a == 0 && !cm && !ctx->has_bbox && ctx->n_funcs == 1 && ctx->funcs[0] &&
+            ctx->funcs[0]->kind == BP_FUNC_TYPE4 && ctx->funcs[0]->u.t4.prog &&
+            ctx->funcs[0]->u.t4.prog->bias)
+            px = ps_int_shade_row(ctx, py, fast_opaque, n_comp);
 
-        for (; px + 4 <= w; px += 4) {
+        if (!cm && px + 4 <= px_b && ctx->n_funcs == 1 && ctx->funcs[0] &&
+            ctx->funcs[0]->kind == BP_FUNC_TYPE4 && ctx->funcs[0]->u.t4.prog &&
+            ctx->funcs[0]->n_in <= 16 && ctx->funcs[0]->n_out <= 16 && n_comp <= 4) {
+            psf_plan *pl = psf_get_plan(ctx->funcs[0]->u.t4.prog);
+            if (pl) {
+                int endg = px + (((px_b - px) >> 2) << 2);
+                psf_render_span(ctx, pl, py, px, endg, fast_opaque, n_comp, y_center, row_off, du, dv);
+                px = endg;
+            }
+        }
+        for (; px + 4 <= px_b; px += 4) {
             uint8_t m4[4] = {255, 255, 255, 255};
             if (cm) {
                 if (!clip_y_ok || px + 3 >= cw) {
@@ -4977,21 +5979,49 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
             }
         }
 
-        for (; px < w; px++) {
+        for (; px < px_b; px++) {
             render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, n_comp);
         }
     }
 }
 
+/* Work-stealing unit: 64 four-pixel groups (256 pixels) of one row. Finer
+ * than whole rows so the slow tail of an uneven shading stays small. */
+#define SH1_TILE_GROUPS 64
+
 static void *sh1_worker(void *arg) {
     sh_type1_ctx *ctx = ((sh_type1_job *)arg)->ctx;
-    int h = ctx->surf->h;
+    const bp_surface *surf = ctx->surf;
+    int h = surf->h;
+    int w = surf->w;
+    /* The integrated integer recurrence in bp_int_shade.h always paints a
+     * whole row, so that path keeps row-granular tasks. */
+    bool whole_row = (w > 0) && !ctx->clip_mask && !ctx->has_bbox && ctx->n_funcs == 1 &&
+                     ctx->funcs[0] && ctx->funcs[0]->kind == BP_FUNC_TYPE4 &&
+                     ctx->funcs[0]->u.t4.prog && ctx->funcs[0]->u.t4.prog->bias;
+    if (whole_row) {
+        for (;;) {
+            int py = __atomic_fetch_add(&ctx->next_y, 1, __ATOMIC_RELAXED);
+            if (py >= h) break;
+            render_sh1_row_span(ctx, py, 0, w);
+        }
+        return NULL;
+    }
+    int ngroups = (w + 3) / 4;
+    int ntiles = (ngroups > 0) ? ((ngroups + SH1_TILE_GROUPS - 1) / SH1_TILE_GROUPS) : 1;
+    unsigned long long total = (unsigned long long)h * (unsigned long long)ntiles;
     for (;;) {
-        int y0 = __atomic_fetch_add(&ctx->next_y, 2, __ATOMIC_RELAXED);
-        if (y0 >= h) break;
-        int y1 = y0 + 2;
-        if (y1 > h) y1 = h;
-        render_sh1_rows(ctx, y0, y1);
+        unsigned long long t = __atomic_fetch_add(&ctx->next_tile, 1ULL, __ATOMIC_RELAXED);
+        if (t >= total) break;
+        int py = (int)(t / (unsigned long long)ntiles);
+        int tg = (int)(t % (unsigned long long)ntiles);
+        int g0 = tg * SH1_TILE_GROUPS;
+        int g1 = g0 + SH1_TILE_GROUPS;
+        if (g1 > ngroups) g1 = ngroups;
+        int px0 = g0 * 4;
+        int px1 = g1 * 4;
+        if (px1 > w) px1 = w;
+        if (px0 < px1) render_sh1_row_span(ctx, py, px0, px1);
     }
     return NULL;
 }
@@ -5027,7 +6057,7 @@ static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val 
 int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             bp_mat ctm, const uint8_t *clip_mask, int clip_w, int clip_h,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
-    if (!sh_dict || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) return -1;
+    if (!sh_dict || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
     sh_dict = bp_resolve(doc, arena, (bp_val *)sh_dict);
     if (!sh_dict) return -1;
     if (sh_dict->type == BP_VAL_STREAM) sh_dict = sh_dict->u.stream.dict;
@@ -5116,11 +6146,14 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     if (nt > 64) nt = 64;
 
     if (nt <= 1 || surf->h < 32) {
-        render_sh1_rows(&ctx, 0, surf->h);
+        for (int py = 0; py < surf->h; py++) {
+            render_sh1_row_span(&ctx, py, 0, surf->w);
+        }
     } else {
         pthread_t threads[64];
         sh_type1_job job = { &ctx };
         ctx.next_y = 0;
+        ctx.next_tile = 0ULL;
         int spawned = 0;
         for (int t = 0; t < nt - 1; t++) {
             if (pthread_create(&threads[t], NULL, sh1_worker, &job) == 0) {

@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
+#include "bp_font.h"
+#include "bp_layout.h"
 #include "bp_par_flate.h"
+#include "bp_dlist.h"
 #include <ctype.h>
 #include <limits.h>
 
@@ -176,10 +179,10 @@ static bp_cs_kind bp_classify_cs(bp_doc *doc, bp_arena *arena, bp_val *cs_val, b
     return BP_CS_RGB;
 }
 
-static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
-                          bp_cs_kind cs, bp_val *cs_obj,
-                          const double *comps, int n_comps, float out_rgb[3]) {
-    if (n_comps <= 0) return;
+static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                bp_cs_kind cs, bp_val *cs_obj,
+                                const double *comps, int n_comps, float out_rgb[3], int depth) {
+    if (n_comps <= 0 || depth > 8) return;
     switch (cs) {
     case BP_CS_GRAY: {
         float g = bp_clampf((float)comps[0], 0.0f, 1.0f);
@@ -225,7 +228,7 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_ps_func *fn = bp_func_cache_get(fc, doc, arena, fn_val);
         if (fn) {
             bp_func_eval(fn, comps, n_comps, out_c, n_out);
-            bp_eval_color(doc, arena, fc, alt_kind, alt_obj, out_c, n_out, out_rgb);
+            bp_eval_color_depth(doc, arena, fc, alt_kind, alt_obj, out_c, n_out, out_rgb, depth + 1);
         } else {
             float g = 1.0f - bp_clampf((float)comps[0], 0.0f, 1.0f);
             out_rgb[0] = out_rgb[1] = out_rgb[2] = g;
@@ -242,6 +245,8 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         int n_base = (base_kind == BP_CS_CMYK) ? 4 : ((base_kind == BP_CS_GRAY) ? 1 : 3);
         int idx = (int)(comps[0] + 0.5);
         if (idx < 0) idx = 0;
+        if (hival < 0) hival = 0;
+        if (hival > 255) hival = 255;
         if (idx > hival) idx = hival;
 
         const uint8_t *lut = NULL;
@@ -254,10 +259,11 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             decoded = bp_decode_stream(doc, arena, lut_val, &lut_len);
             lut = decoded;
         }
-        if (lut && (size_t)(idx * n_base + n_base) <= lut_len) {
+        if (lut && n_base > 0 && n_base <= 4 &&
+            (size_t)idx * (size_t)n_base + (size_t)n_base <= lut_len) {
             double bc[4] = {0};
-            for (int k = 0; k < n_base; k++) bc[k] = lut[idx * n_base + k] / 255.0;
-            bp_eval_color(doc, arena, fc, base_kind, base_obj, bc, n_base, out_rgb);
+            for (int k = 0; k < n_base; k++) bc[k] = lut[(size_t)idx * (size_t)n_base + (size_t)k] / 255.0;
+            bp_eval_color_depth(doc, arena, fc, base_kind, base_obj, bc, n_base, out_rgb, depth + 1);
         }
         free(decoded);
         break;
@@ -268,10 +274,28 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
 }
 
+static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                          bp_cs_kind cs, bp_val *cs_obj,
+                          const double *comps, int n_comps, float out_rgb[3]) {
+    bp_eval_color_depth(doc, arena, fc, cs, cs_obj, comps, n_comps, out_rgb, 0);
+}
+
 /* ==================== Graphics State ==================== */
 
 #define BP_MAX_GSTATE 64
 #define BP_MAX_OPS    64
+
+/* Type 3 CharProc bookkeeping (d0/d1 operands, captured by the cold-op handler).
+ * Depth/budget values bound recursion through glyph descriptions that show text. */
+#define BP_TYPE3_MAX_NESTING    8
+#define BP_TYPE3_GLYPH_BUDGET   262144u
+
+typedef struct bp_t3_metrics {
+    bool have_width;      /* d0 or d1 seen: wx/wy valid */
+    bool have_bbox;       /* d1 seen: bbox[] valid */
+    double wx, wy;        /* horizontal/vertical displacement in glyph space */
+    double bbox[4];       /* d1 glyph bounding box [llx lly urx ury] in glyph space */
+} bp_t3_metrics;
 
 typedef struct bp_gstate {
     bp_mat ctm;
@@ -301,10 +325,18 @@ typedef struct bp_gstate {
     uint8_t *clip_mask;
     bool clip_owned;
 
+    /* Text clipping (rendering modes 4-7): glyph outlines shown in the current
+     * text object, accumulated in device space and intersected with clip_mask at
+     * ET. The accumulator is copy-on-write across q/Q; the stack entry whose
+     * text_clip_owned flag is set owns and frees it. */
+    bp_path *text_clip;
+    bool text_clip_owned;
+
     /* Text state */
     char font_name[64];
     char base_font[128];
     const bp_val *font_res_dict;
+    bp_pdf_font *pdf_font;
     double font_size;
     bp_mat tm;
     bp_mat tlm;
@@ -314,6 +346,15 @@ typedef struct bp_gstate {
     double h_scale;
     double text_rise;
     int render_mode;
+
+    /* Native Type 3 fonts. type3_font is the /Subtype /Type3 font dictionary selected by
+     * Tf, type3_resources the resources in effect there (used when the font has no
+     * /Resources of its own). type3_depth counts nested glyph descriptions and
+     * type3_budget is the shared work budget of the enclosing text-show operation. */
+    const bp_val *type3_font;
+    const bp_val *type3_resources;
+    int type3_depth;
+    uint32_t *type3_budget;
 } bp_gstate;
 
 static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
@@ -345,6 +386,207 @@ static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
     gs->clip_mask = buf;
     gs->clip_owned = true;
     return true;
+}
+
+/* ==================== Type 3 Fonts: Encoding, Selection, CharProcs ==================== */
+
+/* Code -> glyph-name tables for the four base encodings that a Type 3 /Encoding may
+ * name (or inherit through /BaseEncoding). Names are offsets into bp_t3_name_pool;
+ * offset 0 is ".notdef". The pool is the Adobe encoding vectors as shipped by
+ * ReportLab's _fontdata_enc_* tables (Standard, WinAnsi, MacRoman, Symbol). */
+static const char bp_t3_name_pool[] =
+    ".notdef\0space\0exclam\0quotedbl\0numbersign\0dollar\0percent\0ampersand\0quote"
+    "right\0parenleft\0parenright\0asterisk\0plus\0comma\0hyphen\0period\0slash\0zer"
+    "o\0one\0two\0three\0four\0five\0six\0seven\0eight\0nine\0colon\0semicolon\0less"
+    "\0equal\0greater\0question\0at\0A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0"
+    "Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0bracketleft\0backslash\0bracketright\0asciicircum"
+    "\0underscore\0quoteleft\0a\0b\0c\0d\0e\0f\0g\0h\0i\0j\0k\0l\0m\0n\0o\0p\0q\0r\0"
+    "s\0t\0u\0v\0w\0x\0y\0z\0braceleft\0bar\0braceright\0asciitilde\0exclamdown\0cen"
+    "t\0sterling\0fraction\0yen\0florin\0section\0currency\0quotesingle\0quotedbllef"
+    "t\0guillemotleft\0guilsinglleft\0guilsinglright\0fi\0fl\0endash\0dagger\0dagger"
+    "dbl\0periodcentered\0paragraph\0bullet\0quotesinglbase\0quotedblbase\0quotedblr"
+    "ight\0guillemotright\0ellipsis\0perthousand\0questiondown\0grave\0acute\0circum"
+    "flex\0tilde\0macron\0breve\0dotaccent\0dieresis\0ring\0cedilla\0hungarumlaut\0o"
+    "gonek\0caron\0emdash\0AE\0ordfeminine\0Lslash\0Oslash\0OE\0ordmasculine\0ae\0do"
+    "tlessi\0lslash\0oslash\0oe\0germandbls\0Euro\0Scaron\0Zcaron\0trademark\0scaron"
+    "\0zcaron\0Ydieresis\0brokenbar\0copyright\0logicalnot\0registered\0degree\0plus"
+    "minus\0twosuperior\0threesuperior\0mu\0onesuperior\0onequarter\0onehalf\0threeq"
+    "uarters\0Agrave\0Aacute\0Acircumflex\0Atilde\0Adieresis\0Aring\0Ccedilla\0Egrav"
+    "e\0Eacute\0Ecircumflex\0Edieresis\0Igrave\0Iacute\0Icircumflex\0Idieresis\0Eth\0"
+    "Ntilde\0Ograve\0Oacute\0Ocircumflex\0Otilde\0Odieresis\0multiply\0Ugrave\0Uacut"
+    "e\0Ucircumflex\0Udieresis\0Yacute\0Thorn\0agrave\0aacute\0acircumflex\0atilde\0"
+    "adieresis\0aring\0ccedilla\0egrave\0eacute\0ecircumflex\0edieresis\0igrave\0iac"
+    "ute\0icircumflex\0idieresis\0eth\0ntilde\0ograve\0oacute\0ocircumflex\0otilde\0"
+    "odieresis\0divide\0ugrave\0uacute\0ucircumflex\0udieresis\0yacute\0thorn\0ydier"
+    "esis\0universal\0existential\0suchthat\0asteriskmath\0minus\0congruent\0Alpha\0"
+    "Beta\0Chi\0Delta\0Epsilon\0Phi\0Gamma\0Eta\0Iota\0theta1\0Kappa\0Lambda\0Mu\0Nu"
+    "\0Omicron\0Pi\0Theta\0Rho\0Sigma\0Tau\0Upsilon\0sigma1\0Omega\0Xi\0Psi\0Zeta\0t"
+    "herefore\0perpendicular\0radicalex\0alpha\0beta\0chi\0delta\0epsilon\0phi\0gamm"
+    "a\0eta\0iota\0phi1\0kappa\0lambda\0nu\0omicron\0pi\0theta\0rho\0sigma\0tau\0ups"
+    "ilon\0omega1\0omega\0xi\0psi\0zeta\0similar\0Upsilon1\0minute\0lessequal\0infin"
+    "ity\0club\0diamond\0heart\0spade\0arrowboth\0arrowleft\0arrowup\0arrowright\0ar"
+    "rowdown\0second\0greaterequal\0proportional\0partialdiff\0notequal\0equivalence"
+    "\0approxequal\0arrowvertex\0arrowhorizex\0carriagereturn\0aleph\0Ifraktur\0Rfra"
+    "ktur\0weierstrass\0circlemultiply\0circleplus\0emptyset\0intersection\0union\0p"
+    "ropersuperset\0reflexsuperset\0notsubset\0propersubset\0reflexsubset\0element\0"
+    "notelement\0angle\0gradient\0registerserif\0copyrightserif\0trademarkserif\0pro"
+    "duct\0radical\0dotmath\0logicaland\0logicalor\0arrowdblboth\0arrowdblleft\0arro"
+    "wdblup\0arrowdblright\0arrowdbldown\0lozenge\0angleleft\0registersans\0copyrigh"
+    "tsans\0trademarksans\0summation\0parenlefttp\0parenleftex\0parenleftbt\0bracket"
+    "lefttp\0bracketleftex\0bracketleftbt\0bracelefttp\0braceleftmid\0braceleftbt\0b"
+    "raceex\0angleright\0integral\0integraltp\0integralex\0integralbt\0parenrighttp\0"
+    "parenrightex\0parenrightbt\0bracketrighttp\0bracketrightex\0bracketrightbt\0bra"
+    "cerighttp\0bracerightmid\0bracerightbt\0"
+;
+static const uint16_t bp_t3_enc_standard[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 66, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    345, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 443, 454, 459, 468, 477, 481, 488, 496, 505, 517, 530, 544, 558, 573, 576,
+    0, 579, 586, 593, 603, 0, 618, 628, 635, 650, 663, 677, 692, 701, 0, 713,
+    0, 726, 732, 738, 749, 755, 762, 768, 778, 0, 787, 792, 0, 800, 813, 820,
+    826, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 833, 0, 836, 0, 0, 0, 0, 848, 855, 862, 865, 0, 0, 0, 0,
+    0, 878, 0, 0, 0, 881, 0, 0, 890, 897, 904, 907, 0, 0, 0, 0,
+};
+
+static const uint16_t bp_t3_enc_winansi[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 505, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    726, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 628,
+    918, 628, 635, 481, 650, 692, 586, 593, 738, 701, 923, 544, 862, 628, 930, 628,
+    628, 345, 66, 517, 663, 628, 579, 826, 749, 937, 947, 558, 904, 628, 954, 961,
+    8, 443, 454, 459, 496, 477, 971, 488, 778, 981, 836, 530, 991, 118, 1002, 755,
+    1013, 1020, 1030, 1042, 732, 1056, 618, 603, 792, 1059, 865, 677, 1071, 1082, 1090, 713,
+    1104, 1111, 1118, 1130, 1137, 1147, 833, 1153, 1162, 1169, 1176, 1188, 1198, 1205, 1212, 1224,
+    1234, 1238, 1245, 1252, 1259, 1271, 1278, 1288, 855, 1297, 1304, 1311, 1323, 1333, 1340, 907,
+    1346, 1353, 1360, 1372, 1379, 1389, 878, 1395, 1404, 1411, 1418, 1430, 1440, 1447, 1454, 1466,
+    1476, 1480, 1487, 1494, 1501, 1513, 1520, 1530, 897, 1537, 1544, 1551, 1563, 1573, 1580, 1586,
+};
+
+static const uint16_t bp_t3_enc_macroman[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 505, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    726, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 0,
+    1137, 1147, 1153, 1169, 1238, 1278, 1323, 1353, 1346, 1360, 1379, 1372, 1389, 1395, 1411, 1404,
+    1418, 1430, 1447, 1440, 1454, 1466, 1480, 1494, 1487, 1501, 1520, 1513, 1544, 1537, 1551, 1563,
+    586, 1013, 454, 459, 488, 628, 618, 907, 1002, 981, 937, 732, 778, 0, 833, 855,
+    0, 1020, 0, 0, 477, 1056, 0, 0, 0, 0, 0, 836, 865, 0, 878, 897,
+    713, 443, 991, 0, 481, 0, 0, 530, 677, 692, 8, 1104, 1130, 1271, 862, 904,
+    579, 826, 517, 663, 345, 66, 1530, 0, 1586, 961, 468, 496, 544, 558, 573, 576,
+    593, 603, 635, 650, 701, 1118, 1176, 1111, 1188, 1162, 1205, 1212, 1224, 1198, 1252, 1259,
+    0, 1245, 1304, 1311, 1297, 881, 738, 749, 755, 762, 768, 787, 792, 800, 813, 820,
+};
+
+static const uint16_t bp_t3_enc_symbol[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 1596, 30, 1606, 48, 56, 1618, 77, 87, 1627, 107, 112, 1640, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    1646, 1656, 1662, 1667, 1671, 1677, 1685, 1689, 1695, 1699, 1704, 1711, 1717, 1724, 1727, 1730,
+    1738, 1741, 1747, 1751, 1757, 1761, 1769, 1776, 1782, 1785, 1789, 287, 1794, 309, 1804, 334,
+    1818, 1828, 1834, 1839, 1843, 1849, 1857, 1861, 1867, 1871, 1876, 1881, 1887, 1056, 1894, 1897,
+    1905, 1908, 1914, 1918, 1924, 1928, 1936, 1943, 1949, 1952, 1956, 407, 417, 421, 1961, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    918, 1969, 1978, 1985, 468, 1995, 481, 2004, 2009, 2017, 2023, 2029, 2039, 2049, 2057, 2068,
+    1013, 1020, 2078, 2085, 1288, 2098, 2111, 628, 1530, 2123, 2132, 2144, 692, 2156, 2168, 2181,
+    2196, 2202, 2211, 2220, 2232, 2247, 2258, 2267, 2280, 2286, 2301, 2316, 2326, 2339, 2352, 2360,
+    2371, 2377, 2386, 2400, 2415, 2430, 2438, 2446, 991, 2454, 2465, 2475, 2488, 2501, 2512, 2526,
+    2539, 2547, 2557, 2570, 2584, 2598, 2608, 2620, 2632, 2644, 2658, 2672, 2686, 2698, 2711, 2723,
+    0, 2731, 2742, 2751, 2762, 2773, 2784, 2797, 2810, 2823, 2838, 2853, 2868, 2881, 2895, 0,
+};
+
+static void bp_t3_build_encoding(bp_doc *doc, bp_arena *arena, bp_val *font, const char *out[256]) {
+    bp_val *enc = bp_dict_get_resolved(doc, arena, font, "Encoding");
+    bp_val *base = (enc && enc->type == BP_VAL_DICT)
+                 ? bp_dict_get_resolved(doc, arena, enc, "BaseEncoding") : enc;
+    const uint16_t *tab = bp_t3_enc_standard;
+    if (base && base->type == BP_VAL_NAME) {
+        const char *n = base->u.str.s;
+        if (!strcmp(n, "WinAnsiEncoding")) tab = bp_t3_enc_winansi;
+        else if (!strcmp(n, "MacRomanEncoding")) tab = bp_t3_enc_macroman;
+        else if (!strcmp(n, "SymbolEncoding")) tab = bp_t3_enc_symbol;
+    }
+    for (int i = 0; i < 256; i++) out[i] = bp_t3_name_pool + tab[i];
+    if (!enc || enc->type != BP_VAL_DICT) return;
+    bp_val *diff = bp_dict_get_resolved(doc, arena, enc, "Differences");
+    if (!diff || diff->type != BP_VAL_ARRAY) return;
+    int64_t code = 256;
+    for (int i = 0; i < diff->u.arr.len; i++) {
+        bp_val *v = bp_resolve(doc, arena, diff->u.arr.items[i]);
+        if (!v) continue;
+        if (v->type == BP_VAL_INT) {
+            code = v->u.i;
+        } else if (v->type == BP_VAL_NAME && code >= 0 && code < 256) {
+            out[code++] = v->u.str.s;
+        }
+    }
+}
+
+static bp_val *bp_t3_find_charproc(bp_doc *doc, bp_arena *arena, bp_val *charprocs,
+                                   const char *name) {
+    if (!charprocs || !name || !name[0]) return NULL;
+    bp_val *cp = bp_dict_get_resolved(doc, arena, charprocs, name);
+    return (cp && cp->type == BP_VAL_STREAM) ? cp : NULL;
+}
+
+/* A Type 3 font is rendered natively only when its CharProcs dictionary actually holds
+ * glyph streams. Anything else keeps the pre-existing fallback font path. */
+static bool bp_t3_font_usable(bp_doc *doc, bp_arena *arena, bp_val *fdict) {
+    if (!fdict || fdict->type != BP_VAL_DICT) return false;
+    if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, fdict, "Subtype"), "Type3")) return false;
+    bp_val *cp = bp_dict_get_resolved(doc, arena, fdict, "CharProcs");
+    return cp && cp->type == BP_VAL_DICT && cp->u.dict.len > 0;
+}
+
+/* Tf implementation shared by the hot serial op, the parallel replay op and the cold
+ * pbin op. Resolves the font once per (resources, name) pair and records whether it is
+ * a native Type 3 font. */
+static void bp_select_font(bp_doc *doc, bp_arena *arena, bp_res_cache *rc,
+                           const bp_val *resources, bp_gstate *gs,
+                           const uint8_t *fname, size_t flen) {
+    if (gs->font_res_dict == resources && flen < sizeof(gs->font_name) &&
+        strlen(gs->font_name) == flen && memcmp(gs->font_name, fname, flen) == 0) {
+        return;
+    }
+    size_t cn = flen < sizeof(gs->font_name) - 1 ? flen : sizeof(gs->font_name) - 1;
+    memcpy(gs->font_name, fname, cn);
+    gs->font_name[cn] = '\0';
+    gs->font_res_dict = resources;
+    gs->type3_font = NULL;
+    gs->type3_resources = NULL;
+    gs->pdf_font = NULL;
+    strcpy(gs->base_font, "Helvetica");
+    bp_val *fdict = bp_res_lookup(rc, doc, arena, resources, "Font", gs->font_name);
+    if (fdict && fdict->type == BP_VAL_DICT) {
+        bp_val *bf = bp_dict_get_resolved(doc, arena, fdict, "BaseFont");
+        if (bf && bf->type == BP_VAL_NAME)
+            snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
+        if (bp_t3_font_usable(doc, arena, fdict)) {
+            gs->type3_font = fdict;
+            gs->type3_resources = resources;
+            return;                     /* native CharProcs painting, no fallback face */
+        }
+        gs->pdf_font = bp_pdf_font_get(doc, arena, fdict, true);
+    }
 }
 
 /* ==================== Form & Shading Helpers ==================== */
@@ -454,7 +696,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch,
     return rgba;
 }
 
-static float *bp_sh_cache_lookup(bp_doc *doc, int obj_num, int w, int h, bp_mat ctm) {
+static uint8_t *bp_sh_cache_lookup(bp_doc *doc, int obj_num, int w, int h, bp_mat ctm) {
     if (obj_num <= 0) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->sh_cache_len; i++) {
@@ -463,7 +705,7 @@ static float *bp_sh_cache_lookup(bp_doc *doc, int obj_num, int w, int h, bp_mat 
             fabs(e->ctm.a - ctm.a) < 1e-6 && fabs(e->ctm.b - ctm.b) < 1e-6 &&
             fabs(e->ctm.c - ctm.c) < 1e-6 && fabs(e->ctm.d - ctm.d) < 1e-6 &&
             fabs(e->ctm.e - ctm.e) < 1e-4 && fabs(e->ctm.f - ctm.f) < 1e-4) {
-            float *rgba = e->rgba;
+            uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
             return rgba;
         }
@@ -472,7 +714,7 @@ static float *bp_sh_cache_lookup(bp_doc *doc, int obj_num, int w, int h, bp_mat 
     return NULL;
 }
 
-static float *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat ctm, float *rgba) {
+static uint8_t *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat ctm, uint8_t *rgba) {
     if (obj_num <= 0) return rgba;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->sh_cache_len; i++) {
@@ -481,7 +723,7 @@ static float *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat 
             fabs(e->ctm.a - ctm.a) < 1e-6 && fabs(e->ctm.b - ctm.b) < 1e-6 &&
             fabs(e->ctm.c - ctm.c) < 1e-6 && fabs(e->ctm.d - ctm.d) < 1e-6 &&
             fabs(e->ctm.e - ctm.e) < 1e-4 && fabs(e->ctm.f - ctm.f) < 1e-4) {
-            float *existing = e->rgba;
+            uint8_t *existing = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
             free(rgba);
             return existing;
@@ -658,9 +900,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         int th = iy1 - iy0;
         if (tw > 0 && th > 0) {
             size_t sz = (size_t)tw * (size_t)th * 4u;
-            float *tmp_rgba = (float *)calloc(sz, sizeof(float));
+            uint8_t *tmp_rgba = (uint8_t *)calloc(sz, 1u);
             if (tmp_rgba) {
-                bp_surface tmp = {tw, th, tmp_rgba, false, NULL};
+                bp_surface tmp = {tw, th, NULL, false, tmp_rgba, NULL, 0, false, NULL, 1};
                 bp_mat sub_ctm = form_ctm;
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
@@ -724,12 +966,13 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
     if (!cached_u8) {
         size_t fpx = (size_t)cw * (size_t)ch;
-        float *frgba = (float *)calloc(fpx * 4u, sizeof(float));
+        size_t u8_bytes = fpx * 4u;
+        uint8_t *frgba = (uint8_t *)calloc(u8_bytes, 1u);
         if (!frgba) {
             free(combined_lum);
             return;
         }
-        bp_surface fsurf = {cw, ch, frgba, false, NULL};
+        bp_surface fsurf = {cw, ch, NULL, false, frgba, NULL, 0, false, NULL, 1};
         bp_mat f_base = {
             (double)cw / bw, 0.0,
             0.0, -(double)ch / bh,
@@ -744,42 +987,36 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         free(fdata);
 
         double bbox_arr[4] = {bx0, by0, bx1, by1};
-        size_t u8_bytes = fpx * 4u;
         bool will_try_cache = (allow_cache && obj_num > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
         if (will_try_cache) {
-            uint8_t *u8 = (uint8_t *)malloc(u8_bytes);
-            if (u8) {
-                for (size_t i = 0; i < fpx; i++) {
-                    float a = bp_clampf(frgba[i * 4u + 3u], 0.0f, 1.0f);
-                    float pr = bp_clampf(frgba[i * 4u + 0u] * a, 0.0f, 1.0f);
-                    float pg = bp_clampf(frgba[i * 4u + 1u] * a, 0.0f, 1.0f);
-                    float pb = bp_clampf(frgba[i * 4u + 2u] * a, 0.0f, 1.0f);
-                    u8[i * 4u + 0u] = (uint8_t)(pr * 255.0f + 0.5f);
-                    u8[i * 4u + 1u] = (uint8_t)(pg * 255.0f + 0.5f);
-                    u8[i * 4u + 2u] = (uint8_t)(pb * 255.0f + 0.5f);
-                    u8[i * 4u + 3u] = (uint8_t)(a  * 255.0f + 0.5f);
+            for (size_t i = 0; i < fpx; i++) {
+                uint32_t a = frgba[i * 4u + 3u];
+                if (a < 255u) {
+                    frgba[i * 4u + 0u] = (uint8_t)((frgba[i * 4u + 0u] * a + 127u) / 255u);
+                    frgba[i * 4u + 1u] = (uint8_t)((frgba[i * 4u + 1u] * a + 127u) / 255u);
+                    frgba[i * 4u + 2u] = (uint8_t)((frgba[i * 4u + 2u] * a + 127u) / 255u);
                 }
-                free(frgba);
-                cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, bbox_arr, u8, &owns_u8);
-            } else {
-                temp_f32 = frgba;
-                is_premul = false;
             }
+            cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, bbox_arr, frgba, &owns_u8);
         } else if (!is_identity) {
             for (size_t i = 0; i < fpx; i++) {
-                float a = frgba[i * 4u + 3u];
-                frgba[i * 4u + 0u] *= a;
-                frgba[i * 4u + 1u] *= a;
-                frgba[i * 4u + 2u] *= a;
+                uint32_t a = frgba[i * 4u + 3u];
+                if (a < 255u) {
+                    frgba[i * 4u + 0u] = (uint8_t)((frgba[i * 4u + 0u] * a + 127u) / 255u);
+                    frgba[i * 4u + 1u] = (uint8_t)((frgba[i * 4u + 1u] * a + 127u) / 255u);
+                    frgba[i * 4u + 2u] = (uint8_t)((frgba[i * 4u + 2u] * a + 127u) / 255u);
+                }
             }
-            temp_f32 = frgba;
+            cached_u8 = frgba;
+            owns_u8 = true;
         } else {
-            temp_f32 = frgba;
+            cached_u8 = frgba;
+            owns_u8 = true;
             is_premul = false;
         }
     }
 
-    bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8};
+    bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, NULL, 0, false, NULL, 1};
     if (is_identity) {
         bp_composite_surface(surf, &cached_surf, eff_lum, alpha, bm, num_threads);
     } else {
@@ -900,11 +1137,9 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                     if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
                     size_t flen = 0;
                     uint8_t *fdata = bp_decode_stream(doc, arena, g_stm, &flen);
-                    bool tight_sm = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u);
-
                     /* Fast low-RAM path: if SMask Form is a single Type 5 shading (optional q..Q/cm),
-                     * render directly into a 4 MiB uint8_t buffer instead of a 16 MiB float surface. */
-                    if (tight_sm && fdata && flen > 0 && flen <= 256) {
+                     * reuse sh_cache directly (zero copy!) or render into a 4 MiB uint8_t buffer. */
+                    if (fdata && flen > 0 && flen <= 256) {
                         const uint8_t *p = fdata, *end = fdata + flen;
                         char sh_name[64] = {0};
                         bp_mat local_ctm = form_ctm;
@@ -960,9 +1195,17 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                                 ? bp_dict_get_resolved(doc, arena, sh_dict_res, sh_name) : NULL;
                             if (sh_obj && sh_obj->type == BP_VAL_STREAM && sh_obj->u.stream.dict &&
                                 bp_val_int(bp_dict_get_resolved(doc, arena, sh_obj->u.stream.dict, "ShadingType"), 0) == 5) {
-                                uint8_t *mrgba8 = (uint8_t *)calloc(npx * 4u, 1);
+                                uint8_t *cached_sh = bp_sh_cache_lookup(doc, sh_obj->u.stream.obj_num, w, h, local_ctm);
+                                uint8_t *mrgba8 = cached_sh;
+                                bool owns_mrgba8 = false;
+                                if (!mrgba8) {
+                                    mrgba8 = (uint8_t *)calloc(npx * 4u, 1);
+                                    if (mrgba8) {
+                                        bp_render_shading_type5_rgba8(doc, arena, sh_obj, local_ctm, w, h, mrgba8, num_threads);
+                                        owns_mrgba8 = true;
+                                    }
+                                }
                                 if (mrgba8) {
-                                    bp_render_shading_type5_rgba8(doc, arena, sh_obj, local_ctm, w, h, mrgba8, num_threads);
                                     lum = (float *)malloc(npx * sizeof(float));
                                     if (lum) {
                                         const float inv255 = 1.0f / 255.0f;
@@ -978,28 +1221,31 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                                             }
                                         }
                                     }
-                                    free(mrgba8);
+                                    if (owns_mrgba8) free(mrgba8);
                                 }
                             }
                         }
                     }
 
-                    if (!lum && !tight_sm) {
-                        float *mrgba = (float *)calloc(npx * 4u, sizeof(float));
+                    if (!lum) {
+                        uint8_t *mrgba = (uint8_t *)calloc(npx * 4u, 1u);
                         if (!mrgba) { free(fdata); return NULL; }
-                        bp_surface msurf = {w, h, mrgba, false, NULL};
+                        bp_surface msurf = {w, h, NULL, false, mrgba, NULL, 0, false, NULL, 1};
                         if (fdata && flen > 0) {
                             bp_exec_content_stream(doc, arena, fdata, flen, fres,
                                                    form_ctm, &msurf, num_threads, depth + 2);
                         }
                         lum = (float *)malloc(npx * sizeof(float));
                         if (lum) {
+                            const float inv255 = 1.0f / 255.0f;
                             if (is_alpha) {
-                                for (size_t i = 0; i < npx; i++) lum[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
+                                for (size_t i = 0; i < npx; i++) lum[i] = (float)mrgba[i * 4u + 3u] * inv255;
                             } else {
                                 for (size_t i = 0; i < npx; i++) {
-                                    float a = mrgba[i * 4u + 3u];
-                                    float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+                                    float a = (float)mrgba[i * 4u + 3u] * inv255;
+                                    float l = (0.30f * (float)mrgba[i * 4u + 0u] +
+                                               0.59f * (float)mrgba[i * 4u + 1u] +
+                                               0.11f * (float)mrgba[i * 4u + 2u]) * inv255 * a;
                                     lum[i] = bp_clampf(l, 0.0f, 1.0f);
                                 }
                             }
@@ -1015,13 +1261,17 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     if (!lum) {
         int nb = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u && h >= 256) ? 4 : 1;
         int max_bh = (h + nb - 1) / nb;
-        float *mrgba = (float *)malloc((size_t)w * (size_t)max_bh * 4u * sizeof(float));
+        uint8_t *mrgba = (uint8_t *)malloc((size_t)w * (size_t)max_bh * 4u);
         lum = (float *)malloc(npx * sizeof(float));
         if (!mrgba || !lum) {
             free(mrgba);
             free(lum);
             return NULL;
         }
+        uint8_t bc8[4] = { bp_f32_to_u8(bc_rgb[0]), bp_f32_to_u8(bc_rgb[1]), bp_f32_to_u8(bc_rgb[2]), 255u };
+        uint32_t bc32;
+        memcpy(&bc32, bc8, 4);
+        const float inv255 = 1.0f / 255.0f;
         for (int b = 0; b < nb; b++) {
             int by0 = (h * b) / nb;
             int by1 = (h * (b + 1)) / nb;
@@ -1029,35 +1279,30 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             if (bh <= 0) continue;
             size_t bpx = (size_t)w * (size_t)bh;
             if (has_bc) {
-                for (size_t i = 0; i < bpx; i++) {
-                    mrgba[i * 4u + 0u] = bc_rgb[0];
-                    mrgba[i * 4u + 1u] = bc_rgb[1];
-                    mrgba[i * 4u + 2u] = bc_rgb[2];
-                    mrgba[i * 4u + 3u] = 1.0f;
-                }
+                for (size_t i = 0; i < bpx; i++) memcpy(mrgba + i * 4u, &bc32, 4);
             } else {
-                memset(mrgba, 0, bpx * 4u * sizeof(float));
+                memset(mrgba, 0, bpx * 4u);
             }
             bp_mat bctm = smask_ctm;
             bctm.f -= (double)by0;
-            bp_surface msurf = {w, bh, mrgba, false, NULL};
+            bp_surface msurf = {w, bh, NULL, false, mrgba, NULL, 0, false, NULL, 1};
             bp_render_form_xobject_ex(doc, arena, g_stm, parent_res, bctm,
                                       NULL, NULL, 1.0f, BP_BM_NORMAL, &msurf, num_threads, depth + 1,
                                       bpx <= 256u * 256u);
             float *ldst = lum + (size_t)by0 * (size_t)w;
             if (is_alpha) {
                 for (size_t i = 0; i < bpx; i++) {
-                    ldst[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
+                    ldst[i] = (float)mrgba[i * 4u + 3u] * inv255;
                 }
             } else if (has_bc) {
                 for (size_t i = 0; i < bpx; i++) {
-                    float l = 0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u];
+                    float l = (0.30f * (float)mrgba[i * 4u + 0u] + 0.59f * (float)mrgba[i * 4u + 1u] + 0.11f * (float)mrgba[i * 4u + 2u]) * inv255;
                     ldst[i] = bp_clampf(l, 0.0f, 1.0f);
                 }
             } else {
                 for (size_t i = 0; i < bpx; i++) {
-                    float a = mrgba[i * 4u + 3u];
-                    float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+                    float a = (float)mrgba[i * 4u + 3u] * inv255;
+                    float l = (0.30f * (float)mrgba[i * 4u + 0u] + 0.59f * (float)mrgba[i * 4u + 1u] + 0.11f * (float)mrgba[i * 4u + 2u]) * inv255 * a;
                     ldst[i] = bp_clampf(l, 0.0f, 1.0f);
                 }
             }
@@ -1099,14 +1344,15 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                               const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
                               bp_surface *surf, int num_threads, int depth) {
     if (!sh_val) return;
+    if (surf->rgba16 || surf->sbatch) bp_surface_flush_rgba16(surf);
     const bp_val *sh_dict = (sh_val->type == BP_VAL_STREAM) ? sh_val->u.stream.dict : sh_val;
     if (!sh_dict || sh_dict->type != BP_VAL_DICT) return;
 
     int sh_type = (int)bp_val_int(bp_dict_get_resolved(doc, arena, sh_dict, "ShadingType"), 0);
     if (sh_type == 5 && sh_val->type == BP_VAL_STREAM) {
         int obj_num = sh_val->u.stream.obj_num;
-        float *cached = bp_sh_cache_lookup(doc, obj_num, surf->w, surf->h, ctm);
-        bool tight_mem = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 192u * 1024u * 1024u);
+        uint8_t *cached = bp_sh_cache_lookup(doc, obj_num, surf->w, surf->h, ctm);
+        bool tight_mem = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u);
         if (!cached && !smask_dict && !clip_mask && alpha >= 0.9999f && bm == BP_BM_NORMAL && tight_mem) {
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, surf, num_threads);
             return;
@@ -1114,43 +1360,20 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         /* Evaluate SMask BEFORE allocating shading buffer so mrgba shrinks to lum first */
         float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
                                          smask_ctm, clip_mask, surf->w, surf->h, num_threads, depth);
-        if (!cached && tight_mem) {
-            size_t npx = (size_t)surf->w * (size_t)surf->h;
-            uint8_t *srgba8 = (uint8_t *)calloc(npx * 4u, 1);
-            if (!srgba8) { free(lum); return; }
-            bp_render_shading_type5_rgba8(doc, arena, sh_val, ctm, surf->w, surf->h, srgba8, num_threads);
-            const float inv255 = 1.0f / 255.0f;
-            for (size_t i = 0; i < npx; i++) {
-                uint8_t sa8 = srgba8[i * 4u + 3u];
-                if (sa8 == 0u) continue;
-                float a = alpha * ((float)sa8 * inv255);
-                if (lum) a *= lum[i];
-                if (a <= 1e-6f) continue;
-                bp_composite_pixel(surf, (int)i,
-                                   (float)srgba8[i * 4u + 0u] * inv255,
-                                   (float)srgba8[i * 4u + 1u] * inv255,
-                                   (float)srgba8[i * 4u + 2u] * inv255,
-                                   a, bm);
-            }
-            free(srgba8);
-            free(lum);
-            return;
-        }
         bool owns = false;
         if (!cached) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
-            float *srgba = (float *)calloc(npx * 4u, sizeof(float));
-            if (!srgba) { free(lum); return; }
-            bp_surface ts = {surf->w, surf->h, srgba, false, NULL};
-            bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
-            if (obj_num > 0 && !tight_mem) {
-                cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba);
+            uint8_t *srgba8 = (uint8_t *)calloc(npx * 4u, 1u);
+            if (!srgba8) { free(lum); return; }
+            bp_render_shading_type5_rgba8(doc, arena, sh_val, ctm, surf->w, surf->h, srgba8, num_threads);
+            if (obj_num > 0 && !tight_mem && !smask_dict) {
+                cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba8);
             } else {
-                cached = srgba;
+                cached = srgba8;
                 owns = true;
             }
         }
-        bp_surface ts = {surf->w, surf->h, cached, false, NULL};
+        bp_surface ts = {surf->w, surf->h, NULL, false, cached, NULL, 0, false, NULL, 1};
         bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
         free(lum);
         if (owns) free(cached);
@@ -1159,9 +1382,9 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 
     if (smask_dict != NULL) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
-        float *srgba = (float *)calloc(npx * 4u, sizeof(float));
+        uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, srgba, false, NULL};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1};
         if (sh_type == 1) {
             bp_render_shading_type1(doc, arena, sh_dict, ctm, NULL, surf->w, surf->h,
                                     1.0f, BP_BM_NORMAL, &ts, num_threads);
@@ -2034,6 +2257,39 @@ static void bp_path_bbox_dev(const bp_path *p, bp_mat ctm, double *ox0, double *
     *ox0 = x0; *oy0 = y0; *ox1 = x1; *oy1 = y1;
 }
 
+static bool bp_path_is_axis_rect_dev(const bp_path *p, bp_mat ctm,
+                                     double *ox0, double *oy0, double *ox1, double *oy1) {
+    if (!p || p->sub_len != 1) return false;
+    int cnt = BP_SUB_COUNT(&p->subs[0]);
+    if (cnt != 4 && cnt != 5) return false;
+    int st = p->subs[0].start;
+    double x[5], y[5];
+    for (int i = 0; i < cnt; i++) {
+        bp_mat_apply(ctm, p->pts[st + i].x, p->pts[st + i].y, &x[i], &y[i]);
+    }
+    if (cnt == 5) {
+        if (fabs(x[4] - x[0]) > 1e-4 || fabs(y[4] - y[0]) > 1e-4) return false;
+    }
+    double xmin = x[0], xmax = x[0], ymin = y[0], ymax = y[0];
+    for (int i = 1; i < 4; i++) {
+        if (x[i] < xmin) xmin = x[i];
+        if (x[i] > xmax) xmax = x[i];
+        if (y[i] < ymin) ymin = y[i];
+        if (y[i] > ymax) ymax = y[i];
+    }
+    if (xmax - xmin <= 1e-6 || ymax - ymin <= 1e-6) return false;
+    bool seen[4] = {false, false, false, false};
+    for (int i = 0; i < 4; i++) {
+        int bx = (fabs(x[i] - xmin) < 1e-4) ? 0 : ((fabs(x[i] - xmax) < 1e-4) ? 1 : -1);
+        int by = (fabs(y[i] - ymin) < 1e-4) ? 0 : ((fabs(y[i] - ymax) < 1e-4) ? 1 : -1);
+        if (bx < 0 || by < 0) return false;
+        seen[by * 2 + bx] = true;
+    }
+    if (!(seen[0] && seen[1] && seen[2] && seen[3])) return false;
+    *ox0 = xmin; *oy0 = ymin; *ox1 = xmax; *oy1 = ymax;
+    return true;
+}
+
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                           const bp_val *resources, const bp_gstate *gs, const bp_path *path,
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
@@ -2043,23 +2299,32 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_val *pat_val = bp_res_lookup(rc, doc, arena, resources, "Pattern", gs->fill_pat_name);
         if (!pat_val) return;
         double rx0, ry0, rx1, ry1;
-        bp_path_bbox_dev(path, gs->ctm, &rx0, &ry0, &rx1, &ry1);
+        bool is_rect = bp_path_is_axis_rect_dev(path, gs->ctm, &rx0, &ry0, &rx1, &ry1);
+        if (!is_rect) {
+            bp_path_bbox_dev(path, gs->ctm, &rx0, &ry0, &rx1, &ry1);
+        }
         if (rx0 < 0.0) rx0 = 0.0;
         if (ry0 < 0.0) ry0 = 0.0;
         if (rx1 > surf->w) rx1 = (double)surf->w;
         if (ry1 > surf->h) ry1 = (double)surf->h;
         if (rx0 >= rx1 || ry0 >= ry1) return;
 
-        size_t npx = (size_t)surf->w * (size_t)surf->h;
-        uint8_t *pat_clip = (uint8_t *)malloc(npx);
-        if (!pat_clip) return;
-        if (gs->clip_mask) memcpy(pat_clip, gs->clip_mask, npx);
-        else memset(pat_clip, 255, npx);
-        bp_rast_clip_path(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h);
+        uint8_t *pat_clip = NULL;
+        const uint8_t *eff_clip = gs->clip_mask;
+        if (!is_rect || pat_val->type != BP_VAL_STREAM) {
+            size_t npx = (size_t)surf->w * (size_t)surf->h;
+            pat_clip = (uint8_t *)malloc(npx);
+            if (!pat_clip) return;
+            if (gs->clip_mask) memcpy(pat_clip, gs->clip_mask, npx);
+            else memset(pat_clip, 255, npx);
+            bp_rast_clip_path(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h);
+            eff_clip = pat_clip;
+        }
 
+        if (surf->rgba16 || surf->sbatch) bp_surface_flush_rgba16(surf);
         if (pat_val->type == BP_VAL_STREAM) {
             bp_render_tiling_pattern_fill(doc, arena, pat_val, base_ctm, gs->ctm,
-                                          rx0, ry0, rx1, ry1, pat_clip,
+                                          rx0, ry0, rx1, ry1, eff_clip,
                                           gs->fill_alpha, gs->bm, surf, num_threads);
         } else if (pat_val->type == BP_VAL_DICT) {
             int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
@@ -2070,7 +2335,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                 if (mval) bp_read_matrix(doc, arena, mval, &pmat);
                 bp_mat sh_ctm = bp_mat_mul(pmat, base_ctm);
                 bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
-                                  gs->smask_dict, pat_clip, gs->fill_alpha, gs->bm, surf, num_threads, depth);
+                                  gs->smask_dict, eff_clip, gs->fill_alpha, gs->bm, surf, num_threads, depth);
             }
         }
         free(pat_clip);
@@ -2079,9 +2344,9 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
 
     if (gs->smask_dict != NULL) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
-        float *srgba = (float *)calloc(npx * 4u, sizeof(float));
+        uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, srgba, false, NULL};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1};
         bp_rast_fill_path(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
                           BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
@@ -2103,9 +2368,9 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     if (path->pt_len <= 0) return;
     if (gs->smask_dict != NULL) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
-        float *srgba = (float *)calloc(npx * 4u, sizeof(float));
+        uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, srgba, false, NULL};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1};
         bp_rast_stroke_path(path, gs->ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
                             gs->dash_arr, gs->dash_len, gs->dash_phase,
@@ -2132,6 +2397,78 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
     }
 }
 
+/* ==================== Text Rendering Mode Clipping (modes 4-7) ==================== */
+
+/* Appends src transformed by m to dst, preserving subpath closure and winding. */
+static void bp_text_clip_append(bp_path *dst, const bp_path *src, bp_mat m) {
+    if (!dst || !src || src->sub_len <= 0) return;
+    for (int si = 0; si < src->sub_len; si++) {
+        const bp_subpath *sub = &src->subs[si];
+        int cnt = BP_SUB_COUNT(sub);
+        if (cnt <= 0) continue;
+        const bp_pt *pts = &src->pts[sub->start];
+        double x, y;
+        bp_mat_apply(m, pts[0].x, pts[0].y, &x, &y);
+        bp_path_move(dst, x, y);
+        for (int i = 1; i < cnt; i++) {
+            bp_mat_apply(m, pts[i].x, pts[i].y, &x, &y);
+            bp_path_line(dst, x, y);
+        }
+        if (BP_SUB_CLOSED(sub)) bp_path_close(dst);
+    }
+}
+
+/* Drops the accumulator of this graphics state: freed when owned, otherwise it
+ * is the parent's path shared through q and is only unlinked. */
+static void bp_text_clip_reset(bp_gstate *gs) {
+    if (!gs) return;
+    if (gs->text_clip_owned && gs->text_clip) {
+        bp_path_free(gs->text_clip);
+        free(gs->text_clip);
+    }
+    gs->text_clip = NULL;
+    gs->text_clip_owned = false;
+}
+
+/* Returns an accumulator this graphics state may append to. A path shared with
+ * the parent through q is copied first so Q restores the parent's accumulation. */
+static bp_path *bp_text_clip_writable(bp_gstate *gs) {
+    if (gs->text_clip_owned && gs->text_clip) return gs->text_clip;
+    bp_path *np = (bp_path *)calloc(1, sizeof(*np));
+    if (!np) return NULL;
+    bp_path_init(np);
+    if (gs->text_clip) {
+        bp_mat id = bp_mat_identity();
+        bp_text_clip_append(np, gs->text_clip, id);
+    }
+    gs->text_clip = np;
+    gs->text_clip_owned = true;
+    return np;
+}
+
+/* Adds the user-space glyph outlines of one text-showing operation to the
+ * current text object's clip (device space, so later text matrices and CTMs mix
+ * correctly). Nothing is clipped until ET. */
+static void bp_text_clip_add(bp_gstate *gs, const bp_path *user_path) {
+    if (!gs || !user_path || user_path->sub_len <= 0) return;
+    bp_path *dst = bp_text_clip_writable(gs);
+    if (!dst) return;
+    bp_text_clip_append(dst, user_path, gs->ctm);
+}
+
+/* ET: intersects the accumulated glyph outlines with the existing clip mask,
+ * then clears the accumulator. All glyphs of the text object count as one path
+ * (nonzero winding), so they combine as a union. */
+static void bp_text_clip_end(bp_gstate *gs, int w, int h) {
+    if (!gs || !gs->text_clip) return;
+    if (gs->text_clip->sub_len > 0 && w > 0 && h > 0 &&
+        bp_gstate_ensure_clip_owned(gs, w, h)) {
+        bp_mat id = bp_mat_identity();
+        bp_rast_clip_path(gs->text_clip, id, false, gs->clip_mask, w, h);
+    }
+    bp_text_clip_reset(gs);
+}
+
 static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
     while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
     return (p + 2 <= end && p[0] == 'E' && p[1] == 'T' &&
@@ -2139,16 +2476,70 @@ static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
 }
 
 static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
+    /* Type 3 CharProcs can paint anywhere regardless of nominal font size. */
+    if (gs->type3_font) return false;
     if (gs->font_size <= 0.0) return true;
-    double c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
-    double d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
+    /* Device-space vector spanning the glyph body: text-space +y (the glyph
+     * height) for horizontal writing, text-space +x (the column width) for
+     * vertical writing, where the pen advances along y instead. */
+    double c, d;
+    if (bp_font_vertical(gs->pdf_font)) {
+        c = gs->tm.a * gs->ctm.a + gs->tm.b * gs->ctm.c;
+        d = gs->tm.a * gs->ctm.b + gs->tm.b * gs->ctm.d;
+    } else {
+        c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
+        d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
+    }
     return (c * c + d * d) * (gs->font_size * gs->font_size) < 0.25;
 }
 
-static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len,
+static inline bool bp_text_skip_tiny(const bp_gstate *gs) {
+    /* The subpixel early-outs only hold for plain fill (0) and invisible (3)
+     * text. Stroked glyphs still paint with the line width however small the
+     * font is, and modes 4-7 must keep building the text clip path. Invalid
+     * modes are treated as fill, like the painting code does. */
+    int m = gs->render_mode;
+    return (m <= 0 || m == 3 || m > 7) && bp_text_is_subpixel(gs);
+}
+
+static void bp_show_type3(bp_doc *doc, bp_arena *arena, const bp_val *fallback_resources,
+                          bp_gstate *gs, const uint8_t *bytes, size_t len,
+                          bp_surface *surf, int num_threads, int depth);
+static int bp_exec_content_stream_glyph(bp_doc *doc, bp_arena *arena,
+                                        const uint8_t *stream_data, size_t stream_len,
+                                        const bp_val *resources, const bp_gstate *seed_gs,
+                                        bp_surface *surf, int num_threads, int depth,
+                                        bp_t3_metrics *metrics);
+
+/* TJ array number: subtract num/1000 * Tfs from the current pen coordinate
+ * along the writing direction (ISO 32000-1, 9.4.3). Horizontal writing moves
+ * x and scales the move by Tz; vertical writing moves y by the same amount
+ * without Tz, since Tz only scales the glyph's horizontal coordinate. */
+static inline void bp_tj_adjust(bp_gstate *gs, double num) {
+    double d = -(num / 1000.0) * gs->font_size;
+    bp_mat m_adv = bp_font_vertical(gs->pdf_font)
+        ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, d}
+        : (bp_mat){1.0, 0.0, 0.0, 1.0, d * (gs->h_scale / 100.0), 0.0};
+    gs->tm = bp_mat_mul(m_adv, gs->tm);
+}
+
+static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                               const bp_val *resources, bp_mat base_ctm,
+                               int num_threads, int depth,
+                               bp_gstate *gs, const uint8_t *bytes, size_t len,
                                bp_surface *surf, const uint8_t *p_after, const uint8_t *end_buf) {
     if (!bytes || len == 0) return;
-    if (p_after && bp_text_is_subpixel(gs) && bp_next_op_is_ET(p_after, end_buf)) {
+    int mode = gs->render_mode;
+    if (mode < 0 || mode > 7) mode = 0; /* out-of-range Tr behaves as fill */
+    bool plain_mode = (mode == 0 || mode == 3);
+    /* The subpixel skip is only safe for plain fill / invisible text. */
+    if (p_after && plain_mode && bp_text_skip_tiny(gs) && bp_next_op_is_ET(p_after, end_buf)) {
+        return;
+    }
+    if (gs->type3_font) {
+        /* Native Type 3 path: no font cache / face lookup, and no font-size-based
+         * subpixel or offscreen culling (see bp_show_type3). */
+        bp_show_type3(doc, arena, resources, gs, bytes, len, surf, num_threads, depth);
         return;
     }
     if (!doc->fonts) {
@@ -2157,20 +2548,32 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes,
         pthread_mutex_unlock(&doc->cache_mu);
         if (!doc->fonts) return;
     }
-    bp_mat text_to_dev;
+    /* Vertical writing mode (WMode 1 CMap): the pen advances along text-space
+     * y by the negative w1y displacement instead of along x. Tz and Ts sit
+     * between the glyph coordinates and Tm; text_to_user is [Th 0; 0 1; 0 Ts]
+     * followed by Tm without the CTM, text_to_dev adds the CTM. bp_font_run()
+     * returns the run's displacement along the writing direction and already
+     * includes Tc/Tw. */
+    const bool vertical = bp_font_vertical(gs->pdf_font);
+    bp_mat text_to_user;
     if (gs->h_scale == 100.0 && gs->text_rise == 0.0) {
-        text_to_dev = bp_mat_mul(gs->tm, gs->ctm);
+        text_to_user = gs->tm;
     } else {
         bp_mat trm_local = {
             gs->h_scale / 100.0, 0.0,
             0.0, 1.0,
             0.0, gs->text_rise
         };
-        text_to_dev = bp_mat_mul(bp_mat_mul(trm_local, gs->tm), gs->ctm);
+        text_to_user = bp_mat_mul(trm_local, gs->tm);
     }
+    bp_mat text_to_dev = bp_mat_mul(text_to_user, gs->ctm);
 
-    /* Fast device-bbox offscreen culling for standalone CAD/blueprint text labels */
-    if (p_after && bp_next_op_is_ET(p_after, end_buf)) {
+    /* Fast device-bbox offscreen culling for standalone CAD/blueprint text
+     * labels. The box is laid out along +x, so it only fits horizontal runs;
+     * vertical runs take the unculled path. Only plain fill is culled: a stroked
+     * glyph can reach the page from outside its nominal box through the line
+     * width. */
+    if (plain_mode && !vertical && p_after && bp_next_op_is_ET(p_after, end_buf)) {
         double fs = fabs(gs->font_size);
         if (fs > 0.0 && fs < 1e6) {
             double uw = (double)len * (fs * 1.25 + fabs(gs->char_space) + fabs(gs->word_space)) + fs;
@@ -2192,14 +2595,79 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes,
         }
     }
 
-    double adv = 0.0;
+    if (!plain_mode) {
+        /* Text rendering modes 1, 2 (stroke; fill then stroke) and 4, 5, 6, 7
+         * (also add the glyphs to the text object's clip): embedded glyph
+         * outlines become ordinary user-space paths, painted with the current
+         * fill / stroke state (alpha, blend, soft mask, pattern, clip mask). */
+        bool do_fill = (mode == 2 || mode == 4 || mode == 6);
+        bool do_stroke = (mode == 1 || mode == 2 || mode == 5 || mode == 6);
+        bool do_clip = (mode >= 4);
+        bp_path gpath;
+        bp_path_init(&gpath);
+        double adv = 0.0;
+        bool have_outline = false;
+        if (gs->pdf_font) {
+            bp_font_paint paint;
+            memset(&paint, 0, sizeof(paint));
+            paint.cache = doc->fonts;
+            paint.base = gs->base_font;
+            paint.matrix = text_to_dev;
+            paint.blend = gs->bm;
+            paint.clip = gs->clip_mask;
+            paint.surface = surf;
+            paint.outline = &gpath;
+            paint.text_to_user = text_to_user;
+            paint.ctm = gs->ctm;
+            bp_font_run(gs->pdf_font, bytes, len, gs->font_size, gs->char_space, gs->word_space,
+                        &paint, NULL, 0, &adv);
+            have_outline = paint.outline_ok;
+        }
+        if (have_outline) {
+            if (do_clip) bp_text_clip_add(gs, &gpath);
+            if (do_fill) {
+                bp_paint_fill(doc, arena, rc, fc, resources, gs, &gpath, false, base_ctm,
+                              surf, num_threads, depth);
+            }
+            if (do_stroke) {
+                bp_paint_stroke(doc, arena, fc, resources, gs, &gpath, surf, num_threads, depth);
+            }
+            bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
+                                    : (bp_mat){1.0, 0.0, 0.0, 1.0, adv * (gs->h_scale / 100.0), 0.0};
+            gs->tm = bp_mat_mul(m_adv, gs->tm);
+            bp_path_free(&gpath);
+            return;
+        }
+        bp_path_free(&gpath);
+        /* Collection-font fallback (or an unresolved embedded glyph): keep the
+         * historical solid-colour painting below. Mode 7 paints nothing, like
+         * mode 3, and no clip is accumulated for these glyphs. */
+        if (mode == 7) mode = 3;
+    }
 
-    if (gs->render_mode == 3) {
+    double adv = 0.0;
+    if (gs->pdf_font) {
+        bool stroke = mode == 1 || mode == 5;
+        bp_font_paint paint = {doc->fonts, gs->base_font, text_to_dev,
+            stroke ? gs->stroke_rgb : gs->fill_rgb,
+            mode == 3 ? 0 : (stroke ? gs->stroke_alpha : gs->fill_alpha),
+            gs->bm, gs->clip_mask, surf, NULL, {0,0,0,0,0,0}, {0,0,0,0,0,0}, false};
+        bp_font_run(gs->pdf_font, bytes, len, gs->font_size, gs->char_space, gs->word_space,
+                    &paint, NULL, 0, &adv);
+        /* Horizontal: x displacement scaled by Tz. Vertical: y displacement
+         * by w1y + Tc + Tw, not touched by Tz. */
+        bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
+                                : (bp_mat){1.0, 0.0, 0.0, 1.0, adv * gs->h_scale / 100, 0.0};
+        gs->tm = bp_mat_mul(m_adv, gs->tm);
+        return;
+    }
+
+    if (mode == 3) {
         bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
                           text_to_dev, gs->font_size,
                           0.0f, 0.0f, 0.0f, 0.0f, gs->bm,
                           gs->clip_mask, surf, &adv);
-    } else if (gs->render_mode == 1 || gs->render_mode == 5) {
+    } else if (mode == 1 || mode == 5) {
         bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
                           text_to_dev, gs->font_size,
                           gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
@@ -2222,45 +2690,375 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes,
     gs->tm = bp_mat_mul(m_adv, gs->tm);
 }
 
-/* ==================== Inline Image Skipping ==================== */
+/* ==================== Inline Images (BI ... ID ... EI) ==================== */
 
-static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
-    const uint8_t *p = *pp;
-    const uint8_t *end = *pend;
-    /* Scan key-value pairs until "ID" operator */
-    bp_tok_buf dummy;
-    bp_tok_buf_init(&dummy);
-    char op[32];
+#define BP_INLINE_DICT_CAP   (64u * 1024u)           /* raw inline dictionary text incl. << >> */
+#define BP_INLINE_DATA_CAP   (16u * 1024u * 1024u)   /* buffered inline image payload */
+
+typedef struct bp_inl_buf {
+    uint8_t *data;
+    size_t len, cap, limit;
+    bool failed;            /* limit reached or allocation failed; keep scanning */
+} bp_inl_buf;
+
+static void bp_inl_buf_free(bp_inl_buf *b) {
+    free(b->data);
+    b->data = NULL;
+    b->len = b->cap = 0;
+}
+
+static inline void bp_inl_buf_putc(bp_inl_buf *b, uint8_t c) {
+    if (b->failed) return;
+    if (b->len >= b->cap) {
+        size_t ncap = b->cap ? b->cap * 2u : 512u;
+        if (ncap > b->limit) ncap = b->limit;
+        if (b->len >= ncap) { b->failed = true; return; }
+        uint8_t *nd = (uint8_t *)realloc(b->data, ncap);
+        if (!nd) { b->failed = true; return; }
+        b->data = nd;
+        b->cap = ncap;
+    }
+    b->data[b->len++] = c;
+}
+
+/* Make at least n bytes visible at *pp, pulling from the content reader
+ * (which may relocate the buffer).  Returns false only when fewer than n
+ * bytes remain before the end of the stream/slice. */
+static inline bool bp_inl_ensure(const uint8_t **pp, const uint8_t **pend,
+                                 bp_content_reader *cr, size_t n) {
+    while ((size_t)(*pend - *pp) < n) {
+        if (!cr || cr->eof) return false;
+        size_t before = (size_t)(*pend - *pp);
+        bp_cr_refill(cr, pp, pend);
+        if ((size_t)(*pend - *pp) <= before) return false;
+    }
+    return true;
+}
+
+/* Read inline-dictionary source up to the top-level ID operator, copying the
+ * raw bytes into `out` when non-NULL.  Bare words, names, numbers, literal and
+ * hex strings, nested dictionaries/arrays and comments are consumed as
+ * values, so an ID-like sequence inside a value never ends the dictionary.
+ * Returns true with *pp just past "ID"; false means end of stream first. */
+static bool bp_inl_scan_dict(const uint8_t **pp, const uint8_t **pend,
+                             bp_content_reader *cr, bp_inl_buf *out) {
+    int ddepth = 0, adepth = 0;
     for (;;) {
-        bp_op_val tok = bp_next_token_cr(&p, &end, cr, &dummy, op);
-        if (tok.kind == TOK_NONE) break;
-        bp_tok_buf_reset(&dummy);
-        if (tok.kind == TOK_OP && tok.op_code == BP_OP2('I', 'D')) {
-            if (p >= end && cr && !cr->eof) bp_cr_refill(cr, &p, &end);
-            /* Single whitespace byte separates ID from binary data */
-            if (p < end && bp_is_ws(*p)) p++;
-            /* Scan forward for whitespace + "EI" + (whitespace|delim|EOF) */
-            uint8_t prev_b = ' ';
-            for (;;) {
-                if (p + 2 >= end && cr && !cr->eof) {
-                    if (p > *pp) prev_b = p[-1];
-                    bp_cr_refill(cr, &p, &end);
-                }
-                if (p + 2 > end) { p = end; break; }
-                uint8_t b_before = (p > *pp && p != (cr ? cr->buf : *pp)) ? p[-1] : prev_b;
-                if (bp_is_ws(b_before) && p[0] == 'E' && p[1] == 'I' &&
-                    (p + 2 == end || bp_is_ws(p[2]) || bp_is_delim(p[2]))) {
-                    p += 2;
-                    break;
-                }
-                prev_b = *p++;
+        if (!bp_inl_ensure(pp, pend, cr, 1)) return false;
+        uint8_t c = **pp;
+        if (bp_cc[c] & BP_CC_WS) {
+            if (out) bp_inl_buf_putc(out, c);
+            (*pp)++;
+            continue;
+        }
+        if (c == '%') { /* comment up to end of line */
+            while (bp_inl_ensure(pp, pend, cr, 1) && **pp != '\n' && **pp != '\r') {
+                if (out) bp_inl_buf_putc(out, **pp);
+                (*pp)++;
             }
-            break;
+            continue;
+        }
+        if (c == '(') { /* literal string with escapes and balanced parentheses */
+            int sd = 0;
+            do {
+                if (!bp_inl_ensure(pp, pend, cr, 1)) return false;
+                uint8_t ch = **pp;
+                (*pp)++;
+                if (out) bp_inl_buf_putc(out, ch);
+                if (ch == '\\') {
+                    if (bp_inl_ensure(pp, pend, cr, 1)) {
+                        if (out) bp_inl_buf_putc(out, **pp);
+                        (*pp)++;
+                    }
+                } else if (ch == '(') {
+                    sd++;
+                } else if (ch == ')') {
+                    sd--;
+                }
+            } while (sd > 0);
+            continue;
+        }
+        if (c == '<') {
+            if (bp_inl_ensure(pp, pend, cr, 2) && (*pp)[1] == '<') {
+                ddepth++;
+                if (out) { bp_inl_buf_putc(out, '<'); bp_inl_buf_putc(out, '<'); }
+                *pp += 2;
+            } else { /* hex string, copied through its closing '>' */
+                for (;;) {
+                    if (!bp_inl_ensure(pp, pend, cr, 1)) return false;
+                    uint8_t ch = **pp;
+                    (*pp)++;
+                    if (out) bp_inl_buf_putc(out, ch);
+                    if (ch == '>') break;
+                }
+            }
+            continue;
+        }
+        if (c == '>') {
+            if (bp_inl_ensure(pp, pend, cr, 2) && (*pp)[1] == '>') {
+                if (ddepth > 0) ddepth--;
+                if (out) { bp_inl_buf_putc(out, '>'); bp_inl_buf_putc(out, '>'); }
+                *pp += 2;
+            } else {
+                if (out) bp_inl_buf_putc(out, c);
+                (*pp)++;
+            }
+            continue;
+        }
+        if (c == '[' || c == ']') {
+            if (c == '[') { if (adepth < 64) adepth++; }
+            else if (adepth > 0) adepth--;
+            if (out) bp_inl_buf_putc(out, c);
+            (*pp)++;
+            continue;
+        }
+        if (c == '/') { /* name: body runs to the next stop byte */
+            if (out) bp_inl_buf_putc(out, c);
+            (*pp)++;
+            while (bp_inl_ensure(pp, pend, cr, 1) && !(bp_cc[**pp] & BP_CC_STOP)) {
+                if (out) bp_inl_buf_putc(out, **pp);
+                (*pp)++;
+            }
+            continue;
+        }
+        if (bp_cc[c] & BP_CC_DELIM) { /* stray ')', '>', '{', '}' */
+            if (out) bp_inl_buf_putc(out, c);
+            (*pp)++;
+            continue;
+        }
+        /* Number or bare word: consume the whole token, then check for ID. */
+        uint8_t tok[4] = {0, 0, 0, 0};
+        size_t tn = 0;
+        while (bp_inl_ensure(pp, pend, cr, 1) && !(bp_cc[**pp] & BP_CC_STOP)) {
+            uint8_t ch = **pp;
+            (*pp)++;
+            if (tn < sizeof(tok)) tok[tn] = ch;
+            tn++;
+            if (out) bp_inl_buf_putc(out, ch);
+        }
+        if (tn == 2 && tok[0] == 'I' && tok[1] == 'D' && ddepth == 0 && adepth == 0) {
+            if (out && !out->failed) out->len -= 2; /* drop the ID just copied */
+            return true;
         }
     }
-    bp_tok_buf_free(&dummy);
-    *pp = p;
-    *pend = end;
+}
+
+/* One whitespace byte separates ID from the data (CR LF counts as one). */
+static void bp_inl_skip_id_sep(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
+    if (bp_inl_ensure(pp, pend, cr, 1) && bp_is_ws(**pp)) {
+        uint8_t first = **pp;
+        (*pp)++;
+        if (first == '\r' && bp_inl_ensure(pp, pend, cr, 1) && **pp == '\n') (*pp)++;
+    }
+}
+
+/* Find the EI operator terminating inline data.  When `out` is non-NULL the
+ * payload bytes preceding EI are copied into it (bounded by out->limit; once
+ * the limit is hit copying stops but scanning for EI continues so the content
+ * stream stays in sync).  EI must be preceded by whitespace and followed by
+ * whitespace, a delimiter or the true end of stream; `tail_is_eof` tells
+ * whether the end of the memory slice is such a true end (false for a prefix
+ * scanned by the pbin seam finder).  JPEG payloads (first filter DCT or SOI
+ * magic FF D8) only accept EI after the EOI marker FF D9, so " EI " bytes
+ * inside JPEG comments/APPn data cannot truncate the image.  `min_bytes`
+ * forces that many leading bytes to be payload (inline /L length hint). */
+static bool bp_inl_scan_data(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr,
+                             bool tail_is_eof, bool force_jpeg, size_t min_bytes,
+                             bp_inl_buf *out) {
+    bool jpeg = force_jpeg;
+    if (!jpeg && bp_inl_ensure(pp, pend, cr, 2)) {
+        const uint8_t *q = *pp;
+        jpeg = (q[0] == 0xFF && q[1] == 0xD8);
+    }
+    bool eoi = !jpeg;
+    uint8_t prev = ' ';
+    size_t forced = min_bytes;
+    for (;;) {
+        if (!bp_inl_ensure(pp, pend, cr, 1)) return false;
+        uint8_t c = **pp;
+        if (forced > 0) {
+            forced--;
+        } else if (c == 'E' && eoi && bp_is_ws(prev)) {
+            if (!bp_inl_ensure(pp, pend, cr, 2)) return false;
+            if ((*pp)[1] == 'I') {
+                bool follower_ok = false;
+                if (bp_inl_ensure(pp, pend, cr, 3)) {
+                    uint8_t f = (*pp)[2];
+                    follower_ok = bp_is_ws(f) || bp_is_delim(f);
+                } else if ((size_t)(*pend - *pp) == 2) {
+                    follower_ok = tail_is_eof && (!cr || cr->eof);
+                }
+                if (follower_ok) { *pp += 2; return true; }
+            }
+        }
+        if (out) bp_inl_buf_putc(out, c);
+        if (!eoi && prev == 0xFF && c == 0xD9) eoi = true;
+        prev = c;
+        (*pp)++;
+    }
+}
+
+/* Skip one inline image (after BI): dictionary up to ID, then data up to EI. */
+static bool bp_inl_skip_scan(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr,
+                             bool tail_is_eof) {
+    if (!bp_inl_scan_dict(pp, pend, cr, NULL)) return false;
+    bp_inl_skip_id_sep(pp, pend, cr);
+    return bp_inl_scan_data(pp, pend, cr, tail_is_eof, false, 0, NULL);
+}
+
+static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
+    (void)bp_inl_skip_scan(pp, pend, cr, true);
+}
+
+/* Inline dictionary abbreviations (PDF 32000 Table 93) -> Image XObject keys. */
+static const char *bp_inl_canon_key(const char *k) {
+    if (strcmp(k, "BPC") == 0) return "BitsPerComponent";
+    if (strcmp(k, "CS") == 0) return "ColorSpace";
+    if (strcmp(k, "D") == 0) return "Decode";
+    if (strcmp(k, "DP") == 0) return "DecodeParms";
+    if (strcmp(k, "F") == 0) return "Filter";
+    if (strcmp(k, "H") == 0) return "Height";
+    if (strcmp(k, "IM") == 0) return "ImageMask";
+    if (strcmp(k, "I") == 0) return "Interpolate";
+    if (strcmp(k, "W") == 0) return "Width";
+    return k;
+}
+
+/* Re-key a parsed inline dictionary.  Later duplicates win, as in the
+ * document parser; values are shared, not copied. */
+static bp_val *bp_inl_canon_dict(bp_arena *arena, const bp_val *raw) {
+    if (!raw || raw->type != BP_VAL_DICT) return NULL;
+    bp_val *d = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
+    if (!d) return NULL;
+    memset(d, 0, sizeof(*d));
+    d->type = BP_VAL_DICT;
+    int n = raw->u.dict.len;
+    if (n > 0) {
+        bp_dict_kv *kvs = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)n * sizeof(bp_dict_kv));
+        if (!kvs) return NULL;
+        int cnt = 0;
+        for (int i = 0; i < n; i++) {
+            const char *ck = bp_inl_canon_key(raw->u.dict.kvs[i].key);
+            int found = -1;
+            for (int j = 0; j < cnt; j++) {
+                if (strcmp(kvs[j].key, ck) == 0) { found = j; break; }
+            }
+            if (found >= 0) kvs[found].val = raw->u.dict.kvs[i].val;
+            else { kvs[cnt].key = ck; kvs[cnt].val = raw->u.dict.kvs[i].val; cnt++; }
+        }
+        d->u.dict.kvs = kvs;
+        d->u.dict.len = cnt;
+        d->u.dict.cap = cnt;
+    }
+    return d;
+}
+
+/* True when the first filter to be applied is DCTDecode, i.e. the stored
+ * payload is a bare JPEG stream. */
+static bool bp_inl_first_filter_is_dct(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
+    bp_val *f = bp_dict_get_resolved(doc, arena, dict, "Filter");
+    if (!f) return false;
+    if (f->type == BP_VAL_ARRAY) {
+        if (f->u.arr.len <= 0) return false;
+        f = bp_resolve(doc, arena, f->u.arr.items[0]);
+    }
+    return bp_val_is_name(f, "DCTDecode") || bp_val_is_name(f, "DCT");
+}
+
+/* Paint an inline image stream exactly like an Image XObject shown with Do:
+ * same CTM, fill alpha, blend mode and stencil fill colour; under a soft mask
+ * or clip mask the image is painted into a temporary surface first. */
+static void bp_paint_inline_stream(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                   const bp_val *resources, bp_gstate *gs, const bp_val *stm,
+                                   bp_surface *surf, int num_threads, int depth) {
+    if (!stm || stm->type != BP_VAL_STREAM) return;
+    if (gs->clip_mask || gs->smask_dict) {
+        size_t npx = (size_t)surf->w * (size_t)surf->h;
+        uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
+        if (!irgba) return;
+        bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1};
+        bp_render_image_xobject_fill(doc, arena, stm, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
+                                     gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
+        float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
+                                         gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
+                                         num_threads, depth);
+        bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
+        free(lum);
+        free(irgba);
+    } else {
+        bp_render_image_xobject_fill(doc, arena, stm, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
+                                     gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
+    }
+}
+
+/* Parse one inline image starting just after the BI operator, advance *pp
+ * past its EI and paint it.  Every read goes through bp_inl_ensure(), so the
+ * content reader may refill between any two bytes; the dictionary text and
+ * the buffered payload are capped by BP_INLINE_DICT_CAP / BP_INLINE_DATA_CAP.
+ * Malformed images paint nothing but still leave *pp after EI when one is
+ * found. */
+static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                               const bp_val *resources, bp_gstate *gs, bp_surface *surf,
+                               int num_threads, int depth,
+                               const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
+    bp_inl_buf db = {0, 0, 0, BP_INLINE_DICT_CAP, false};
+    bp_inl_buf payload = {0, 0, 0, BP_INLINE_DATA_CAP, false};
+    bp_inl_buf_putc(&db, '<');
+    bp_inl_buf_putc(&db, '<');
+    bool have_id = bp_inl_scan_dict(pp, pend, cr, &db);
+    if (!have_id) {
+        bp_inl_buf_free(&db);
+        return;
+    }
+    bp_inl_skip_id_sep(pp, pend, cr);
+    if (db.failed) { /* dictionary over cap or out of memory: skip payload */
+        (void)bp_inl_scan_data(pp, pend, cr, true, false, 0, NULL);
+        bp_inl_buf_free(&db);
+        return;
+    }
+    bp_inl_buf_putc(&db, '>');
+    bp_inl_buf_putc(&db, '>');
+    if (db.failed) {
+        (void)bp_inl_scan_data(pp, pend, cr, true, false, 0, NULL);
+        bp_inl_buf_free(&db);
+        return;
+    }
+    size_t dpos = 0;
+    bp_val *raw_dict = bp_parse_obj_at(doc, arena, db.data, db.len, &dpos);
+    bp_inl_buf_free(&db);
+    bp_val *cdict = bp_inl_canon_dict(arena, raw_dict);
+    if (!cdict) {
+        (void)bp_inl_scan_data(pp, pend, cr, true, false, 0, NULL);
+        return;
+    }
+    /* Optional inline length: /L (kept as "L") or a full /Length key. */
+    size_t hint = 0;
+    bp_val *lv = bp_dict_get_resolved(doc, arena, cdict, "L");
+    if (!lv) lv = bp_dict_get_resolved(doc, arena, cdict, "Length");
+    if (lv) {
+        int64_t li = bp_val_int(lv, -1);
+        if (li > 0 && (uint64_t)li <= (uint64_t)BP_INLINE_DATA_CAP) hint = (size_t)li;
+    }
+    bool jpeg = bp_inl_first_filter_is_dct(doc, arena, cdict);
+    bool have_ei = bp_inl_scan_data(pp, pend, cr, true, jpeg, hint, &payload);
+    if (!have_ei || payload.failed || payload.len == 0) {
+        bp_inl_buf_free(&payload);
+        return;
+    }
+    /* Synthetic image stream: the dictionary the decoder reads on an Image
+     * XObject plus a bounded in-memory payload (u.stream.mem_data). */
+    bp_val *stm = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
+    if (stm) {
+        memset(stm, 0, sizeof(*stm));
+        stm->type = BP_VAL_STREAM;
+        stm->u.stream.dict = cdict;
+        stm->u.stream.data_off = 0;
+        stm->u.stream.data_len = payload.len;
+        stm->u.stream.mem_data = payload.data;
+        stm->u.stream.obj_num = -1;
+        bp_paint_inline_stream(doc, arena, fc, resources, gs, stm, surf, num_threads, depth);
+    }
+    bp_inl_buf_free(&payload);
 }
 
 /* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers) */
@@ -2273,7 +3071,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                             bp_gstate *gs_stack, int *gs_top_io,
                             bp_path *path, int *pending_clip_io,
                             const bp_op_val *ops, int n_ops, const bp_tok_buf *tb,
-                            uint32_t op_code) {
+                            uint32_t op_code, bp_t3_metrics *t3m) {
     int gs_top = *gs_top_io;
     bp_gstate *gs = &gs_stack[gs_top];
 
@@ -2430,12 +3228,34 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP2('T', 's'):
         gs->text_rise = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         break;
+    /* Type 3 glyph-width / glyph-bbox operators: meaningful only while executing a
+     * CharProc (t3m != NULL); ignored anywhere else, as before. */
+    case BP_OP2('d', '0'):
+        if (t3m && n_ops >= 2) {
+            t3m->have_width = true;
+            t3m->have_bbox = false;
+            t3m->wx = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
+            t3m->wy = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
+        }
+        break;
+    case BP_OP2('d', '1'):
+        if (t3m && n_ops >= 6) {
+            t3m->have_width = true;
+            t3m->have_bbox = true;
+            t3m->wx = bp_op_num(ops, n_ops, n_ops - 6, 0.0);
+            t3m->wy = bp_op_num(ops, n_ops, n_ops - 5, 0.0);
+            t3m->bbox[0] = bp_op_num(ops, n_ops, n_ops - 4, 0.0);
+            t3m->bbox[1] = bp_op_num(ops, n_ops, n_ops - 3, 0.0);
+            t3m->bbox[2] = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
+            t3m->bbox[3] = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
+        }
+        break;
     case BP_OP1('\''): {
         bp_mat t = {1.0, 0.0, 0.0, 1.0, 0.0, -gs->leading};
         gs->tlm = bp_mat_mul(t, gs->tlm);
         gs->tm = gs->tlm;
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
-            bp_draw_text_bytes(doc, gs,
+            bp_draw_text_bytes(doc, arena, rc, fc, resources, base_ctm, num_threads, depth, gs,
                                tb->str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, surf, NULL, NULL);
         }
@@ -2449,7 +3269,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             gs->tlm = bp_mat_mul(t, gs->tlm);
             gs->tm = gs->tlm;
             if (ops[n_ops - 1].kind == TOK_STR) {
-                bp_draw_text_bytes(doc, gs,
+                bp_draw_text_bytes(doc, arena, rc, fc, resources, base_ctm, num_threads, depth, gs,
                                    tb->str_buf + ops[n_ops - 1].u.str.off,
                                    ops[n_ops - 1].u.str.len, surf, NULL, NULL);
             }
@@ -2618,10 +3438,11 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 if (bp_val_is_name(sub, "Image")) {
                     if (gs->clip_mask || gs->smask_dict) {
                         size_t npx = (size_t)surf->w * (size_t)surf->h;
-                        float *irgba = (float *)calloc(npx * 4u, sizeof(float));
+                        uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
                         if (irgba) {
-                            bp_surface isurf = {surf->w, surf->h, irgba, false, NULL};
-                            bp_render_image_xobject(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads);
+                            bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1};
+                            bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
+                                                         gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
                             float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
                                                              gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
                                                              num_threads, depth);
@@ -2630,7 +3451,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                             free(irgba);
                         }
                     } else {
-                        bp_render_image_xobject(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads);
+                        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
+                                                     gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
                     }
                 } else if (bp_val_is_name(sub, "Form")) {
                     if (bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm,
@@ -2762,12 +3584,13 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
     rb->len = 0;
 }
 
-static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float x0, float y0, float x1, float y1, float weight) {
-    if (x1 <= 0.0f || x0 >= (float)w || y1 <= 0.0f || y0 >= (float)h || weight <= 0.0f) return;
+BP_ALWAYS_INLINE void bp_rect_batch_add_box_cov_band(uint16_t *cov, int w, int y_lo, int y_hi,
+                                                     float x0, float y0, float x1, float y1, float weight) {
+    if (x1 <= 0.0f || x0 >= (float)w || y1 <= (float)y_lo || y0 >= (float)y_hi || weight <= 0.0f) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
-    if (y0 < 0.0f) y0 = 0.0f;
-    if (y1 > (float)h) y1 = (float)h;
+    if (y0 < (float)y_lo) y0 = (float)y_lo;
+    if (y1 > (float)y_hi) y1 = (float)y_hi;
     int ix0 = (int)x0;
     int iy0 = (int)y0;
     int ix1 = (int)x1;
@@ -2775,7 +3598,7 @@ static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float 
     int iy1 = (int)y1;
     if ((float)iy1 < y1) iy1++;
     if (ix1 > w) ix1 = w;
-    if (iy1 > h) iy1 = h;
+    if (iy1 > y_hi) iy1 = y_hi;
     if (ix1 == ix0 + 1 && iy1 == iy0 + 1) {
         uint16_t *cell = cov + (size_t)iy0 * (size_t)w + (size_t)ix0;
         if (*cell < 65535u) {
@@ -2805,12 +3628,43 @@ static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float 
     }
 }
 
-static void bp_rect_batch_composite(bp_surface *surf, const uint8_t *clip_mask,
-                                    const uint16_t *cov, float r, float g, float b, float alpha) {
-    size_t npx = (size_t)surf->w * (size_t)surf->h;
-    float *dst = surf->rgba;
+static void bp_rect_batch_composite_band(bp_surface *surf, const uint8_t *clip_mask,
+                                         const uint16_t *cov, int y_lo, int y_hi,
+                                         float r, float g, float b, float alpha) {
+    size_t i0 = (size_t)y_lo * (size_t)surf->w;
+    size_t i1 = (size_t)y_hi * (size_t)surf->w;
     const float inv65535 = 1.0f / 65535.0f;
-    for (size_t i = 0; i < npx; i++) {
+    if (!surf->rgba && surf->rgba8_direct) {
+        uint8_t *dst8 = surf->rgba8_direct;
+        uint8_t r8 = bp_f32_to_u8(r), g8 = bp_f32_to_u8(g), b8 = bp_f32_to_u8(b);
+        for (size_t i = i0; i < i1; i++) {
+            uint16_t cv = cov[i];
+            if (cv == 0u) continue;
+            float c = (float)cv * inv65535;
+            if (clip_mask) {
+                uint8_t cm = clip_mask[i];
+                if (cm == 0) continue;
+                c *= (float)cm * (1.0f / 255.0f);
+            }
+            float sa = c * alpha;
+            if (sa <= 0.0f) continue;
+            uint8_t *d = dst8 + i * 4u;
+            if (sa >= 0.9999f) {
+                d[0] = r8; d[1] = g8; d[2] = b8; d[3] = 255u;
+            } else if (d[3] == 255u) {
+                float inv = 1.0f - sa;
+                float sa255 = sa * 255.0f;
+                d[0] = (uint8_t)(r * sa255 + (float)d[0] * inv + 0.5f);
+                d[1] = (uint8_t)(g * sa255 + (float)d[1] * inv + 0.5f);
+                d[2] = (uint8_t)(b * sa255 + (float)d[2] * inv + 0.5f);
+            } else {
+                bp_composite_pixel(surf, (int)i, r, g, b, sa, BP_BM_NORMAL);
+            }
+        }
+        return;
+    }
+    float *dst = surf->rgba;
+    for (size_t i = i0; i < i1; i++) {
         uint16_t cv = cov[i];
         if (cv == 0u) continue;
         float c = (float)cv * inv65535;
@@ -2839,27 +3693,171 @@ static void bp_rect_batch_composite(bp_surface *surf, const uint8_t *clip_mask,
     }
 }
 
-static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf) {
-    if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
-        return false;
+typedef struct bp_rb_band_task {
+    const bp_rect_batch *rb;
+    bp_surface          *surf;
+    const uint8_t       *clip_mask;
+    uint16_t            *cov;
+    int                  y_lo;
+    int                  y_hi;
+    float                r, g, b, alpha;
+    float                half_w;
+    bool                 is_stroke;
+} bp_rb_band_task;
+
+static BP_NOINLINE void bp_rb_band_fill_r16(const bp_dev_rect16 * restrict rq, int len,
+                                            uint16_t * restrict cov, int w, int y_lo, int y_hi,
+                                            uint16_t q_lo, uint16_t q_hi) {
+    for (int i = 0; i < len; i++) {
+        bp_dev_rect16 q = rq[i];
+        if (q.y1 < q_lo || q.y0 > q_hi) continue;
+        float x0 = (float)q.x0 * BP_RB_INV_SCALE - BP_RB_BIAS;
+        float y0 = (float)q.y0 * BP_RB_INV_SCALE - BP_RB_BIAS;
+        float x1 = (float)q.x1 * BP_RB_INV_SCALE - BP_RB_BIAS;
+        float y1 = (float)q.y1 * BP_RB_INV_SCALE - BP_RB_BIAS;
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0, y0, x1, y1, 1.0f);
     }
+}
+
+static BP_NOINLINE void bp_rb_band_stroke_r16(const bp_dev_rect16 * restrict rq, int len,
+                                              uint16_t * restrict cov, int w, int y_lo, int y_hi,
+                                              uint16_t q_lo, uint16_t q_hi, float hw) {
+    float two_hw = 2.0f * hw;
+    for (int i = 0; i < len; i++) {
+        bp_dev_rect16 q = rq[i];
+        if (q.y1 < q_lo || q.y0 > q_hi) continue;
+        float x0 = (float)q.x0 * BP_RB_INV_SCALE - BP_RB_BIAS;
+        float y0 = (float)q.y0 * BP_RB_INV_SCALE - BP_RB_BIAS;
+        float x1 = (float)q.x1 * BP_RB_INV_SCALE - BP_RB_BIAS;
+        float y1 = (float)q.y1 * BP_RB_INV_SCALE - BP_RB_BIAS;
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y0 - hw, x1 + hw, y0 + hw, 1.0f);
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y1 - hw, x1 + hw, y1 + hw, 1.0f);
+        if (y1 - y0 > two_hw) {
+            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y0 + hw, x0 + hw, y1 - hw, 1.0f);
+            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x1 - hw, y0 + hw, x1 + hw, y1 - hw, 1.0f);
+        }
+    }
+}
+
+static BP_NOINLINE void bp_rb_band_fill_f32(const bp_dev_rect * restrict rf, int len,
+                                            uint16_t * restrict cov, int w, int y_lo, int y_hi,
+                                            float fy_lo, float fy_hi) {
+    for (int i = 0; i < len; i++) {
+        const bp_dev_rect *r = &rf[i];
+        if (r->y1 <= fy_lo || r->y0 >= fy_hi) continue;
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, r->x0, r->y0, r->x1, r->y1, 1.0f);
+    }
+}
+
+static BP_NOINLINE void bp_rb_band_stroke_f32(const bp_dev_rect * restrict rf, int len,
+                                              uint16_t * restrict cov, int w, int y_lo, int y_hi,
+                                              float fy_lo, float fy_hi, float hw) {
+    float two_hw = 2.0f * hw;
+    for (int i = 0; i < len; i++) {
+        const bp_dev_rect *r = &rf[i];
+        if (r->y1 <= fy_lo || r->y0 >= fy_hi) continue;
+        float x0 = r->x0, y0 = r->y0, x1 = r->x1, y1 = r->y1;
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y0 - hw, x1 + hw, y0 + hw, 1.0f);
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y1 - hw, x1 + hw, y1 + hw, 1.0f);
+        if (y1 - y0 > two_hw) {
+            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y0 + hw, x0 + hw, y1 - hw, 1.0f);
+            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x1 - hw, y0 + hw, x1 + hw, y1 - hw, 1.0f);
+        }
+    }
+}
+
+static void *bp_rb_band_worker(void *arg) {
+    bp_rb_band_task *t = (bp_rb_band_task *)arg;
+    const bp_rect_batch *rb = t->rb;
+    uint16_t *cov = t->cov;
+    int w = t->surf->w;
+    int y_lo = t->y_lo;
+    int y_hi = t->y_hi;
+    float hw = t->half_w;
+    float fy_lo = (float)y_lo - hw;
+    float fy_hi = (float)y_hi + hw;
+    int len = rb->len;
+
+    if (!rb->use_f32) {
+        float qlo_f = (fy_lo + BP_RB_BIAS) * BP_RB_SCALE - 1.0f;
+        float qhi_f = (fy_hi + BP_RB_BIAS) * BP_RB_SCALE + 1.0f;
+        uint16_t q_lo = qlo_f <= 0.0f ? 0u : (qlo_f >= 65535.0f ? 65535u : (uint16_t)qlo_f);
+        uint16_t q_hi = qhi_f <= 0.0f ? 0u : (qhi_f >= 65535.0f ? 65535u : (uint16_t)qhi_f);
+        if (!t->is_stroke) {
+            bp_rb_band_fill_r16(rb->rects16, len, cov, w, y_lo, y_hi, q_lo, q_hi);
+        } else {
+            bp_rb_band_stroke_r16(rb->rects16, len, cov, w, y_lo, y_hi, q_lo, q_hi, hw);
+        }
+    } else {
+        if (!t->is_stroke) {
+            bp_rb_band_fill_f32(rb->rects, len, cov, w, y_lo, y_hi, fy_lo, fy_hi);
+        } else {
+            bp_rb_band_stroke_f32(rb->rects, len, cov, w, y_lo, y_hi, fy_lo, fy_hi, hw);
+        }
+    }
+
+    bp_rect_batch_composite_band(t->surf, t->clip_mask, cov, y_lo, y_hi,
+                                 t->r, t->g, t->b, t->alpha);
+    return NULL;
+}
+
+static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
+                                   const uint8_t *clip_mask, float r, float g, float b, float alpha,
+                                   float half_w, bool is_stroke, int num_threads) {
+    if (surf->rgba16 || surf->sbatch) bp_surface_flush_rgba16(surf);
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     uint16_t *cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
     if (!cov) return false;
-    for (int i = 0; i < rb->len; i++) {
-        float x0, y0, x1, y1;
-        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
-        bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0, y0, x1, y1, 1.0f);
+
+    int nt = (rb->len >= 16384 && num_threads >= 2 && surf->h >= 32) ? num_threads : 1;
+    if (nt > 16) nt = 16;
+    if (nt == 1) {
+        bp_rb_band_task task = { rb, surf, clip_mask, cov, 0, surf->h, r, g, b, alpha, half_w, is_stroke };
+        bp_rb_band_worker(&task);
+    } else {
+        pthread_t ths[16];
+        bool ok[16] = {0};
+        bp_rb_band_task tasks[16];
+        for (int t = 0; t < nt; t++) {
+            tasks[t] = (bp_rb_band_task){
+                rb, surf, clip_mask, cov,
+                (surf->h * t) / nt, (surf->h * (t + 1)) / nt,
+                r, g, b, alpha, half_w, is_stroke
+            };
+        }
+        for (int t = 1; t < nt; t++) {
+            if (bp_pthread_create_small(&ths[t], bp_rb_band_worker, &tasks[t]) == 0) {
+                ok[t] = true;
+            } else {
+                bp_rb_band_worker(&tasks[t]);
+            }
+        }
+        bp_rb_band_worker(&tasks[0]);
+        for (int t = 1; t < nt; t++) {
+            if (ok[t]) pthread_join(ths[t], NULL);
+        }
     }
-    bp_rect_batch_composite(surf, gs->clip_mask, cov, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha);
     free(cov);
     return true;
 }
 
-static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf) {
+static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs,
+                                     bp_surface *surf, int num_threads) {
+    if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
+        return false;
+    }
+    if (surf->sbatch) bp_surface_flush_sbatch(surf, surf->sbatch_threads);
+    return bp_rect_batch_dispatch(rb, surf, gs->clip_mask,
+                                  gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
+                                  0.0f, false, num_threads);
+}
+
+static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs,
+                                       bp_surface *surf, int num_threads) {
     if (rb->len <= 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return false;
     }
+    if (surf->sbatch) bp_surface_flush_sbatch(surf, surf->sbatch_threads);
     double scale = bp_mat_scale(gs->ctm);
     double lw_px = gs->line_width * scale;
     if (lw_px <= 0.0) lw_px = 0.5;
@@ -2870,25 +3868,9 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
         half_w = 0.25f;
     }
     if (eff_alpha <= 1e-6f) return true;
-
-    size_t npx = (size_t)surf->w * (size_t)surf->h;
-    uint16_t *cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
-    if (!cov) return false;
-    for (int i = 0; i < rb->len; i++) {
-        float x0, y0, x1, y1;
-        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
-        /* Top and bottom horizontal bars (full width + half_w miter corners) */
-        bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0 - half_w, y0 - half_w, x1 + half_w, y0 + half_w, 1.0f);
-        bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0 - half_w, y1 - half_w, x1 + half_w, y1 + half_w, 1.0f);
-        /* Left and right vertical bars (between top/bottom bars to avoid corner double-count) */
-        if (y1 - y0 > 2.0f * half_w) {
-            bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0 - half_w, y0 + half_w, x0 + half_w, y1 - half_w, 1.0f);
-            bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w, 1.0f);
-        }
-    }
-    bp_rect_batch_composite(surf, gs->clip_mask, cov, gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha);
-    free(cov);
-    return true;
+    return bp_rect_batch_dispatch(rb, surf, gs->clip_mask,
+                                  gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha,
+                                  half_w, true, num_threads);
 }
 
 /* ==================== Content Stream Interpreter ==================== */
@@ -2914,14 +3896,26 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                        bp_content_reader *cr,
                                        const uint8_t *stream_data, size_t stream_len,
                                        const bp_val *resources, bp_mat base_ctm,
-                                       bp_surface *surf, int num_threads, int depth) {
-    if (!doc || !surf || !surf->rgba) return -1;
+                                       bp_surface *surf, int num_threads, int depth,
+                                       const bp_gstate *seed_gs, bp_t3_metrics *t3m) {
+    if (!doc || !surf || (!surf->rgba && !surf->rgba8_direct)) return -1;
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
-    bp_gstate_init_default(&gs_stack[0], base_ctm);
+    if (seed_gs) {
+        /* Type 3 CharProc: inherit the graphics state that was current at the
+         * text-showing operator (colours, alpha, line parameters, soft mask, clip),
+         * only the CTM is replaced by the caller's glyph-space matrix. */
+        gs_stack[0] = *seed_gs;
+        gs_stack[0].clip_owned = false;        /* caller's clip mask is shared, never freed here */
+        gs_stack[0].text_clip = NULL;          /* a CharProc cannot add to the caller's text clip */
+        gs_stack[0].text_clip_owned = false;
+        gs_stack[0].type3_budget = seed_gs->type3_budget;
+    } else {
+        bp_gstate_init_default(&gs_stack[0], base_ctm);
+    }
 
     bp_path path;
     bp_path_init(&path);
@@ -3279,7 +4273,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP1('f'):
         case BP_OP1('F'):
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
-                (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&rbatch, gs, surf))) {
+                (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&rbatch, gs, surf, num_threads))) {
                 rbatch.len = 0;
                 break;
             }
@@ -3346,7 +4340,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP1('S'):
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
-                (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&rbatch, gs, surf))) {
+                (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&rbatch, gs, surf, num_threads))) {
                 rbatch.len = 0;
                 break;
             }
@@ -3367,6 +4361,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (gs_top + 1 < BP_MAX_GSTATE) {
                 gs_stack[gs_top + 1] = *gs;
                 gs_stack[gs_top + 1].clip_owned = false;
+                gs_stack[gs_top + 1].text_clip_owned = false;
                 gs_top++;
             }
             break;
@@ -3375,6 +4370,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 if (gs->clip_owned && gs->clip_mask) {
                     free(gs->clip_mask);
                 }
+                bp_text_clip_reset(gs);
                 gs_top--;
             }
             break;
@@ -3507,10 +4503,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
         /* ---- Hot Text Operators ---- */
         case BP_OP2('B', 'T'):
+            bp_text_clip_reset(gs); /* a new text object starts a new text clip path */
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
+            bp_text_clip_end(gs, surf->w, surf->h);
             break;
         case BP_OP2('T', 'd'):
             if (n_ops >= 2) {
@@ -3525,19 +4523,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME) {
                 const char *fname = bp_op_name(&tb, &ops[n_ops - 2]);
                 gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
-                if (gs->font_res_dict != resources || strcmp(gs->font_name, fname) != 0) {
-                    snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
-                    gs->font_res_dict = resources;
-                    bp_val *fdict = bp_res_lookup(&rc, doc, arena, resources, "Font", gs->font_name);
-                    if (fdict && fdict->type == BP_VAL_DICT) {
-                        bp_val *bf = bp_dict_get_resolved(doc, arena, fdict, "BaseFont");
-                        if (bf && bf->type == BP_VAL_NAME) {
-                            snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                        } else {
-                            strcpy(gs->base_font, "Helvetica");
-                        }
-                    }
-                }
+                bp_select_font(doc, arena, &rc, resources, gs,
+                               (const uint8_t *)fname, strlen(fname));
             }
             break;
         case BP_OP2('T', 'm'):
@@ -3556,17 +4543,17 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP2('T', 'j'):
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
-                if (bp_text_is_subpixel(gs) && bp_next_op_is_ET(p, end)) {
+                if (bp_text_skip_tiny(gs) && bp_next_op_is_ET(p, end)) {
                     break;
                 }
-                bp_draw_text_bytes(doc, gs,
+                bp_draw_text_bytes(doc, arena, &rc, &fc, resources, base_ctm, num_threads, depth, gs,
                                    tb.str_buf + ops[n_ops - 1].u.str.off,
                                    ops[n_ops - 1].u.str.len, surf, p, end);
             }
             break;
         case BP_OP2('T', 'J'):
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
-                if (bp_text_is_subpixel(gs) && bp_next_op_is_ET(p, end)) {
+                if (bp_text_skip_tiny(gs) && bp_next_op_is_ET(p, end)) {
                     break;
                 }
                 size_t st = ops[n_ops - 1].u.arr.start;
@@ -3574,20 +4561,21 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 for (size_t k = 0; k < cnt; k++) {
                     bp_op_val *it = &tb.arr_buf[st + k];
                     if (it->kind == TOK_STR) {
-                        bp_draw_text_bytes(doc, gs,
+                        bp_draw_text_bytes(doc, arena, &rc, &fc, resources, base_ctm, num_threads, depth, gs,
                                            tb.str_buf + it->u.str.off,
                                            it->u.str.len, surf,
                                            (k + 1 == cnt) ? p : NULL, end);
                     } else if (it->kind == TOK_NUM) {
-                        double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
-                        bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
-                        gs->tm = bp_mat_mul(m_adv, gs->tm);
+                        bp_tj_adjust(gs, it->u.num);
                     }
                 }
             }
             break;
         case BP_OP2('B', 'I'):
-            bp_skip_inline_image(&p, &end, cr);
+            if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
+            BP_FLUSH_STAG();
+            bp_inline_image_op(doc, arena, &fc, resources, gs, surf, num_threads, depth,
+                               &p, &end, cr);
             safe_end = (cr && !cr->eof && (size_t)(end - p) > BP_CR_REFILL_THRESH)
                        ? (end - BP_CR_REFILL_THRESH) : end;
             fast_end = ((size_t)(safe_end - p) > 64u) ? (safe_end - 64u) : p;
@@ -3597,7 +4585,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             BP_FLUSH_STAG();
             bp_exec_cold_op(doc, arena, &rc, &fc, resources, base_ctm, surf,
                             num_threads, depth, gs_stack, &gs_top,
-                            &path, &pending_clip, ops, n_ops, &tb, op_code);
+                            &path, &pending_clip, ops, n_ops, &tb, op_code, t3m);
             break;
         }
 
@@ -3611,6 +4599,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         if (gs_stack[gs_top].clip_owned && gs_stack[gs_top].clip_mask) {
             free(gs_stack[gs_top].clip_mask);
         }
+        bp_text_clip_reset(&gs_stack[gs_top]);
         gs_top--;
     }
 
@@ -3627,7 +4616,149 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            const bp_val *resources, bp_mat base_ctm,
                            bp_surface *surf, int num_threads, int depth) {
     return bp_exec_content_stream_impl(doc, arena, NULL, stream_data, stream_len,
-                                       resources, base_ctm, surf, num_threads, depth);
+                                       resources, base_ctm, surf, num_threads, depth,
+                                       NULL, NULL);
+}
+
+/* Execute one Type 3 glyph description with the existing interpreter: seeded gstate,
+ * its own resource scope, and a fresh path / clip stack owned by the callee. */
+static int bp_exec_content_stream_glyph(bp_doc *doc, bp_arena *arena,
+                                        const uint8_t *stream_data, size_t stream_len,
+                                        const bp_val *resources, const bp_gstate *seed_gs,
+                                        bp_surface *surf, int num_threads, int depth,
+                                        bp_t3_metrics *metrics) {
+    return bp_exec_content_stream_impl(doc, arena, NULL, stream_data, stream_len,
+                                       resources, seed_gs->ctm, surf, num_threads, depth,
+                                       seed_gs, metrics);
+}
+
+/* ==================== Native Type 3 Text Showing ==================== */
+
+/* Paint a string with a Type 3 font by executing each glyph's CharProc through the
+ * normal content-stream interpreter in glyph space:
+ *
+ *   glyph_to_device = FontMatrix * scale(Tfs) * translate(pen, 0)
+ *                                 * [Th 0 0 1 0 Trise] * Tm * CTM
+ *
+ * The CharProc inherits everything except the CTM from the text-showing graphics
+ * state (colours, alpha, blend, soft mask, line parameters, clip mask) and resolves
+ * named resources through the font's /Resources when present, otherwise through the
+ * resources in effect where Tf selected the font. Pen advancement uses
+ * w0 = Widths[code] * FontMatrix.a (the horizontal component for rotated matrices),
+ * tx = (w0 * Tfs + Tc + Tw[code == 32]) * Th, matching bp_font_run().
+ *
+ * Recursion is bounded twice: type3_depth limits nested CharProc text to
+ * BP_TYPE3_MAX_NESTING and type3_budget caps the total glyph paintings started by one
+ * top-level text-showing operation. Once a bound is hit, remaining glyphs still advance
+ * the text matrix but are not painted. */
+static void bp_show_type3(bp_doc *doc, bp_arena *arena, const bp_val *fallback_resources,
+                          bp_gstate *gs, const uint8_t *bytes, size_t len,
+                          bp_surface *surf, int num_threads, int depth) {
+    bp_val *font = (bp_val *)gs->type3_font;
+    if (!font || !bytes || len == 0) return;
+    bp_val *charprocs = bp_dict_get_resolved(doc, arena, font, "CharProcs");
+    if (!charprocs || charprocs->type != BP_VAL_DICT) return;
+
+    /* Glyph space -> text space. Default per spec: 1/1000 unit. */
+    bp_mat fm = {0.001, 0.0, 0.0, 0.001, 0.0, 0.0};
+    bp_val *fmv = bp_dict_get_resolved(doc, arena, font, "FontMatrix");
+    if (fmv) {
+        bp_mat tmp;
+        if (bp_read_matrix(doc, arena, fmv, &tmp)) fm = tmp;
+    }
+
+    /* Resources for named objects inside CharProcs: the font's own /Resources if it has
+     * one, else the resources of the context where the font was selected (page, form,
+     * annotation appearance, ...), falling back to the caller's current resources. */
+    const bp_val *gres = bp_dict_get_resolved(doc, arena, font, "Resources");
+    if (!gres || gres->type != BP_VAL_DICT) gres = gs->type3_resources;
+    if (!gres || gres->type != BP_VAL_DICT) gres = fallback_resources;
+
+    const char *enc[256];
+    bp_t3_build_encoding(doc, arena, font, enc);
+
+    bp_val *widths = bp_dict_get_resolved(doc, arena, font, "Widths");
+    bool have_widths = widths && widths->type == BP_VAL_ARRAY;
+    bp_val *fcv = bp_dict_get_resolved(doc, arena, font, "FirstChar");
+    int first_char = (int)bp_val_int(fcv, 0);
+    double missing_width = 0.0;
+    bp_val *fdsc = bp_dict_get_resolved(doc, arena, font, "FontDescriptor");
+    if (fdsc && fdsc->type == BP_VAL_DICT)
+        missing_width = bp_val_num(bp_dict_get_resolved(doc, arena, fdsc, "MissingWidth"), 0.0);
+
+    bp_mat text_to_dev;
+    if (gs->h_scale == 100.0 && gs->text_rise == 0.0) {
+        text_to_dev = bp_mat_mul(gs->tm, gs->ctm);
+    } else {
+        bp_mat trm_local = {gs->h_scale / 100.0, 0.0, 0.0, 1.0, 0.0, gs->text_rise};
+        text_to_dev = bp_mat_mul(bp_mat_mul(trm_local, gs->tm), gs->ctm);
+    }
+
+    uint32_t local_budget = BP_TYPE3_GLYPH_BUDGET;
+    uint32_t *budget = gs->type3_budget ? gs->type3_budget : &local_budget;
+    /* Text rendering modes 3 (invisible) and 7 (clip only) do not execute glyph
+     * descriptions for Type 3 fonts; the pen still advances below. */
+    bool may_paint = gs->type3_depth < BP_TYPE3_MAX_NESTING &&
+                     gs->render_mode != 3 && gs->render_mode != 7;
+
+    const double fs = gs->font_size;
+    double pen = 0.0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned code = bytes[i];
+
+        /* Advance width in glyph space from /Widths; d0/d1 wx is the fallback when
+         * /Widths has no usable entry, then /FontDescriptor /MissingWidth, then 0. */
+        double glyph_w = -1.0;
+        if (have_widths) {
+            int wi = (int)code - first_char;
+            if (wi >= 0 && wi < widths->u.arr.len) {
+                double wn = bp_val_num(bp_resolve(doc, arena, widths->u.arr.items[wi]), -1.0);
+                if (isfinite(wn) && wn >= 0.0) glyph_w = wn;
+            }
+        }
+
+        bp_t3_metrics met;
+        memset(&met, 0, sizeof(met));
+        if (may_paint && *budget > 0 && fs != 0.0) {
+            bp_val *cp = bp_t3_find_charproc(doc, arena, charprocs, enc[code]);
+            if (!cp) cp = bp_t3_find_charproc(doc, arena, charprocs, ".notdef");
+            if (cp) {
+                size_t clen = 0;
+                uint8_t *cdata = bp_decode_stream(doc, arena, cp, &clen);
+                if (cdata && clen > 0) {
+                    (*budget)--;
+                    bp_mat pen_m = {1.0, 0.0, 0.0, 1.0, pen, 0.0};
+                    bp_mat origin = bp_mat_mul(pen_m, text_to_dev);
+                    bp_mat fs_m = {fs, 0.0, 0.0, fs, 0.0, 0.0};
+                    bp_gstate seed = *gs;
+                    seed.ctm = bp_mat_mul(fm, bp_mat_mul(fs_m, origin));
+                    seed.tm = bp_mat_identity();
+                    seed.tlm = bp_mat_identity();
+                    seed.clip_owned = false;          /* share caller's clip, never free it */
+                    seed.text_clip = NULL;            /* CharProc text clipping stays local to the glyph */
+                    seed.text_clip_owned = false;
+                    seed.type3_font = NULL;           /* text inside a CharProc does not inherit this Type 3 font */
+                    seed.type3_resources = NULL;
+                    seed.pdf_font = NULL;
+                    seed.font_res_dict = NULL;
+                    seed.type3_depth = gs->type3_depth + 1;
+                    seed.type3_budget = budget;
+                    bp_exec_content_stream_glyph(doc, arena, cdata, clen, gres, &seed, surf,
+                                                 num_threads, depth + 1, &met);
+                }
+                free(cdata);
+            }
+        }
+
+        double wx = glyph_w;
+        if (wx < 0.0) wx = met.have_width ? met.wx : missing_width;
+        if (!isfinite(wx)) wx = 0.0;
+        /* Horizontal component of the transformed displacement only (simple font). */
+        pen += (wx * fm.a) * fs + gs->char_space + (code == 32 ? gs->word_space : 0.0);
+    }
+
+    bp_mat adv = {1.0, 0.0, 0.0, 1.0, pen * (gs->h_scale / 100.0), 0.0};
+    gs->tm = bp_mat_mul(adv, gs->tm);
 }
 
 /* ==================== Page Geometry & Contents Loader ==================== */
@@ -3711,34 +4842,9 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
     return NULL;
 }
 
-/* ==================== Float -> RGBA8888 Conversion ==================== */
-
-typedef struct bp_conv_job {
-    const float *src;
-    uint8_t *dst;
-    size_t start_px;
-    size_t end_px;
-} bp_conv_job;
-
-static void *bp_conv_worker(void *arg) {
-    bp_conv_job *j = (bp_conv_job *)arg;
-    const float *s = j->src + j->start_px * 4u;
-    uint8_t *d = j->dst + j->start_px * 4u;
-    size_t n = j->end_px - j->start_px;
-    for (size_t i = 0; i < n; i++) {
-        d[0] = (uint8_t)(bp_clampf(s[0], 0.0f, 1.0f) * 255.0f + 0.5f);
-        d[1] = (uint8_t)(bp_clampf(s[1], 0.0f, 1.0f) * 255.0f + 0.5f);
-        d[2] = (uint8_t)(bp_clampf(s[2], 0.0f, 1.0f) * 255.0f + 0.5f);
-        d[3] = (uint8_t)(bp_clampf(s[3], 0.0f, 1.0f) * 255.0f + 0.5f);
-        s += 4;
-        d += 4;
-    }
-    return NULL;
-}
-
 /* ==================== Parallel Content Stream Engine (Large FlateDecode) ==================== */
 
-#define BP_PBIN_MAX_SLOTS 16
+#define BP_PBIN_MAX_SLOTS 64
 
 enum {
     BP_PBIN_NUMS       = 0,
@@ -3773,6 +4879,7 @@ typedef struct bp_pbin_slot {
     uint64_t global_off;
     bool active;
     bool ok;
+    const bp_dlist_tj_elem *tjs; /* display-list TJ elements (wired replay only) */
 } bp_pbin_slot;
 
 typedef struct bp_pbin_ctx {
@@ -3825,6 +4932,21 @@ static inline bool bp_pbin_ensure_num(bp_pbin_slot *s, size_t need) {
     s->nums = nn;
     s->nums_cap = ncap;
     return true;
+}
+
+#define BP_PBIN_STAGE_CAP 32
+static inline int bp_pbin_stage_flush(bp_pbin_slot *s, bp_pbin_cmd *stg, int *st_n) {
+    int n = *st_n;
+    if (n <= 0) return 0;
+    if (!bp_pbin_ensure_cmd(s, (size_t)n)) return -1;
+    memcpy(s->cmds + s->cmds_len, stg, (size_t)n * sizeof(*stg));
+    s->cmds_len += (size_t)n;
+    *st_n = 0;
+    return 0;
+}
+static inline bp_pbin_cmd *bp_pbin_tail_at(bp_pbin_cmd *stg, bp_pbin_slot *s, size_t idx) {
+    if (idx < s->cmds_len) return &s->cmds[idx];
+    return &stg[idx - s->cmds_len];
 }
 
 static bool bp_pbin_seam_reserve(bp_pbin_ctx *ctx, size_t need) {
@@ -3926,8 +5048,21 @@ static size_t bp_pbin_scan_seam(const uint8_t *buf, size_t len, bool *ended_clea
             if ((bp_cc[buf[t0]] & BP_CC_NUM0) || bp_pbin_is_non_op_word(buf + t0, tn)) {
                 last_was_op = false;
             } else if (tn == 2 && buf[t0] == 'B' && buf[t0 + 1] == 'I') {
-                clean = false;
-                break;
+                /* Inline image: skip dictionary + payload + EI inside this
+                 * buffer so the clean boundary moves past it; if any part is
+                 * missing the seam is not clean and the raw path takes over. */
+                bool skipped = false;
+                if (arr_depth == 0 && dict_depth == 0) {
+                    const uint8_t *ip = buf + p;
+                    const uint8_t *ie = buf + len;
+                    if (bp_inl_skip_scan(&ip, &ie, NULL, false)) {
+                        p = (size_t)(ip - buf);
+                        last_was_op = true;
+                        last_safe = p;
+                        skipped = true;
+                    }
+                }
+                if (!skipped) { clean = false; break; }
             } else if (arr_depth == 0 && dict_depth == 0) {
                 last_was_op = true;
                 last_safe = p;
@@ -4079,7 +5214,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     case BP_OP1('f'):
     case BP_OP1('F'):
         if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
-            (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf))) {
+            (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf, ctx->num_threads))) {
             ctx->rbatch.len = 0;
             return;
         }
@@ -4097,7 +5232,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         return;
     case BP_OP1('S'):
         if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
-            (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
+            (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf, ctx->num_threads))) {
             ctx->rbatch.len = 0;
             return;
         }
@@ -4117,12 +5252,14 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (ctx->gs_top + 1 < BP_MAX_GSTATE) {
             ctx->gs_stack[ctx->gs_top + 1] = *gs;
             ctx->gs_stack[ctx->gs_top + 1].clip_owned = false;
+            ctx->gs_stack[ctx->gs_top + 1].text_clip_owned = false;
             ctx->gs_top++;
         }
         return;
     case BP_OP1('Q'):
         if (ctx->gs_top > 0) {
             if (gs->clip_owned && gs->clip_mask) free(gs->clip_mask);
+            bp_text_clip_reset(gs);
             ctx->gs_top--;
         }
         return;
@@ -4170,10 +5307,12 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
         return;
     case BP_OP2('B', 'T'):
+        bp_text_clip_reset(gs); /* a new text object starts a new text clip path */
         gs->tm = bp_mat_identity();
         gs->tlm = bp_mat_identity();
         return;
     case BP_OP2('E', 'T'):
+        bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
         return;
     case BP_OP2('T', 'd'):
         if (n_ops >= 2) {
@@ -4188,16 +5327,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME) {
             const char *fname = bp_op_name(&ctx->tb, &ops[n_ops - 2]);
             gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
-            if (gs->font_res_dict != ctx->resources || strcmp(gs->font_name, fname) != 0) {
-                snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
-                gs->font_res_dict = ctx->resources;
-                bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
-                if (fdict && fdict->type == BP_VAL_DICT) {
-                    bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
-                    if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                    else strcpy(gs->base_font, "Helvetica");
-                }
-            }
+            bp_select_font(ctx->doc, ctx->arena, &ctx->rc, ctx->resources, gs,
+                           (const uint8_t *)fname, strlen(fname));
         }
         return;
     case BP_OP2('T', 'm'):
@@ -4214,32 +5345,37 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     case BP_OP2('T', 'j'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
             const uint8_t *pa = pp ? *pp : NULL;
-            if (pa && bp_text_is_subpixel(gs) && bp_next_op_is_ET(pa, end)) return;
-            bp_draw_text_bytes(ctx->doc, gs, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
+            if (pa && bp_text_skip_tiny(gs) && bp_next_op_is_ET(pa, end)) return;
+            bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                               ctx->depth, gs, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, ctx->surf, pa, end);
         }
         return;
     case BP_OP2('T', 'J'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
             const uint8_t *pa = pp ? *pp : NULL;
-            if (pa && bp_text_is_subpixel(gs) && bp_next_op_is_ET(pa, end)) return;
+            if (pa && bp_text_skip_tiny(gs) && bp_next_op_is_ET(pa, end)) return;
             size_t st = ops[n_ops - 1].u.arr.start;
             size_t cnt = ops[n_ops - 1].u.arr.count;
             for (size_t k = 0; k < cnt; k++) {
                 bp_op_val *it = &ctx->tb.arr_buf[st + k];
                 if (it->kind == TOK_STR) {
-                    bp_draw_text_bytes(ctx->doc, gs, ctx->tb.str_buf + it->u.str.off,
+                    bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                       ctx->depth, gs, ctx->tb.str_buf + it->u.str.off,
                                        it->u.str.len, ctx->surf, (k + 1 == cnt) ? pa : NULL, end);
                 } else if (it->kind == TOK_NUM) {
-                    double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
-                    bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
-                    gs->tm = bp_mat_mul(m_adv, gs->tm);
+                    bp_tj_adjust(gs, it->u.num);
                 }
             }
         }
         return;
     case BP_OP2('B', 'I'):
-        if (pp) bp_skip_inline_image(pp, &end, NULL);
+        if (pp) {
+            if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+            bp_pbin_flush_stag(ctx);
+            bp_inline_image_op(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs, ctx->surf,
+                               ctx->num_threads, ctx->depth, pp, &end, NULL);
+        }
         return;
     default:
         if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -4247,7 +5383,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         bp_exec_cold_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources,
                         ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth,
                         ctx->gs_stack, &ctx->gs_top, &ctx->path, &ctx->pending_clip,
-                        ops, n_ops, &ctx->tb, op_code);
+                        ops, n_ops, &ctx->tb, op_code, NULL);
         return;
     }
 }
@@ -4376,6 +5512,8 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     uint32_t last_tf_off = 0;
     uint16_t last_tf_len = 0;
     bool have_last_tf = false;
+    bp_pbin_cmd stg[BP_PBIN_STAGE_CAP];
+    int stg_n = 0;
 
     while (p < fast_end) {
         if (*p == ' ' || *p == '\n') p++;
@@ -4389,55 +5527,74 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             if (*q == '-') { neg = 1; q++; }
             else if (*q == '+') { q++; }
             const uint8_t *istart = q;
-            uint64_t int_part = 0;
-            const uint8_t *ilim = istart + 19;
-            while (q + 4 <= ilim) {
-                uint32_t w4;
-                memcpy(&w4, q, 4);
-                uint32_t d4 = w4 - 0x30303030u;
-                if (((d4 | (w4 + 0x46464646u)) & 0x80808080u) != 0u) break;
-                uint32_t lo = (d4 & 0xFFu) * 1000u + ((d4 >> 8) & 0xFFu) * 100u
-                            + ((d4 >> 16) & 0xFFu) * 10u + (d4 >> 24);
-                int_part = int_part * 10000u + (uint64_t)lo;
-                q += 4;
+            const uint8_t *ilim = istart + 18;
+            uint64_t mant = 0;
+            unsigned dig;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            if (q + 4 <= ilim && (unsigned)(q[1] - '0') < 10u &&
+                (unsigned)(q[2] - '0') < 10u && (unsigned)(q[3] - '0') < 10u) {
+                uint32_t sub4;
+                if (bp_swar_is_4_digits(q, &sub4)) {
+                    mant = (uint64_t)bp_swar_val_4_digits(sub4);
+                    q += 4;
+                }
             }
-            while ((unsigned)(*q - '0') < 10u && q < ilim) {
-                int_part = int_part * 10u + (uint64_t)(*q - '0');
+#endif
+            while (q < ilim && (dig = (unsigned)(*q - '0')) < 10u) {
+                mant = mant * 10u + (uint64_t)dig;
                 q++;
             }
             size_t idig = (size_t)(q - istart);
-            if (idig <= 18u) {
+            if (idig <= 18u && (q < ilim || (unsigned)(*q - '0') >= 10u)) {
                 double val;
                 size_t fdig = 0;
                 if (*q == '.') {
                     q++;
                     const uint8_t *fstart = q;
-                    uint64_t frac_int = 0;
-                    const uint8_t *flim = fstart + 19;
-                    while (q + 4 <= flim) {
-                        uint32_t w4;
-                        memcpy(&w4, q, 4);
-                        uint32_t d4 = w4 - 0x30303030u;
-                        if (((d4 | (w4 + 0x46464646u)) & 0x80808080u) != 0u) break;
-                        uint32_t lo = (d4 & 0xFFu) * 1000u + ((d4 >> 8) & 0xFFu) * 100u
-                                    + ((d4 >> 16) & 0xFFu) * 10u + (d4 >> 24);
-                        frac_int = frac_int * 10000u + (uint64_t)lo;
-                        q += 4;
-                    }
-                    while ((unsigned)(*q - '0') < 10u && q < flim) {
-                        frac_int = frac_int * 10u + (uint64_t)(*q - '0');
-                        q++;
-                    }
-                    fdig = (size_t)(q - fstart);
-                    if (fdig > 18u) { tmp_complex = true; goto skip_complex_tok; }
-                    if (idig + fdig <= 15u) {
-                        uint64_t mant = int_part * pow10_u64[fdig] + frac_int;
-                        val = (double)mant * inv_pow10[fdig];
+                    if (idig <= 15u) {
+                        const uint8_t *mlim = fstart + (15u - idig);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                        while (q + 4 <= mlim && (unsigned)(q[3] - '0') < 10u &&
+                               (unsigned)(*q - '0') < 10u) {
+                            uint32_t sub4;
+                            if (!bp_swar_is_4_digits(q, &sub4)) break;
+                            mant = mant * 10000u + (uint64_t)bp_swar_val_4_digits(sub4);
+                            q += 4;
+                        }
+#endif
+                        while (q < mlim && (dig = (unsigned)(*q - '0')) < 10u) {
+                            mant = mant * 10u + (uint64_t)dig;
+                            q++;
+                        }
+                        if ((unsigned)(*q - '0') >= 10u) {
+                            fdig = (size_t)(q - fstart);
+                            val = (double)mant * inv_pow10[fdig];
+                        } else {
+                            /* >15 total digits: fall back to split int + frac */
+                            uint64_t frac_int = mant - (mant / pow10_u64[(size_t)(q - fstart)]) * pow10_u64[(size_t)(q - fstart)];
+                            uint64_t int_part = mant / pow10_u64[(size_t)(q - fstart)];
+                            const uint8_t *flim = fstart + 18;
+                            while (q < flim && (dig = (unsigned)(*q - '0')) < 10u) {
+                                frac_int = frac_int * 10u + (uint64_t)dig;
+                                q++;
+                            }
+                            if ((unsigned)(*q - '0') < 10u) { tmp_complex = true; goto skip_complex_tok; }
+                            fdig = (size_t)(q - fstart);
+                            val = (double)int_part + (double)frac_int * inv_pow10[fdig];
+                        }
                     } else {
-                        val = (double)int_part + (double)frac_int * inv_pow10[fdig];
+                        uint64_t frac_int = 0;
+                        const uint8_t *flim = fstart + 18;
+                        while (q < flim && (dig = (unsigned)(*q - '0')) < 10u) {
+                            frac_int = frac_int * 10u + (uint64_t)dig;
+                            q++;
+                        }
+                        if ((unsigned)(*q - '0') < 10u) { tmp_complex = true; goto skip_complex_tok; }
+                        fdig = (size_t)(q - fstart);
+                        val = (double)mant + (double)frac_int * inv_pow10[fdig];
                     }
                 } else {
-                    val = (double)int_part;
+                    val = (double)mant;
                 }
                 if ((idig + fdig) > 0 && (bp_cc[*q] & BP_CC_STOP)) {
                     if (tmp_n < 16 && tmp_kind <= BP_PBIN_NAME) {
@@ -4481,8 +5638,9 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             if (op_code == BP_OP2('B', 'I')) return 0; /* bail on inline image */
             p += oplen;
 
-            if (!bp_pbin_ensure_cmd(s, 1)) return -1;
             if (tmp_complex) {
+                if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                if (!bp_pbin_ensure_cmd(s, 1)) return -1;
                 size_t raw_span = (size_t)(p - op_start);
                 if (raw_span > 65535u) return 0;
                 bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
@@ -4493,7 +5651,127 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 cmd->n_args = 0;
                 cmd->kind = BP_PBIN_RAW_SEQ;
                 have_last_tf = false;
+            } else if (op_code == BP_OP1('m') || op_code == BP_OP1('l') || op_code == BP_OP1('h')) {
+                /* Stage short path-construction sequences (m/l/h) outside the command
+                 * array.  The vast majority collapse into a rect or small polygon at h/f;
+                 * deferring their command records avoids writing and discarding them. */
+                if (op_code == BP_OP1('h') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {
+                    size_t tot = s->cmds_len + (size_t)stg_n;
+                    if (tot >= 4) {
+                        bp_pbin_cmd *c0 = bp_pbin_tail_at(stg, s, tot - 4);
+                        bp_pbin_cmd *c1 = bp_pbin_tail_at(stg, s, tot - 3);
+                        bp_pbin_cmd *c2 = bp_pbin_tail_at(stg, s, tot - 2);
+                        bp_pbin_cmd *c3 = bp_pbin_tail_at(stg, s, tot - 1);
+                        bool prev_ok = (tot == 4);
+                        if (!prev_ok) {
+                            uint32_t po = bp_pbin_tail_at(stg, s, tot - 5)->op_code;
+                            prev_ok = (po != BP_OP1('m') && po != BP_OP1('l') && po != BP_OP1('c') &&
+                                       po != BP_OP1('v') && po != BP_OP1('y'));
+                        }
+                        if (prev_ok &&
+                            c0->op_code == BP_OP1('m') && c0->kind == BP_PBIN_NUMS && c0->n_args == 2 &&
+                            c1->op_code == BP_OP1('l') && c1->kind == BP_PBIN_NUMS && c1->n_args == 2 &&
+                            c2->op_code == BP_OP1('l') && c2->kind == BP_PBIN_NUMS && c2->n_args == 2 &&
+                            c3->op_code == BP_OP1('l') && c3->kind == BP_PBIN_NUMS && c3->n_args == 2 &&
+                            c0->arg_off + 8u == (uint32_t)s->nums_len) {
+                            double *v = s->nums + c0->arg_off;
+                            double x0 = v[0], y0 = v[1], x1 = v[2], y1 = v[3];
+                            double x2 = v[4], y2 = v[5], x3 = v[6], y3 = v[7];
+                            bool e01_h = fabs(y0 - y1) < 1e-9;
+                            bool e01_v = fabs(x0 - x1) < 1e-9;
+                            bool is_rect = (e01_h && fabs(x1 - x2) < 1e-9 && fabs(y2 - y3) < 1e-9 && fabs(x3 - x0) < 1e-9) ||
+                                           (e01_v && fabs(y1 - y2) < 1e-9 && fabs(x2 - x3) < 1e-9 && fabs(y3 - y0) < 1e-9);
+                            if (is_rect) {
+                                double ux0 = x0 < x2 ? x0 : x2;
+                                double ux1 = x0 > x2 ? x0 : x2;
+                                double uy0 = y0 < y2 ? y0 : y2;
+                                double uy1 = y0 > y2 ? y0 : y2;
+                                v[0] = ux0; v[1] = uy0; v[2] = ux1 - ux0; v[3] = uy1 - uy0;
+                                c0->op_code = BP_OP2('r', 'e');
+                                c0->n_args = 4;
+                                size_t keep = tot - 3u;
+                                if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                                else { s->cmds_len = keep; stg_n = 0; }
+                                s->nums_len -= 4u;
+                                goto cmd_emitted;
+                            }
+                        }
+                    }
+                }
+                uint32_t aoff = (uint32_t)s->nums_len;
+                if (tmp_n > 0) {
+                    if (!bp_pbin_ensure_num(s, (size_t)tmp_n)) return -1;
+                    for (int k = 0; k < tmp_n; k++) s->nums[s->nums_len++] = tmp_nums[k];
+                }
+                if (stg_n >= BP_PBIN_STAGE_CAP) {
+                    if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                }
+                bp_pbin_cmd *cmd = &stg[stg_n++];
+                cmd->op_code = op_code;
+                cmd->arg_off = aoff;
+                cmd->str_off = tmp_str_off;
+                cmd->str_len = tmp_str_len;
+                cmd->n_args = (uint8_t)tmp_n;
+                cmd->kind = tmp_kind;
+            } else if ((op_code == BP_OP1('f') || op_code == BP_OP1('F')) &&
+                       tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {
+                size_t tot = s->cmds_len + (size_t)stg_n;
+                bool done = false;
+                if (tot >= 3) {
+                    size_t idx = tot;
+                    bp_pbin_cmd *last = bp_pbin_tail_at(stg, s, idx - 1);
+                    if (last->op_code == BP_OP1('h') && last->kind == BP_PBIN_NUMS) idx--;
+                    int nv = 0;
+                    while (idx > 0 && nv < 15) {
+                        bp_pbin_cmd *cl = bp_pbin_tail_at(stg, s, idx - 1);
+                        if (cl->op_code == BP_OP1('l') && cl->kind == BP_PBIN_NUMS && cl->n_args == 2) {
+                            idx--; nv++;
+                        } else break;
+                    }
+                    if (nv >= 2 && idx > 0) {
+                        bp_pbin_cmd *cm = bp_pbin_tail_at(stg, s, idx - 1);
+                        if (cm->op_code == BP_OP1('m') && cm->kind == BP_PBIN_NUMS && cm->n_args == 2) {
+                            size_t m_idx = idx - 1;
+                            bool prev_clean = false;
+                            if (m_idx > 0) {
+                                bp_pbin_cmd *pr = bp_pbin_tail_at(stg, s, m_idx - 1);
+                                prev_clean = (pr->kind == BP_PBIN_POLY_FILL ||
+                                 pr->kind == BP_PBIN_TEXT_BLOCK ||
+                                 pr->op_code == BP_OP2('r', 'g') ||
+                                 pr->op_code == BP_OP1('g') ||
+                                 pr->op_code == BP_OP2('s', 'c') ||
+                                 pr->op_code == BP_OP3('s', 'c', 'n') ||
+                                 pr->op_code == BP_OP1('f') ||
+                                 pr->op_code == BP_OP1('F') ||
+                                 pr->op_code == BP_OP1('S') ||
+                                 pr->op_code == BP_OP2('E', 'T'));
+                            }
+                            if (prev_clean &&
+                                cm->arg_off + (uint32_t)((nv + 1) * 2) == (uint32_t)s->nums_len) {
+                                cm->op_code = op_code;
+                                cm->kind = BP_PBIN_POLY_FILL;
+                                cm->n_args = (uint8_t)(nv + 1);
+                                size_t keep = m_idx + 1;
+                                if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                                else { s->cmds_len = keep; stg_n = 0; }
+                                done = true;
+                            }
+                        }
+                    }
+                }
+                if (done) goto cmd_emitted;
+                if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                if (!bp_pbin_ensure_cmd(s, 1)) return -1;
+                bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
+                cmd->op_code = op_code;
+                cmd->arg_off = (uint32_t)s->nums_len;
+                cmd->str_off = tmp_str_off;
+                cmd->str_len = tmp_str_len;
+                cmd->n_args = 0;
+                cmd->kind = tmp_kind;
             } else {
+                if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                if (!bp_pbin_ensure_cmd(s, 1)) return -1;
                 if (op_code == BP_OP1('q') || op_code == BP_OP1('Q') || op_code == BP_OP2('D', 'o')) {
                     have_last_tf = false;
                 }
@@ -4527,88 +5805,9 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 if (op_code == BP_OP2('T', 'f') && tmp_kind == BP_PBIN_NAME && tmp_n == 1) {
                     if (!have_last_tf || tmp_str_len != last_tf_len ||
                         memcmp(data + tmp_str_off, data + last_tf_off, tmp_str_len) != 0) {
-                        /* Only update after emitting this Tf so the first use loads gs->font_name */
                         last_tf_off = tmp_str_off;
                         last_tf_len = tmp_str_len;
                         have_last_tf = true;
-                    }
-                }
-                /* Coalesce axis-aligned 4-vertex closed rect (m l l l h) -> re (4 doubles) */
-                if (op_code == BP_OP1('h') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS && s->cmds_len >= 4) {
-                    bp_pbin_cmd *c0 = &s->cmds[s->cmds_len - 4];
-                    bp_pbin_cmd *c1 = &s->cmds[s->cmds_len - 3];
-                    bp_pbin_cmd *c2 = &s->cmds[s->cmds_len - 2];
-                    bp_pbin_cmd *c3 = &s->cmds[s->cmds_len - 1];
-                    bool prev_ok = (s->cmds_len == 4) ||
-                                   (s->cmds[s->cmds_len - 5].op_code != BP_OP1('m') &&
-                                    s->cmds[s->cmds_len - 5].op_code != BP_OP1('l') &&
-                                    s->cmds[s->cmds_len - 5].op_code != BP_OP1('c') &&
-                                    s->cmds[s->cmds_len - 5].op_code != BP_OP1('v') &&
-                                    s->cmds[s->cmds_len - 5].op_code != BP_OP1('y'));
-                    if (prev_ok &&
-                        c0->op_code == BP_OP1('m') && c0->kind == BP_PBIN_NUMS && c0->n_args == 2 &&
-                        c1->op_code == BP_OP1('l') && c1->kind == BP_PBIN_NUMS && c1->n_args == 2 &&
-                        c2->op_code == BP_OP1('l') && c2->kind == BP_PBIN_NUMS && c2->n_args == 2 &&
-                        c3->op_code == BP_OP1('l') && c3->kind == BP_PBIN_NUMS && c3->n_args == 2 &&
-                        c0->arg_off + 8u == (uint32_t)s->nums_len) {
-                        double *v = s->nums + c0->arg_off;
-                        double x0 = v[0], y0 = v[1], x1 = v[2], y1 = v[3];
-                        double x2 = v[4], y2 = v[5], x3 = v[6], y3 = v[7];
-                        bool e01_h = fabs(y0 - y1) < 1e-9;
-                        bool e01_v = fabs(x0 - x1) < 1e-9;
-                        bool is_rect = (e01_h && fabs(x1 - x2) < 1e-9 && fabs(y2 - y3) < 1e-9 && fabs(x3 - x0) < 1e-9) ||
-                                       (e01_v && fabs(y1 - y2) < 1e-9 && fabs(x2 - x3) < 1e-9 && fabs(y3 - y0) < 1e-9);
-                        if (is_rect) {
-                            double ux0 = x0 < x2 ? x0 : x2;
-                            double ux1 = x0 > x2 ? x0 : x2;
-                            double uy0 = y0 < y2 ? y0 : y2;
-                            double uy1 = y0 > y2 ? y0 : y2;
-                            v[0] = ux0; v[1] = uy0; v[2] = ux1 - ux0; v[3] = uy1 - uy0;
-                            c0->op_code = BP_OP2('r', 'e');
-                            c0->n_args = 4;
-                            s->cmds_len -= 3u;
-                            s->nums_len -= 4u;
-                            goto cmd_emitted;
-                        }
-                    }
-                }
-                /* Coalesce closed small polygon fill (m + 2..15x l + h + f/F) -> BP_PBIN_POLY_FILL */
-                if ((op_code == BP_OP1('f') || op_code == BP_OP1('F')) &&
-                    tmp_n == 0 && tmp_kind == BP_PBIN_NUMS && s->cmds_len >= 4 &&
-                    s->cmds[s->cmds_len - 1].op_code == BP_OP1('h') &&
-                    s->cmds[s->cmds_len - 1].kind == BP_PBIN_NUMS) {
-                    size_t idx = s->cmds_len - 1;
-                    int nv = 0;
-                    while (idx > 0 && nv < 15 &&
-                           s->cmds[idx - 1].op_code == BP_OP1('l') &&
-                           s->cmds[idx - 1].kind == BP_PBIN_NUMS &&
-                           s->cmds[idx - 1].n_args == 2) {
-                        idx--;
-                        nv++;
-                    }
-                    if (nv >= 2 && idx > 0 &&
-                        s->cmds[idx - 1].op_code == BP_OP1('m') &&
-                        s->cmds[idx - 1].kind == BP_PBIN_NUMS &&
-                        s->cmds[idx - 1].n_args == 2) {
-                        size_t m_idx = idx - 1;
-                        bool prev_clean = (m_idx > 0) &&
-                            (s->cmds[m_idx - 1].op_code == BP_OP2('r', 'g') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('g') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP2('s', 'c') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP3('s', 'c', 'n') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('f') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('F') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('S') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP2('E', 'T'));
-                        if (prev_clean &&
-                            s->cmds[m_idx].arg_off + (uint32_t)((nv + 1) * 2) == (uint32_t)s->nums_len) {
-                            bp_pbin_cmd *mc = &s->cmds[m_idx];
-                            mc->op_code = op_code;
-                            mc->kind = BP_PBIN_POLY_FILL;
-                            mc->n_args = (uint8_t)(nv + 1); /* vertex count (3..16), 2*n_args doubles */
-                            s->cmds_len = m_idx + 1;
-                            goto cmd_emitted;
-                        }
                     }
                 }
                 uint32_t aoff = (uint32_t)s->nums_len;
@@ -4734,9 +5933,41 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
         while (p < fast_end && !(bp_cc[*p] & BP_CC_STOP)) p++;
     }
 
+    if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
     s->tail_off = last_good_end;
     s->ok = true;
     return 0;
+}
+
+/* A full opaque paint can be delayed across intersecting path clips. Pixels
+ * leaving the clip receive the previous color; those remaining are overwritten
+ * by the next paint. Flush before anything else can observe the surface. */
+static bool bp_page_quad(const double *v, bp_mat m, int w, int h) {
+    if (m.b != 0 || m.c != 0) return false;
+    unsigned seen = 0, first = 0, prev = 0;
+    for (int i = 0; i < 4; i++) {
+        double x = m.a * v[2*i] + m.e, y = m.d * v[2*i+1] + m.f;
+        if (!(x <= 0 || x >= w) || !(y <= 0 || y >= h)) return false;
+        int j = (i+1) % 4;
+        if (v[2*i] != v[2*j] && v[2*i+1] != v[2*j+1]) return false;
+        unsigned corner = (x > 0) + 2u*(y > 0);
+        if (!i) first = corner;
+        else if ((prev ^ corner) == 3) return false;
+        prev = corner;
+        seen |= 1u << corner;
+    }
+    return seen == 15 && (prev ^ first) != 3;
+}
+
+static void bp_finish_clip_run(bp_surface *surf, bp_gstate *gs, bp_clip_row *rows,
+                               const uint8_t color[4]) {
+    if (color[3]) for (int y = 0; y < surf->h; y++) {
+        size_t off = (size_t)y * surf->w;
+        for (int x = rows[y].lo; x < rows[y].hi; x++) {
+            if (gs->clip_mask[off+x]) memcpy(surf->rgba8_direct + 4*(off+x), color, 4);
+        }
+    }
+    free(rows);
 }
 
 /* Replay pre-parsed binary commands on main thread (zero ASCII / zero float parsing). */
@@ -4746,87 +5977,273 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     const double *nums = s->nums;
     const uint8_t *raw = s->raw;
     static const uint8_t k_et_bytes[2] = {'E', 'T'};
+    const double sw_d = (double)ctx->surf->w;
+    const double sh_d = (double)ctx->surf->h;
+    const int sw_i = ctx->surf->w;
+    const int sh_i = ctx->surf->h;
+    uint8_t * const rgba8 = (!ctx->surf->rgba && !ctx->surf->rgba16 && !ctx->surf->premul)
+                            ? ctx->surf->rgba8_direct : NULL;
 
+    bp_gstate *gs;
+    bool ctm_aa;
+    double ctm_td_s2;
+    double re_pad;
+    bool re_stroke_skip;
+    bool rbatch_ctm_ok;
+#define BP_PBIN_REFRESH_GS() do { \
+    gs = &ctx->gs_stack[ctx->gs_top]; \
+    ctm_aa = (fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12); \
+    ctm_td_s2 = gs->ctm.c * gs->ctm.c + gs->ctm.d * gs->ctm.d; \
+    double _sa = fabs(gs->ctm.a), _sd = fabs(gs->ctm.d); \
+    double _smax = ctm_aa ? (_sa > _sd ? _sa : _sd) : bp_mat_scale(gs->ctm); \
+    re_pad = gs->line_width * _smax * 2.0 + 4.0; \
+    if (re_pad < 8.0) re_pad = 8.0; \
+    double _scale = ctm_aa ? (0.5 * (_sa + _sd)) : _smax; \
+    double _lw_px = gs->line_width * _scale; \
+    if (_lw_px <= 0.0) _lw_px = 0.5; \
+    float _eff_a = gs->stroke_alpha; \
+    if (_lw_px * 0.5 < 0.25) _eff_a *= (float)(_lw_px / 0.5); \
+    re_stroke_skip = (gs->dash_len == 0 && gs->smask_dict == NULL && gs->bm == BP_BM_NORMAL && _eff_a <= 1e-6f); \
+    rbatch_ctm_ok = (ctx->rbatch.len > 0 && \
+                     ctx->rbatch.ctm.a == gs->ctm.a && ctx->rbatch.ctm.d == gs->ctm.d && \
+                     ctx->rbatch.ctm.e == gs->ctm.e && ctx->rbatch.ctm.f == gs->ctm.f && \
+                     ctx->rbatch.ctm.b == gs->ctm.b && ctx->rbatch.ctm.c == gs->ctm.c); \
+} while (0)
+    BP_PBIN_REFRESH_GS();
+    bp_clip_row *rows = NULL;
+    int rows_ay0 = 0, rows_ay1 = sh_i;
+    uint8_t color[4] = {0};
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
-        if (cmd->kind == BP_PBIN_TEXT_BLOCK) {
-            bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
+        uint8_t kind = cmd->kind;
+        if (rgba8 && (rows || cmd->op_code == BP_OP1('n'))) {
+            uint32_t op = cmd->op_code;
+            bool simple = kind == BP_PBIN_NUMS;
+            bool safe = simple && (op == BP_OP1('m') || op == BP_OP1('l') || op == BP_OP1('c') ||
+                op == BP_OP1('v') || op == BP_OP1('y') || op == BP_OP1('h') || op == BP_OP1('W') ||
+                op == BP_OP2('W','*') || op == BP_OP2('r','e') || op == BP_OP2('r','g') || op == BP_OP1('g'));
+            safe |= (kind == BP_PBIN_NAME && op == BP_OP2('c','s')) ||
+                    (simple && (op == BP_OP2('s','c') || op == BP_OP3('s','c','n')));
+            if (simple && op == BP_OP1('n') && ctx->pending_clip && ctx->path.pt_len &&
+                !ctx->stag_n && !ctx->rbatch.len && gs->fill_alpha == 1 && !gs->smask_dict &&
+                gs->bm == BP_BM_NORMAL && sw_i > 1 && sh_i > 1 && sh_i <= 65536 &&
+                bp_gstate_ensure_clip_owned(gs, sw_i, sh_i)) {
+                if (!rows) {
+                    rows = malloc(3u * (size_t)sh_i * sizeof(*rows));
+                    if (rows) for (int y = 0; y < sh_i; y++) rows[y] = (bp_clip_row){0,sw_i};
+                }
+                if (rows && bp_clip_shrink(&ctx->path, gs->ctm, ctx->pending_clip == 2,
+                        gs->clip_mask, ctx->surf, rows, color[3] ? color : NULL,
+                        &rows_ay0, &rows_ay1)) {
+                    ctx->pending_clip = 0;
+                    bp_path_reset(&ctx->path);
+                    continue;
+                }
+            }
+            if (rows && !ctx->pending_clip && !ctx->stag_n && !ctx->path.pt_len &&
+                gs->fill_cs != BP_CS_PATTERN && (op == BP_OP1('f') || op == BP_OP1('F'))) {
+                bool full = false;
+                if (simple && ctx->rbatch.len == 1) {
+                    float x0,y0,x1,y1;
+                    bp_rect_batch_get(&ctx->rbatch, 0, &x0,&y0,&x1,&y1);
+                    full = x0 <= 0 && y0 <= 0 && x1 >= sw_i && y1 >= sh_i;
+                } else if (kind == BP_PBIN_POLY_FILL && cmd->n_args == 4 && !ctx->rbatch.len) {
+                    full = bp_page_quad(nums + cmd->arg_off, gs->ctm, sw_i, sh_i);
+                }
+                if (full) {
+                    if (!color[3] && ctx->surf->sbatch) bp_surface_flush_sbatch(ctx->surf, ctx->surf->sbatch_threads);
+                    for (int j = 0; j < 3; j++) color[j] = bp_f32_to_u8(gs->fill_rgb[j]);
+                    color[3] = 255;
+                    ctx->rbatch.len = 0;
+                    continue;
+                }
+            }
+            if (rows && !safe) {
+                bp_finish_clip_run(ctx->surf, gs, rows, color);
+                rows = NULL;
+                color[3] = 0;
+            }
+        }
+        if (kind == BP_PBIN_TEXT_BLOCK) {
             const double *v = nums + cmd->arg_off;
             double fs = v[0];
             gs->font_size = fs;
-            bp_mat tm;
-            if (cmd->op_code == BP_OP2('T', 'm')) {
-                tm = (bp_mat){v[1], v[2], v[3], v[4], v[5], v[6]};
-            } else {
-                tm = (bp_mat){1.0, 0.0, 0.0, 1.0, v[1], v[2]};
-            }
-            if (fs > 0.0) {
-                double tc = tm.c * gs->ctm.a + tm.d * gs->ctm.c;
-                double td = tm.c * gs->ctm.b + tm.d * gs->ctm.d;
-                if ((tc * tc + td * td) * (fs * fs) >= 0.25) {
+            /* Coalesced BT ... ET: begin the text object's clip accumulator here
+             * and apply it after the showing op, exactly as the BT / ET pair
+             * would have done before coalescing. */
+            bp_text_clip_reset(gs);
+            if (gs->type3_font) {
+                /* Type 3 CharProcs can paint outside the nominal text box, so the
+                 * font-size subpixel skips below are unsafe here; only a singular
+                 * glyph matrix (fs == 0) is dropped (and still advances nothing). */
+                if (fs != 0.0) {
+                    bp_mat tm = (cmd->op_code == BP_OP2('T', 'd'))
+                        ? (bp_mat){1.0, 0.0, 0.0, 1.0, v[1], v[2]}
+                        : (bp_mat){v[1], v[2], v[3], v[4], v[5], v[6]};
                     gs->tm = tm;
                     gs->tlm = tm;
-                    bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len,
+                    bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                       ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
                                        ctx->surf, k_et_bytes, k_et_bytes + 2);
                 }
+                bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
+                continue;
             }
+            /* The subpixel skips only describe plain fill/invisible text; stroked
+             * glyphs depend on the line width and clip modes need their outline
+             * path whatever the font size, so those modes always draw here. */
+            int rmode = gs->render_mode;
+            bool plain = (rmode == 0 || rmode == 3 || rmode < 0 || rmode > 7);
+            if (fs > 0.0) {
+                if (cmd->op_code == BP_OP2('T', 'd')) {
+                    if (!plain || ctm_td_s2 * (fs * fs) >= 0.25) {
+                        bp_mat tm = {1.0, 0.0, 0.0, 1.0, v[1], v[2]};
+                        gs->tm = tm;
+                        gs->tlm = tm;
+                        bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                           ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
+                                           ctx->surf, k_et_bytes, k_et_bytes + 2);
+                    }
+                } else {
+                    double tc = v[3] * gs->ctm.a + v[4] * gs->ctm.c;
+                    double td = v[3] * gs->ctm.b + v[4] * gs->ctm.d;
+                    if (!plain || (tc * tc + td * td) * (fs * fs) >= 0.25) {
+                        bp_mat tm = {v[1], v[2], v[3], v[4], v[5], v[6]};
+                        gs->tm = tm;
+                        gs->tlm = tm;
+                        bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                           ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
+                                           ctx->surf, k_et_bytes, k_et_bytes + 2);
+                    }
+                }
+            }
+            bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
             continue;
         }
-        if (cmd->kind == BP_PBIN_POLY_FILL) {
-            bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
+        if (kind == BP_PBIN_POLY_FILL) {
             const double *v = nums + cmd->arg_off;
             int nv = cmd->n_args;
             if (ctx->path.pt_len == 0 && ctx->stag_n == 0 && ctx->rbatch.len == 0 &&
                 ctx->pending_clip == 0 && !gs->smask_dict && gs->fill_cs != BP_CS_PATTERN) {
                 if (gs->fill_alpha <= 1e-7f) continue;
-                double dx[16], dy[16];
-                double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
                 bp_mat cm = gs->ctm;
-                if (cm.b == 0.0 && cm.c == 0.0) {
-                    for (int k = 0; k < nv; k++) {
-                        double px = cm.a * v[k * 2] + cm.e;
-                        double py = cm.d * v[k * 2 + 1] + cm.f;
-                        dx[k] = px; dy[k] = py;
-                        if (px < minx) minx = px;
-                        if (px > maxx) maxx = px;
-                        if (py < miny) miny = py;
-                        if (py > maxy) maxy = py;
-                    }
-                } else {
-                    for (int k = 0; k < nv; k++) {
-                        double px = cm.a * v[k * 2] + cm.c * v[k * 2 + 1] + cm.e;
-                        double py = cm.b * v[k * 2] + cm.d * v[k * 2 + 1] + cm.f;
-                        dx[k] = px; dy[k] = py;
-                        if (px < minx) minx = px;
-                        if (px > maxx) maxx = px;
-                        if (py < miny) miny = py;
-                        if (py > maxy) maxy = py;
-                    }
-                }
-                if (maxx <= 0.0 || minx >= (double)ctx->surf->w || maxy <= 0.0 || miny >= (double)ctx->surf->h) {
-                    continue;
-                }
-                if (maxx - minx <= 1.2 && maxy - miny <= 1.2) {
-                    double area2 = 0.0;
-                    for (int k = 0; k < nv; k++) {
-                        int j = (k + 1 == nv) ? 0 : (k + 1);
-                        area2 += dx[k] * dy[j] - dx[j] * dy[k];
-                    }
-                    double area = 0.5 * fabs(area2);
-                    int ix = (int)floor(0.5 * (minx + maxx));
-                    int iy = (int)floor(0.5 * (miny + maxy));
-                    if (ix >= 0 && ix < ctx->surf->w && iy >= 0 && iy < ctx->surf->h) {
-                        int idx = iy * ctx->surf->w + ix;
-                        if (!gs->clip_mask || gs->clip_mask[idx]) {
-                            float cov = (float)(area > 1.0 ? 1.0 : area);
-                            if (cov > 1e-6f) {
-                                bp_composite_pixel(ctx->surf, idx,
-                                                   gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
-                                                   gs->fill_alpha * cov, gs->bm);
+                if (nv == 3 && ctm_aa) {
+                    double x0 = cm.a * v[0] + cm.e, y0 = cm.d * v[1] + cm.f;
+                    double x1 = cm.a * v[2] + cm.e, y1 = cm.d * v[3] + cm.f;
+                    double x2 = cm.a * v[4] + cm.e, y2 = cm.d * v[5] + cm.f;
+                    double minx = x0 < x1 ? x0 : x1; if (x2 < minx) minx = x2;
+                    double maxx = x0 > x1 ? x0 : x1; if (x2 > maxx) maxx = x2;
+                    if (maxx <= 0.0 || minx >= sw_d) continue;
+                    double miny = y0 < y1 ? y0 : y1; if (y2 < miny) miny = y2;
+                    double maxy = y0 > y1 ? y0 : y1; if (y2 > maxy) maxy = y2;
+                    if (maxy <= 0.0 || miny >= sh_d) continue;
+                    double bw = maxx - minx, bh = maxy - miny;
+                    if (bw * bh <= 1e-6) continue;
+                    if (bw <= 1.2 && bh <= 1.2) {
+                        double area = 0.5 * fabs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
+                        if (area <= 1e-6) continue;
+                        double cx = 0.5 * (minx + maxx);
+                        double cy = 0.5 * (miny + maxy);
+                        int ix = (cx >= 0.0) ? (int)cx : (int)floor(cx);
+                        int iy = (cy >= 0.0) ? (int)cy : (int)floor(cy);
+                        if ((unsigned)ix < (unsigned)sw_i && (unsigned)iy < (unsigned)sh_i) {
+                            int idx = iy * sw_i + ix;
+                            if (!gs->clip_mask || gs->clip_mask[idx]) {
+                                float cov = (float)(area > 1.0 ? 1.0 : area);
+                                float sa = gs->fill_alpha * cov;
+                                if (rgba8 && gs->bm == BP_BM_NORMAL && !ctx->surf->sbatch) {
+                                    uint8_t *d = rgba8 + (size_t)idx * 4u;
+                                    if (sa >= 0.9999f) {
+                                        d[0] = bp_f32_to_u8(gs->fill_rgb[0]);
+                                        d[1] = bp_f32_to_u8(gs->fill_rgb[1]);
+                                        d[2] = bp_f32_to_u8(gs->fill_rgb[2]);
+                                        d[3] = 255u;
+                                    } else if (d[3] == 255u) {
+                                        float inv = 1.0f - sa;
+                                        float sa255 = sa * 255.0f;
+                                        float cr = gs->fill_rgb[0] * sa255 + (float)d[0] * inv + 0.5f;
+                                        float cg = gs->fill_rgb[1] * sa255 + (float)d[1] * inv + 0.5f;
+                                        float cb = gs->fill_rgb[2] * sa255 + (float)d[2] * inv + 0.5f;
+                                        d[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                                        d[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                                        d[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                                    } else {
+                                        bp_composite_pixel(ctx->surf, idx,
+                                                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
+                                                           sa, BP_BM_NORMAL);
+                                    }
+                                } else {
+                                    bp_composite_pixel(ctx->surf, idx,
+                                                       gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
+                                                       sa, gs->bm);
+                                }
                             }
                         }
+                        continue;
                     }
-                    continue;
+                } else {
+                    double dx[16], dy[16];
+                    double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+                    if (ctm_aa) {
+                        for (int k = 0; k < nv; k++) {
+                            double px = cm.a * v[k * 2] + cm.e;
+                            double py = cm.d * v[k * 2 + 1] + cm.f;
+                            dx[k] = px; dy[k] = py;
+                            if (px < minx) minx = px;
+                            if (px > maxx) maxx = px;
+                            if (py < miny) miny = py;
+                            if (py > maxy) maxy = py;
+                        }
+                    } else {
+                        for (int k = 0; k < nv; k++) {
+                            double px = cm.a * v[k * 2] + cm.c * v[k * 2 + 1] + cm.e;
+                            double py = cm.b * v[k * 2] + cm.d * v[k * 2 + 1] + cm.f;
+                            dx[k] = px; dy[k] = py;
+                            if (px < minx) minx = px;
+                            if (px > maxx) maxx = px;
+                            if (py < miny) miny = py;
+                            if (py > maxy) maxy = py;
+                        }
+                    }
+                    if (maxx <= 0.0 || minx >= sw_d || maxy <= 0.0 || miny >= sh_d) continue;
+                    double bw = maxx - minx, bh = maxy - miny;
+                    if (bw * bh <= 1e-6) continue;
+                    if (bw <= 1.2 && bh <= 1.2) {
+                        double area2 = 0.0;
+                        for (int k = 0; k < nv - 1; k++) {
+                            area2 += dx[k] * dy[k + 1] - dx[k + 1] * dy[k];
+                        }
+                        area2 += dx[nv - 1] * dy[0] - dx[0] * dy[nv - 1];
+                        double area = 0.5 * fabs(area2);
+                        if (area <= 1e-6) continue;
+                        double cx = 0.5 * (minx + maxx);
+                        double cy = 0.5 * (miny + maxy);
+                        int ix = (cx >= 0.0) ? (int)cx : (int)floor(cx);
+                        int iy = (cy >= 0.0) ? (int)cy : (int)floor(cy);
+                        if ((unsigned)ix < (unsigned)sw_i && (unsigned)iy < (unsigned)sh_i) {
+                            int idx = iy * sw_i + ix;
+                            if (!gs->clip_mask || gs->clip_mask[idx]) {
+                                float cov = (float)(area > 1.0 ? 1.0 : area);
+                                float sa = gs->fill_alpha * cov;
+                                if (rgba8 && gs->bm == BP_BM_NORMAL && !ctx->surf->sbatch && rgba8[(size_t)idx * 4u + 3u] == 255u && sa < 0.9999f) {
+                                    uint8_t *d = rgba8 + (size_t)idx * 4u;
+                                    float inv = 1.0f - sa;
+                                    float sa255 = sa * 255.0f;
+                                    float cr = gs->fill_rgb[0] * sa255 + (float)d[0] * inv + 0.5f;
+                                    float cg = gs->fill_rgb[1] * sa255 + (float)d[1] * inv + 0.5f;
+                                    float cb = gs->fill_rgb[2] * sa255 + (float)d[2] * inv + 0.5f;
+                                    d[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                                    d[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                                    d[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                                } else {
+                                    bp_composite_pixel(ctx->surf, idx,
+                                                       gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
+                                                       sa, gs->bm);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                 }
             }
             if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -4845,15 +6262,58 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_path_reset(&ctx->path);
             continue;
         }
-        if (cmd->kind == BP_PBIN_RAW_SEQ) {
+        if (kind == BP_PBIN_RAW_SEQ) {
             bp_pbin_exec_raw_slice(ctx, raw + cmd->str_off, cmd->str_len);
+            BP_PBIN_REFRESH_GS();
             continue;
         }
-        bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
+        if (kind == BP_DLIST_KIND_TJ) {
+            /* Display-list TJ array: strings and numeric adjustments in order. */
+            if (cmd->op_code == BP_OP2('T', 'J') && s->tjs) {
+                const bp_dlist_tj_elem *el = s->tjs + cmd->arg_off;
+                uint32_t cnt = cmd->str_len;
+                bool next_et = (ci + 1 < n_cmds && cmds[ci + 1].op_code == BP_OP2('E', 'T'));
+                if (next_et && bp_text_skip_tiny(gs)) continue;
+                for (uint32_t k = 0; k < cnt; k++) {
+                    if (el[k].str_len_flag & BP_DLIST_TJ_STR_BIT) {
+                        uint32_t sl = el[k].str_len_flag & ~BP_DLIST_TJ_STR_BIT;
+                        bool pass_et = next_et && (k + 1 == cnt);
+                        bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                           ctx->depth, gs, raw + el[k].str_off, sl, ctx->surf,
+                                           pass_et ? k_et_bytes : NULL, pass_et ? (k_et_bytes + 2) : NULL);
+                    } else {
+                        bp_tj_adjust(gs, el[k].num);
+                    }
+                }
+            }
+            continue;
+        }
         const double *a = nums + cmd->arg_off;
         int na = cmd->n_args;
+        if (kind == BP_DLIST_KIND_DASH) {
+            /* Display-list dash array: numeric args are the dash values then the phase. */
+            if (cmd->op_code == BP_OP1('d') && na >= 1) {
+                int nd = na - 1;
+                if (nd > 16) nd = 16;
+                gs->dash_len = nd;
+                for (int k = 0; k < nd; k++) gs->dash_arr[k] = a[k];
+                gs->dash_phase = a[na - 1];
+            }
+            continue;
+        }
 
         switch (cmd->op_code) {
+        case BP_OP1('c'):
+            if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+            bp_pbin_flush_stag(ctx);
+            if (na >= 6) {
+                double sc = bp_mat_scale(gs->ctm);
+                double flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
+                if (flat < 1e-6) flat = 1e-6;
+                if (flat > 100.0) flat = 100.0;
+                bp_path_cubic(&ctx->path, a[na - 6], a[na - 5], a[na - 4], a[na - 3], a[na - 2], a[na - 1], flat);
+            }
+            break;
         case BP_OP1('m'):
             if (na >= 2) {
                 double x = a[na - 2], y = a[na - 1];
@@ -4889,31 +6349,31 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP2('r', 'e'):
             if (na >= 4) {
                 double x = a[na - 4], y = a[na - 3], w = a[na - 2], h = a[na - 1];
-                if (ctx->stag_n == 0 && fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12) {
+                if (ctx->stag_n == 0 && ctm_aa) {
                     double dx0 = gs->ctm.a * x + gs->ctm.e;
                     double dx1 = gs->ctm.a * (x + w) + gs->ctm.e;
                     double dy0 = gs->ctm.d * y + gs->ctm.f;
                     double dy1 = gs->ctm.d * (y + h) + gs->ctm.f;
                     if (dx0 > dx1) { double t = dx0; dx0 = dx1; dx1 = t; }
                     if (dy0 > dy1) { double t = dy0; dy0 = dy1; dy1 = t; }
-                    double pad = gs->line_width * bp_mat_scale(gs->ctm) * 2.0 + 4.0;
-                    if (pad < 8.0) pad = 8.0;
-                    if (dx1 < -pad || dx0 > (double)ctx->surf->w + pad ||
-                        dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
+                    if (dx1 < -re_pad || dx0 > sw_d + re_pad ||
+                        dy1 < -re_pad || dy0 > sh_d + re_pad) {
                         break;
                     }
                     if (ctx->path.pt_len == 0) {
-                        if (ctx->rbatch.len == 0) {
-                            ctx->rbatch.ctm = gs->ctm;
+                        if (rbatch_ctm_ok) {
                             bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
                             break;
-                        } else if (memcmp(&ctx->rbatch.ctm, &gs->ctm, sizeof(bp_mat)) == 0) {
+                        } else if (ctx->rbatch.len == 0) {
+                            ctx->rbatch.ctm = gs->ctm;
+                            rbatch_ctm_ok = true;
                             bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
                             break;
                         }
                     }
                 }
                 if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+                rbatch_ctm_ok = false;
                 bp_pbin_flush_stag(ctx);
                 bp_path_rect(&ctx->path, x, y, w, h);
             }
@@ -4971,7 +6431,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP1('f'):
         case BP_OP1('F'):
             if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
-                (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf))) {
+                (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf, ctx->num_threads))) {
                 ctx->rbatch.len = 0;
                 break;
             }
@@ -5026,55 +6486,71 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
             bp_pbin_flush_stag(ctx);
-            if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
-                bp_paint_fill(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
-                              &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
-            }
-            if (ctx->pending_clip != 0) {
-                bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+            if (ctx->path.pt_len > 0) {
+                if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
+                    bp_paint_fill(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
+                                  &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
+                }
+                if (ctx->pending_clip != 0) {
+                    bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                    ctx->pending_clip = 0;
+                }
+                bp_path_reset(&ctx->path);
+            } else {
                 ctx->pending_clip = 0;
             }
-            bp_path_reset(&ctx->path);
             break;
         case BP_OP1('S'):
             if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
-                (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
+                (re_stroke_skip || gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf, ctx->num_threads))) {
                 ctx->rbatch.len = 0;
                 break;
             }
             if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
             bp_pbin_flush_stag(ctx);
-            if (gs->stroke_alpha > 1e-7f) {
-                bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
-                                &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
-            }
-            if (ctx->pending_clip != 0) {
-                bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+            if (ctx->path.pt_len > 0) {
+                if (gs->stroke_alpha > 1e-7f) {
+                    bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
+                                    &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
+                }
+                if (ctx->pending_clip != 0) {
+                    bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                    ctx->pending_clip = 0;
+                }
+                bp_path_reset(&ctx->path);
+            } else {
                 ctx->pending_clip = 0;
             }
-            bp_path_reset(&ctx->path);
             break;
         case BP_OP1('q'):
             if (ctx->gs_top + 1 < BP_MAX_GSTATE) {
                 ctx->gs_stack[ctx->gs_top + 1] = *gs;
                 ctx->gs_stack[ctx->gs_top + 1].clip_owned = false;
+                ctx->gs_stack[ctx->gs_top + 1].text_clip_owned = false;
                 ctx->gs_top++;
+                gs = &ctx->gs_stack[ctx->gs_top];
             }
             break;
         case BP_OP1('Q'):
             if (ctx->gs_top > 0) {
                 if (gs->clip_owned && gs->clip_mask) free(gs->clip_mask);
+                bp_text_clip_reset(gs);
                 ctx->gs_top--;
+                BP_PBIN_REFRESH_GS();
             }
             break;
         case BP_OP2('c', 'm'):
             if (na >= 6) {
                 bp_mat m = {a[na - 6], a[na - 5], a[na - 4], a[na - 3], a[na - 2], a[na - 1]};
                 gs->ctm = bp_mat_mul(m, gs->ctm);
+                BP_PBIN_REFRESH_GS();
             }
             break;
         case BP_OP1('w'):
-            if (na >= 1) gs->line_width = a[na - 1] >= 0.0 ? a[na - 1] : 0.0;
+            if (na >= 1) {
+                gs->line_width = a[na - 1] >= 0.0 ? a[na - 1] : 0.0;
+                BP_PBIN_REFRESH_GS();
+            }
             break;
         case BP_OP1('g'):
             if (na >= 1) {
@@ -5183,10 +6659,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             break;
         case BP_OP2('B', 'T'):
+            bp_text_clip_reset(gs); /* a new text object starts a new text clip path */
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
+            bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
             break;
         case BP_OP2('T', 'd'):
             if (na >= 2) {
@@ -5198,23 +6676,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP2('T', 'f'):
             if (cmd->kind == BP_PBIN_NAME && na >= 1) {
                 gs->font_size = a[na - 1];
-                const uint8_t *fn = raw + cmd->str_off;
-                size_t fl = cmd->str_len;
-                if (gs->font_res_dict != ctx->resources ||
-                    fl >= sizeof(gs->font_name) ||
-                    memcmp(gs->font_name, fn, fl) != 0 ||
-                    gs->font_name[fl] != '\0') {
-                    size_t cp = fl < sizeof(gs->font_name) - 1 ? fl : sizeof(gs->font_name) - 1;
-                    memcpy(gs->font_name, fn, cp);
-                    gs->font_name[cp] = '\0';
-                    gs->font_res_dict = ctx->resources;
-                    bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
-                    if (fdict && fdict->type == BP_VAL_DICT) {
-                        bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
-                        if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                        else strcpy(gs->base_font, "Helvetica");
-                    }
-                }
+                bp_select_font(ctx->doc, ctx->arena, &ctx->rc, ctx->resources, gs,
+                               raw + cmd->str_off, cmd->str_len);
             }
             break;
         case BP_OP2('T', 'm'):
@@ -5224,12 +6687,35 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 gs->tlm = t;
             }
             break;
+        case BP_OP1('\''):
+            /* ' : T* then show string */
+            if (cmd->kind == BP_PBIN_STR) {
+                bp_mat t_nl = {1.0, 0.0, 0.0, 1.0, 0.0, -gs->leading};
+                gs->tlm = bp_mat_mul(t_nl, gs->tlm);
+                gs->tm = gs->tlm;
+                bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                   ctx->depth, gs, raw + cmd->str_off, cmd->str_len, ctx->surf, NULL, NULL);
+            }
+            break;
+        case BP_OP1('"'):
+            /* " : set word and character spacing, T* then show string */
+            if (cmd->kind == BP_PBIN_STR && na >= 2) {
+                gs->word_space = a[na - 2];
+                gs->char_space = a[na - 1];
+                bp_mat t_nl = {1.0, 0.0, 0.0, 1.0, 0.0, -gs->leading};
+                gs->tlm = bp_mat_mul(t_nl, gs->tlm);
+                gs->tm = gs->tlm;
+                bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                   ctx->depth, gs, raw + cmd->str_off, cmd->str_len, ctx->surf, NULL, NULL);
+            }
+            break;
         case BP_OP2('T', 'j'):
         case BP_OP2('T', 'J'):
             if (cmd->kind == BP_PBIN_STR || cmd->kind == BP_PBIN_STR_ARR) {
                 bool next_et = (ci + 1 < n_cmds && cmds[ci + 1].op_code == BP_OP2('E', 'T'));
-                if (next_et && bp_text_is_subpixel(gs)) break;
-                bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len, ctx->surf,
+                if (next_et && bp_text_skip_tiny(gs)) break;
+                bp_draw_text_bytes(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads,
+                                   ctx->depth, gs, raw + cmd->str_off, cmd->str_len, ctx->surf,
                                    next_et ? k_et_bytes : NULL, next_et ? (k_et_bytes + 2) : NULL);
             }
             break;
@@ -5268,12 +6754,15 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_exec_cold_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources,
                             ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth,
                             ctx->gs_stack, &ctx->gs_top, &ctx->path, &ctx->pending_clip,
-                            cops, cn, &ctx->tb, cmd->op_code);
+                            cops, cn, &ctx->tb, cmd->op_code, NULL);
             if (ctx->tb.str_len || ctx->tb.arr_len) bp_tok_buf_reset(&ctx->tb);
+            BP_PBIN_REFRESH_GS();
             break;
         }
         }
     }
+    if (rows) bp_finish_clip_run(ctx->surf, gs, rows, color);
+#undef BP_PBIN_REFRESH_GS
 }
 
 /* Coordinating-thread wave callback: verifies seams and replays all pre-parsed chunks in order. */
@@ -5300,6 +6789,14 @@ static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
                     ctx->seam_len = 0;
                 }
                 bp_pbin_replay_slot(ctx, s);
+                if (s->cmds_cap > 16384u) {
+                    bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, 16384u * sizeof(bp_pbin_cmd));
+                    if (sc) { s->cmds = sc; s->cmds_cap = 16384u; }
+                }
+                if (s->nums_cap > 32768u) {
+                    double *sn = (double *)realloc(s->nums, 32768u * sizeof(double));
+                    if (sn) { s->nums = sn; s->nums_cap = 32768u; }
+                }
                 size_t tlen = s->raw_len - s->tail_off;
                 if (tlen > 0) {
                     if (!bp_pbin_seam_reserve(ctx, tlen)) return -1;
@@ -5335,20 +6832,15 @@ static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
     return 0;
 }
 
-static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
-                                               const bp_val *stm, const bp_val *resources,
-                                               bp_mat base_ctm, bp_surface *surf,
-                                               int num_threads, int depth) {
-    if (!doc || !stm || stm->type != BP_VAL_STREAM || !surf || !surf->rgba) return 1;
+static bool bp_stm_is_plain_flate(bp_doc *doc, bp_arena *arena, const bp_val *stm) {
+    if (!stm || stm->type != BP_VAL_STREAM) return false;
     size_t off = stm->u.stream.data_off;
     size_t len = stm->u.stream.data_len;
-    if (off > doc->data_len || len > doc->data_len - off || len < 4u * 1024u * 1024u) return 1;
-
+    if (off > doc->data_len || len > doc->data_len - off) return false;
     const bp_val *dict = stm->u.stream.dict;
     bp_val *filter_val = dict ? bp_dict_get_resolved(doc, arena, dict, "Filter") : NULL;
     bp_val *dp_val = dict ? bp_dict_get_resolved(doc, arena, dict, "DecodeParms") : NULL;
     if (!dp_val && dict) dp_val = bp_dict_get_resolved(doc, arena, dict, "DP");
-
     bool is_flate = false;
     if (filter_val && filter_val->type == BP_VAL_NAME) {
         if (strcmp(filter_val->u.str.s, "FlateDecode") == 0 || strcmp(filter_val->u.str.s, "Fl") == 0) {
@@ -5364,11 +6856,29 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
             dp_val = bp_resolve(doc, arena, dp_val->u.arr.items[0]);
         }
     }
-    if (!is_flate) return 1;
+    if (!is_flate) return false;
     if (dp_val && dp_val->type == BP_VAL_DICT) {
         int pred = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dp_val, "Predictor"), 1);
-        if (pred > 1) return 1;
+        if (pred > 1) return false;
     }
+    return true;
+}
+
+static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
+                                                const bp_val **stm_list, int n_stms,
+                                                const bp_val *resources,
+                                                bp_mat base_ctm, bp_surface *surf,
+                                                int num_threads, int depth) {
+    if (!doc || !stm_list || n_stms <= 0 || !surf || (!surf->rgba && !surf->rgba8_direct)) return 1;
+
+    size_t flate_bytes = 0;
+    for (int si = 0; si < n_stms; si++) {
+        if (bp_stm_is_plain_flate(doc, arena, stm_list[si]) &&
+            stm_list[si]->u.stream.data_len >= 512u * 1024u) {
+            flate_bytes += stm_list[si]->u.stream.data_len;
+        }
+    }
+    if (flate_bytes < 4u * 1024u * 1024u) return 1;
 
     int nt = num_threads;
     if (nt > 14) nt = 14;
@@ -5383,30 +6893,71 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     ctx->surf = surf;
     ctx->num_threads = num_threads;
     ctx->depth = depth;
-    ctx->n_slots = nt;
+    ctx->n_slots = BP_PBIN_MAX_SLOTS;
     bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
     bp_path_init(&ctx->path);
     ctx->rbatch.surf_h = surf->h;
     bp_tok_buf_init(&ctx->tb);
 
-    bp_par_flate_opts o;
-    memset(&o, 0, sizeof(o));
-    if (doc->owns_mmap && doc->fd >= 0) {
-        o.use_pread = true;
-        o.fd = doc->fd;
-        o.file_off = off;
-    } else {
-        o.src = doc->data + off;
-    }
-    o.src_len = len;
-    o.num_threads = nt;
-    o.chunk_comp_bytes = (doc->mem_budget_bytes >= 512u * 1024u * 1024u) ? (320u * 1024u) : (256u * 1024u);
-    o.on_chunk = bp_pbin_on_chunk;
-    o.on_wave = bp_pbin_on_wave;
-    o.ctx = ctx;
+    int rc = 0;
+    for (int si = 0; si < n_stms && rc == 0; si++) {
+        const bp_val *stm = stm_list[si];
+        if (si > 0) {
+            if (!bp_pbin_seam_reserve(ctx, ctx->seam_len + 1u)) { rc = -1; break; }
+            ctx->seam_buf[ctx->seam_len++] = ' ';
+        }
+        bool ran_par = false;
+        if (bp_stm_is_plain_flate(doc, arena, stm) && stm->u.stream.data_len >= 512u * 1024u) {
+            bp_par_flate_opts o;
+            memset(&o, 0, sizeof(o));
+            if (doc->owns_mmap && doc->fd >= 0) {
+                o.use_pread = true;
+                o.fd = doc->fd;
+                o.file_off = stm->u.stream.data_off;
+            } else {
+                o.src = doc->data + stm->u.stream.data_off;
+            }
+            o.src_len = stm->u.stream.data_len;
+            o.num_threads = nt;
+            o.work_steal = true;
+            o.pass_chunk_idx = true;
+            o.chunk_comp_bytes = (doc->mem_budget_bytes >= 512u * 1024u * 1024u) ? (128u * 1024u) : (96u * 1024u);
+            o.on_chunk = bp_pbin_on_chunk;
+            o.on_wave = bp_pbin_on_wave;
+            o.ctx = ctx;
 
-    uint64_t total_out = 0;
-    int rc = bp_par_flate_run(&o, &total_out);
+            uint64_t total_out = 0;
+            int prc = bp_par_flate_run(&o, &total_out);
+            if (prc == 0) {
+                ran_par = true;
+            } else if (si == 0 && total_out == 0) {
+                rc = 1;
+                break;
+            }
+        }
+        if (!ran_par) {
+            size_t dlen = 0;
+            uint8_t *dec = bp_decode_stream(doc, arena, stm, &dlen);
+            if (dec && dlen > 0) {
+                if (!bp_pbin_seam_reserve(ctx, ctx->seam_len + dlen)) {
+                    free(dec);
+                    rc = -1;
+                    break;
+                }
+                memcpy(ctx->seam_buf + ctx->seam_len, dec, dlen);
+                ctx->seam_len += dlen;
+                bool dummy_clean = false;
+                size_t safe_end = bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
+                if (safe_end > 0) {
+                    bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, safe_end);
+                    size_t left = ctx->seam_len - safe_end;
+                    if (left > 0) memmove(ctx->seam_buf, ctx->seam_buf + safe_end, left);
+                    ctx->seam_len = left;
+                }
+            }
+            free(dec);
+        }
+    }
     if (rc == 0 && ctx->seam_len > 0) {
         bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
         ctx->seam_len = 0;
@@ -5421,6 +6972,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
         if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
             free(ctx->gs_stack[ctx->gs_top].clip_mask);
         }
+        bp_text_clip_reset(&ctx->gs_stack[ctx->gs_top]);
         ctx->gs_top--;
     }
     bp_func_cache_destroy(&ctx->fc);
@@ -5432,10 +6984,74 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     return rc;
 }
 
+
+/* ==================== Reusable Display-List Replay ==================== */
+
+_Static_assert(sizeof(bp_dlist_cmd) == sizeof(bp_pbin_cmd), "display-list command layout must match replay command");
+_Static_assert(offsetof(bp_dlist_cmd, op_code) == offsetof(bp_pbin_cmd, op_code), "cmd.op_code");
+_Static_assert(offsetof(bp_dlist_cmd, arg_off) == offsetof(bp_pbin_cmd, arg_off), "cmd.arg_off");
+_Static_assert(offsetof(bp_dlist_cmd, str_off) == offsetof(bp_pbin_cmd, str_off), "cmd.str_off");
+_Static_assert(offsetof(bp_dlist_cmd, str_len) == offsetof(bp_pbin_cmd, str_len), "cmd.str_len");
+_Static_assert(offsetof(bp_dlist_cmd, n_args) == offsetof(bp_pbin_cmd, n_args), "cmd.n_args");
+_Static_assert(offsetof(bp_dlist_cmd, kind) == offsetof(bp_pbin_cmd, kind), "cmd.kind");
+
+/* Replay an immutable page display list at the requested CTM/resolution.  The
+ * commands, numeric arguments, decoded byte pool and TJ elements are used in
+ * place (no copy, no parsing, no decompression).  The replay state machine is
+ * the same one the parallel Flate path uses for pre-parsed chunks; display-
+ * list only kinds (BP_DLIST_KIND_TJ / BP_DLIST_KIND_DASH) and the quoted text
+ * operators are handled explicitly in bp_pbin_replay_slot(). */
+static void bp_exec_dlist_page(bp_doc *doc, bp_arena *arena, const bp_val *resources,
+                               const bp_dlist_page *page, bp_mat base_ctm,
+                               bp_surface *surf, int num_threads, int depth) {
+    if (!doc || !arena || !page || !surf || (!surf->rgba && !surf->rgba8_direct)) return;
+    bp_pbin_ctx *ctx = (bp_pbin_ctx *)calloc(1, sizeof(bp_pbin_ctx));
+    if (!ctx) return;
+    ctx->doc = doc;
+    ctx->arena = arena;
+    ctx->resources = resources;
+    ctx->base_ctm = base_ctm;
+    ctx->surf = surf;
+    ctx->num_threads = num_threads;
+    ctx->depth = depth;
+    ctx->n_slots = 1;
+    bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
+    bp_path_init(&ctx->path);
+    ctx->rbatch.surf_h = surf->h;
+    bp_tok_buf_init(&ctx->tb);
+
+    bp_pbin_slot slot;
+    memset(&slot, 0, sizeof(slot));
+    size_t n_cmds = 0, n_nums = 0, n_raw = 0;
+    slot.cmds = (bp_pbin_cmd *)(void *)bp_dlist_page_commands(page, &n_cmds);
+    slot.cmds_len = n_cmds;
+    slot.nums = (double *)(void *)bp_dlist_page_nums(page, &n_nums);
+    slot.nums_len = n_nums;
+    slot.raw = bp_dlist_page_strings(page, &n_raw);
+    slot.raw_len = n_raw;
+    slot.tjs = bp_dlist_page_tj(page, NULL);
+    slot.ok = true;
+    bp_pbin_replay_slot(ctx, &slot);
+
+    while (ctx->gs_top >= 0) {
+        if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
+            free(ctx->gs_stack[ctx->gs_top].clip_mask);
+        }
+        bp_text_clip_reset(&ctx->gs_stack[ctx->gs_top]);
+        ctx->gs_top--;
+    }
+    bp_func_cache_destroy(&ctx->fc);
+    free(ctx->rbatch.rects);
+    free(ctx->rbatch.rects16);
+    bp_path_free(&ctx->path);
+    bp_tok_buf_free(&ctx->tb);
+    free(ctx);
+}
+
 /* ==================== Public Render API ==================== */
 
-int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
-                   const bp_render_opts *opts, uint8_t *rgba_out) {
+int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
+                            const bp_render_opts *opts, uint8_t *rgba_out) {
     if (!doc || !rgba_out || wpx <= 0 || hpx <= 0) return -1;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
 
@@ -5498,125 +7114,34 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         }
     }
 
-    /* Ultra-low-RAM direct-to-RGBA8888 fast path for single giant Image XObject pages
-     * (e.g. scanned posters / gigapixel images on 16-32 MiB Android-class budgets):
-     * skips allocating the 16 MiB float intermediate surface completely. */
-    if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 40u * 1024u * 1024u &&
-        n_stms > 0 && total_raw > 0 && total_raw <= 1024u && page.resources && page.resources->type == BP_VAL_DICT) {
-        size_t slen = 0;
-        uint8_t *sdata = bp_load_page_contents(doc, &arena, page.page_dict, &slen);
-        if (sdata && slen > 0 && slen <= 512) {
-            const uint8_t *p = sdata, *end = sdata + slen;
-            char im_name[64] = {0};
-            bp_mat im_ctm = base_ctm;
-            double nums[6];
-            int nnums = 0;
-            bool simple_im = true;
-            bool saw_do = false;
-            while (p < end) {
-                while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == '\f' || *p == 0)) p++;
-                if (p < end && *p == '%') { while (p < end && *p != '\r' && *p != '\n') p++; continue; }
-                if (p >= end) break;
-                if (*p == '/') {
-                    p++;
-                    const uint8_t *s0 = p;
-                    while (p < end && *p > 32 && *p != '/' && *p != '[' && *p != ']' && *p != '(' && *p != ')' && *p != '<' && *p != '>' && *p != '%') p++;
-                    size_t nl = (size_t)(p - s0);
-                    if (nl == 0 || nl >= sizeof(im_name)) { simple_im = false; break; }
-                    memcpy(im_name, s0, nl);
-                    im_name[nl] = '\0';
-                } else if ((*p >= '0' && *p <= '9') || *p == '+' || *p == '-' || *p == '.') {
-                    char nbuf[48];
-                    const uint8_t *s0 = p;
-                    while (p < end && *p > 32 && *p != '/' && *p != '[' && *p != ']' && *p != '(' && *p != ')' && *p != '<' && *p != '>' && *p != '%') p++;
-                    size_t nl = (size_t)(p - s0);
-                    if (nl == 0 || nl >= sizeof(nbuf) || nnums >= 6) { simple_im = false; break; }
-                    memcpy(nbuf, s0, nl);
-                    nbuf[nl] = '\0';
-                    char *ep = NULL;
-                    nums[nnums++] = strtod(nbuf, &ep);
-                    if (!ep || *ep != '\0') { simple_im = false; break; }
-                } else {
-                    const uint8_t *s0 = p;
-                    while (p < end && *p > 32 && *p != '/' && *p != '[' && *p != ']' && *p != '(' && *p != ')' && *p != '<' && *p != '>' && *p != '%') p++;
-                    size_t ol = (size_t)(p - s0);
-                    if (ol == 1 && (s0[0] == 'q' || s0[0] == 'Q')) {
-                        nnums = 0;
-                    } else if (ol == 2 && s0[0] == 'c' && s0[1] == 'm' && nnums == 6 && !saw_do) {
-                        bp_mat cm = {nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]};
-                        im_ctm = bp_mat_mul(cm, im_ctm);
-                        nnums = 0;
-                    } else if (ol == 2 && s0[0] == 'D' && s0[1] == 'o' && im_name[0] && !saw_do) {
-                        saw_do = true;
-                        nnums = 0;
-                    } else {
-                        simple_im = false;
-                        break;
-                    }
-                }
-            }
-            if (simple_im && saw_do) {
-                bp_val *xdict = bp_dict_get_resolved(doc, &arena, page.resources, "XObject");
-                bp_val *xobj = (xdict && xdict->type == BP_VAL_DICT)
-                    ? bp_dict_get_resolved(doc, &arena, xdict, im_name) : NULL;
-                if (xobj && xobj->type == BP_VAL_STREAM && xobj->u.stream.dict &&
-                    bp_val_is_name(bp_dict_get_resolved(doc, &arena, xobj->u.stream.dict, "Subtype"), "Image") &&
-                    !bp_dict_get_resolved(doc, &arena, xobj->u.stream.dict, "SMask") &&
-                    !bp_dict_get_resolved(doc, &arena, xobj->u.stream.dict, "Mask")) {
-                    uint8_t bg8[4] = {
-                        (uint8_t)(bp_clampf(bg[0], 0.0f, 1.0f) * 255.0f + 0.5f),
-                        (uint8_t)(bp_clampf(bg[1], 0.0f, 1.0f) * 255.0f + 0.5f),
-                        (uint8_t)(bp_clampf(bg[2], 0.0f, 1.0f) * 255.0f + 0.5f),
-                        (uint8_t)(bp_clampf(bg[3], 0.0f, 1.0f) * 255.0f + 0.5f)
-                    };
-                    size_t npx_d = (size_t)wpx * (size_t)hpx;
-                    for (size_t i = 0; i < npx_d; i++) {
-                        rgba_out[i * 4u + 0u] = bg8[0];
-                        rgba_out[i * 4u + 1u] = bg8[1];
-                        rgba_out[i * 4u + 2u] = bg8[2];
-                        rgba_out[i * 4u + 3u] = bg8[3];
-                    }
-                    bp_surface dsurf = {wpx, hpx, NULL, false, rgba_out};
-                    if (bp_render_image_xobject(doc, &arena, xobj, im_ctm, 1.0f, BP_BM_NORMAL, &dsurf, num_threads) == 0) {
-                        free(sdata);
-                        free(stm_heap);
-                        bp_arena_free(&arena);
-                        bp_trim_caches(doc);
-                        return 0;
-                    }
-                }
-            }
-        }
-        free(sdata);
+    /* Direct-to-RGBA8888 rendering: zero 16 MiB float framebuffer allocation and zero conversion pass. */
+    uint8_t bg8[4] = {
+        bp_f32_to_u8(bg[0]),
+        bp_f32_to_u8(bg[1]),
+        bp_f32_to_u8(bg[2]),
+        bp_f32_to_u8(bg[3])
+    };
+    uint32_t bg32;
+    memcpy(&bg32, bg8, 4);
+    size_t npx = (size_t)wpx * (size_t)hpx;
+    {
+        uint64_t bg64 = (uint64_t)bg32 | ((uint64_t)bg32 << 32);
+        uint64_t bgv[4] = { bg64, bg64, bg64, bg64 };
+        size_t i = 0;
+        for (; i + 4u <= npx; i += 4u) memcpy(rgba_out + i * 4u, bgv, 32);
+        for (; i < npx; i++) memcpy(rgba_out + i * 4u, &bg32, 4);
     }
 
-    /* Banded low-RAM rendering for worst-case Android / tight memory budgets (<= 80 MiB).
-     * Cuts float surface & group RAM by 2x-8x with bit-exact pixel parity. */
+    /* Banded low-RAM rendering for extreme tight memory budgets (<= 40 MiB):
+     * keeps nested group/SMask/clip buffers small while writing directly into rgba_out slices. */
     int n_bands = 1;
-    if (doc->mem_budget_bytes > 0 && n_stms > 0 && hpx >= 512) {
-        if (doc->mem_budget_bytes <= 40u * 1024u * 1024u) {
-            if (total_raw <= 64u * 1024u && (doc->xref_cap > 500000 || doc->data_len <= 2u * 1024u * 1024u)) {
-                n_bands = 8;
-            } else if (total_raw <= 12u * 1024u * 1024u && doc->data_len <= 16u * 1024u * 1024u) {
-                n_bands = 4;
-            } else if (doc->mem_budget_bytes <= 28u * 1024u * 1024u &&
-                       total_raw > 12u * 1024u * 1024u && doc->data_len <= 200u * 1024u * 1024u) {
-                n_bands = 4;
-            }
-        } else if (doc->mem_budget_bytes <= 80u * 1024u * 1024u &&
-                   total_raw <= 64u * 1024u &&
-                   (doc->xref_cap > 500000 || doc->data_len <= 1024u * 1024u)) {
-            n_bands = (doc->xref_cap > 500000 || doc->mem_budget_bytes <= 56u * 1024u * 1024u) ? 4 : 2;
+    if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 40u * 1024u * 1024u &&
+        n_stms > 0 && hpx >= 512) {
+        if (total_raw <= 64u * 1024u && (doc->xref_cap > 500000 || doc->data_len <= 2u * 1024u * 1024u)) {
+            n_bands = 4;
+        } else if (total_raw <= 12u * 1024u * 1024u && doc->data_len <= 16u * 1024u * 1024u) {
+            n_bands = 2;
         }
-    }
-
-    int max_band_h = (hpx + n_bands - 1) / n_bands;
-    size_t band_cap_px = (size_t)wpx * (size_t)max_band_h;
-    float *rgba_f = (float *)malloc(band_cap_px * 4u * sizeof(float));
-    if (!rgba_f) {
-        free(stm_heap);
-        bp_arena_free(&arena);
-        return -1;
     }
 
     if (n_bands > 1) {
@@ -5628,59 +7153,68 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             int y1 = (hpx * (b + 1)) / n_bands;
             int bh = y1 - y0;
             if (bh <= 0) continue;
-            size_t bpx = (size_t)wpx * (size_t)bh;
-            for (size_t i = 0; i < bpx; i++) {
-                rgba_f[i * 4u + 0u] = bg[0];
-                rgba_f[i * 4u + 1u] = bg[1];
-                rgba_f[i * 4u + 2u] = bg[2];
-                rgba_f[i * 4u + 3u] = bg[3];
-            }
             bp_mat band_ctm = base_ctm;
             band_ctm.f -= (double)y0;
-            bp_surface bsurf = {wpx, bh, rgba_f, false, NULL};
+            bp_surface bsurf = {wpx, bh, NULL, false, rgba_out + (size_t)y0 * (size_t)wpx * 4u, NULL, 0, bg8[3] == 255u, NULL, num_threads};
             bp_arena band_arena;
             bp_arena_init(&band_arena, 16 * 1024);
             if (use_stream_cr) {
                 bp_content_reader cr;
                 if (bp_cr_init(&cr, doc, &band_arena, stm_list, n_stms)) {
                     bp_exec_content_stream_impl(doc, &band_arena, &cr, NULL, 0,
-                                                page.resources, band_ctm, &bsurf, num_threads, 0);
+                                                page.resources, band_ctm, &bsurf, num_threads, 0,
+                                                NULL, NULL);
                     bp_cr_destroy(&cr);
                 }
             } else if (stream_data && stream_len > 0) {
                 bp_exec_content_stream_impl(doc, &band_arena, NULL, stream_data, stream_len,
-                                            page.resources, band_ctm, &bsurf, num_threads, 0);
+                                            page.resources, band_ctm, &bsurf, num_threads, 0,
+                                            NULL, NULL);
             }
+            bp_surface_free_sbatch(&bsurf);
+            bp_surface_flush_rgba16(&bsurf);
             bp_arena_free(&band_arena);
-            bp_conv_job job = {rgba_f, rgba_out + (size_t)y0 * (size_t)wpx * 4u, 0, bpx};
-            bp_conv_worker(&job);
         }
         free(stream_data);
         free(stm_heap);
         bp_arena_free(&arena);
-        free(rgba_f);
         if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 48u * 1024u * 1024u) {
             bp_trim_caches(doc);
         }
         return 0;
     }
 
-    size_t npx = (size_t)wpx * (size_t)hpx;
-    for (size_t i = 0; i < npx; i++) {
-        rgba_f[i * 4u + 0u] = bg[0];
-        rgba_f[i * 4u + 1u] = bg[1];
-        rgba_f[i * 4u + 2u] = bg[2];
-        rgba_f[i * 4u + 3u] = bg[3];
+    bp_surface surf = {wpx, hpx, NULL, false, rgba_out, NULL, 0, bg8[3] == 255u, NULL, num_threads};
+
+    /* Reusable page display list: first sight renders normally and remembers
+     * the page; second sight decodes the content once, admits it and replays
+     * from the cached list; later renders (zoom/pan) replay directly.  Pages
+     * with unsupported operators become negative markers and always take the
+     * normal path below unchanged. */
+    bool done_dlist = false;
+    if (n_stms > 0 && total_raw > 0) {
+        bp_dlist *dl = bp_dlist_slot_acquire(&doc->dlist, doc->mem_budget_bytes);
+        bp_dlist_page *dpage = NULL;
+        int dstat = bp_dlist_prepare(dl, page_idx, &dpage);
+        if (dstat == BP_DLIST_ADMIT) {
+            size_t dlen = 0;
+            uint8_t *dbuf = bp_load_page_contents(doc, &arena, page.page_dict, &dlen);
+            if (dbuf) dstat = bp_dlist_admit(dl, page_idx, dbuf, dlen, &dpage);
+            free(dbuf);
+        }
+        if (dstat == BP_DLIST_REPLAY && dpage) {
+            bp_exec_dlist_page(doc, &arena, page.resources, dpage, base_ctm, &surf, num_threads, 0);
+            bp_dlist_page_release(dpage);
+            done_dlist = true;
+        }
     }
 
-    bp_surface surf = {wpx, hpx, rgba_f, false, NULL};
-
-    if (n_stms > 0) {
+    if (n_stms > 0 && !done_dlist) {
         bool done_par = false;
-        if (n_stms == 1 && total_raw >= 4u * 1024u * 1024u && num_threads >= 4 &&
+        if (total_raw >= 4u * 1024u * 1024u && num_threads >= 4 &&
             (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
-            if (bp_try_exec_content_stream_parallel(doc, &arena, stm_list[0],
-                                                    page.resources, base_ctm, &surf, num_threads, 0) == 0) {
+            if (bp_try_exec_content_streams_parallel(doc, &arena, stm_list, n_stms,
+                                                     page.resources, base_ctm, &surf, num_threads, 0) == 0) {
                 done_par = true;
             }
         }
@@ -5688,7 +7222,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             bp_content_reader cr;
             if (bp_cr_init(&cr, doc, &arena, stm_list, n_stms)) {
                 bp_exec_content_stream_impl(doc, &arena, &cr, NULL, 0,
-                                            page.resources, base_ctm, &surf, num_threads, 0);
+                                            page.resources, base_ctm, &surf, num_threads, 0,
+                                            NULL, NULL);
                 bp_cr_destroy(&cr);
             }
         } else if (!done_par) {
@@ -5696,46 +7231,18 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             uint8_t *stream_data = bp_load_page_contents(doc, &arena, page.page_dict, &stream_len);
             if (stream_data && stream_len > 0) {
                 bp_exec_content_stream_impl(doc, &arena, NULL, stream_data, stream_len,
-                                            page.resources, base_ctm, &surf, num_threads, 0);
+                                            page.resources, base_ctm, &surf, num_threads, 0,
+                                            NULL, NULL);
             }
             free(stream_data);
         }
     }
+    bp_surface_free_sbatch(&surf);
+    bp_surface_flush_rgba16(&surf);
     free(stm_heap);
 
     bp_arena_free(&arena);
 
-    if (num_threads > 1 && npx >= 262144u) {
-        int nt = num_threads > 16 ? 16 : num_threads;
-        pthread_t tids[16];
-        bool tok[16] = {0};
-        bp_conv_job jobs[16];
-        size_t chunk = (npx + (size_t)nt - 1u) / (size_t)nt;
-        int n_jobs = 0;
-        for (int t = 0; t < nt; t++) {
-            size_t st = (size_t)t * chunk;
-            if (st >= npx) break;
-            size_t en = st + chunk;
-            if (en > npx) en = npx;
-            jobs[n_jobs++] = (bp_conv_job){rgba_f, rgba_out, st, en};
-        }
-        for (int t = 1; t < n_jobs; t++) {
-            if (bp_pthread_create_small(&tids[t], bp_conv_worker, &jobs[t]) == 0) {
-                tok[t] = true;
-            } else {
-                bp_conv_worker(&jobs[t]);
-            }
-        }
-        if (n_jobs > 0) bp_conv_worker(&jobs[0]);
-        for (int t = 1; t < n_jobs; t++) {
-            if (tok[t]) pthread_join(tids[t], NULL);
-        }
-    } else {
-        bp_conv_job job = {rgba_f, rgba_out, 0, npx};
-        bp_conv_worker(&job);
-    }
-
-    free(rgba_f);
     if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 48u * 1024u * 1024u) {
         bp_trim_caches(doc);
     }
@@ -5748,6 +7255,7 @@ typedef struct bp_span_vec {
     bp_text_span *items;
     int len;
     int cap;
+    bool failed;   /* an output allocation failed: extraction is incomplete */
 } bp_span_vec;
 
 static void bp_span_vec_push(bp_span_vec *v, const char *utf8, size_t utf8_len,
@@ -5756,12 +7264,12 @@ static void bp_span_vec_push(bp_span_vec *v, const char *utf8, size_t utf8_len,
     if (v->len >= v->cap) {
         int nc = v->cap ? v->cap * 2 : 64;
         bp_text_span *ni = (bp_text_span *)realloc(v->items, (size_t)nc * sizeof(bp_text_span));
-        if (!ni) return;
+        if (!ni) { v->failed = true; return; }
         v->items = ni;
         v->cap = nc;
     }
     char *copy = (char *)malloc(utf8_len + 1u);
-    if (!copy) return;
+    if (!copy) { v->failed = true; return; }
     memcpy(copy, utf8, utf8_len);
     copy[utf8_len] = '\0';
 
@@ -5819,18 +7327,275 @@ static size_t bp_pdf_str_to_utf8(const uint8_t *src, size_t len, char *dst, size
     return out;
 }
 
-#define BP_TEXT_MAX_FORMS 256
-#define BP_TEXT_MAX_OPS   500000
-#define BP_TEXT_MAX_SPANS 20000
+static size_t bp_extract_run(bp_gstate *gs, const uint8_t *s, size_t len, char *out,
+                             size_t cap, double fs, double *advance, bool *text_truncated) {
+    double d = 0.5 * fs * len;
+    bool vertical = bp_font_vertical(gs->pdf_font);
+    bool cut = false;
+    size_t n;
+    if (gs->pdf_font) {
+        n = bp_font_run_text(gs->pdf_font, s, len, fs, gs->char_space, gs->word_space,
+                             out, cap, &d, &cut);
+    } else {
+        n = bp_pdf_str_to_utf8(s, len, out, cap);
+    }
+    if (text_truncated) *text_truncated = cut;
+    /* Displacement along the writing direction: horizontal advances along +x
+     * scaled by Tz; vertical advances along text-space y (normally negative:
+     * w1y*Tfs + Tc + Tw per glyph) and is not scaled by Tz. */
+    *advance = vertical ? d : d * gs->h_scale / 100;
+    return n;
+}
+
+/* Push one span whose box is given in text-showing space: origin at the pen,
+ * coordinates already scaled to text-space units (x includes Tz, y includes
+ * Ts), mapped through text_to_norm = Tm x CTM. All four corners are mapped so
+ * rotated or sheared text and CTMs still yield a tight axis-aligned box. */
+static void bp_push_span_box(bp_span_vec *vec, const char *utf8, size_t ulen,
+                             const bp_mat *text_to_norm, double x0, double y0,
+                             double x1, double y1, double fs) {
+    if (!utf8 || ulen == 0) return;
+    double xs[4], ys[4];
+    bp_mat_apply(*text_to_norm, x0, y0, &xs[0], &ys[0]);
+    bp_mat_apply(*text_to_norm, x1, y0, &xs[1], &ys[1]);
+    bp_mat_apply(*text_to_norm, x1, y1, &xs[2], &ys[2]);
+    bp_mat_apply(*text_to_norm, x0, y1, &xs[3], &ys[3]);
+    double minx = xs[0], maxx = xs[0], miny = ys[0], maxy = ys[0];
+    for (int i = 1; i < 4; i++) {
+        if (xs[i] < minx) minx = xs[i];
+        if (xs[i] > maxx) maxx = xs[i];
+        if (ys[i] < miny) miny = ys[i];
+        if (ys[i] > maxy) maxy = ys[i];
+    }
+    bp_span_vec_push(vec, utf8, ulen, minx, miny, maxx, maxy, fs);
+}
+
+/* Box of a shown run in text-showing space, shared by Tj, ', ", TJ and the
+ * Form XObject path (all of which funnel into bp_extract_stream_text).
+ *   text_to_norm  Tm x CTM at the start of the show operation
+ *   vertical      WMode 1 writing (the pen moves along y)
+ *   lo, hi        extreme pen coordinates along the writing direction over
+ *                 the run: starts and ends of every shown string, including
+ *                 TJ numeric adjustments (lo <= 0 <= hi for a glyph run)
+ *   fs            absolute font size, rise  Ts, both in text-space units
+ * Horizontal glyphs sit on the baseline: y in [rise - 0.20 fs, rise + 0.85 fs].
+ * Vertical glyphs are centred on the column, x in [-0.50 fs, +0.50 fs], and
+ * each glyph cell hangs from its vertical origin at the pen: with the default
+ * /DW2 vy = 880 the cell spans [pen - 0.88 fs, pen + 0.12 fs] in y. The final
+ * pen sits one glyph step past the last glyph's origin, so the far edge of
+ * the last cell is at the end-of-run pen + 0.12 fs (downward writing) or the
+ * end-of-run pen - 0.88 fs (upward writing). */
+static void bp_push_run_box(bp_span_vec *vec, const char *utf8, size_t ulen,
+                            const bp_mat *text_to_norm, bool vertical, double lo, double hi,
+                            double fs, double rise) {
+    if (!utf8 || ulen == 0) return;
+    double x0, y0, x1, y1;
+    if (!vertical) {
+        x0 = lo < hi ? lo : hi;
+        x1 = lo < hi ? hi : lo;
+        y0 = rise - 0.20 * fs; y1 = rise + 0.85 * fs;
+    } else {
+        x0 = -0.50 * fs; x1 = 0.50 * fs;
+        if (hi <= 0.0) {           /* downward writing (w1y < 0): lo is the far pen */
+            y0 = lo + 0.12 * fs + rise;
+            y1 = hi + 0.12 * fs + rise;
+        } else {                   /* upward writing (w1y > 0): hi is the far pen */
+            y0 = lo - 0.88 * fs + rise;
+            y1 = hi - 0.88 * fs + rise;
+        }
+    }
+    bp_push_span_box(vec, utf8, ulen, text_to_norm, x0, y0, x1, y1, fs);
+}
+
+#define BP_TEXT_MAX_FORMS BP_EXTRACT_BUDGET_FORMS
+#define BP_TEXT_MAX_OPS   BP_EXTRACT_BUDGET_OPS
+#define BP_TEXT_MAX_SPANS BP_EXTRACT_BUDGET_RUNS
+#define BP_TEXT_RUN_BYTES BP_EXTRACT_BUDGET_RUN_TEXT
 #define BP_TEXT_NO_TEXT_CACHE 64
+
+/* ---- Character-quad sink (bp_extract_char_quads) ----
+ * One cluster per decoded character code. `text` stores the clusters'
+ * UTF-8 back to back; each quad records its byte slice. The span and quad
+ * paths share the operator walk and font decoder but have separate outputs,
+ * so the existing span extraction, word merge and search cache are untouched. */
+typedef struct bp_char_sink {
+    bp_char_quad *quads;
+    int len;
+    int cap;
+    char *text;
+    size_t text_len;
+    size_t text_cap;
+    uint32_t flags;        /* BP_EXTRACT_FLAG_CLUSTERS / _TEXT / _ALLOC */
+} bp_char_sink;
+
+typedef struct bp_chars_ctx {
+    bp_char_sink *sink;
+    bp_mat tm_norm;        /* Tm x CTM at the start of the shown string */
+    double fs;             /* effective absolute font size */
+    double th;             /* Tz / 100 */
+    double rise;           /* Ts in text space */
+    bool vertical;
+    double pen_x, pen_y;   /* local pen after emitted clusters; x is Tz-scaled */
+} bp_chars_ctx;
 
 typedef struct bp_text_ctx {
     int forms_visited;
     int ops_seen;
+    int runs_seen;         /* shown strings/runs in quad mode (span mode uses vec->len) */
     bool budget_hit;
+    uint32_t flags;        /* BP_EXTRACT_FLAG_* hit by the shared walk */
+    bp_char_sink *chars;   /* NULL: span extraction; non-NULL: quad extraction */
     int no_text_forms[BP_TEXT_NO_TEXT_CACHE];
     int n_no_text;
 } bp_text_ctx;
+
+static void bp_text_budget_hit(bp_text_ctx *tctx, uint32_t flag) {
+    tctx->flags |= flag;
+    tctx->budget_hit = true;
+}
+
+/* Append one decoded cluster and its oriented cell quad. Budgets are checked
+ * before growing either array, so an aborted emit never leaves a partial
+ * cluster: sink->text and sink->quads always describe the same prefix. */
+static bool bp_chars_emit(void *vctx, const char *utf8, size_t utf8_len,
+                          uint32_t codepoint_count, uint32_t code, double advance) {
+    (void)code;
+    bp_chars_ctx *ctx = (bp_chars_ctx *)vctx;
+    bp_char_sink *s = ctx->sink;
+    if (!utf8 || utf8_len == 0) return true;
+    if (s->len >= (int)BP_EXTRACT_BUDGET_CLUSTERS) {
+        s->flags |= BP_EXTRACT_FLAG_CLUSTERS;
+        return false;
+    }
+    if (s->text_len > BP_EXTRACT_BUDGET_TEXT_BYTES ||
+        utf8_len > (size_t)BP_EXTRACT_BUDGET_TEXT_BYTES - s->text_len) {
+        s->flags |= BP_EXTRACT_FLAG_TEXT;
+        return false;
+    }
+    if (s->len >= s->cap) {
+        int nc = s->cap ? s->cap * 2 : 64;
+        if ((unsigned)nc > BP_EXTRACT_BUDGET_CLUSTERS) nc = (int)BP_EXTRACT_BUDGET_CLUSTERS;
+        bp_char_quad *nq = (bp_char_quad *)realloc(s->quads, (size_t)nc * sizeof(*nq));
+        if (!nq) { s->flags |= BP_EXTRACT_FLAG_ALLOC; return false; }
+        s->quads = nq;
+        s->cap = nc;
+    }
+    size_t need = s->text_len + utf8_len + 1u;
+    if (need > s->text_cap) {
+        size_t nc = s->text_cap ? s->text_cap * 2u : 4096u;
+        while (nc < need) nc *= 2u;
+        if (nc > (size_t)BP_EXTRACT_BUDGET_TEXT_BYTES + 1u) {
+            nc = (size_t)BP_EXTRACT_BUDGET_TEXT_BYTES + 1u;
+        }
+        char *nt = (char *)realloc(s->text, nc);
+        if (!nt) { s->flags |= BP_EXTRACT_FLAG_ALLOC; return false; }
+        s->text = nt;
+        s->text_cap = nc;
+    }
+
+    /* Text cell in local text-showing space. The four corners are the local
+     * TL, TR, BR, BL of the cell; after mapping they stay with the glyph when
+     * Tm, CTM or the page /Rotate turns it. */
+    double xmin, xmax, ymin, ymax;
+    if (!ctx->vertical) {
+        double dx = advance * ctx->th;
+        double x2 = ctx->pen_x + dx;
+        xmin = ctx->pen_x < x2 ? ctx->pen_x : x2;
+        xmax = ctx->pen_x > x2 ? ctx->pen_x : x2;
+        ymin = ctx->rise - 0.20 * ctx->fs;
+        ymax = ctx->rise + 0.85 * ctx->fs;
+        ctx->pen_x = x2;
+    } else {
+        double xa = -0.50 * ctx->fs * ctx->th, xb = 0.50 * ctx->fs * ctx->th;
+        xmin = xa < xb ? xa : xb;
+        xmax = xa > xb ? xa : xb;
+        if (advance <= 0.0) { /* downward (w1y < 0): cell hangs below the pen */
+            ymin = ctx->pen_y + advance + 0.12 * ctx->fs + ctx->rise;
+            ymax = ctx->pen_y + 0.12 * ctx->fs + ctx->rise;
+        } else {              /* upward: cell rises above the pen */
+            ymin = ctx->pen_y - 0.88 * ctx->fs + ctx->rise;
+            ymax = ctx->pen_y + advance - 0.88 * ctx->fs + ctx->rise;
+        }
+        ctx->pen_y += advance;
+    }
+
+    bp_char_quad *q = &s->quads[s->len];
+    memset(q, 0, sizeof(*q));
+    const double lx[4] = {xmin, xmax, xmax, xmin};
+    const double ly[4] = {ymax, ymax, ymin, ymin};
+    for (int k = 0; k < 4; k++) {
+        double nx, ny;
+        bp_mat_apply(ctx->tm_norm, lx[k], ly[k], &nx, &ny);
+        q->x[k] = bp_clampd(nx, 0.0, 1.0);
+        q->y[k] = bp_clampd(ny, 0.0, 1.0);
+    }
+    q->x0 = q->x[0]; q->x1 = q->x[0];
+    q->y0 = q->y[0]; q->y1 = q->y[0];
+    for (int k = 1; k < 4; k++) {
+        if (q->x[k] < q->x0) q->x0 = q->x[k];
+        if (q->x[k] > q->x1) q->x1 = q->x[k];
+        if (q->y[k] < q->y0) q->y0 = q->y[k];
+        if (q->y[k] > q->y1) q->y1 = q->y[k];
+    }
+    q->font_size = ctx->fs;
+    q->text_start = (uint32_t)s->text_len;
+    q->text_len = (uint32_t)utf8_len;
+    q->codepoint_count = codepoint_count;
+    q->flags = (ctx->vertical ? BP_CHAR_FLAG_VERTICAL : 0u) |
+               (codepoint_count > 1 ? BP_CHAR_FLAG_LIGATURE : 0u);
+    q->writing_mode = ctx->vertical ? 1u : 0u;
+
+    memcpy(s->text + s->text_len, utf8, utf8_len);
+    s->text_len += utf8_len;
+    s->text[s->text_len] = '\0';
+    s->len++;
+    return true;
+}
+
+/* Decode one shown string into clusters and move the text matrix by the whole
+ * run's advance, exactly as the span path does. Returns false only when the
+ * sink aborted (its flags say why); the caller then stops the walk. */
+static bool bp_chars_run_string(bp_char_sink *sink, bp_gstate *gs,
+                                const uint8_t *s, size_t len) {
+    double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+    bp_chars_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.sink = sink;
+    ctx.tm_norm = bp_mat_mul(gs->tm, gs->ctm);
+    ctx.fs = fs;
+    ctx.th = gs->h_scale / 100.0;
+    ctx.rise = gs->text_rise;
+    ctx.vertical = bp_font_vertical(gs->pdf_font) ? true : false;
+
+    bool complete = true;
+    double total_advance = 0.0;
+    if (gs->pdf_font) {
+        complete = bp_font_walk_glyphs(gs->pdf_font, s, len, fs, gs->char_space, gs->word_space,
+                                       bp_chars_emit, &ctx, &total_advance);
+    } else {
+        /* No decodable font (Type 3 or unresolved): same raw-byte fallback as
+         * bp_extract_run(), one cluster per printable byte and half an em
+         * of advance. */
+        for (size_t i = 0; i < len; i++) {
+            char ubuf[8];
+            size_t n = bp_pdf_str_to_utf8(s + i, 1, ubuf, sizeof(ubuf));
+            double adv = 0.5 * fs;
+            total_advance += adv;
+            if (n == 0) { ctx.pen_x += adv * ctx.th; continue; }
+            if (!bp_chars_emit(&ctx, ubuf, n, 1, s[i], adv)) {
+                complete = false;
+                break;
+            }
+        }
+    }
+    if (total_advance != 0.0) {
+        bp_mat adv = ctx.vertical
+                         ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, total_advance}
+                         : (bp_mat){1.0, 0.0, 0.0, 1.0, total_advance * ctx.th, 0.0};
+        gs->tm = bp_mat_mul(adv, gs->tm);
+    }
+    return complete;
+}
 
 static bool bp_text_form_known_empty(const bp_text_ctx *tctx, int obj_num) {
     if (obj_num <= 0) return false;
@@ -5851,8 +7616,17 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                                    const uint8_t *stream_data, size_t stream_len,
                                    const bp_val *resources, bp_mat base_ctm,
                                    bp_span_vec *vec, int depth, bp_text_ctx *tctx) {
-    if (!stream_data || stream_len == 0 || depth >= 16) return;
-    if (tctx->budget_hit || vec->len >= BP_TEXT_MAX_SPANS) return;
+    if (!stream_data || stream_len == 0) return;
+    if (depth >= (int)BP_EXTRACT_BUDGET_FORM_DEPTH) {
+        bp_text_budget_hit(tctx, BP_EXTRACT_FLAG_DEPTH);
+        return;
+    }
+    if (tctx->budget_hit) return;
+    if (!tctx->chars ? vec->len >= (int)BP_TEXT_MAX_SPANS
+                     : tctx->runs_seen >= (int)BP_TEXT_MAX_SPANS) {
+        bp_text_budget_hit(tctx, BP_EXTRACT_FLAG_RUNS);
+        return;
+    }
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
@@ -5868,17 +7642,24 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
     const uint8_t *p = stream_data;
     const uint8_t *end = stream_data + stream_len;
     char op[32];
-    char ubuf[4096];
+    char ubuf[BP_TEXT_RUN_BYTES];
 
     for (;;) {
+        /* A recursive Form may have hit a budget; stop this walk too instead
+         * of appending text after the point where extraction was cut. */
+        if (tctx->budget_hit) break;
         bp_op_val tok = bp_next_token_cr(&p, &end, NULL, &tb, op);
         if (tok.kind == TOK_NONE) break;
         if (tok.kind != TOK_OP) {
             if (n_ops < BP_MAX_OPS) ops[n_ops++] = tok;
             continue;
         }
-        if (++tctx->ops_seen > BP_TEXT_MAX_OPS || vec->len >= BP_TEXT_MAX_SPANS) {
-            tctx->budget_hit = true;
+        bool over_ops = ++tctx->ops_seen > (int)BP_TEXT_MAX_OPS;
+        bool over_runs = tctx->chars ? tctx->runs_seen >= (int)BP_TEXT_MAX_SPANS
+                                     : vec->len >= (int)BP_TEXT_MAX_SPANS;
+        if (over_ops || over_runs) {
+            bp_text_budget_hit(tctx, (over_ops ? BP_EXTRACT_FLAG_OPS : 0u) |
+                                     (over_runs ? BP_EXTRACT_FLAG_RUNS : 0u));
             break;
         }
         bp_gstate *gs = &gs_stack[gs_top];
@@ -5907,6 +7688,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             gs->leading = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         } else if (strcmp(op, "Tf") == 0 && n_ops >= 2) {
             gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
+            const char *name = ops[n_ops - 2].kind == TOK_NAME ? bp_op_name(&tb, &ops[n_ops - 2]) : NULL;
+            bp_val *dict = bp_res_lookup(&rc, doc, arena, resources, "Font", name);
+            gs->pdf_font = bp_pdf_font_get(doc, arena, dict, false);
         } else if (strcmp(op, "Ts") == 0) {
             gs->text_rise = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         } else if (strcmp(op, "Td") == 0 && n_ops >= 2) {
@@ -5947,60 +7731,112 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
                 const uint8_t *s = tb.str_buf + ops[n_ops - 1].u.str.off;
                 size_t slen = ops[n_ops - 1].u.str.len;
-                size_t ulen = bp_pdf_str_to_utf8(s, slen, ubuf, sizeof(ubuf));
-                double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
-                double w_text = 0.5 * fs * (double)slen * (gs->h_scale / 100.0);
-                bp_mat text_to_norm = bp_mat_mul(gs->tm, gs->ctm);
-                double nx0, ny0, nx1, ny1;
-                bp_mat_apply(text_to_norm, 0.0, gs->text_rise + fs * 0.85, &nx0, &ny0);
-                bp_mat_apply(text_to_norm, w_text, gs->text_rise - fs * 0.2, &nx1, &ny1);
-                bp_span_vec_push(vec, ubuf, ulen, nx0, ny0, nx1, ny1, fs * bp_mat_scale(gs->tm));
-                bp_mat adv = {1.0, 0.0, 0.0, 1.0, w_text, 0.0};
-                gs->tm = bp_mat_mul(adv, gs->tm);
+                if (tctx->chars) {
+                    if (!bp_chars_run_string(tctx->chars, gs, s, slen)) {
+                        tctx->budget_hit = true;
+                        break;
+                    }
+                    tctx->runs_seen++;
+                } else {
+                    double adv;
+                    double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+                    bool vertical = bp_font_vertical(gs->pdf_font);
+                    bool cut = false;
+                    size_t ulen = bp_extract_run(gs, s, slen, ubuf, sizeof(ubuf), fs, &adv, &cut);
+                    if (cut) tctx->flags |= BP_EXTRACT_FLAG_TEXT;
+                    bp_mat text_to_norm = bp_mat_mul(gs->tm, gs->ctm);
+                    bp_push_run_box(vec, ubuf, ulen, &text_to_norm, vertical,
+                                    adv < 0.0 ? adv : 0.0, adv > 0.0 ? adv : 0.0,
+                                    fs, gs->text_rise);
+                    bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
+                                            : (bp_mat){1.0, 0.0, 0.0, 1.0, adv, 0.0};
+                    gs->tm = bp_mat_mul(m_adv, gs->tm);
+                }
             }
         } else if (strcmp(op, "TJ") == 0) {
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
                 size_t st = ops[n_ops - 1].u.arr.start;
                 size_t cnt = ops[n_ops - 1].u.arr.count;
-                size_t ulen = 0;
-                double start_x = 0.0;
                 double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
-                bp_mat start_mat = bp_mat_mul(gs->tm, gs->ctm);
-                for (size_t k = 0; k < cnt; k++) {
-                    bp_op_val *it = &tb.arr_buf[st + k];
-                    if (it->kind == TOK_STR) {
-                        const uint8_t *s = tb.str_buf + it->u.str.off;
-                        size_t slen = it->u.str.len;
-                        ulen += bp_pdf_str_to_utf8(s, slen, ubuf + ulen, sizeof(ubuf) - ulen);
-                        double w_text = 0.5 * fs * (double)slen * (gs->h_scale / 100.0);
-                        start_x += w_text;
-                        bp_mat adv = {1.0, 0.0, 0.0, 1.0, w_text, 0.0};
-                        gs->tm = bp_mat_mul(adv, gs->tm);
-                    } else if (it->kind == TOK_NUM) {
-                        if (it->u.num < -150.0 && ulen + 2 < sizeof(ubuf)) {
-                            ubuf[ulen++] = ' ';
+                bool vertical = bp_font_vertical(gs->pdf_font);
+                if (tctx->chars) {
+                    bool aborted = false;
+                    for (size_t k = 0; k < cnt; k++) {
+                        bp_op_val *it = &tb.arr_buf[st + k];
+                        if (it->kind == TOK_STR) {
+                            const uint8_t *s = tb.str_buf + it->u.str.off;
+                            size_t slen = it->u.str.len;
+                            if (!bp_chars_run_string(tctx->chars, gs, s, slen)) {
+                                aborted = true;
+                                break;
+                            }
+                        } else if (it->kind == TOK_NUM) {
+                            /* A numeric gap moves the pen only; unlike the span
+                             * path it does not invent a space cluster. */
+                            double d = -(it->u.num / 1000.0) * fs;
+                            double tx = vertical ? 0.0 : d * (gs->h_scale / 100.0);
+                            double ty = vertical ? d : 0.0;
+                            bp_mat adv = {1.0, 0.0, 0.0, 1.0, tx, ty};
+                            gs->tm = bp_mat_mul(adv, gs->tm);
                         }
-                        double tx = -(it->u.num / 1000.0) * fs * (gs->h_scale / 100.0);
-                        bp_mat adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
-                        gs->tm = bp_mat_mul(adv, gs->tm);
                     }
-                }
-                if (ulen > 0) {
-                    double nx0, ny0, nx1, ny1;
-                    bp_mat_apply(start_mat, 0.0, gs->text_rise + fs * 0.85, &nx0, &ny0);
-                    bp_mat_apply(start_mat, start_x, gs->text_rise - fs * 0.2, &nx1, &ny1);
-                    bp_span_vec_push(vec, ubuf, ulen, nx0, ny0, nx1, ny1, fs * bp_mat_scale(gs->tm));
+                    if (aborted) { tctx->budget_hit = true; break; }
+                    tctx->runs_seen++;
+                } else {
+                    size_t ulen = 0;
+                    double pen = 0.0, pen_lo = 0.0, pen_hi = 0.0;
+                    bp_mat start_mat = bp_mat_mul(gs->tm, gs->ctm);
+                    for (size_t k = 0; k < cnt; k++) {
+                        bp_op_val *it = &tb.arr_buf[st + k];
+                        if (it->kind == TOK_STR) {
+                            const uint8_t *s = tb.str_buf + it->u.str.off;
+                            size_t slen = it->u.str.len;
+                            double adv;
+                            bool cut = false;
+                            ulen += bp_extract_run(gs, s, slen, ubuf + ulen,
+                                                   sizeof(ubuf) - ulen, fs, &adv, &cut);
+                            if (cut) tctx->flags |= BP_EXTRACT_FLAG_TEXT;
+                            pen += adv;
+                            if (pen < pen_lo) pen_lo = pen;
+                            if (pen > pen_hi) pen_hi = pen;
+                            bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
+                                                    : (bp_mat){1.0, 0.0, 0.0, 1.0, adv, 0.0};
+                            gs->tm = bp_mat_mul(m_adv, gs->tm);
+                        } else if (it->kind == TOK_NUM) {
+                            if (it->u.num < -150.0) {
+                                if (ulen + 2 < sizeof(ubuf)) ubuf[ulen++] = ' ';
+                                else tctx->flags |= BP_EXTRACT_FLAG_TEXT;
+                            }
+                            /* Same adjustment as bp_tj_adjust() in the renderers:
+                             * along y for vertical writing, Tz-scaled x otherwise. */
+                            double d = -(it->u.num / 1000.0) * fs;
+                            double tx = vertical ? 0.0 : d * (gs->h_scale / 100.0);
+                            double ty = vertical ? d : 0.0;
+                            pen += d;
+                            if (pen < pen_lo) pen_lo = pen;
+                            if (pen > pen_hi) pen_hi = pen;
+                            bp_mat adv = {1.0, 0.0, 0.0, 1.0, tx, ty};
+                            gs->tm = bp_mat_mul(adv, gs->tm);
+                        }
+                    }
+                    bp_push_run_box(vec, ubuf, ulen, &start_mat, vertical, pen_lo, pen_hi,
+                                    fs, gs->text_rise);
                 }
             }
         } else if (strcmp(op, "Do") == 0 && n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
-            if (tctx->forms_visited >= BP_TEXT_MAX_FORMS) {
-                tctx->budget_hit = true;
+            if (tctx->forms_visited >= (int)BP_TEXT_MAX_FORMS) {
+                bp_text_budget_hit(tctx, BP_EXTRACT_FLAG_FORMS);
                 break;
             }
             bp_val *xobj = bp_res_lookup(&rc, doc, arena, resources, "XObject", bp_op_name(&tb, &ops[n_ops - 1]));
-            if (xobj && xobj->type == BP_VAL_STREAM && xobj->u.stream.data_len <= 4u * 1024u * 1024u) {
+            if (xobj && xobj->type == BP_VAL_STREAM) {
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
-                if (bp_val_is_name(sub, "Form")) {
+                if (bp_val_is_name(sub, "Form") &&
+                    xobj->u.stream.data_len > BP_EXTRACT_BUDGET_FORM_BYTES) {
+                    /* Oversized Form: skip it as before, but record that the
+                     * page result is not known to be complete. */
+                    tctx->flags |= BP_EXTRACT_FLAG_FORM_SIZE;
+                } else if (bp_val_is_name(sub, "Form")) {
                     int fobj = xobj->u.stream.obj_num;
                     if (bp_text_form_known_empty(tctx, fobj)) {
                         /* Already scanned this Form XObject and proved it contains zero text. */
@@ -6024,13 +7860,16 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                             size_t flen = 0;
                             uint8_t *fdata = bp_decode_stream(doc, arena, xobj, &flen);
                             int before_len = vec->len;
+                            int before_clusters = tctx->chars ? tctx->chars->len : 0;
                             bool before_hit = tctx->budget_hit;
                             if (fdata && flen > 0) {
                                 bp_extract_stream_text(doc, arena, fdata, flen, fres,
                                                        bp_mat_mul(fm, gs->ctm), vec, depth + 1, tctx);
                             }
                             free(fdata);
-                            if (vec->len == before_len && !tctx->budget_hit && !before_hit) {
+                            if (vec->len == before_len &&
+                                (!tctx->chars || tctx->chars->len == before_clusters) &&
+                                !tctx->budget_hit && !before_hit) {
                                 bp_text_form_mark_empty(tctx, fobj);
                             }
                         }
@@ -6047,11 +7886,218 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
     bp_tok_buf_free(&tb);
 }
 
-int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
-    if (!doc || !out_spans || !out_count) return -1;
-    *out_spans = NULL;
-    *out_count = 0;
-    if (page_idx < 0 || page_idx >= doc->page_count) return -1;
+/* ---- Reading-order decision for extracted spans ----
+ *
+ * Extraction normally returns spans in content-stream order.  For many PDFs
+ * (datasheets, forms, slide exports) that order is already the visual reading
+ * order, and running bp_layout_order() on it changes or scrambles it: its
+ * table detector reads columns that are really body text row by row, and its
+ * block sorter fights stream order that was already correct.  Merging word
+ * fragments in stream order keeps that order and only joins glyphs that
+ * touch on one line, so it is the default.  bp_layout_order() is used only
+ * when the page shows an evident column structure AND the stream order is
+ * clearly not reading order for it; then the merge runs on the ordered spans.
+ *
+ * The test is purely geometric and independent of document, language and
+ * corpus:
+ *   1. Find a vertical split of the visible-text spans that maximises the
+ *      smaller side's count of spans having a vertically overlapping partner
+ *      on the other side (row-aligned left/right columns).  Candidates are
+ *      39 evenly spaced splits across the spans' horizontal extent.
+ *   2. Order only if that count is at least 8 (at least 8 aligned rows on each
+ *      side), the empty gutter between the left and right sets is at least a
+ *      quarter of the median span height, the spans are not already
+ *      column-major (every left span before every right span in the stream),
+ *      at least 6 consecutive-in-stream spans in a column step upward by more
+ *      than half a line, and more than 6% of all consecutive stream spans
+ *      step upward by more than half a line.
+ * If allocation fails the stream order is kept. */
+typedef struct bp_ord_box {
+    double x0, y0, x1, y1;
+} bp_ord_box;
+
+typedef struct bp_ord_y {
+    double y0, y1;
+} bp_ord_y;
+
+static int bp_ord_span_has_text(const bp_text_span *s) {
+    if (!s || !s->text) return 0;
+    for (const unsigned char *p = (const unsigned char *)s->text; *p; p++) {
+        unsigned char c = *p;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') continue;
+        return 1;
+    }
+    return 0;
+}
+
+static int bp_ord_y_cmp(const void *pa, const void *pb) {
+    const bp_ord_y *a = (const bp_ord_y *)pa;
+    const bp_ord_y *b = (const bp_ord_y *)pb;
+    if (a->y0 < b->y0) return -1;
+    if (a->y0 > b->y0) return 1;
+    if (a->y1 < b->y1) return -1;
+    if (a->y1 > b->y1) return 1;
+    return 0;
+}
+
+static int bp_ord_dbl_cmp(const void *pa, const void *pb) {
+    double a = *(const double *)pa, b = *(const double *)pb;
+    return (a > b) - (a < b);
+}
+
+/* Sort y-intervals by top edge and keep a prefix maximum of bottom edges, so
+ * "is there an interval overlapping [y0, y1)?" is a binary search. */
+static void bp_ord_prepare(bp_ord_y *v, int n, double *prefix) {
+    qsort(v, (size_t)n, sizeof(*v), bp_ord_y_cmp);
+    double mx = v[0].y1;
+    for (int i = 0; i < n; i++) {
+        if (v[i].y1 > mx) mx = v[i].y1;
+        prefix[i] = mx;
+    }
+}
+
+/* Number of spans in a that vertically overlap at least one prepared span b.
+ * Overlap is strict: b.y0 < a.y1 and b.y1 > a.y0. */
+static int bp_ord_partners(const bp_ord_y *a, int na, const bp_ord_y *b, int nb,
+                           const double *prefix) {
+    int cnt = 0;
+    for (int i = 0; i < na; i++) {
+        double ay0 = a[i].y0, ay1 = a[i].y1;
+        int l = 0, r = nb;
+        while (l < r) {
+            int m = l + ((r - l) >> 1);
+            if (b[m].y0 < ay1) l = m + 1;
+            else r = m;
+        }
+        if (l > 0 && prefix[l - 1] > ay0) cnt++;
+    }
+    return cnt;
+}
+
+static int bp_spans_prefer_layout_order(const bp_text_span *spans, int count) {
+    if (!spans || count < 16) return 0;
+    int n = 0;
+    for (int i = 0; i < count; i++) if (bp_ord_span_has_text(&spans[i])) n++;
+    if (n < 16) return 0;
+
+    bp_ord_box *it = (bp_ord_box *)malloc((size_t)n * sizeof(*it));
+    bp_ord_y *lbuf = (bp_ord_y *)malloc((size_t)n * sizeof(*lbuf));
+    bp_ord_y *rbuf = (bp_ord_y *)malloc((size_t)n * sizeof(*rbuf));
+    bp_ord_y *s1 = (bp_ord_y *)malloc((size_t)n * sizeof(*s1));
+    bp_ord_y *s2 = (bp_ord_y *)malloc((size_t)n * sizeof(*s2));
+    double *prefix = (double *)malloc((size_t)n * sizeof(*prefix));
+    int answer = 0;
+    if (!it || !lbuf || !rbuf || !s1 || !s2 || !prefix) goto done;
+
+    double lo = 0.0, hi = 0.0;
+    int k = 0;
+    for (int i = 0; i < count; i++) {
+        if (!bp_ord_span_has_text(&spans[i])) continue;
+        const bp_text_span *s = &spans[i];
+        bp_ord_box *b = &it[k];
+        b->x0 = s->x0 < s->x1 ? s->x0 : s->x1;
+        b->x1 = s->x0 < s->x1 ? s->x1 : s->x0;
+        b->y0 = s->y0 < s->y1 ? s->y0 : s->y1;
+        b->y1 = s->y0 < s->y1 ? s->y1 : s->y0;
+        if (k == 0) { lo = b->x0; hi = b->x1; }
+        else {
+            if (b->x0 < lo) lo = b->x0;
+            if (b->x1 > hi) hi = b->x1;
+        }
+        prefix[k] = b->y1 - b->y0;
+        k++;
+    }
+    double w = hi - lo;
+    if (!(w > 0.0)) goto done;
+
+    qsort(prefix, (size_t)n, sizeof(*prefix), bp_ord_dbl_cmp);
+    double medh = (n & 1) ? prefix[n / 2] : 0.5 * (prefix[n / 2 - 1] + prefix[n / 2]);
+    if (!(medh > 0.0)) medh = 0.01;
+
+    /* Pass 1: best row-aligned split; ties keep the leftmost candidate. */
+    int best_score = -1;
+    double best_s = 0.0;
+    for (int c = 1; c < 40; c++) {
+        double s = lo + w * ((double)c / 40.0);
+        int nl = 0, nr = 0;
+        for (int i = 0; i < n; i++) {
+            if (it[i].x1 <= s + 1e-9) { lbuf[nl].y0 = it[i].y0; lbuf[nl].y1 = it[i].y1; nl++; }
+            if (it[i].x0 >= s - 1e-9) { rbuf[nr].y0 = it[i].y0; rbuf[nr].y1 = it[i].y1; nr++; }
+        }
+        if (nl < 2 || nr < 2) continue;
+        memcpy(s1, rbuf, (size_t)nr * sizeof(*s1));
+        bp_ord_prepare(s1, nr, prefix);
+        int pl = bp_ord_partners(lbuf, nl, s1, nr, prefix);
+        memcpy(s2, lbuf, (size_t)nl * sizeof(*s2));
+        bp_ord_prepare(s2, nl, prefix);
+        int pr = bp_ord_partners(rbuf, nr, s2, nl, prefix);
+        int score = pl < pr ? pl : pr;
+        if (score > best_score) { best_score = score; best_s = s; }
+    }
+    if (best_score < 8) goto done;
+
+    /* Pass 2: stream-order consistency for the chosen split. */
+    double max_x1_left = 0.0, min_x0_right = 0.0;
+    int nl = 0, nr = 0, last_left = -1, first_right = -1;
+    int td_prev_l = -1, td_prev_r = -1, td_viol = 0, upward = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char sd = 0;
+        if (it[i].x1 <= best_s + 1e-9) sd |= 1;
+        if (it[i].x0 >= best_s - 1e-9) sd |= 2;
+        if (sd & 1) {
+            if (nl == 0 || it[i].x1 > max_x1_left) max_x1_left = it[i].x1;
+            nl++;
+            last_left = i;
+            if (td_prev_l >= 0 && it[i].y0 < it[td_prev_l].y0 - 0.5 * medh &&
+                !(it[i].y1 > it[td_prev_l].y1)) td_viol++;
+            td_prev_l = i;
+        }
+        if (sd & 2) {
+            if (nr == 0 || it[i].x0 < min_x0_right) min_x0_right = it[i].x0;
+            nr++;
+            if (first_right < 0) first_right = i;
+            if (td_prev_r >= 0 && it[i].y0 < it[td_prev_r].y0 - 0.5 * medh &&
+                !(it[i].y1 > it[td_prev_r].y1)) td_viol++;
+            td_prev_r = i;
+        }
+        if (i > 0 && it[i].y0 < it[i - 1].y0 - 0.5 * medh) upward++;
+    }
+    if (nl == 0 || nr == 0) goto done;
+    double gutter = min_x0_right - max_x1_left;
+    if (gutter < 0.25 * medh) goto done;
+    if (last_left < first_right) goto done; /* already column-major */
+    if (td_viol < 6) goto done;
+    if (!((double)upward > 0.06 * (double)(n - 1))) goto done;
+    answer = 1;
+
+done:
+    free(it); free(lbuf); free(rbuf); free(s1); free(s2); free(prefix);
+    return answer;
+}
+
+static void bp_extract_report_init(bp_extract_report *report, int status, uint32_t flags) {
+    if (!report) return;
+    report->status = status;
+    report->flags = flags;
+}
+
+static void bp_char_sink_free(bp_char_sink *s) {
+    free(s->quads);
+    free(s->text);
+    memset(s, 0, sizeof(*s));
+}
+
+/* Shared page walk for span and quad extraction. Exactly one of out_spans /
+ * out_chars is requested. Budget stops are reported through report->flags;
+ * the output is then the valid prefix accumulated before the stop. */
+static int bp_extract_core(bp_doc *doc, int page_idx, bool want_chars,
+                           bp_text_span **out_spans, int *out_count,
+                           bp_char_page **out_chars, bp_extract_report *out_report) {
+    bp_extract_report_init(out_report, BP_EXTRACT_STATUS_INVALID, 0);
+    if (!doc || (want_chars ? !out_chars : (!out_spans || !out_count))) {
+        return BP_EXTRACT_STATUS_INVALID;
+    }
+    if (page_idx < 0 || page_idx >= doc->page_count) return BP_EXTRACT_STATUS_INVALID;
 
     bp_arena arena;
     bp_arena_init(&arena, 32 * 1024);
@@ -6059,11 +8105,13 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
     bp_page_resolved page;
     if (bp_resolve_page(doc, &arena, page_idx, &page) != 0) {
         bp_arena_free(&arena);
-        return -1;
+        return BP_EXTRACT_STATUS_INVALID;
     }
 
     /* Guard against decompressing massive multi-hundred-MB vector-only streams (e.g. CAD/quadtree
-     * sheets) into RAM during text extraction: skip if no fonts/XObjects exist or stream > 4 MiB raw. */
+     * sheets) into RAM during text extraction: skip if no fonts/XObjects exist or stream > 4 MiB raw.
+     * A page that has fonts/XObjects and exceeds the raw budget is a bounded skip, reported as
+     * BP_EXTRACT_FLAG_CONTENT_SIZE rather than an empty successful extraction. */
     bp_val *contents = bp_dict_get_resolved(doc, &arena, page.page_dict, "Contents");
     size_t total_raw = 0;
     if (contents) {
@@ -6083,27 +8131,123 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
             has_font_or_xobj = true;
         }
     }
-    if (total_raw == 0 || !has_font_or_xobj || total_raw > 4u * 1024u * 1024u) {
-        bp_arena_free(&arena);
-        return 0;
-    }
 
-    bp_mat norm_ctm = bp_compute_page_ctm(&page, 1, 1, NULL);
-    size_t slen = 0;
-    uint8_t *sdata = bp_load_page_contents(doc, &arena, page.page_dict, &slen);
+    bp_span_vec vec;
+    memset(&vec, 0, sizeof(vec));
+    bp_char_sink sink;
+    memset(&sink, 0, sizeof(sink));
+    uint32_t flags = 0;
 
-    bp_span_vec vec = {NULL, 0, 0};
-    if (sdata && slen > 0) {
-        bp_text_ctx tctx;
-        memset(&tctx, 0, sizeof(tctx));
-        bp_extract_stream_text(doc, &arena, sdata, slen, page.resources, norm_ctm, &vec, 0, &tctx);
+    if (total_raw != 0 && has_font_or_xobj) {
+        if (total_raw > BP_EXTRACT_BUDGET_CONTENT_BYTES) {
+            flags = BP_EXTRACT_FLAG_CONTENT_SIZE;
+        } else {
+            bp_mat norm_ctm = bp_compute_page_ctm(&page, 1, 1, NULL);
+            size_t slen = 0;
+            uint8_t *sdata = bp_load_page_contents(doc, &arena, page.page_dict, &slen);
+            if (sdata && slen > 0) {
+                bp_text_ctx tctx;
+                memset(&tctx, 0, sizeof(tctx));
+                tctx.chars = want_chars ? &sink : NULL;
+                bp_extract_stream_text(doc, &arena, sdata, slen, page.resources, norm_ctm,
+                                       &vec, 0, &tctx);
+                flags |= tctx.flags;
+            }
+            free(sdata);
+            flags |= sink.flags;
+            if (vec.failed) flags |= BP_EXTRACT_FLAG_ALLOC;
+        }
     }
-    free(sdata);
     bp_arena_free(&arena);
 
-    *out_spans = vec.items;
-    *out_count = vec.len;
-    return 0;
+    if (flags & BP_EXTRACT_FLAG_ALLOC) {
+        bp_free_text_spans(vec.items, vec.len);
+        bp_char_sink_free(&sink);
+        bp_extract_report_init(out_report, BP_EXTRACT_STATUS_ALLOC,
+                               flags | BP_EXTRACT_FLAG_ALLOC);
+        return BP_EXTRACT_STATUS_ALLOC;
+    }
+
+    if (want_chars) {
+        if (!sink.text) {
+            sink.text = (char *)malloc(1);
+            if (!sink.text) {
+                bp_char_sink_free(&sink);
+                flags |= BP_EXTRACT_FLAG_ALLOC;
+                bp_extract_report_init(out_report, BP_EXTRACT_STATUS_ALLOC, flags);
+                return BP_EXTRACT_STATUS_ALLOC;
+            }
+            sink.text[0] = '\0';
+        }
+        bp_char_page *pg = (bp_char_page *)calloc(1, sizeof(*pg));
+        if (!pg) {
+            bp_char_sink_free(&sink);
+            flags |= BP_EXTRACT_FLAG_ALLOC;
+            bp_extract_report_init(out_report, BP_EXTRACT_STATUS_ALLOC, flags);
+            return BP_EXTRACT_STATUS_ALLOC;
+        }
+        pg->text = sink.text;
+        pg->text_len = sink.text_len;
+        pg->quads = sink.quads;
+        pg->quad_count = sink.len;
+        *out_chars = pg;
+    } else {
+        /* Coalesce glyph-per-span word fragments into whole words.  Stream order
+         * is kept unless the page shows evident columns that the stream order
+         * does not follow; only then are spans put into reading order first.
+         * The merge preserves each word's union box, so no word loses geometry;
+         * whitespace spans stay barriers and word-space gaps never coalesce.
+         * Quad extraction skips this: its array must stay aligned with text. */
+        if (vec.len > 1) {
+            if (bp_spans_prefer_layout_order(vec.items, vec.len))
+                bp_layout_order(vec.items, vec.len);
+            vec.len = bp_layout_merge(vec.items, vec.len);
+        }
+        *out_spans = vec.items;
+        *out_count = vec.len;
+    }
+
+    int status = (flags & BP_EXTRACT_FLAG_TRUNCATED) ? BP_EXTRACT_STATUS_TRUNCATED
+                                                     : BP_EXTRACT_STATUS_OK;
+    bp_extract_report_init(out_report, status, flags);
+    return status;
+}
+
+int bp_extract_text_ex(bp_doc *doc, int page_idx, bp_text_span **out_spans,
+                       int *out_count, bp_extract_report *out_report) {
+    if (!out_spans || !out_count) {
+        bp_extract_report_init(out_report, BP_EXTRACT_STATUS_INVALID, 0);
+        return BP_EXTRACT_STATUS_INVALID;
+    }
+    *out_spans = NULL;
+    *out_count = 0;
+    return bp_extract_core(doc, page_idx, false, out_spans, out_count, NULL, out_report);
+}
+
+int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
+    if (!out_spans || !out_count) return BP_EXTRACT_STATUS_INVALID;
+    int rc = bp_extract_text_ex(doc, page_idx, out_spans, out_count, NULL);
+    /* Historical contract: a readable page returns 0 even when extraction
+     * stopped at a budget or failed to allocate. Only callers of
+     * bp_extract_text_ex see either condition (-3 or 1). */
+    return rc == BP_EXTRACT_STATUS_INVALID ? BP_EXTRACT_STATUS_INVALID : BP_EXTRACT_STATUS_OK;
+}
+
+int bp_extract_char_quads(bp_doc *doc, int page_idx, bp_char_page **out_page,
+                          bp_extract_report *out_report) {
+    if (!out_page) {
+        bp_extract_report_init(out_report, BP_EXTRACT_STATUS_INVALID, 0);
+        return BP_EXTRACT_STATUS_INVALID;
+    }
+    *out_page = NULL;
+    return bp_extract_core(doc, page_idx, true, NULL, NULL, out_page, out_report);
+}
+
+void bp_free_char_quads(bp_char_page *page) {
+    if (!page) return;
+    free(page->text);
+    free(page->quads);
+    free(page);
 }
 
 void bp_free_text_spans(bp_text_span *spans, int count) {
@@ -6112,73 +8256,26 @@ void bp_free_text_spans(bp_text_span *spans, int count) {
     free(spans);
 }
 
-static const char *bp_strcasestr_ascii(const char *hay, const char *needle) {
-    if (!hay || !needle || !*needle) return hay;
-    size_t nlen = strlen(needle);
-    for (const char *p = hay; *p; p++) {
-        size_t i = 0;
-        while (i < nlen && p[i] &&
-               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
-            i++;
-        }
-        if (i == nlen) return p;
-    }
-    return NULL;
-}
-
+/* Public entry point. All matching now lives in bp_layout.c: bp_layout_search()
+ * orders each page's spans with bp_layout_order() and matches Unicode-aware
+ * queries across spans (split words, line/column/table-cell boundaries,
+ * dehyphenation). It never calls back into bp_search_text(), so this is a
+ * plain delegation with no recursion. bp_layout_search() scans every page
+ * with no hidden page-count or wall-clock cap; callers that need a bounded
+ * search use bp_layout_search_ex() and its coverage report.
+ *
+ * Return codes follow bp_layout.h and keep the old contract for callers that
+ * only distinguish success from bad arguments:
+ *   0   complete: every page was scanned and extracted (hits may still be
+ *       capped by max_hits)
+ *  -1   invalid arguments (the legacy code for this function)
+ *  -2   valid, incomplete: some page failed text extraction; *out_hits and
+ *       *out_count still hold everything found on the pages that worked
+ *  -3   allocation failure; any hits returned so far are still valid
+ * bp_free_search_hits() releases *out_hits on every code. */
 int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
                    int *out_count, int max_hits) {
-    if (!doc || !query || !*query || !out_hits || !out_count || max_hits <= 0) return -1;
-    *out_hits = NULL;
-    *out_count = 0;
-
-    int page_limit = doc->page_count;
-    if (page_limit > 5000) page_limit = 5000;
-
-    struct timespec ts0;
-    clock_gettime(CLOCK_MONOTONIC, &ts0);
-
-    bp_search_hit *hits = NULL;
-    int hit_len = 0, hit_cap = 0;
-
-    for (int p = 0; p < page_limit && hit_len < max_hits; p++) {
-        if ((p & 31) == 31) {
-            struct timespec ts1;
-            clock_gettime(CLOCK_MONOTONIC, &ts1);
-            double elapsed = (double)(ts1.tv_sec - ts0.tv_sec) + (double)(ts1.tv_nsec - ts0.tv_nsec) * 1e-9;
-            if (elapsed > 2.5) break;
-        }
-        bp_text_span *spans = NULL;
-        int n_spans = 0;
-        if (bp_extract_text(doc, p, &spans, &n_spans) != 0) continue;
-
-        for (int i = 0; i < n_spans && hit_len < max_hits; i++) {
-            const char *m = bp_strcasestr_ascii(spans[i].text, query);
-            if (m) {
-                if (hit_len >= hit_cap) {
-                    int nc = hit_cap ? hit_cap * 2 : 16;
-                    bp_search_hit *nh = (bp_search_hit *)realloc(hits, (size_t)nc * sizeof(bp_search_hit));
-                    if (!nh) break;
-                    hits = nh;
-                    hit_cap = nc;
-                }
-                bp_search_hit *h = &hits[hit_len++];
-                h->page_idx = p;
-                h->x0 = spans[i].x0;
-                h->y0 = spans[i].y0;
-                h->x1 = spans[i].x1;
-                h->y1 = spans[i].y1;
-                size_t offset = (size_t)(m - spans[i].text);
-                size_t start = offset > 40 ? offset - 40 : 0;
-                snprintf(h->snippet, sizeof(h->snippet), "%s", spans[i].text + start);
-            }
-        }
-        bp_free_text_spans(spans, n_spans);
-    }
-
-    *out_hits = hits;
-    *out_count = hit_len;
-    return 0;
+    return bp_layout_search(doc, query, out_hits, out_count, max_hits);
 }
 
 void bp_free_search_hits(bp_search_hit *hits) {
