@@ -4015,8 +4015,261 @@ static inline void bp_sample_native_color(const bp_norm_worker_args *w,
     *a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
 }
 
+/* ---- Fast path for packed 1-bit scans (CCITT/JBIG2 and other bilevel images) ----
+ * A 1-bit, single-component DeviceGray or ImageMask scan with the identity
+ * /Decode has only two sample values (0 and 1).  Sampling it through the
+ * generic decoder path repeats double-precision range mapping, bounds checks
+ * and clamp code for every source tap (up to hundreds per output pixel when
+ * downsampling a 300/600 dpi page).  This worker reads the packed bits
+ * directly and keeps the exact arithmetic shape of the generic path so the
+ * rendered output pixels are unchanged. */
+static inline unsigned bp_bilevel_bit_clamped(const uint8_t *raw, size_t rb,
+                                               int64_t w, int64_t h, int64_t x, int64_t y) {
+    if (x < 0) x = 0;
+    else if (x >= w) x = w - 1;
+    if (y < 0) y = 0;
+    else if (y >= h) y = h - 1;
+    return (unsigned)((raw[(size_t)y * rb + ((size_t)x >> 3)] >> (7 - ((int)x & 7))) & 1);
+}
+
+/* Keep a bilevel sample as an opaque float so the compiler schedules the
+ * interpolation exactly like the generic four-sample expression. */
+static inline float bp_bilevel_hold_f(float v) {
+#if defined(__x86_64__) || defined(__i386__)
+    __asm__("" : "+x"(v));
+#elif defined(__aarch64__)
+    __asm__("" : "+w"(v));
+#else
+    volatile float t = v;
+    v = t;
+#endif
+    return v;
+}
+
+/* Inline copy of the common direct-RGBA8 NORMAL composite cases from
+ * composite_straight_px_u8(); returns false for an uncommon state so the
+ * caller can fall back to bp_composite_pixel(). */
+static inline bool bp_bilevel_comp_u8_fast(uint8_t *dst, float sr, float sg, float sb, float sa) {
+    if (sa <= 1e-7f) return true;
+    if (sa > 1.0f) sa = 1.0f;
+    if (sa >= 0.9999f) {
+        dst[0] = bp_f32_to_u8(sr);
+        dst[1] = bp_f32_to_u8(sg);
+        dst[2] = bp_f32_to_u8(sb);
+        dst[3] = 255u;
+        return true;
+    }
+    uint8_t ba8 = dst[3];
+    if (ba8 == 255u) {
+        float inv = 1.0f - sa;
+        float sa255 = sa * 255.0f;
+        float r = sr * sa255 + (float)dst[0] * inv + 0.5f;
+        float g = sg * sa255 + (float)dst[1] * inv + 0.5f;
+        float b = sb * sa255 + (float)dst[2] * inv + 0.5f;
+        dst[0] = r <= 0.0f ? 0u : (r >= 255.0f ? 255u : (uint8_t)r);
+        dst[1] = g <= 0.0f ? 0u : (g >= 255.0f ? 255u : (uint8_t)g);
+        dst[2] = b <= 0.0f ? 0u : (b >= 255.0f ? 255u : (uint8_t)b);
+        return true;
+    }
+    if (ba8 == 0u) {
+        dst[0] = bp_f32_to_u8(sr);
+        dst[1] = bp_f32_to_u8(sg);
+        dst[2] = bp_f32_to_u8(sb);
+        dst[3] = bp_f32_to_u8(sa);
+        return true;
+    }
+    return false;
+}
+
+static bool bp_bilevel_fast_ok(const bp_norm_worker_args *w) {
+    const bp_image_info *info = w->info;
+    if (!info || !w->raw || w->smask || w->colorkey) return false;
+    if (info->bpc != 1 || info->comps != 1) return false;
+    if (!info->is_mask && info->cs_type != BP_CS_GRAY) return false;
+    if (info->dmin[0] != 0.0 || info->dmax[0] != 1.0) return false;
+    if (w->native_w != info->img_w || w->native_h != info->img_h) return false;
+    if (info->img_w <= 0 || info->img_h <= 0) return false;
+    size_t rb = ((size_t)info->img_w + 7u) >> 3;
+    if (w->row_bytes != rb || rb == 0) return false;
+    if ((size_t)info->img_h > w->raw_len / rb) return false;
+    return true;
+}
+
+static void bp_render_bilevel_rows(const bp_norm_worker_args *w) {
+    const bp_image_info *info = w->info;
+    const uint8_t *raw = w->raw;
+    const size_t rb = w->row_bytes;
+    const int64_t nw = w->native_w, nh = w->native_h;
+    const bp_mat inv = w->inv_ctm;
+    const bool is_mask = info->is_mask;
+    const bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    const bool use_nearest = is_mask;
+    const float fill_r = w->stencil_fill[0], fill_g = w->stencil_fill[1], fill_b = w->stencil_fill[2];
+    bp_surface *surf = w->surf;
+    const bool fast_u8 = surf->rgba8_direct && !surf->rgba && !surf->rgba16 &&
+                         !surf->premul && !surf->sbatch && w->bm == BP_BM_NORMAL;
+
+    for (int dy = w->y_start; dy < w->y_end; dy++) {
+        double py = (double)dy + 0.5;
+        for (int dx = w->dx0; dx < w->dx1; dx++) {
+            double px = (double)dx + 0.5;
+            double u, v;
+            /* Keep c33e76f precision: apply the inverse linear part to p - t. */
+            double qx = px - w->ctm_e, qy = py - w->ctm_f;
+            u = inv.a * qx + inv.c * qy;
+            v = inv.b * qx + inv.d * qy;
+            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+
+            double sx = u * (double)nw;
+            double sy = (1.0 - v) * (double)nh;
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+
+            if (downsample) {
+                int64_t ix0 = (int64_t)floor(sx - 0.5 * w->step_x);
+                int64_t ix1 = (int64_t)ceil(sx + 0.5 * w->step_x);
+                int64_t iy0 = (int64_t)floor(sy - 0.5 * w->step_y);
+                int64_t iy1 = (int64_t)ceil(sy + 0.5 * w->step_y);
+                if (ix0 < 0) ix0 = 0;
+                if (iy0 < 0) iy0 = 0;
+                if (ix1 > nw) ix1 = nw;
+                if (iy1 > nh) iy1 = nh;
+                if (ix0 >= ix1) ix1 = ix0 + 1 <= nw ? ix0 + 1 : ix0;
+                if (iy0 >= iy1) iy1 = iy0 + 1 <= nh ? iy0 + 1 : iy0;
+
+                int64_t stepx = (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1;
+                int64_t stepy = (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1;
+                unsigned bits = 0;
+                int cnt = 0;
+                if (stepx == 1) {
+                    /* Contiguous span per row: count packed bits a byte at a time. */
+                    int cols = (int)(ix1 - ix0);
+                    for (int64_t iy = iy0; iy < iy1; iy += stepy) {
+                        const uint8_t *row = raw + (size_t)iy * rb;
+                        size_t b0 = (size_t)ix0 >> 3;
+                        size_t b1 = (size_t)(ix1 - 1) >> 3;
+                        unsigned fb = (unsigned)ix0 & 7u;
+                        unsigned lb = (unsigned)(ix1 - 1) & 7u;
+                        unsigned rb0 = __builtin_popcount((unsigned)(row[b0] & (0xFFu >> fb)));
+                        if (b0 == b1) {
+                            unsigned mask = (0xFFu >> fb) & (0xFFu << (7u - lb)) & 0xFFu;
+                            rb0 = __builtin_popcount((unsigned)(row[b0] & mask));
+                        } else {
+                            unsigned rb1 = __builtin_popcount((unsigned)(row[b1] & ((0xFFu << (7u - lb)) & 0xFFu)));
+                            rb0 += rb1;
+                            for (size_t b = b0 + 1; b < b1; b++) rb0 += __builtin_popcount((unsigned)row[b]);
+                        }
+                        bits += rb0;
+                        cnt += cols;
+                    }
+                } else {
+                    for (int64_t iy = iy0; iy < iy1; iy += stepy) {
+                        const uint8_t *row = raw + (size_t)iy * rb;
+                        for (int64_t ix = ix0; ix < ix1; ix += stepx) {
+                            bits += (unsigned)((row[(size_t)ix >> 3] >> (7 - ((int)ix & 7))) & 1);
+                            cnt++;
+                        }
+                    }
+                }
+                if (!is_mask) {
+                    /* Generic path: pr = pg = pb = bit, pa = ma = 1; sr = sum(bits), sa = cnt.
+                     * The expressions mirror how the generic loop's float arithmetic is
+                     * evaluated so coverage is rounded identically. */
+                    if (cnt > 0) {
+#if defined(__FAST_MATH__) || defined(__RECIPROCAL_MATH__)
+                        /* Under -ffast-math/reciprocal-math the generic loop's shared sr/sa,
+                         * sg/sa and sb/sa divisions compile to one reciprocal
+                         * (1.0f/sa) plus multiplies, and sa/cnt simplifies to
+                         * 1.0f for a non-mask scan.  Hold the reciprocal so it
+                         * is not folded back into a true division. */
+                        float inv_sa = bp_bilevel_hold_f(1.0f / (float)cnt);
+                        a = 1.0f;
+                        r = g = b = (float)bits * inv_sa;
+#else
+                        /* Portable build (no reciprocal-math): the generic
+                         * path uses a true sr/sa division and sa * (1.0f/cnt)
+                         * coverage.  Mirror those expressions exactly. */
+                        float sr_b = (float)bits;
+                        float sa_b = (float)cnt;
+                        float inv_c = 1.0f / (float)cnt;
+                        a = sa_b * inv_c;
+                        r = g = b = sr_b / sa_b;
+#endif
+                    }
+                } else {
+                    /* ImageMask stencil: pa = 1 - bit, sr = 0, sa = sum(1 - bit). */
+                    if (cnt > 0 && bits < (unsigned)cnt) {
+                        float sa_b = (float)((unsigned)cnt - bits);
+                        float inv_c = 1.0f / (float)cnt;
+                        a = sa_b * inv_c;
+                    }
+                }
+            } else if (use_nearest) {
+                int64_t ix = (int64_t)floor(sx);
+                int64_t iy = (int64_t)floor(sy);
+                unsigned bit = bp_bilevel_bit_clamped(raw, rb, nw, nh, ix, iy);
+                a = 1.0f - (float)bit;
+            } else {
+                double fx = sx - 0.5;
+                double fy = sy - 0.5;
+                int64_t x0 = (int64_t)floor(fx);
+                int64_t y0 = (int64_t)floor(fy);
+                float tx = (float)(fx - (double)x0);
+                float ty = (float)(fy - (double)y0);
+                unsigned b00 = bp_bilevel_bit_clamped(raw, rb, nw, nh, x0,     y0);
+                unsigned b10 = bp_bilevel_bit_clamped(raw, rb, nw, nh, x0 + 1, y0);
+                unsigned b01 = bp_bilevel_bit_clamped(raw, rb, nw, nh, x0,     y0 + 1);
+                unsigned b11 = bp_bilevel_bit_clamped(raw, rb, nw, nh, x0 + 1, y0 + 1);
+                float w00 = (1.0f - tx) * (1.0f - ty);
+                float w10 = tx * (1.0f - ty);
+                float w01 = (1.0f - tx) * ty;
+                float w11 = tx * ty;
+                if (!is_mask) {
+                    float r00 = bp_bilevel_hold_f(b00 ? 1.0f : 0.0f);
+                    float r10 = bp_bilevel_hold_f(b10 ? 1.0f : 0.0f);
+                    float r01 = bp_bilevel_hold_f(b01 ? 1.0f : 0.0f);
+                    float r11 = bp_bilevel_hold_f(b11 ? 1.0f : 0.0f);
+                    float a00 = bp_bilevel_hold_f(1.0f), a10 = bp_bilevel_hold_f(1.0f);
+                    float a01 = bp_bilevel_hold_f(1.0f), a11 = bp_bilevel_hold_f(1.0f);
+                    r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                    g = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                    b = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                } else {
+                    float a00 = bp_bilevel_hold_f(b00 ? 0.0f : 1.0f);
+                    float a10 = bp_bilevel_hold_f(b10 ? 0.0f : 1.0f);
+                    float a01 = bp_bilevel_hold_f(b01 ? 0.0f : 1.0f);
+                    float a11 = bp_bilevel_hold_f(b11 ? 0.0f : 1.0f);
+                    r = 0.0f * w00 + 0.0f * w10 + 0.0f * w01 + 0.0f * w11;
+                    g = r;
+                    b = r;
+                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                }
+            }
+
+            if (is_mask) {
+                r = fill_r;
+                g = fill_g;
+                b = fill_b;
+            }
+            float sa = a * w->alpha;
+            if (sa > 0.0f) {
+                size_t idx = (size_t)dy * (size_t)surf->w + (size_t)dx;
+                if (fast_u8 && bp_bilevel_comp_u8_fast(surf->rgba8_direct + idx * 4u, r, g, b, sa)) {
+                    /* composited inline */
+                } else {
+                    bp_composite_pixel(surf, dy * surf->w + dx, r, g, b, sa, w->bm);
+                }
+            }
+        }
+    }
+}
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
+    if (bp_bilevel_fast_ok(w)) {
+        bp_render_bilevel_rows(w);
+        return NULL;
+    }
     const bp_image_info *info = w->info;
     bp_mat inv = w->inv_ctm;
     bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED);
