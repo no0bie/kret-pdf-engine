@@ -189,27 +189,30 @@ int bp_extract_char_quads(bp_doc *doc, int page_idx, bp_char_page **out_page,
                           bp_extract_report *out_report);
 void bp_free_char_quads(bp_char_page *page);
 
-/* SEARCH INTEGRATION (bp_layout.c owns the search loop and span cache):
- * bp_layout_search_ex() calls bp_extract_text(), so a budget-truncated page
- * is currently indistinguishable from a complete one and is counted as
- * complete. To surface truncation there:
- *   1. Call bp_extract_text_ex(..., &er) instead. On INVALID/ALLOC keep the
- *      existing pages_failed path. On TRUNCATED still match the returned
- *      spans, but mark the page incomplete (for example a new stop reason
- *      BP_LAYOUT_STOP_PAGE_TRUNCATED and report.incomplete = 1) and have
- *      bp_layout_search() return -2 when any report says incomplete; that
- *      preserves its documented "no partial success caused by an internal
- *      cap is returned as 0" contract.
- *   2. The reusable span cache stores only spans and count. Add one
- *      truncated bit per bp_sc_page, set it in bp_sc_offer(), carry it into
- *      the per-page match result, and clear it with the entry. Otherwise a
- *      second search served from cache loses the truncation status.
- *   3. Do not store bp_char_page results in the span cache or mix them with
- *      ordered/merged spans: quads are content-stream order and use their
- *      own ownership (bp_free_char_quads). Search keeps using spans.
- *   4. bp_layout_search()/bp_search_text() status codes stay 0/-1/-2/-3;
- *      detailed reasons belong in bp_layout_search_report and in callers
- *      that request bp_extract_text_ex() directly. */
+/* Search (bp_layout.c owns the search loop and span cache; its API and
+ * report structure are declared in bp_layout.h).
+ *
+ * bp_search_text() delegates to bp_layout_search(), which scans every page
+ * with layout-ordered, Unicode-aware cross-span matching and no hidden page
+ * count or wall-clock cap. For explicit page/time budgets and a coverage
+ * report, call bp_layout_search_ex().
+ *
+ * Extraction truncation is surfaced, not silent: bp_layout_search_ex()
+ * extracts each page with bp_extract_text_ex(), and a page whose status is
+ * not BP_EXTRACT_STATUS_OK (invalid, allocation failure, or a budget-
+ * truncated prefix) is counted in report.pages_failed, marks the search
+ * incomplete, is not searched, and is never stored in the reusable span
+ * cache. The cache retains only complete reading-ordered span sets, so a
+ * second search served from cache cannot lose a truncation status.
+ *
+ * Status codes: 0 every page was scanned and extracted, -1 invalid
+ * arguments, -2 valid but incomplete because a page failed extraction, -3
+ * allocation failure (hits returned so far remain valid). The per-page
+ * reasons are in bp_layout_search_report and bp_extract_report.
+ *
+ * The cache stores text spans only; bp_char_page results (content-stream
+ * ordered glyph quads, released with bp_free_char_quads()) are never cached
+ * or merged into search spans. */
 int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
                    int *out_count, int max_hits);
 void bp_free_search_hits(bp_search_hit *hits);

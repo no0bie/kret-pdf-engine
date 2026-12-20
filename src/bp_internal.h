@@ -493,6 +493,10 @@ struct bp_doc {
     pthread_mutex_t cache_mu;
 
     bp_page_tree_index tree_idx;
+    /* LAZY per-object classification of page-tree kids (0 unknown, 1 leaf,
+     * >=2 Pages node with Count = value-2). Lets repeated page resolution
+     * skip reloading kids it already counted. Atomic slot/entries. */
+    uint32_t *tree_kid_cache;
 
     /* Per-document caches for rendering */
     bp_form_cache_entry *form_cache;

@@ -2666,6 +2666,7 @@ void bp_close(bp_doc *doc) {
     free(doc->tree_idx.res_pages);
     free(doc->tree_idx.res_objs);
     free(doc->tree_idx.res_node_objs);
+    free(__atomic_load_n(&doc->tree_kid_cache, __ATOMIC_RELAXED));
 
     for (int i = 0; i < doc->form_cache_len; i++) {
         free(doc->form_cache[i].rgba);
@@ -4906,6 +4907,38 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
 
 static pthread_mutex_t g_tree_build_mu = PTHREAD_MUTEX_INITIALIZER;
 
+/* Classification of a page-tree kid: 1 = leaf /Page; value >= 2 = /Pages
+ * node whose /Count is value - 2; 0 = not classified yet. */
+#define BP_PT_KID_LEAF 1u
+#define BP_PT_KID_PAGES_BASE 2u
+
+static uint32_t *pt_kid_cache_ensure(bp_doc *doc) {
+    if (!doc) return NULL;
+    uint32_t *c = __atomic_load_n(&doc->tree_kid_cache, __ATOMIC_ACQUIRE);
+    if (c) return c;
+    /* Large page trees benefit; tiny ones and extreme object numbers do not
+     * justify a flat side table. Allocation failure just disables caching. */
+    if (doc->page_count < 16 || doc->xref_cap <= 0 || doc->xref_cap > (1 << 23)) return NULL;
+    size_t table_bytes = (size_t)doc->xref_cap * sizeof(uint32_t);
+    if (doc->mem_budget_bytes > 0 && table_bytes > doc->mem_budget_bytes / 64u) return NULL;
+    pthread_mutex_lock(&doc->cache_mu);
+    c = doc->tree_kid_cache;
+    if (!c) {
+        c = (uint32_t *)calloc((size_t)doc->xref_cap, sizeof(uint32_t));
+        if (c) __atomic_store_n(&doc->tree_kid_cache, c, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    return c;
+}
+
+static inline uint32_t pt_kid_cache_get(const uint32_t *c, int kobj) {
+    return __atomic_load_n(&c[kobj], __ATOMIC_RELAXED);
+}
+
+static inline void pt_kid_cache_set(uint32_t *c, int kobj, uint32_t v) {
+    __atomic_store_n(&c[kobj], v, __ATOMIC_RELAXED);
+}
+
 static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     if (page_idx < 0 || page_idx >= doc->tree_idx.count) return -1;
     int page_obj = doc->tree_idx.page_objs[page_idx];
@@ -4974,6 +5007,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
     bool has_inh_mb = false;
     int inh_rot = 0;
     bp_val *inh_res = NULL;
+    uint32_t *kid_cache = pt_kid_cache_ensure(doc);
 
     int cur_obj = doc->pages_root_obj_num;
     int target = page_idx;
@@ -5028,12 +5062,37 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
             bp_val *kref = kids->u.arr.items[i];
             if (!kref || kref->type != BP_VAL_REF) continue;
             int kobj = kref->u.ref.num;
+            const bool cacheable = kid_cache && kobj > 0 && kobj < doc->xref_cap;
+            uint32_t cv = cacheable ? pt_kid_cache_get(kid_cache, kobj) : 0u;
+            if (cv == BP_PT_KID_LEAF) {
+                if (target != 0) {
+                    target -= 1;
+                    continue;
+                }
+                /* This kid is the target page: reload its dict below exactly
+                 * as an uncached lookup would. */
+                cv = 0u;
+            }
+            if (cv >= BP_PT_KID_PAGES_BASE) {
+                int64_t kc = (int64_t)(cv - BP_PT_KID_PAGES_BASE);
+                if (target < kc) {
+                    next_obj = kobj;
+                    next_kc = kc;
+                    break;
+                }
+                target -= (int)kc;
+                continue;
+            }
             bp_val *kdict = bp_load_obj(doc, arena, kobj);
             if (!kdict || kdict->type != BP_VAL_DICT) continue;
 
             bp_val *ktype = bp_dict_get(kdict, "Type");
             if (bp_val_is_name(ktype, "Pages") || bp_dict_get(kdict, "Kids") != NULL) {
                 int64_t kc = bp_val_int(bp_dict_get_resolved(doc, arena, kdict, "Count"), 0);
+                if (cacheable && kc >= 0 && kc <= (int64_t)(UINT32_MAX - BP_PT_KID_PAGES_BASE)) {
+                    pt_kid_cache_set(kid_cache, kobj,
+                                     (uint32_t)kc + BP_PT_KID_PAGES_BASE);
+                }
                 if (target < kc) {
                     next_obj = kobj;
                     next_kc = kc;
@@ -5041,6 +5100,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
                 }
                 target -= (int)kc;
             } else {
+                if (cacheable) pt_kid_cache_set(kid_cache, kobj, BP_PT_KID_LEAF);
                 if (target == 0) {
                     /* Found leaf /Page */
                     out->page_obj_num = kobj;

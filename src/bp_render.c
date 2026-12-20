@@ -7753,6 +7753,11 @@ typedef struct bp_ord_y {
     double y0, y1;
 } bp_ord_y;
 
+typedef struct bp_ord_item {
+    double y0, y1;
+    int idx;
+} bp_ord_item;
+
 static int bp_ord_span_has_text(const bp_text_span *s) {
     if (!s || !s->text) return 0;
     for (const unsigned char *p = (const unsigned char *)s->text; *p; p++) {
@@ -7763,9 +7768,9 @@ static int bp_ord_span_has_text(const bp_text_span *s) {
     return 0;
 }
 
-static int bp_ord_y_cmp(const void *pa, const void *pb) {
-    const bp_ord_y *a = (const bp_ord_y *)pa;
-    const bp_ord_y *b = (const bp_ord_y *)pb;
+static int bp_ord_item_cmp(const void *pa, const void *pb) {
+    const bp_ord_item *a = (const bp_ord_item *)pa;
+    const bp_ord_item *b = (const bp_ord_item *)pb;
     if (a->y0 < b->y0) return -1;
     if (a->y0 > b->y0) return 1;
     if (a->y1 < b->y1) return -1;
@@ -7778,10 +7783,9 @@ static int bp_ord_dbl_cmp(const void *pa, const void *pb) {
     return (a > b) - (a < b);
 }
 
-/* Sort y-intervals by top edge and keep a prefix maximum of bottom edges, so
- * "is there an interval overlapping [y0, y1)?" is a binary search. */
-static void bp_ord_prepare(bp_ord_y *v, int n, double *prefix) {
-    qsort(v, (size_t)n, sizeof(*v), bp_ord_y_cmp);
+/* Keep a prefix maximum of bottom edges for y-intervals already sorted by top
+ * edge, so "is there an interval overlapping [y0, y1)?" is a binary search. */
+static void bp_ord_prefix(const bp_ord_y *v, int n, double *prefix) {
     double mx = v[0].y1;
     for (int i = 0; i < n; i++) {
         if (v[i].y1 > mx) mx = v[i].y1;
@@ -7816,11 +7820,10 @@ static int bp_spans_prefer_layout_order(const bp_text_span *spans, int count) {
     bp_ord_box *it = (bp_ord_box *)malloc((size_t)n * sizeof(*it));
     bp_ord_y *lbuf = (bp_ord_y *)malloc((size_t)n * sizeof(*lbuf));
     bp_ord_y *rbuf = (bp_ord_y *)malloc((size_t)n * sizeof(*rbuf));
-    bp_ord_y *s1 = (bp_ord_y *)malloc((size_t)n * sizeof(*s1));
-    bp_ord_y *s2 = (bp_ord_y *)malloc((size_t)n * sizeof(*s2));
+    bp_ord_item *ord = (bp_ord_item *)malloc((size_t)n * sizeof(*ord));
     double *prefix = (double *)malloc((size_t)n * sizeof(*prefix));
     int answer = 0;
-    if (!it || !lbuf || !rbuf || !s1 || !s2 || !prefix) goto done;
+    if (!it || !lbuf || !rbuf || !ord || !prefix) goto done;
 
     double lo = 0.0, hi = 0.0;
     int k = 0;
@@ -7838,6 +7841,9 @@ static int bp_spans_prefer_layout_order(const bp_text_span *spans, int count) {
             if (b->x1 > hi) hi = b->x1;
         }
         prefix[k] = b->y1 - b->y0;
+        ord[k].y0 = b->y0;
+        ord[k].y1 = b->y1;
+        ord[k].idx = k;
         k++;
     }
     double w = hi - lo;
@@ -7847,23 +7853,27 @@ static int bp_spans_prefer_layout_order(const bp_text_span *spans, int count) {
     double medh = (n & 1) ? prefix[n / 2] : 0.5 * (prefix[n / 2 - 1] + prefix[n / 2]);
     if (!(medh > 0.0)) medh = 0.01;
 
+    /* Sorting the spans once by y-interval lets every candidate split filter
+     * already-sorted intervals; the per-split sorts this replaces gave the
+     * same partner counts but dominated extraction time on span-dense pages. */
+    qsort(ord, (size_t)n, sizeof(*ord), bp_ord_item_cmp);
+
     /* Pass 1: best row-aligned split; ties keep the leftmost candidate. */
     int best_score = -1;
     double best_s = 0.0;
     for (int c = 1; c < 40; c++) {
         double s = lo + w * ((double)c / 40.0);
         int nl = 0, nr = 0;
-        for (int i = 0; i < n; i++) {
-            if (it[i].x1 <= s + 1e-9) { lbuf[nl].y0 = it[i].y0; lbuf[nl].y1 = it[i].y1; nl++; }
-            if (it[i].x0 >= s - 1e-9) { rbuf[nr].y0 = it[i].y0; rbuf[nr].y1 = it[i].y1; nr++; }
+        for (int j = 0; j < n; j++) {
+            int i = ord[j].idx;
+            if (it[i].x1 <= s + 1e-9) { lbuf[nl].y0 = ord[j].y0; lbuf[nl].y1 = ord[j].y1; nl++; }
+            if (it[i].x0 >= s - 1e-9) { rbuf[nr].y0 = ord[j].y0; rbuf[nr].y1 = ord[j].y1; nr++; }
         }
         if (nl < 2 || nr < 2) continue;
-        memcpy(s1, rbuf, (size_t)nr * sizeof(*s1));
-        bp_ord_prepare(s1, nr, prefix);
-        int pl = bp_ord_partners(lbuf, nl, s1, nr, prefix);
-        memcpy(s2, lbuf, (size_t)nl * sizeof(*s2));
-        bp_ord_prepare(s2, nl, prefix);
-        int pr = bp_ord_partners(rbuf, nr, s2, nl, prefix);
+        bp_ord_prefix(rbuf, nr, prefix);
+        int pl = bp_ord_partners(lbuf, nl, rbuf, nr, prefix);
+        bp_ord_prefix(lbuf, nl, prefix);
+        int pr = bp_ord_partners(rbuf, nr, lbuf, nl, prefix);
         int score = pl < pr ? pl : pr;
         if (score > best_score) { best_score = score; best_s = s; }
     }
@@ -7904,7 +7914,7 @@ static int bp_spans_prefer_layout_order(const bp_text_span *spans, int count) {
     answer = 1;
 
 done:
-    free(it); free(lbuf); free(rbuf); free(s1); free(s2); free(prefix);
+    free(it); free(lbuf); free(rbuf); free(ord); free(prefix);
     return answer;
 }
 
