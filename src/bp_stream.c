@@ -562,13 +562,15 @@ static inline uint8_t bp_paeth(uint8_t a, uint8_t b, uint8_t c) {
     return (pb <= pc) ? b : c;
 }
 
-static void bp_unfilter_png_row(uint8_t ftype, const uint8_t * restrict src,
-                                const uint8_t * restrict prev, uint8_t * restrict dst,
+/* src and dst (and prev) may alias: bp_apply_predictor() unfilters in place,
+ * with dst up to one byte below src. */
+static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
+                                const uint8_t *prev, uint8_t *dst,
                                 size_t row_bytes, size_t bpp) {
     switch (ftype) {
         default:
         case 0: /* None */
-            if (dst != src) memcpy(dst, src, row_bytes);
+            if (dst != src) memmove(dst, src, row_bytes);
             break;
         case 1: /* Sub */
             if (bpp == 3 && row_bytes >= 3) {
@@ -606,7 +608,7 @@ static void bp_unfilter_png_row(uint8_t ftype, const uint8_t * restrict src,
             break;
         case 2: /* Up */
             if (!prev) {
-                if (dst != src) memcpy(dst, src, row_bytes);
+                if (dst != src) memmove(dst, src, row_bytes);
             } else {
                 for (size_t i = 0; i < row_bytes; i++) {
                     dst[i] = (uint8_t)(src[i] + prev[i]);
@@ -3953,6 +3955,7 @@ typedef struct bp_norm_worker_args {
     const bp_image_info *ck_info;
     float stencil_fill[3];      /* current nonstroking fill for /ImageMask XObjects */
     bp_mat inv_ctm;
+    double ctm_e, ctm_f;        /* image CTM translation: inverse applied to p - t */
     float alpha;
     bp_blend_mode bm;
     bp_surface *surf;
@@ -4024,7 +4027,13 @@ static void *bp_render_normal_worker(void *arg) {
         for (int dx = w->dx0; dx < w->dx1; dx++) {
             double px = (double)dx + 0.5;
             double u, v;
-            bp_mat_apply(inv, px, py, &u, &v);
+            /* Apply the inverse linear part to the offset from the image
+             * origin.  Folding the translation into the inverse matrix and
+             * adding it back loses low bits through cancellation, which moves
+             * pixel centres lying on a sample boundary to the wrong sample. */
+            double qx = px - w->ctm_e, qy = py - w->ctm_f;
+            u = inv.a * qx + inv.c * qy;
+            v = inv.b * qx + inv.d * qy;
             if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
 
             double sx = u * (double)w->native_w;
@@ -4435,7 +4444,8 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
             .colorkey = has_colorkey ? colorkey_vals : NULL,
             .ck_raw = ck_raw, .ck_raw_len = ck_raw_len, .ck_row_bytes = ck_row_bytes,
             .ck_info = ck_info, .stencil_fill = { fill_r, fill_g, fill_b },
-            .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
+            .inv_ctm = inv_ctm, .ctm_e = ctm.e, .ctm_f = ctm.f,
+            .alpha = alpha, .bm = bm,
             .surf = surf, .dx0 = dx0, .dx1 = dx1, .y_start = dy0, .y_end = dy1,
             .step_x = step_x, .step_y = step_y
         };
@@ -4456,7 +4466,8 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
                 .colorkey = has_colorkey ? colorkey_vals : NULL,
                 .ck_raw = ck_raw, .ck_raw_len = ck_raw_len, .ck_row_bytes = ck_row_bytes,
                 .ck_info = ck_info, .stencil_fill = { fill_r, fill_g, fill_b },
-                .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
+                .inv_ctm = inv_ctm, .ctm_e = ctm.e, .ctm_f = ctm.f,
+                .alpha = alpha, .bm = bm,
                 .surf = surf, .dx0 = dx0, .dx1 = dx1,
                 .y_start = cur_y, .y_end = cur_y + span,
                 .step_x = step_x, .step_y = step_y
