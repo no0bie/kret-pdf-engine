@@ -2,18 +2,27 @@
 """Focused real-manual render regression against Poppler.
 
 Usage:
-    python3 tests/manual_real.py [LIB] [--corpus DIR] [--json REPORT]
+    python3 tests/manual_real.py [LIB] [--corpus DIR] [--corpus-version {v1,v2}]
+                                 [--json REPORT]
 
 LIB is the kret-pdf-engine shared library.  When omitted, KRET_PDF_LIB is used;
 manual_matrix.py passes LIB on the command line.  The corpus defaults to
-KRET_PDF_CORPUS, then to the local verified copy given in DEFAULT_CORPUS.
+KRET_PDF_CORPUS, then to the local verified copy given in DEFAULT_CORPUS for
+v1 or bench/manuals/corpus for v2.  --corpus-version defaults to v1.
+
+  * v2 uses the explicit overlay bench/manuals/v2/overlay.json on top of the
+    pinned v1 manifests.  The overlay schema, its pinned SHA-256 values for the
+    v1 manifests, and every supersedes/entry pair are verified first; every
+    effective v2 manifest entry is then checked against the local PDF exactly
+    like v1 (existence and SHA-256).  Any inconsistency is an incomplete
+    preflight and exits 2 before any MAE is reported.
 
 What is checked:
 
   * manifests: bench/manuals/{electronics,equipment,technical}.json are loaded
-    from this checkout and every listed local PDF is checked for existence and
-    SHA-256.  A missing file or hash mismatch is an incomplete preflight and
-    exits 2 before any MAE is reported.
+    from this checkout (plus the v2 overlay when selected) and every listed
+    local PDF is checked for existence and SHA-256.  A missing file or hash
+    mismatch is an incomplete preflight and exits 2 before any MAE is reported.
   * cases: 13 deliberately small, real-manual cases:
       - 6 historical scans, one content page each (JBIG2 and JPX scans)
       - 2 CID Type 0C examples (ESP32-C3 datasheet, DYMO user guide)
@@ -68,7 +77,15 @@ DEFAULT_CORPUS = (
     "/tmp/kret-no0bie/-home-no0bie-.kret-projects-bestpdf/"
     "e70fea9b-71ae-40d8-b0d5-a6090342252a/corpus"
 )
+V2_DEFAULT_CORPUS = str(ROOT / "bench" / "manuals" / "corpus")
+V2_OVERLAY = ROOT / "bench" / "manuals" / "v2" / "overlay.json"
+V2_OVERLAY_SCHEMA = "bestpdf-manuals-manifest-overlay/v2"
+V2_OVERLAY_VERSION = 2
+CORPUS_VERSIONS = ("v1", "v2")
+DEFAULT_CORPUS_VERSION = "v1"
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 MANIFESTS = ("electronics", "equipment", "technical")
+MANIFEST_KEYS = ("filename", "url", "sha256", "pages", "title")
 DEFAULT_LONG_EDGE = 1200
 MAE_LIMIT = 12.0
 MIN_REF_INK = 0.01          # content-page guard on the reference render
@@ -243,7 +260,265 @@ def run_tool(cmd: list[str], timeout: int = TOOL_TIMEOUT) -> subprocess.Complete
     )
 
 
-def load_manifests(corpus: Path):
+def parse_pdfinfo_encrypted(stdout: str) -> tuple[bool | None, str | None]:
+    """Read pdfinfo's ``Encrypted:`` line: (True/False/None, raw value or None)."""
+    for line in (stdout or "").splitlines():
+        if line.startswith("Encrypted:"):
+            value = line.split(":", 1)[1].strip()
+            if not value:
+                return None, None
+            lowered = value.lower()
+            if lowered == "no" or lowered.startswith("no "):
+                return False, value
+            if lowered == "yes" or lowered.startswith("yes ") or lowered.startswith("yes("):
+                return True, value
+            return None, value
+    return None, None
+
+
+def probe_pdf_encryption(pdf: Path) -> dict:
+    """Poppler pdfinfo encryption metadata (reporting only, never a gate)."""
+    info = {"encrypted": None, "encryption": None, "error": None}
+    try:
+        res = run_tool(["pdfinfo", str(pdf)])
+    except Exception as exc:
+        info["error"] = f"{type(exc).__name__}: {exc}"
+        return info
+    enc, raw = parse_pdfinfo_encrypted(res.stdout)
+    info["encrypted"], info["encryption"] = enc, raw
+    if res.returncode != 0:
+        info["error"] = f"pdfinfo rc={res.returncode}: {first_line(res.stderr)}"
+    return info
+
+
+def resolve_corpus(corpus: str | os.PathLike | None = None,
+                   corpus_version: str = DEFAULT_CORPUS_VERSION) -> Path:
+    """Corpus root for a corpus version; explicit path and env win."""
+    if corpus:
+        return Path(corpus)
+    env = os.environ.get("KRET_PDF_CORPUS")
+    if env:
+        return Path(env)
+    if corpus_version == "v2":
+        return Path(V2_DEFAULT_CORPUS)
+    return Path(DEFAULT_CORPUS)
+
+
+class OverlayError(Exception):
+    """Invalid v2 overlay or inconsistent pinned v1 manifests."""
+
+
+def _safe_basename(name: object) -> bool:
+    if not isinstance(name, str) or not name or name != os.path.basename(name):
+        return False
+    if name in (".", "..") or any(ch in name for ch in ("/", "\\", "\x00")):
+        return False
+    return name.lower().endswith(".pdf")
+
+
+def _validate_manifest_entry(where: str, item: object) -> None:
+    if not isinstance(item, dict):
+        raise OverlayError(f"{where}: not an object")
+    missing = [k for k in MANIFEST_KEYS if k not in item]
+    if missing:
+        raise OverlayError(f"{where}: missing keys {', '.join(missing)}")
+    if not _safe_basename(item["filename"]):
+        raise OverlayError(f"{where}: filename must be a plain .pdf basename")
+    if not isinstance(item["url"], str) or not item["url"].startswith(("https://", "http://")):
+        raise OverlayError(f"{where}: url is not http(s)")
+    if not isinstance(item["sha256"], str) or not SHA256_RE.match(item["sha256"]):
+        raise OverlayError(f"{where}: sha256 is not 64 lowercase hex chars")
+    pages = item["pages"]
+    if isinstance(pages, bool) or not isinstance(pages, int) or pages < 1:
+        raise OverlayError(f"{where}: pages must be a positive integer")
+    if not isinstance(item["title"], str):
+        raise OverlayError(f"{where}: title must be a string")
+
+
+def _load_v2_effective_manifests() -> tuple[dict[str, dict[str, dict]], dict]:
+    """Load the v2 overlay strictly and return effective tables + metadata."""
+    path = V2_OVERLAY
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise OverlayError(f"{path}: cannot read overlay: {exc}") from exc
+    if not isinstance(data, dict):
+        raise OverlayError(f"{path}: overlay is not a JSON object")
+    if data.get("schema") != V2_OVERLAY_SCHEMA:
+        raise OverlayError(
+            f"{path}: schema is {data.get('schema')!r}, expected {V2_OVERLAY_SCHEMA!r}"
+        )
+    if data.get("version") != V2_OVERLAY_VERSION or isinstance(data.get("version"), bool):
+        raise OverlayError(
+            f"{path}: version is {data.get('version')!r}, expected {V2_OVERLAY_VERSION}"
+        )
+    base = data.get("base")
+    if not isinstance(base, dict) or base.get("version") != 1:
+        raise OverlayError(f"{path}: base.version must be 1")
+    pins = base.get("manifests")
+    if not isinstance(pins, list) or not pins:
+        raise OverlayError(f"{path}: base.manifests must be a non-empty list")
+    pin_by_cat: dict[str, dict] = {}
+    for i, pin in enumerate(pins):
+        where = f"{path}: base.manifests[{i}]"
+        if not isinstance(pin, dict) or not all(
+            isinstance(pin.get(k), str) for k in ("category", "path", "sha256")
+        ):
+            raise OverlayError(f"{where}: needs string category, path and sha256")
+        if not SHA256_RE.match(pin["sha256"]):
+            raise OverlayError(f"{where}: sha256 is not 64 lowercase hex chars")
+        if pin["category"] in pin_by_cat:
+            raise OverlayError(f"{where}: duplicate category {pin['category']!r}")
+        pin_by_cat[pin["category"]] = pin
+    if set(pin_by_cat) != set(MANIFESTS):
+        raise OverlayError(
+            f"{path}: base.manifests categories {sorted(pin_by_cat)} do not match {list(MANIFESTS)}"
+        )
+
+    overrides = data.get("overrides")
+    if not isinstance(overrides, list) or not overrides:
+        raise OverlayError(f"{path}: overrides must be a non-empty list")
+    seen_overrides: set[tuple[str, str]] = set()
+    for i, ov in enumerate(overrides):
+        where = f"{path}: overrides[{i}]"
+        if not isinstance(ov, dict):
+            raise OverlayError(f"{where}: not an object")
+        category, filename = ov.get("category"), ov.get("filename")
+        if not isinstance(category, str) or not isinstance(filename, str):
+            raise OverlayError(f"{where}: category and filename must be strings")
+        if (category, filename) in seen_overrides:
+            raise OverlayError(f"{where}: duplicate override {category}/{filename}")
+        seen_overrides.add((category, filename))
+        sup = ov.get("supersedes")
+        if not isinstance(sup, dict) or not all(k in sup for k in ("url", "sha256", "pages")):
+            raise OverlayError(f"{where}: supersedes needs url, sha256 and pages")
+        entry = ov.get("entry")
+        if not isinstance(entry, dict):
+            raise OverlayError(f"{where}: entry is not an object")
+        missing = [k for k in MANIFEST_KEYS if k not in entry]
+        if missing:
+            raise OverlayError(f"{where}: entry missing keys {', '.join(missing)}")
+        if entry["filename"] != filename:
+            raise OverlayError(f"{where}: entry.filename does not match override filename")
+        _validate_manifest_entry(f"{where}: entry", entry)
+        if not isinstance(entry["url"], str) or not entry["url"].startswith(("https://", "http://")):
+            raise OverlayError(f"{where}: entry.url is not http(s)")
+        if entry["sha256"] == sup["sha256"]:
+            raise OverlayError(f"{where}: entry.sha256 equals supersedes.sha256")
+
+    effective: dict[str, dict[str, dict]] = {}
+    base_info: list[dict] = []
+    for category in MANIFESTS:
+        pin = pin_by_cat[category]
+        expected_rel = f"bench/manuals/{category}.json"
+        manifest_path = ROOT / expected_rel
+        if pin["path"] != expected_rel:
+            raise OverlayError(
+                f"{path}: base pin {pin['path']!r} is not {expected_rel!r}"
+            )
+        if not manifest_path.is_file():
+            raise OverlayError(f"base manifest missing: {manifest_path}")
+        actual = sha256_file(manifest_path)
+        if actual != pin["sha256"]:
+            raise OverlayError(
+                f"base manifest {expected_rel} changed (sha256 {actual[:16]}..., pinned "
+                f"{pin['sha256'][:16]}...); v1 manifests must not be edited"
+            )
+        try:
+            raw_entries = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise OverlayError(
+                f"manifest {category}: cannot read {manifest_path}: {type(exc).__name__}: {exc}"
+            ) from exc
+        if not isinstance(raw_entries, list) or not raw_entries:
+            raise OverlayError(f"manifest {category}: expected a non-empty JSON list")
+        table: dict[str, dict] = {}
+        for n, item in enumerate(raw_entries):
+            _validate_manifest_entry(f"manifest {category}[{n}]", item)
+            table[item["filename"]] = item
+        effective[category] = table
+        base_info.append({
+            "category": category,
+            "path": expected_rel,
+            "sha256": pin["sha256"],
+        })
+
+    applied: list[dict] = []
+    for i, ov in enumerate(overrides):
+        where = f"{path}: overrides[{i}]"
+        category, filename = ov["category"], ov["filename"]
+        if category not in effective:
+            raise OverlayError(f"{where}: category {category!r} is not in base.manifests")
+        if filename not in effective[category]:
+            raise OverlayError(f"{where}: {category}/{filename} is not in the v1 manifest")
+        old = effective[category][filename]
+        sup = ov["supersedes"]
+        if old["sha256"] != sup["sha256"] or old["url"] != sup["url"] or old["pages"] != sup["pages"]:
+            raise OverlayError(
+                f"{where}: {category}/{filename} in the v1 manifest does not match "
+                "the overlay's supersedes fields (url, sha256, pages)"
+            )
+        raw = ov["entry"]
+        effective[category][filename] = dict(raw)
+        applied.append({
+            "category": category,
+            "filename": filename,
+            "v1_sha256": old["sha256"],
+            "v2_sha256": raw["sha256"],
+            "v1_pages": old["pages"],
+            "v2_pages": raw["pages"],
+        })
+
+    total = sum(len(v) for v in effective.values())
+    expected_documents = data.get("expected_documents")
+    if isinstance(expected_documents, int) and total != expected_documents:
+        raise OverlayError(
+            f"{path}: effective v2 manifest has {total} documents, overlay expects {expected_documents}"
+        )
+    hashes = [e["sha256"] for v in effective.values() for e in v.values()]
+    if len(set(hashes)) != len(hashes):
+        raise OverlayError("effective v2 manifest declares duplicate sha256 values")
+    meta = {
+        "path": str(path),
+        "sha256": sha256_file(path),
+        "schema": data["schema"],
+        "version": data["version"],
+        "name": data.get("name"),
+        "base_manifests": base_info,
+        "overrides_applied": applied,
+    }
+    return effective, meta
+
+
+def _verify_local_manifests(corpus: Path, manifests: dict[str, dict[str, dict]]):
+    errors: list[str] = []
+    total = 0
+    verified = 0
+    for name in MANIFESTS:
+        table = manifests.get(name, {})
+        for filename, item in table.items():
+            total += 1
+            want = str(item.get("sha256", "")).lower()
+            local = corpus / name / filename
+            if not local.is_file():
+                errors.append(f"manifest {name}: missing local PDF {name}/{filename}")
+                continue
+            try:
+                got = sha256_file(local)
+            except OSError as exc:
+                errors.append(f"manifest {name}: cannot hash {name}/{filename}: {exc}")
+                continue
+            if got != want:
+                errors.append(
+                    f"manifest {name}: sha256 mismatch for {filename} "
+                    f"(got {got[:16]}..., want {want[:16]}...)"
+                )
+                continue
+            verified += 1
+    return total, verified, errors
+
+
+def _load_v1_manifests(corpus: Path):
     """Verify every local file listed in the three bench/manuals manifests."""
     manifests: dict[str, dict[str, dict]] = {}
     errors: list[str] = []
@@ -298,6 +573,39 @@ def load_manifests(corpus: Path):
     }
     return manifests, check
 
+
+def load_manifests(corpus: Path, corpus_version: str = DEFAULT_CORPUS_VERSION):
+    """Verify local PDFs against the v1 manifests or the strict v2 overlay."""
+    if corpus_version == "v1":
+        manifests, check = _load_v1_manifests(corpus)
+        check["corpus_version"] = "v1"
+        return manifests, check
+    if corpus_version != "v2":
+        raise ValueError(f"unknown corpus version: {corpus_version!r}")
+    errors: list[str] = []
+    overlay_meta: dict | None = None
+    manifests: dict[str, dict[str, dict]] = {}
+    try:
+        manifests, overlay_meta = _load_v2_effective_manifests()
+    except OverlayError as exc:
+        errors.append(f"v2 overlay: {exc}")
+    except OSError as exc:
+        errors.append(f"v2 overlay: cannot verify: {exc}")
+    if overlay_meta is not None:
+        total, verified, local_errors = _verify_local_manifests(corpus, manifests)
+        errors.extend(local_errors)
+    else:
+        total, verified = 0, 0
+    check = {
+        "corpus_version": "v2",
+        "manifests": list(MANIFESTS),
+        "entries": total,
+        "verified": verified,
+        "errors": errors,
+    }
+    if overlay_meta is not None:
+        check["overlay"] = overlay_meta
+    return manifests, check
 
 def load_library(path: str) -> ctypes.CDLL:
     load_path = os.path.abspath(path) if os.path.exists(path) else path
@@ -531,6 +839,8 @@ def evaluate_case(lib: ctypes.CDLL, corpus: Path, manifests: dict, case: dict,
         rel = f"{case['manifest']}/{case['filename']}"
     info["pdf"] = rel
     pdf = corpus / rel
+    info["encrypted"] = None
+    info["encryption"] = None
     if not pdf.is_file():
         errors.append(f"local PDF is missing: {rel}")
         info["errors"] = errors
@@ -551,6 +861,11 @@ def evaluate_case(lib: ctypes.CDLL, corpus: Path, manifests: dict, case: dict,
             info["pdf_sha256"] = sha256_file(pdf)
         except OSError as exc:
             errors.append(f"cannot hash local historical scan: {exc}")
+    enc = probe_pdf_encryption(pdf)
+    info["encrypted"] = enc["encrypted"]
+    info["encryption"] = enc["encryption"]
+    if enc["error"]:
+        info["encryption_probe_error"] = enc["error"]
 
     page = int(case["page"])
     check_feature(case, pdf, page, errors, info)
@@ -621,7 +936,13 @@ def main(argv: list[str]) -> int:
         description="Focused real-manual regression against pdftoppm -cropbox"
     )
     parser.add_argument("lib", nargs="?", help="shared library (default: KRET_PDF_LIB)")
-    parser.add_argument("--corpus", default=os.environ.get("KRET_PDF_CORPUS", DEFAULT_CORPUS))
+    parser.add_argument("--corpus", default=None,
+                        help="corpus root (default: KRET_PDF_CORPUS, else the verified "
+                             "v1 cache or bench/manuals/corpus for v2)")
+    parser.add_argument("--corpus-version", choices=CORPUS_VERSIONS,
+                        default=DEFAULT_CORPUS_VERSION,
+                        help="manuals corpus definition: v1 manifests (default) or the "
+                             "v2 overlay in bench/manuals/v2")
     parser.add_argument("--json", dest="json_path", default=os.environ.get("KRET_MANUAL_REAL_JSON"))
     parser.add_argument("--work-dir", help="keep reference/candidate PNGs in this directory")
     parser.add_argument("--long-edge", type=int, default=DEFAULT_LONG_EDGE)
@@ -657,7 +978,7 @@ def main(argv: list[str]) -> int:
             print(f"manual_real: required Poppler tool not on PATH: {tool}", file=sys.stderr)
             return 2
 
-    corpus = Path(args.corpus)
+    corpus = resolve_corpus(args.corpus, args.corpus_version)
     if not corpus.is_dir():
         print(f"manual_real: corpus directory does not exist: {corpus}", file=sys.stderr)
         return 2
@@ -665,9 +986,12 @@ def main(argv: list[str]) -> int:
         print(f"manual_real: shared library does not exist: {lib_path}", file=sys.stderr)
         return 2
 
-    manifests, manifest_check = load_manifests(corpus)
+    manifests, manifest_check = load_manifests(corpus, args.corpus_version)
     if manifest_check["errors"]:
-        print("INCOMPLETE: bench/manuals manifest verification failed", flush=True)
+        print(
+            f"INCOMPLETE: bench/manuals corpus {args.corpus_version} manifest verification failed",
+            flush=True,
+        )
         for err in manifest_check["errors"][:20]:
             print(f"  manifest error: {err}")
         if len(manifest_check["errors"]) > 20:
@@ -681,6 +1005,7 @@ def main(argv: list[str]) -> int:
                 "suite": "manual_real",
                 "library": str(lib_path),
                 "corpus": str(corpus),
+                "corpus_version": args.corpus_version,
                 "manifest_check": manifest_check,
                 "cases": [],
                 "summary": {"total": 0, "passed": 0, "failed": 0},
@@ -700,15 +1025,25 @@ def main(argv: list[str]) -> int:
         work_dir.mkdir(parents=True, exist_ok=True)
 
     print(
-        f"manual_real: lib={lib_path} corpus={corpus} long_edge={args.long_edge} "
-        f"mae_limit={MAE_LIMIT:.1f}",
+        f"manual_real: lib={lib_path} corpus={corpus} corpus_version={args.corpus_version} "
+        f"long_edge={args.long_edge} mae_limit={MAE_LIMIT:.1f}",
         flush=True,
     )
-    print(
-        f"manifests verified: {manifest_check['verified']}/{manifest_check['entries']} "
-        "local PDFs match bench/manuals/{electronics,equipment,technical}.json",
-        flush=True,
-    )
+    if args.corpus_version == "v2":
+        ov = manifest_check.get("overlay") or {}
+        print(
+            f"manifests verified: {manifest_check['verified']}/{manifest_check['entries']} "
+            f"local PDFs match bench/manuals/v2 overlay {ov.get('path')} "
+            f"(sha256 {str(ov.get('sha256', ''))[:16]}..., "
+            f"{len(ov.get('overrides_applied', []))} override(s) over pinned v1 manifests)",
+            flush=True,
+        )
+    else:
+        print(
+            f"manifests verified: {manifest_check['verified']}/{manifest_check['entries']} "
+            "local PDFs match bench/manuals/{electronics,equipment,technical}.json",
+            flush=True,
+        )
 
     results = []
     for case in selected:
@@ -747,11 +1082,26 @@ def main(argv: list[str]) -> int:
         bucket = by_kind.setdefault(r["kind"], {"total": 0, "passed": 0, "failed": 0})
         bucket["total"] += 1
         bucket["passed" if r["passed"] else "failed"] += 1
+    unencrypted = {"total": 0, "passed": 0, "failed": 0}
+    unsupported_encrypted = {"total": 0, "passed": 0, "failed": 0}
+    unknown_encryption = {"total": 0, "passed": 0, "failed": 0}
+    for r in results:
+        if r.get("encrypted") is False:
+            bucket = unencrypted
+        elif r.get("encrypted") is True:
+            bucket = unsupported_encrypted
+        else:
+            bucket = unknown_encryption
+        bucket["total"] += 1
+        bucket["passed" if r["passed"] else "failed"] += 1
     summary = {
         "total": len(results),
         "passed": passed,
         "failed": len(failed),
         "by_kind": by_kind,
+        "unencrypted": unencrypted,
+        "unsupported_encrypted": unsupported_encrypted,
+        "unknown_encryption": unknown_encryption,
     }
     print(
         "summary: "
@@ -759,6 +1109,16 @@ def main(argv: list[str]) -> int:
             f"{k} {v['passed']}/{v['total']}" for k, v in by_kind.items()
         )
         + f"; total {passed}/{len(results)} passed",
+        flush=True,
+    )
+    print(
+        "unencrypted summary (pdfinfo Encrypted: no, reported separately from total): "
+        f"{unencrypted['passed']}/{unencrypted['total']} passed, "
+        f"{unencrypted['failed']} failed; "
+        f"unsupported-encrypted {unsupported_encrypted['passed']}/{unsupported_encrypted['total']} "
+        f"passed in total gate, {unsupported_encrypted['failed']} failed; "
+        f"unknown {unknown_encryption['total']} case(s); "
+        f"total (all cases, unchanged gate) {passed}/{len(results)} passed",
         flush=True,
     )
     if failed:
@@ -773,6 +1133,7 @@ def main(argv: list[str]) -> int:
             "suite": "manual_real",
             "library": os.path.abspath(lib_path),
             "corpus": str(corpus),
+            "corpus_version": args.corpus_version,
             "long_edge": args.long_edge,
             "mae_limit": MAE_LIMIT,
             "manifest_check": manifest_check,

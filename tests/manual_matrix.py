@@ -63,6 +63,10 @@ What it does, all from real sources in this checkout (never stubs or fakes):
      breakdown: only cases whose pdfinfo says Encrypted: no are counted as
      successes; encrypted (and unknown) cases are reported separately and are
      never counted as successes even if a test happened to print PASS for one.
+     --corpus-version v2 runs tests/manual_real.py against the explicit
+     bench/manuals/v2 overlay (same strict hash checks and gate criteria); v1
+     remains the default.  The summary reports total and unencrypted cases
+     separately for either corpus version.
   5. ASan/UBSan: build sanitized static libraries with Make for all-off and
      all-on (ordinary flags, no fuzzing), generate ordinary valid font fixture
      PDFs (embedded Type0/Identity-H TrueType from manual_fonts, a simple
@@ -906,7 +910,8 @@ def probe_pdfinfo_encryption(pdf: Path) -> dict:
     return info
 
 
-def manual_real_case_table(tests_dir: Path) -> tuple[dict[str, dict], str | None]:
+def manual_real_case_table(tests_dir: Path,
+                           corpus_version: str = "v1") -> tuple[dict[str, dict], str | None]:
     """name -> corpus PDF for every case in tests/manual_real.py CASES."""
     path = tests_dir / "manual_real.py"
     try:
@@ -918,7 +923,12 @@ def manual_real_case_table(tests_dir: Path) -> tuple[dict[str, dict], str | None
     except Exception as exc:  # noqa: BLE001
         return {}, f"cannot read tests/manual_real.py CASES: {type(exc).__name__}: {exc}"
     corpus_env = os.environ.get("KRET_PDF_CORPUS")
-    corpus = Path(corpus_env) if corpus_env else Path(getattr(mod, "DEFAULT_CORPUS", ""))
+    if corpus_env:
+        corpus = Path(corpus_env)
+    elif corpus_version == "v2":
+        corpus = Path(getattr(mod, "V2_DEFAULT_CORPUS", ""))
+    else:
+        corpus = Path(getattr(mod, "DEFAULT_CORPUS", ""))
     table: dict[str, dict] = {}
     for case in getattr(mod, "CASES", ()):
         try:
@@ -954,7 +964,8 @@ def scan_output_encryption(stdout: str, stderr: str) -> dict:
     }
 
 
-def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path) -> dict:
+def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path,
+                                    corpus_version: str = "v1") -> dict:
     """Attach pdfinfo Encrypted: metadata to each manual_real.py case result.
 
     Encrypted corpus PDFs are beyond the engine's support (there is no password
@@ -963,7 +974,7 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path) -
     lists and failure strings stay exactly as the test printed them.
     """
     text = (stdout or "") + "\n" + (stderr or "")
-    table, table_error = manual_real_case_table(tests_dir)
+    table, table_error = manual_real_case_table(tests_dir, corpus_version)
     order: list[str] = []
     seen: dict[str, dict] = {}
     current: dict | None = None
@@ -1052,9 +1063,12 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path) -
     return out
 
 
-def classify_run_encryption(script: Path, stdout: str, stderr: str) -> dict:
+def classify_run_encryption(script: Path, stdout: str, stderr: str,
+                            corpus_version: str = "v1") -> dict:
     if script.stem == "manual_real":
-        return classify_manual_real_encryption(stdout, stderr, script.parent)
+        return classify_manual_real_encryption(
+            stdout, stderr, script.parent, corpus_version
+        )
     return scan_output_encryption(stdout, stderr)
 
 
@@ -1181,6 +1195,50 @@ def build_unencrypted_breakdown(feature_runs: list[dict]) -> dict:
     return out
 
 
+def build_manual_real_case_summary(feature_runs: list[dict], unenc_breakdown: dict,
+                                   corpus_version: str) -> dict:
+    """Total manual_real case counts plus a separate unencrypted summary.
+
+    Reporting only: the total is every printed case across every run, exactly
+    as gated; the unencrypted bucket is the pdfinfo-classified subset of it.
+    """
+    classes = ("unencrypted", "unsupported-encrypted", "unknown")
+    by_cls = {c: {"passed": 0, "failed": 0} for c in classes}
+    total = {"passed": 0, "failed": 0, "runs": 0}
+    for tr in feature_runs:
+        enc = tr.get("encryption") or {}
+        if enc.get("source") != "pdfinfo-metadata+manual_real-cases":
+            continue
+        total["runs"] += 1
+        for case in enc.get("cases") or []:
+            cls = case.get("classification")
+            key = "passed" if case.get("status") == "PASS" else "failed"
+            total[key] += 1
+            if cls not in by_cls:
+                cls = "unknown"
+            by_cls[cls][key] += 1
+    unenc = by_cls["unencrypted"]
+    return {
+        "corpus_version": corpus_version,
+        "source": "manual_real.py per-case status + pdfinfo Encrypted: metadata",
+        "total": total,
+        "unencrypted": {
+            "passed": unenc["passed"],
+            "failed": unenc["failed"],
+            "distinct_passed_in_every_run": len(
+                unenc_breakdown["distinct"]["unencrypted_cases_passed_in_every_run"]
+            ),
+            "distinct_total": unenc_breakdown["distinct"]["unencrypted_cases_total"],
+        },
+        "by_classification": by_cls,
+        "note": (
+            "total counts every printed manual_real case across runs as gated; "
+            "unencrypted counts only cases whose pdfinfo says Encrypted: no. "
+            "This separate summary never changes a gate status or failure."
+        ),
+    }
+
+
 def encryption_failure_note(tr: dict) -> str:
     """Short print annotation for a failing manual_real.py run (report fields
     are the source of truth; failures are never changed by this)."""
@@ -1268,7 +1326,7 @@ def script_accepts_lib_arg(script: Path) -> bool:
     return False
 
 
-def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Path, font_path: Path | None, required: bool) -> dict:
+def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Path, font_path: Path | None, required: bool, corpus_version: str = "v1") -> dict:
     name = script.name
     stem = script.stem
     tag = f"{shared_cfg['config']}-{name}"
@@ -1282,6 +1340,8 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
         cmd = [sys.executable, str(script)]
         if pass_lib_arg:
             cmd.append(str(shared_path))
+        if stem == "manual_real":
+            cmd += ["--corpus-version", corpus_version]
         if stem == "embedded_cff" and "--workdir" not in cmd:
             # keep this test's compiled scratch libraries inside the matrix scratch
             cmd += ["--workdir", str(out_dir / "embedded_cff_work")]
@@ -1314,7 +1374,7 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
         "returncode": res["rc"],
         "duration_s": dur,
         "measured": measured,
-        "encryption": classify_run_encryption(script, stdout, stderr),
+        "encryption": classify_run_encryption(script, stdout, stderr, corpus_version),
         "stdout_tail": summary_out,
         "stderr_tail": summary_err,
         "error_lines": error_lines(stdout + "\n" + stderr),
@@ -2581,6 +2641,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Full integration gate for kret-pdf-engine (real sources only).")
     ap.add_argument("--scratch", default=str(DEFAULT_SCRATCH), help=f"scratch directory (default: {DEFAULT_SCRATCH})")
     ap.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 16), help="parallel build jobs")
+    ap.add_argument("--corpus-version", choices=("v1", "v2"), default="v1",
+                    help="manuals corpus definition passed to tests/manual_real.py: "
+                         "v1 manifests (default) or the v2 overlay in bench/manuals/v2")
     args = ap.parse_args(argv)
 
     root = Path(__file__).resolve().parent.parent
@@ -2598,6 +2661,7 @@ def main(argv=None) -> int:
         "host": {"platform": platform.platform(), "machine": platform.machine(), "python": sys.version.split()[0]},
         "project_root": str(root),
         "scratch": str(scratch),
+        "corpus_version": args.corpus_version,
         "preflight": {},
         "builds": [],
         "link_probes": [],
@@ -2625,6 +2689,7 @@ def main(argv=None) -> int:
 
     print(f"project root : {root}")
     print(f"scratch      : {scratch}")
+    print(f"corpus ver   : {args.corpus_version}")
     print(f"Makefile srcs: {len(info['make_sources'])}; CMake srcs: {len(info['cmake_sources'])}; lists match: {info['sources_match']}")
     print(f"cc           : {info['tools']['cc']['version']} ({cc_cmd[0]})")
     print(f"cmake        : {info['tools']['cmake']['version']}")
@@ -2868,6 +2933,7 @@ def main(argv=None) -> int:
             tr = run_script_test(
                 script, cfg, sh_path,
                 scratch=scratch, font_path=font_path, required=required,
+                corpus_version=args.corpus_version,
             )
             record_feature_run(script.name, cfg["config"], required, tr)
 
@@ -2930,7 +2996,19 @@ def main(argv=None) -> int:
                 if name not in enc_cls[key]:
                     enc_cls[key].append(name)
     unenc_breakdown = build_unencrypted_breakdown(report["tests"]["feature_runs"])
+    case_summary = build_manual_real_case_summary(
+        report["tests"]["feature_runs"], unenc_breakdown, args.corpus_version
+    )
     if enc_cls["runs"]:
+        print(
+            "manual_real case summary (corpus_version="
+            f"{args.corpus_version}): total passed={case_summary['total']['passed']} "
+            f"failed={case_summary['total']['failed']} over {case_summary['total']['runs']} run(s); "
+            f"unencrypted passed={case_summary['unencrypted']['passed']} "
+            f"failed={case_summary['unencrypted']['failed']} "
+            f"distinct_passed={case_summary['unencrypted']['distinct_passed_in_every_run']}"
+            f"/{case_summary['unencrypted']['distinct_total']}"
+        )
         print(
             "manual_real encryption classification (pdfinfo; failures above are kept): "
             f"unencrypted passed={enc_cls['cases']['unencrypted']['passed']} "
@@ -3017,6 +3095,7 @@ def main(argv=None) -> int:
         "feature_runs_informational_off": {"passed": sum(1 for r in info_feat if r["ok"]), "total": len(info_feat)},
         "manual_real_encryption_classification": enc_cls,
         "manual_real_unencrypted_breakdown": unenc_breakdown,
+        "manual_real_case_summary": case_summary,
         "unencrypted_case_breakdown": {
             "source": unenc_breakdown["source"],
             "unencrypted_passed": unenc_breakdown["cases"]["unencrypted"]["passed"],
@@ -3047,6 +3126,7 @@ def main(argv=None) -> int:
     }
     report["summary"] = summary
     report["manual_real_unencrypted_breakdown"] = unenc_breakdown
+    report["manual_real_case_summary"] = case_summary
     if not feature_tests:
         warnings.append("no new feature tests (tests/*.py, *.sh, *.c) are present in tests/ yet (only manual_fonts.py was run)")
 
