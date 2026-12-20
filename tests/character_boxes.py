@@ -607,6 +607,44 @@ def test_forms_budget_256_visits():
     check_text_mapping(chars)
 
 
+def test_forms_budget_ignores_no_output_vector_forms():
+    # A figure made of hundreds of tiny vector Forms (no /Font, /XObject or
+    # BDC/DP in the Form) must not spend the Form-visit budget: before the
+    # ActualText walk these were skipped without counting, and counting them
+    # truncated the attention paper's pages 13-15 at Form 256. Forms that do
+    # carry a BDC still count, so the 256-visit limit remains honest.
+    pdf = PdfBuilder()
+    font = add_simple_font(pdf, {65: "A"}, widths={65: 500})
+    blank = make_res(pdf)
+    xobjects = {}
+    content = bytearray()
+    for i in range(300):
+        xobjects[f"V{i}"] = add_form(pdf, "11 20 30 20 re f", blank)
+        content += f"/V{i} Do\n".encode()
+    for i in range(256):
+        xobjects[f"T{i}"] = add_form(
+            pdf, "/Span <</ActualText ()>> BDC 11 20 30 20 re f EMC", blank)
+        content += f"/T{i} Do\n".encode()
+    xobjects["Ink"] = add_form(
+        pdf, "/Span <</ActualText (Ink)>> BDC 10 20 m 50 50 l 70 20 l h f EMC", blank)
+    content += b"BT /F1 10 Tf 1 0 0 1 10 280 Tm <41> Tj ET\n/Ink Do"
+    pres = make_res(pdf, font=font, xobjects=xobjects)
+    with opened(pdf.one_page(bytes(content), pres, w=300, h=300)) as doc:
+        old = extract_spans(doc, ex=False)
+        ex = extract_spans(doc, ex=True)
+        chars = extract_chars(doc)
+    assert old["rc"] == 0
+    # The 300 pure vector Forms cost nothing; the 256 empty-ActualText Forms
+    # fill the budget exactly, the trailing glyph is kept, and the next Form
+    # (which would contribute "Ink") is the one that stops the walk.
+    assert ex["rc"] == STATUS_TRUNCATED and ex["status"] == STATUS_TRUNCATED
+    assert ex["flags"] == F_FORMS, hex(ex["flags"])
+    assert ex["text"] == b"A" and ex["count"] == 1, ex
+    assert chars["rc"] == STATUS_TRUNCATED and chars["flags"] == F_FORMS, chars
+    assert chars["text"] == b"A" and len(chars["quads"]) == 1, chars
+    check_text_mapping(chars)
+
+
 def test_form_depth_budget_16_levels():
     pdf = PdfBuilder()
     font = add_simple_font(pdf, {65: "A"}, widths={65: 500})
@@ -721,6 +759,7 @@ TESTS = [
     test_cluster_budget_100000_clusters,
     test_page_text_budget_16mib_with_256_scalar_clusters,
     test_forms_budget_256_visits,
+    test_forms_budget_ignores_no_output_vector_forms,
     test_form_depth_budget_16_levels,
     test_content_size_budget_4mib,
     test_form_size_budget_skips_only_the_form,

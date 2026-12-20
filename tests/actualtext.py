@@ -663,6 +663,67 @@ def test_forms_and_graphic_only_pages():
     print("ok   test_forms_and_graphic_only_pages")
 
 
+def test_vector_forms_do_not_hide_actualtext():
+    # Same shape as the attention paper's pages 13-15: hundreds of distinct
+    # tiny vector Forms with no /Font, /XObject or BDC/DP, followed by a Form
+    # whose own /ActualText paints outlined text. Those no-op Forms must not
+    # spend the 256 Form-visit budget and hide the replacement.
+    pdf = PdfBuilder()
+    font = add_simple_font(pdf, {65: "A"}, widths={65: 600})
+    blank = add_resources(pdf)
+    xobjects = {}
+    content = bytearray()
+    for i in range(300):
+        xobjects[f"V{i}"] = pdf.stream(
+            "11 20 30 20 re f",
+            f"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources {blank} 0 R")
+        content += f"/V{i} Do\n".encode()
+    xobjects["Ink"] = pdf.stream(
+        "/Span <</ActualText (Ink)>> BDC 10 20 m 50 50 l 70 20 l h f EMC",
+        f"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources {blank} 0 R")
+    content += b"/Ink Do\nBT /F1 10 Tf 1 0 0 1 10 80 Tm <41> Tj ET"
+    pres = add_resources(pdf, font=font, xobjects=xobjects)
+    page = pdf.one_page(bytes(content), pres, w=200, h=100)
+    with opened(page) as doc:
+        s = extract_spans(doc)
+        c = extract_chars(doc)
+        res = search(doc, "Ink")
+    check_ok(s); check_ok(c)
+    assert s["text"] == b"InkA" and c["text"] == b"InkA", (s["text"], c["text"])
+    sp = span_named(s, b"Ink")
+    assert close((sp["x0"], sp["y0"], sp["x1"], sp["y1"]), (0.05, 0.5, 0.35, 0.8)), sp
+    assert res["rc"] == 0 and len(res["hits"]) == 1, res
+    assert res["hits"][0]["page"] == 0 and near(res["hits"][0]["x0"], 0.05)
+    print("ok   test_vector_forms_do_not_hide_actualtext")
+
+
+def test_actualtext_enclosing_vector_forms_still_truncates():
+    # Inside an open replacement every Form can contribute painted path
+    # bounds, so these Forms are walked and must still count against the
+    # 256-visit budget instead of being skipped as no-op Forms.
+    pdf = PdfBuilder()
+    blank = add_resources(pdf)
+    xobjects = {}
+    content = bytearray(b"/Span <</ActualText (All)>> BDC\n")
+    for i in range(257):
+        xobjects[f"V{i}"] = pdf.stream(
+            "11 20 30 20 re f",
+            f"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources {blank} 0 R")
+        content += f"/V{i} Do\n".encode()
+    content += b"EMC"
+    pres = add_resources(pdf, xobjects=xobjects)
+    page = pdf.one_page(bytes(content), pres, w=200, h=100)
+    with opened(page) as doc:
+        s = extract_spans(doc)
+        c = extract_chars(doc)
+    assert s["rc"] == 1 and s["status"] == 1, s
+    assert s["flags"] == F_FORMS, hex(s["flags"])
+    assert s["text"] == b"", s
+    assert c["rc"] == 1 and c["flags"] == F_FORMS, c
+    assert c["text"] == b"" and c["quads"] == [], c
+    print("ok   test_actualtext_enclosing_vector_forms_still_truncates")
+
+
 def test_kicad_style_inline_actualtext():
     # KiCad's manual wraps ligatures / line feeds / zero-width spaces in
     # inline /Span << /ActualText ... >> BDC ... EMC without naming resources.
@@ -718,14 +779,50 @@ def test_kicad_manual_if_present():
     print("ok   test_kicad_manual_if_present")
 
 
+ATTENTION_PDF_REL = Path("technical/arxiv_1706.03762_attention_is_all_you_need.pdf")
+
+
+def test_attention_pages_if_present():
+    candidates = []
+    if os.environ.get("KRET_PDF_CORPUS"):
+        candidates.append(Path(os.environ["KRET_PDF_CORPUS"]) / ATTENTION_PDF_REL)
+    candidates += [Path(DEFAULT_CORPUS) / ATTENTION_PDF_REL,
+                   Path(__file__).resolve().parent.parent / "bench/manuals/corpus" / ATTENTION_PDF_REL]
+    pdf = next((p for p in candidates if p.is_file()), None)
+    if pdf is None:
+        print("skip test_attention_pages_if_present (corpus PDF not found)")
+        return
+    needles = {
+        12: b"Attention Visualizations",
+        13: b"very sharp for this word.",
+        14: b"learned to perform different tasks.",
+    }
+    with opened_file(pdf) as doc:
+        for page, needle in needles.items():
+            spans = extract_spans(doc, page)
+            chars = extract_chars(doc, page)
+            check_ok(spans); check_ok(chars)
+            assert needle in spans["text"], (page + 1, spans["text"][-120:])
+            # Character quads keep the shown glyphs without synthetic spaces.
+            assert needle.replace(b" ", b"") in chars["text"], (page + 1, chars["text"][-120:])
+        res = search(doc, "attention", max_hits=1000)
+        assert res["rc"] == 0, res["rc"]
+        assert len(res["hits"]) == 97, len(res["hits"])
+        assert {h["page"] for h in res["hits"]} >= {12, 13, 14}
+    print("ok   test_attention_pages_if_present")
+
+
 TESTS = [
     test_inline_replacement_extraction_search_geometry,
     test_named_resources_and_text_string_encodings,
     test_nested_and_empty_sequences_with_geometry,
     test_geometry_rotation_shear_vertical_and_paths,
     test_forms_and_graphic_only_pages,
+    test_vector_forms_do_not_hide_actualtext,
+    test_actualtext_enclosing_vector_forms_still_truncates,
     test_kicad_style_inline_actualtext,
     test_kicad_manual_if_present,
+    test_attention_pages_if_present,
 ]
 
 

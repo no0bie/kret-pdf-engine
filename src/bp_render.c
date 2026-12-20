@@ -8264,38 +8264,56 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                     tctx->flags |= BP_EXTRACT_FLAG_FORM_SIZE;
                 } else if (bp_val_is_name(sub, "Form")) {
                     int fobj = xobj->u.stream.obj_num;
-                    if (bp_text_form_known_empty(tctx, fobj)) {
-                        /* Already scanned this Form XObject and proved it contains zero text. */
+                    if (tctx->actual_owner < 0 && bp_text_form_known_empty(tctx, fobj)) {
+                        /* Already walked this Form XObject and proved it contributes
+                         * nothing outside an /ActualText replacement. */
                     } else {
                         const bp_val *own_res = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Resources");
                         const bp_val *fres = (own_res && own_res->type == BP_VAL_DICT) ? own_res : resources;
-                        /* A Form without /Font or /XObject can still carry /ActualText
-                         * or an inline BDC dictionary over vector outlines, so only an
-                         * actual scan may prove it empty. */
-                        tctx->forms_visited++;
+                        bool f_has_font_or_xobj = false;
+                        if (fres && fres->type == BP_VAL_DICT) {
+                            if (bp_dict_get_resolved(doc, arena, fres, "Font") ||
+                                bp_dict_get_resolved(doc, arena, fres, "XObject")) {
+                                f_has_font_or_xobj = true;
+                            }
+                        }
                         bp_mat fm = bp_mat_identity();
                         bp_val *mv = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Matrix");
                         if (mv) bp_read_matrix(doc, arena, mv, &fm);
                         size_t flen = 0;
                         uint8_t *fdata = bp_decode_stream(doc, arena, xobj, &flen);
-                        int before_len = vec->len;
-                        int before_clusters = tctx->chars ? tctx->chars->len : 0;
-                        bool before_hit = tctx->budget_hit;
-                        unsigned long long before_content = tctx->content_seq;
-                        if (fdata && flen > 0) {
-                            bp_extract_stream_text(doc, arena, fdata, flen, fres,
-                                                   bp_mat_mul(fm, gs->ctm), vec, depth + 1, tctx);
-                        }
-                        free(fdata);
-                        /* When an enclosing /ActualText is active, the Form can
-                         * contribute geometry without adding a span or cluster;
-                         * it must not be cached as empty. */
-                        if (tctx->actual_owner < 0 &&
-                            vec->len == before_len &&
-                            (!tctx->chars || tctx->chars->len == before_clusters) &&
-                            tctx->content_seq == before_content &&
-                            !tctx->budget_hit && !before_hit) {
+                        /* A Form without /Font or /XObject that also has no BDC/DP
+                         * cannot show text, carry /ActualText or paint paths for an
+                         * enclosing replacement: outside an /ActualText sequence it
+                         * is skipped without spending a Form visit, as before the
+                         * ActualText walk. Forms that can contribute still count, and
+                         * an empty-form cache is never trusted while a replacement is
+                         * open because such a Form may contribute path geometry. */
+                        if (tctx->actual_owner < 0 && !f_has_font_or_xobj &&
+                            !(fdata && flen > 0 && bp_stream_has_marked_props(fdata, flen))) {
                             bp_text_form_mark_empty(tctx, fobj);
+                            free(fdata);
+                        } else {
+                            tctx->forms_visited++;
+                            int before_len = vec->len;
+                            int before_clusters = tctx->chars ? tctx->chars->len : 0;
+                            bool before_hit = tctx->budget_hit;
+                            unsigned long long before_content = tctx->content_seq;
+                            if (fdata && flen > 0) {
+                                bp_extract_stream_text(doc, arena, fdata, flen, fres,
+                                                       bp_mat_mul(fm, gs->ctm), vec, depth + 1, tctx);
+                            }
+                            free(fdata);
+                            /* When an enclosing /ActualText is active, the Form can
+                             * contribute geometry without adding a span or cluster;
+                             * it must not be cached as empty. */
+                            if (tctx->actual_owner < 0 &&
+                                vec->len == before_len &&
+                                (!tctx->chars || tctx->chars->len == before_clusters) &&
+                                tctx->content_seq == before_content &&
+                                !tctx->budget_hit && !before_hit) {
+                                bp_text_form_mark_empty(tctx, fobj);
+                            }
                         }
                     }
                 }
