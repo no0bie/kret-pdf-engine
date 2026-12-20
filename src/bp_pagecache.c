@@ -46,12 +46,23 @@
  * re-render costs are both too small to measure reliably.  Larger images are
  * timed: retaining one is only worth it when the measured render took longer
  * than the estimated compact-store cost, and a first-sight speculative store
- * needs a wider margin because it may be wasted on a page never seen again. */
+ * needs a margin because it may be wasted on a page never seen again.
+ *
+ * The speculative margin is a cost estimate, not a fixed 1 ms penalty: a
+ * compact store of a typical text page runs at 8-13 GB/s because solid tiles
+ * are skipped and palette tiles are written densely, so a 3 MB page encodes
+ * in 0.25-1.3 ms while its render can now finish under 1 ms.  The old
+ * 1 ms + raw/5 bar sat above those renders, so fast pages skipped the store,
+ * paid the full render again on the repeat only to store afterwards, and the
+ * repeat/render ratio doubled.  The first-sight bar now uses the measured
+ * encoder rate with a 25 us floor, which still stays far above a no-op
+ * render (never stored) and below the repeats/test renders that must admit. */
 #define BP_PC_COST_GATE_BYTES ((size_t)256u * 1024u)
 #define BP_PC_SPEC_MIN_BYTES ((size_t)256u * 1024u)
 #define BP_PC_STORE_BASE_NS 50000ull
-#define BP_PC_SPEC_BASE_NS 1000000ull
-#define BP_PC_BYTES_PER_NS 5ull /* tile encode/decode rate, ~5 GB/s */
+#define BP_PC_SPEC_BASE_NS 25000ull
+#define BP_PC_BYTES_PER_NS 5ull         /* repeat/lazy store estimate, ~5 GB/s */
+#define BP_PC_SPEC_BYTES_PER_NS 10ull   /* first-sight estimate, ~10 GB/s encoder */
 
 /* After this many evictions without a single hit the recent history is a
  * one-off scan, so stop paying speculative stores.  A hit (real reuse) or a
@@ -720,9 +731,9 @@ static uint64_t pc_store_est_ns(size_t bytes) {
     return BP_PC_STORE_BASE_NS + (uint64_t)bytes / BP_PC_BYTES_PER_NS;
 }
 
-/* Wider margin for a speculative first-sight store that may never be reused. */
+/* Cost estimate for a speculative first-sight store that may never be reused. */
 static uint64_t pc_spec_est_ns(size_t bytes) {
-    return BP_PC_SPEC_BASE_NS + (uint64_t)bytes / BP_PC_BYTES_PER_NS;
+    return BP_PC_SPEC_BASE_NS + (uint64_t)bytes / BP_PC_SPEC_BYTES_PER_NS;
 }
 
 /* Take ownership of storage and wrap it in a candidate entry.  Frees storage
