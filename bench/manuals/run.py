@@ -70,7 +70,21 @@ METRICS_NAME = "metrics.py"
 
 REPORT_SCHEMA = "bestpdf-manuals-bench/v1"
 PLAN_SCHEMA = "bestpdf-manuals-plan/v1"
-STATE_SCHEMA = 1
+STATE_SCHEMA = 2
+
+# Reference-derived engine-search recall.  run.py derives query terms from
+# Poppler pdftotext (via metrics.derive_reference_queries, which enforces PDF
+# copy permissions) and writes them to the worker directory; worker.py runs
+# them after all timed phases and reports counts only.  No query text ever
+# reaches report.json.
+REFERENCE_QUERY_FILE = "reference-queries.json"
+REFERENCE_QUERY_SOURCE = "poppler-pdftotext"
+REFERENCE_QUERY_POLICY_DEFAULTS = {
+    "source": REFERENCE_QUERY_SOURCE,
+    "max_queries_per_page": 3,
+    "min_token_length": 4,
+    "max_token_length": 64,
+}
 
 DEFAULT_TARGET_DOCS = 100
 DEFAULT_TARGET_PAGES = 1000
@@ -756,6 +770,8 @@ def load_state(path: str) -> dict[str, Any] | None:
             return None
         if not isinstance(state.get("quality"), dict):
             return None
+        if not isinstance(state.get("recall"), dict):
+            return None
         if not isinstance(state.get("complete"), bool):
             return None
     except (TypeError, KeyError):
@@ -904,6 +920,57 @@ def _page_failure(status: str, message: str) -> dict[str, Any]:
     }
 
 
+_RECALL_COUNT_KEYS = ("queries", "found", "missed", "inconclusive", "errors")
+
+
+def _parse_reference_search(raw_ref: Any, planned: Sequence[int], warnings: list[str]) -> dict[str, Any] | None:
+    """Validate the optional worker ``reference_search`` block (counts only)."""
+    if raw_ref is None:
+        return None
+    if not isinstance(raw_ref, dict):
+        warnings.append(f"ignored reference_search: expected an object, got {type(raw_ref).__name__}")
+        return None
+    normalized: dict[str, Any] = {"pages": {}}
+    raw_error = raw_ref.get("error")
+    if isinstance(raw_error, str) and raw_error.strip():
+        normalized["error"] = short_text(raw_error, ERROR_TEXT_LIMIT)
+    pages_raw = raw_ref.get("pages", {})
+    if not isinstance(pages_raw, dict):
+        warnings.append("ignored reference_search.pages: not an object")
+        return normalized
+    planned_set = {int(page) for page in planned}
+    for key, entry in pages_raw.items():
+        if not isinstance(key, str) or not key.isdigit() or int(key) < 1:
+            warnings.append(f"ignored reference_search page key {key!r}")
+            continue
+        page = int(key)
+        if page not in planned_set:
+            warnings.append(f"ignored reference_search for unrequested page {page}")
+            continue
+        if not isinstance(entry, dict):
+            warnings.append(f"ignored reference_search page {page}: not an object")
+            continue
+        counts: dict[str, int] = {}
+        valid = True
+        for name in _RECALL_COUNT_KEYS:
+            value = entry.get(name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                valid = False
+                break
+            counts[name] = value
+        if not valid:
+            warnings.append(f"ignored reference_search page {page}: counts must be non-negative integers")
+            continue
+        if counts["queries"] != counts["found"] + counts["missed"] + counts["inconclusive"] + counts["errors"]:
+            warnings.append(f"ignored reference_search page {page}: query outcome counts do not add up")
+            continue
+        if counts["queries"] == 0:
+            warnings.append(f"ignored reference_search page {page}: zero queries")
+            continue
+        normalized["pages"][str(page)] = counts
+    return normalized
+
+
 def parse_worker_result(
     result_path: str,
     pages_planned: Sequence[int],
@@ -943,6 +1010,7 @@ def parse_worker_result(
         "peak_mib": None,
         "stderr_tail": run.get("stderr_tail") or "",
         "warnings": [],
+        "reference_search": None,
         "pages": {},
     }
 
@@ -977,6 +1045,12 @@ def parse_worker_result(
 
     if not isinstance(raw, dict):
         return fail("invalid_result", f"result.json top level is {type(raw).__name__}, expected an object")
+    if render_only and raw.get("reference_search") is not None:
+        return fail(
+            "invalid_result",
+            "render-only copy-restricted result must not contain reference_search "
+            "(no text extraction or search is permitted for a copy:no document)",
+        )
     pages_raw = raw.get("pages")
     if not isinstance(pages_raw, list):
         return fail("invalid_result", "result.json field 'pages' is missing or not a list")
@@ -1118,10 +1192,88 @@ def parse_worker_result(
     record["error"] = None
     record["open_ms"] = open_value
     record["peak_mib"] = float(peak)
+    record["reference_search"] = _parse_reference_search(raw.get("reference_search"), planned, warnings)
     record["pages"] = pages_out
     if rc not in (0, None):
         warnings.append(f"worker exited with {_rc_text(rc)} but produced a valid result.json, which was accepted")
     return record
+
+
+MAX_REFERENCE_QUERIES_PER_PAGE = 8
+MAX_REFERENCE_QUERY_CHARS = 256
+
+
+def _prepare_reference_queries(
+    doc: Mapping[str, Any],
+    cfg: Mapping[str, Any],
+    query_path: str,
+) -> dict[str, Any]:
+    """Derive reference queries for one document (never for copy:no PDFs).
+
+    Copy rights are enforced twice: the coordinator refuses copy-restricted
+    documents outright, and ``metrics.derive_reference_queries`` independently
+    checks the PDF's /P copy bit before running pdftotext.  The returned
+    ``recall`` metadata holds only exclusion reasons (no query text); the
+    terms themselves are staged in ``query_path`` for the worker and deleted
+    as soon as the worker exits.
+    """
+    meta: dict[str, Any] = {"source": REFERENCE_QUERY_SOURCE, "doc_excluded": None, "pages": {}}
+    if doc.get("copy_restricted"):
+        meta["doc_excluded"] = "copy_restricted"
+        return meta
+    derive = cfg.get("derive_reference_queries")
+    if not callable(derive):
+        meta["doc_excluded"] = "reference_query_unavailable"
+        return meta
+    try:
+        derived = derive(doc["path"], list(doc["pages"]))
+    except Exception as exc:
+        meta["doc_excluded"] = "reference_query_error"
+        meta["error"] = short_text(f"{type(exc).__name__}: {exc}", ERROR_TEXT_LIMIT)
+        return meta
+    if not isinstance(derived, Mapping) or not isinstance(derived.get("pages"), Mapping):
+        meta["doc_excluded"] = "reference_query_error"
+        meta["error"] = "derive_reference_queries returned a malformed result"
+        return meta
+    permitted = derived.get("permitted")
+    if permitted is False:
+        meta["doc_excluded"] = "copy_restricted"
+        return meta
+    if permitted is not True:
+        meta["doc_excluded"] = "copy_permission_unknown"
+        return meta
+
+    payload_pages: dict[str, list[str]] = {}
+    for page in doc["pages"]:
+        key = str(page)
+        entry = derived["pages"].get(key)
+        if not isinstance(entry, Mapping):
+            meta["pages"][key] = {"excluded": "reference_query_error", "error": None}
+            continue
+        raw_error = entry.get("error")
+        error_text = short_text(raw_error, ERROR_TEXT_LIMIT) if isinstance(raw_error, str) and raw_error.strip() else None
+        excluded = entry.get("excluded")
+        raw_queries = entry.get("queries")
+        queries: list[str] = []
+        if excluded is None and isinstance(raw_queries, list):
+            for term in raw_queries:
+                if not isinstance(term, str) or not term.strip() or "\x00" in term:
+                    continue
+                term = term.strip()
+                if len(term) > MAX_REFERENCE_QUERY_CHARS:
+                    continue
+                queries.append(term)
+                if len(queries) >= MAX_REFERENCE_QUERIES_PER_PAGE:
+                    break
+        if excluded is None and queries:
+            meta["pages"][key] = {"excluded": None, "error": None}
+            payload_pages[key] = queries
+        else:
+            reason = excluded if isinstance(excluded, str) and excluded.strip() else "reference_query_error"
+            meta["pages"][key] = {"excluded": reason, "error": error_text}
+    if payload_pages:
+        atomic_write_json(query_path, {"pages": payload_pages})
+    return meta
 
 
 def measure_doc(task: Mapping[str, Any]) -> tuple[str, str, Any]:
@@ -1147,6 +1299,8 @@ def measure_doc(task: Mapping[str, Any]) -> tuple[str, str, Any]:
     os.makedirs(worker_dir)
     remove_file(state_path)
 
+    recall_meta = _prepare_reference_queries(doc, cfg, os.path.join(worker_dir, REFERENCE_QUERY_FILE))
+
     pages_csv = ",".join(str(page) for page in doc["pages"])
     cmd = [
         cfg["python"],
@@ -1162,15 +1316,19 @@ def measure_doc(task: Mapping[str, Any]) -> tuple[str, str, Any]:
     doc_env.pop(RENDER_ONLY_ENV, None)
     if doc.get("copy_restricted"):
         doc_env[RENDER_ONLY_ENV] = str(RENDER_ONLY_POLICY["value"])
-    run = execute_worker(
-        cmd,
-        cwd=worker_dir,
-        timeout_s=cfg["timeout_s"],
-        grace_s=cfg["kill_grace_s"],
-        env=doc_env,
-        stdout_path=os.path.join(base, "worker.stdout.log"),
-        stderr_path=os.path.join(base, "worker.stderr.log"),
-    )
+    try:
+        run = execute_worker(
+            cmd,
+            cwd=worker_dir,
+            timeout_s=cfg["timeout_s"],
+            grace_s=cfg["kill_grace_s"],
+            env=doc_env,
+            stdout_path=os.path.join(base, "worker.stdout.log"),
+            stderr_path=os.path.join(base, "worker.stderr.log"),
+        )
+    finally:
+        # Query terms come from the reference text; never leave them staged.
+        remove_file(os.path.join(worker_dir, REFERENCE_QUERY_FILE))
     if run.get("aborted") or ABORT.is_set():
         return doc_id, "aborted", None
 
@@ -1186,6 +1344,7 @@ def measure_doc(task: Mapping[str, Any]) -> tuple[str, str, Any]:
         "fingerprint": task["fingerprint"],
         "worker": worker,
         "quality": {},
+        "recall": recall_meta,
         "complete": False,
     }
     state["complete"] = _state_complete(worker, state["quality"], doc["pages"])
@@ -1357,6 +1516,12 @@ def build_page_records(doc: Mapping[str, Any], state: Mapping[str, Any]) -> list
             "search_hits": None,
             "text_skipped": None,
             "search_na": None,
+            "ref_queries": None,
+            "ref_found": None,
+            "ref_missed": None,
+            "ref_inconclusive": None,
+            "ref_errors": None,
+            "ref_excluded": None,
             "mae": None,
             "cer": None,
             "missing_glyphs": None,
@@ -1370,6 +1535,7 @@ def build_page_records(doc: Mapping[str, Any], state: Mapping[str, Any]) -> list
                 stage="doc",
                 reason=doc_status,
                 error=worker.get("error") or f"worker produced no usable result ({doc_status})",
+                ref_excluded="copy_restricted" if doc.get("copy_restricted") else "page_not_measured",
             )
             records.append(record)
             continue
@@ -1381,7 +1547,13 @@ def build_page_records(doc: Mapping[str, Any], state: Mapping[str, Any]) -> list
             if reason not in WORKER_PAGE_FAILURES:
                 reason = "missing_page"
             message = (entry or {}).get("error") or f"page {page} has no usable worker result"
-            record.update(status=reason, stage="worker", reason=reason, error=message)
+            record.update(
+                status=reason,
+                stage="worker",
+                reason=reason,
+                error=message,
+                ref_excluded="copy_restricted" if doc.get("copy_restricted") else "page_not_measured",
+            )
             records.append(record)
             continue
 
@@ -1401,6 +1573,34 @@ def build_page_records(doc: Mapping[str, Any], state: Mapping[str, Any]) -> list
             # Render-only (copy:no) pages have no text extract and no N.txt artifact.
             txt=None if render_only else f"work/{doc_id}/worker/{page}.txt",
         )
+
+        if render_only:
+            record["ref_excluded"] = "copy_restricted"
+        else:
+            recall = worker.get("reference_search")
+            recall_entry = None
+            if isinstance(recall, Mapping) and isinstance(recall.get("pages"), Mapping):
+                recall_entry = recall["pages"].get(key)
+            if isinstance(recall_entry, Mapping) and all(
+                isinstance(recall_entry.get(name), int) and not isinstance(recall_entry.get(name), bool)
+                and recall_entry.get(name) >= 0
+                for name in _RECALL_COUNT_KEYS
+            ):
+                record.update(
+                    ref_queries=recall_entry["queries"],
+                    ref_found=recall_entry["found"],
+                    ref_missed=recall_entry["missed"],
+                    ref_inconclusive=recall_entry["inconclusive"],
+                    ref_errors=recall_entry["errors"],
+                    ref_excluded=None,
+                )
+            else:
+                recall_meta = state.get("recall") if isinstance(state.get("recall"), Mapping) else {}
+                page_meta = (recall_meta.get("pages") or {}).get(key) if isinstance(recall_meta.get("pages"), Mapping) else None
+                reason = recall_meta.get("doc_excluded")
+                if not reason and isinstance(page_meta, Mapping):
+                    reason = page_meta.get("excluded")
+                record["ref_excluded"] = reason if isinstance(reason, str) and reason else "recall_not_measured"
 
         q = quality.get(key)
         if isinstance(q, dict) and not q.get("error"):
@@ -1482,6 +1682,74 @@ def collect_failures(doc_records: Sequence[Mapping[str, Any]]) -> list[dict[str,
                 "error": page["error"],
             })
     return failures
+
+
+def summarize_search_recall(doc_records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Independent reference-query recall, kept separate from candidate hit_rate.
+
+    ``recall`` is ``queries_found / queries_evaluated`` where a query is
+    evaluated when the engine returned a definitive outcome (found on the
+    target page, or missed).  Queries whose search hit the engine's
+    MAX_SEARCH_HITS cap before reaching the target page (``inconclusive``) or
+    whose search call errored are excluded from the denominator and counted
+    separately.  Pages are excluded with an explicit reason: copy-restricted
+    render-only pages, non-permitting PDFs, pages without reference text or
+    without an eligible token, pages not measured, and measured pages whose
+    worker returned no reference_search block.  No query text is stored.
+    """
+    pages_planned = 0
+    evaluated_pages = 0
+    pages_any_found = 0
+    excluded: Counter[str] = Counter()
+    issued = found_total = missed_total = inconclusive_total = errored_total = 0
+
+    for doc in doc_records:
+        for page in doc["pages"]:
+            pages_planned += 1
+            excluded_reason = page.get("ref_excluded")
+            queries = page.get("ref_queries")
+            found = page.get("ref_found")
+            missed = page.get("ref_missed")
+            inconclusive = page.get("ref_inconclusive")
+            errored = page.get("ref_errors")
+            counts = (queries, found, missed, inconclusive, errored)
+            valid_counts = (
+                all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in counts)
+                and queries > 0
+                and queries == found + missed + inconclusive + errored
+            )
+            if excluded_reason is None and valid_counts:
+                issued += queries
+                found_total += found
+                missed_total += missed
+                inconclusive_total += inconclusive
+                errored_total += errored
+                if found + missed > 0:
+                    evaluated_pages += 1
+                    if found > 0:
+                        pages_any_found += 1
+                else:
+                    excluded["no_evaluable_query"] += 1
+            else:
+                reason = excluded_reason if isinstance(excluded_reason, str) and excluded_reason else "recall_not_measured"
+                excluded[reason] += 1
+
+    evaluated_queries = found_total + missed_total
+    return {
+        "pages_planned": pages_planned,
+        "pages_evaluated": evaluated_pages,
+        "pages_with_any_found": pages_any_found,
+        "page_recall": r4(pages_any_found / evaluated_pages) if evaluated_pages else None,
+        "pages_not_evaluated": pages_planned - evaluated_pages,
+        "excluded_by_reason": dict(sorted(excluded.items())),
+        "queries_issued": issued,
+        "queries_evaluated": evaluated_queries,
+        "queries_found": found_total,
+        "queries_missed": missed_total,
+        "queries_inconclusive": inconclusive_total,
+        "queries_errored": errored_total,
+        "recall": r4(found_total / evaluated_queries) if evaluated_queries else None,
+    }
 
 
 def summarize(doc_records: Sequence[Mapping[str, Any]], failures: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -1606,6 +1874,7 @@ def summarize(doc_records: Sequence[Mapping[str, Any]], failures: Sequence[Mappi
             "total_hits": int(sum(hits)) if hits else None,
             "hits": distribution(hits),
         },
+        "search_recall": summarize_search_recall(doc_records),
     }
 
 
@@ -1673,6 +1942,7 @@ def assemble_report(
             "jobs": context.get("jobs"),
             "allocation_method": context.get("allocation_method"),
             "render_only_policy": context.get("render_only_policy"),
+            "reference_query_policy": context.get("reference_query_policy"),
         },
         "fingerprints": dict(fingerprints or {}),
     }
@@ -1741,6 +2011,17 @@ def format_summary(report: Mapping[str, Any], report_path: str) -> str:
     glyphs = summary["quality"]["missing_glyphs"]
     if glyphs:
         lines.append(f"  missing glyphs: {glyphs['pages_with_missing']} page(s) affected, {glyphs['sum']} total")
+    recall = summary.get("search_recall") or {}
+    if recall:
+        query_rate = "n/a" if recall["recall"] is None else f"{recall['recall']:.4f}"
+        page_rate = "n/a" if recall["page_recall"] is None else f"{recall['page_recall']:.4f}"
+        lines.append(
+            f"  search recall (independent reference queries): recall={query_rate} "
+            f"({recall['queries_found']}/{recall['queries_evaluated']} queries, "
+            f"{recall['queries_inconclusive']} inconclusive, {recall['queries_errored']} errored), "
+            f"page_recall={page_rate} ({recall['pages_with_any_found']}/{recall['pages_evaluated']} pages), "
+            f"excluded pages={recall['pages_not_evaluated']} {recall['excluded_by_reason']}"
+        )
     for cohort_name in COHORTS:
         cohort = (summary.get("cohorts") or {}).get(cohort_name)
         if not cohort:
@@ -2093,6 +2374,18 @@ def prepare_runtime(args: argparse.Namespace, emit: Callable[[str], None]) -> di
         raise ConfigError(f"--output is not a directory: {args.output}")
 
     reference = reference_info(shutil.which("pdfinfo") or "pdfinfo")
+    reference_query_policy = dict(REFERENCE_QUERY_POLICY_DEFAULTS)
+    for key, attr in (
+        ("max_queries_per_page", "SEARCH_QUERY_MAX_PER_PAGE"),
+        ("min_token_length", "SEARCH_QUERY_MIN_LENGTH"),
+        ("max_token_length", "SEARCH_QUERY_MAX_CHARS"),
+    ):
+        value = getattr(metrics_module, attr, None)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            reference_query_policy[key] = value
+    derive_reference_queries = getattr(metrics_module, "derive_reference_queries", None)
+    if not callable(derive_reference_queries):
+        derive_reference_queries = None
     worker_env = os.environ.copy()
     worker_env["PYTHONDONTWRITEBYTECODE"] = "1"
     # Never let an inherited render-only flag leak into a normal worker run; it
@@ -2113,6 +2406,7 @@ def prepare_runtime(args: argparse.Namespace, emit: Callable[[str], None]) -> di
         "jobs": args.jobs,
         "allocation_method": ALLOCATION_METHOD_NAMES[args.page_allocation],
         "render_only_policy": RENDER_ONLY_POLICY,
+        "reference_query_policy": reference_query_policy,
         "python": {"executable": sys.executable, "version": platform.python_version()},
         "platform": {
             "system": platform.system(),
@@ -2138,6 +2432,7 @@ def prepare_runtime(args: argparse.Namespace, emit: Callable[[str], None]) -> di
         "timeout_s": args.timeout_s,
         "kill_grace_s": args.kill_grace,
         "render_only_policy": dict(RENDER_ONLY_POLICY),
+        "reference_query_policy": reference_query_policy,
         "allow_partial": bool(args.allow_partial),
         "force": bool(args.force),
         "reuse_failures": bool(args.reuse_failures),
@@ -2151,6 +2446,8 @@ def prepare_runtime(args: argparse.Namespace, emit: Callable[[str], None]) -> di
         "timeout_s": float(args.timeout_s),
         "kill_grace_s": float(args.kill_grace),
         "worker_env": worker_env,
+        "derive_reference_queries": derive_reference_queries,
+        "reference_query_policy": reference_query_policy,
     }
     return {
         "output_dir": output_dir,

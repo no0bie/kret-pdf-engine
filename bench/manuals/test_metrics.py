@@ -1893,5 +1893,121 @@ class RealManualFalsePositiveRegressionTests(unittest.TestCase):
             self.skipTest("no staged real-manual candidates found for the false-positive pages")
 
 
+# ===========================================================================
+# Reference-derived search queries and copy-right enforcement
+# ===========================================================================
+
+class ReferenceQueryTermTests(unittest.TestCase):
+
+    def test_ranking_prefers_unique_then_longer_deterministically(self):
+        text = "alpha beta beta gamma delta QUANTUM quantum"
+        self.assertEqual(
+            metrics.reference_query_terms(text, max_queries=3),
+            ["alpha", "gamma", "delta"],
+        )
+        self.assertEqual(
+            metrics.reference_query_terms(text, max_queries=5),
+            ["alpha", "gamma", "delta", "QUANTUM", "beta"],
+        )
+        # Same input, same output; asking for fewer terms is a prefix of more.
+        self.assertEqual(
+            metrics.reference_query_terms(text, max_queries=1),
+            ["alpha"],
+        )
+
+    def test_skips_short_numeric_and_ligature_tokens(self):
+        self.assertEqual(
+            metrics.reference_query_terms("\ufb01le 12345 ab x oc\u00e9an"),
+            ["oc\u00e9an", "file"],
+        )
+        self.assertEqual(metrics.reference_query_terms(""), [])
+        self.assertEqual(metrics.reference_query_terms("a bb 12 3456 !!!"), [])
+
+    def test_non_ascii_words_are_eligible(self):
+        self.assertEqual(
+            metrics.reference_query_terms("turbo calibraci\u00f3n medici\u00f3n manual"),
+            ["calibraci\u00f3n", "medici\u00f3n", "manual"],
+        )
+
+    def test_argument_validation(self):
+        with self.assertRaises(TypeError):
+            metrics.reference_query_terms(None)
+        with self.assertRaises(ValueError):
+            metrics.reference_query_terms("alpha beta", max_queries=0)
+        with self.assertRaises(ValueError):
+            metrics.reference_query_terms("alpha beta", min_length=0)
+        with self.assertRaises(ValueError):
+            metrics.reference_query_terms("alpha beta", min_length=10, max_length=5)
+
+
+@unittest.skipUnless(HAS_POPPLER, "Poppler pdftoppm/pdftotext are not installed")
+class DeriveReferenceQueriesTests(unittest.TestCase):
+
+    def test_queries_come_from_poppler_reference_text_and_exclusions_are_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = os.path.join(tmp, "manual.pdf")
+            build_pdf(pdf, [
+                {"text": ["Quantum turbine calibration manual"]},
+                {"text": ["ab cd 12 34"]},          # only ineligible tokens
+                {"text": None},                     # blank page: no reference text
+            ])
+            res = metrics.derive_reference_queries(pdf, [1, 2, 3])
+            self.assertIs(res["permitted"], True)
+            p1 = res["pages"]["1"]
+            self.assertIsNone(p1["excluded"])
+            self.assertEqual(len(p1["queries"]), metrics.SEARCH_QUERY_MAX_PER_PAGE)
+            self.assertIn("calibration", p1["queries"])
+            self.assertTrue(all(len(q) >= metrics.SEARCH_QUERY_MIN_LENGTH for q in p1["queries"]))
+            self.assertEqual(res["pages"]["2"]["queries"], [])
+            self.assertEqual(res["pages"]["2"]["excluded"], "no_reference_query")
+            self.assertEqual(res["pages"]["3"]["queries"], [])
+            self.assertEqual(res["pages"]["3"]["excluded"], "no_reference_text")
+
+    def test_bad_page_is_a_per_page_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = os.path.join(tmp, "manual.pdf")
+            build_pdf(pdf, [{"text": ["calibration procedure"]}])
+            res = metrics.derive_reference_queries(pdf, [9])
+            self.assertEqual(res["pages"]["9"]["queries"], [])
+            self.assertEqual(res["pages"]["9"]["excluded"], "reference_text_error")
+
+    def test_copy_denied_pdf_never_runs_pdftotext(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            denied = _fake_encrypted_pdf(
+                tmp, "deny.pdf",
+                enc_object=b"<< /Filter /Standard /V 1 /R 2 /P -3904 /O <00> /U <00> >>")
+            with mock.patch.object(metrics, "_run_tool", side_effect=AssertionError("pdftotext must not run")):
+                res = metrics.derive_reference_queries(denied, [1])
+            self.assertIs(res["permitted"], False)
+            self.assertEqual(res["pages"]["1"]["queries"], [])
+            self.assertEqual(res["pages"]["1"]["excluded"], "copy_restricted")
+
+    def test_unknown_copy_permission_is_refused(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            unknown = _fake_encrypted_pdf(
+                tmp, "unknown.pdf",
+                enc_object=b"<< /Filter /Standard /V 1 /R 2 >>")
+            self.assertIsNone(metrics.pdf_text_permission(unknown)[0])
+            with mock.patch.object(metrics, "_run_tool", side_effect=AssertionError("pdftotext must not run")):
+                res = metrics.derive_reference_queries(unknown, [1, 2])
+            self.assertIsNone(res["permitted"])
+            for key in ("1", "2"):
+                self.assertEqual(res["pages"][key]["queries"], [])
+                self.assertEqual(res["pages"][key]["excluded"], "copy_permission_unknown")
+
+    def test_invalid_page_arguments_raise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = os.path.join(tmp, "manual.pdf")
+            build_pdf(pdf, [{"text": ["calibration procedure"]}])
+            with self.assertRaises(ValueError):
+                metrics.derive_reference_queries(pdf, [0])
+            with self.assertRaises(ValueError):
+                metrics.derive_reference_queries(pdf, [1, 1])
+            with self.assertRaises(ValueError):
+                metrics.derive_reference_queries(pdf, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

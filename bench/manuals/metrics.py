@@ -12,6 +12,15 @@ page and returns a JSON-serialisable ``dict`` (it never raises for missing
 files, broken images or Poppler failures; those are reported in the result).
 Only invalid arguments raise ``ValueError``.
 
+``derive_reference_queries(pdf_path, pages)`` is the independent search
+oracle: it picks deterministic query tokens from Poppler ``pdftotext`` page
+text (``reference_query_terms`` normalises, ranks unique-then-long tokens and
+drops short, numeric and letterless tokens).  It enforces copy rights itself:
+unless ``pdf_text_permission`` returns ``True`` the PDF is never passed to
+``pdftotext`` and every page is returned excluded.  Per-page exclusions are
+explicit (no reference text, no eligible token, Poppler error); the function
+does not raise for Poppler problems.
+
 Primary metrics (always present as keys, numeric on success)
 ------------------------------------------------------------
 ``mae``
@@ -157,6 +166,7 @@ import sys
 import tempfile
 import unicodedata
 from array import array
+from collections import Counter
 
 try:
     from PIL import Image, ImageChops, ImageStat
@@ -176,6 +186,8 @@ __all__ = [
     "mean_absolute_error",
     "detect_missing_glyph_boxes",
     "pdf_text_permission",
+    "reference_query_terms",
+    "derive_reference_queries",
     "compare",
 ]
 
@@ -228,6 +240,19 @@ TEXT_MISSING_GLYPH_MARKERS = ("\ufffd", "\u25a1")
 # otherwise extract text and graphics".  When it is clear the document forbids
 # text extraction, so CER is skipped instead of demanding a candidate TXT.
 COPY_PERMISSION_BIT = 16
+
+#: Reference-derived search queries (the engine-search recall metric).  Terms
+#: are selected independently from Poppler's pdftotext output for the page,
+#: never from the candidate engine's own extraction.  Short tokens (len < 4),
+#: pure numbers, and overly long garbage tokens are skipped; up to three
+#: distinct tokens are used per page, preferring tokens that occur once on the
+#: page and then longer tokens.  Keep these values in sync with the policy
+#: recorded in report.json (reference_query_policy).
+SEARCH_QUERY_MIN_LENGTH = 4
+SEARCH_QUERY_MAX_CHARS = 64
+SEARCH_QUERY_MAX_PER_PAGE = 3
+
+_QUERY_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 # Characters removed outright by ``normalize_text``: soft hyphen, zero-width
 # space / non-joiner / joiner / word joiner, BOM, Mongolian vowel separator,
@@ -978,6 +1003,208 @@ def _check_path(name, value):
     if not path:
         raise ValueError("%s must not be empty" % (name,))
     return path
+
+
+# --------------------------------------------------------------------------
+# Reference-derived search queries (independent engine-search recall)
+# --------------------------------------------------------------------------
+
+
+def reference_query_terms(
+    text,
+    *,
+    max_queries=SEARCH_QUERY_MAX_PER_PAGE,
+    min_length=SEARCH_QUERY_MIN_LENGTH,
+    max_length=SEARCH_QUERY_MAX_CHARS,
+):
+    """Pick deterministic search terms from independent reference text.
+
+    ``text`` is a page text extract produced by Poppler ``pdftotext`` (never
+    the candidate engine's output).  After ``normalize_text`` (NFKC, so
+    ligatures become plain letters) the page is split into Unicode
+    alphanumeric tokens.  Tokens shorter than ``min_length``, longer than
+    ``max_length`` and tokens without a letter (pure numbers) are ignored.
+    The remaining tokens are ranked by: occurring once on the page first,
+    then longer first, then lower count, then document order; up to
+    ``max_queries`` distinct case-insensitive tokens are returned verbatim
+    (NFKC-normalised) for the engine's Unicode-aware search.
+
+    The result is a list of strings, possibly empty (blank/scanned page or no
+    eligible token).  Invalid arguments raise ``ValueError``.
+    """
+    if not isinstance(text, str):
+        raise TypeError("text must be str, got %r" % (type(text).__name__,))
+    for name, value, minimum in (
+        ("max_queries", max_queries, 1),
+        ("min_length", min_length, 1),
+        ("max_length", max_length, 1),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError("%s must be an integer >= %d, got %r" % (name, minimum, value))
+    if max_length < min_length:
+        raise ValueError("max_length must be >= min_length")
+    norm = normalize_text(text)
+    tokens = [
+        token
+        for token in _QUERY_WORD_RE.findall(norm)
+        if min_length <= len(token) <= max_length and any(ch.isalpha() for ch in token)
+    ]
+    if not tokens:
+        return []
+    counts = Counter(token.casefold() for token in tokens)
+    order = sorted(
+        range(len(tokens)),
+        key=lambda i: (
+            0 if counts[tokens[i].casefold()] == 1 else 1,
+            -len(tokens[i]),
+            counts[tokens[i].casefold()],
+            i,
+        ),
+    )
+    chosen = []
+    seen = set()
+    for index in order:
+        token = tokens[index]
+        folded = token.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        chosen.append(token)
+        if len(chosen) >= max_queries:
+            break
+    return chosen
+
+
+def derive_reference_queries(
+    pdf_path,
+    pages,
+    *,
+    max_queries=SEARCH_QUERY_MAX_PER_PAGE,
+    min_length=SEARCH_QUERY_MIN_LENGTH,
+    max_length=SEARCH_QUERY_MAX_CHARS,
+    timeout=DEFAULT_TIMEOUT_S,
+):
+    """Derive per-page search queries from Poppler reference text.
+
+    Copy rights are enforced here, independently of the coordinator: if
+    ``pdf_text_permission(pdf_path)`` is not ``True`` the PDF is not passed to
+    ``pdftotext`` at all and every requested page is excluded (reason
+    ``copy_restricted`` when extraction is forbidden, or
+    ``copy_permission_unknown`` when it cannot be determined).
+
+    Returns a JSON-serialisable dict::
+
+        {
+          "permitted": True | False | None,
+          "permission_reason": str,
+          "pages": {
+            "<page>": {
+              "queries": [str, ...],     # empty when excluded
+              "excluded": None | str,    # reason when queries is empty
+              "error": None | str,       # Poppler failure detail
+            }, ...
+          },
+        }
+
+    Page exclusion reasons: ``copy_restricted``, ``copy_permission_unknown``,
+    ``reference_text_error`` (pdftotext failed or timed out),
+    ``no_reference_text`` (empty page text) and ``no_reference_query`` (text
+    has no eligible token).  Only invalid arguments raise ``ValueError``;
+    Poppler problems are reported per page.
+    """
+    path = _check_path("pdf_path", pdf_path)
+    if isinstance(pages, (str, bytes)) or not hasattr(pages, "__iter__"):
+        raise ValueError("pages must be an iterable of 1-based page numbers")
+    page_list = []
+    for value in pages:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("pages must contain positive integers, got %r" % (value,))
+        if value in page_list:
+            raise ValueError("duplicate page %d" % (value,))
+        page_list.append(value)
+    if not page_list:
+        raise ValueError("pages must not be empty")
+    # Validate the query arguments before doing any work.
+    reference_query_terms("", max_queries=max_queries, min_length=min_length, max_length=max_length)
+
+    permitted, permission_reason = pdf_text_permission(path)
+    result = {
+        "permitted": permitted,
+        "permission_reason": permission_reason,
+        "pages": {},
+    }
+    doc_excluded = None
+    if permitted is False:
+        doc_excluded = "copy_restricted"
+    elif permitted is not True:
+        doc_excluded = "copy_permission_unknown"
+    if doc_excluded is not None:
+        for page in page_list:
+            result["pages"][str(page)] = {
+                "queries": [],
+                "excluded": doc_excluded,
+                "error": None,
+            }
+        return result
+
+    with tempfile.TemporaryDirectory(prefix="bestpdf-manual-queries-") as tmpdir:
+        for page in page_list:
+            key = str(page)
+            out_txt = os.path.join(tmpdir, "ref-page-%d.txt" % (page,))
+            cmd = [
+                "pdftotext", "-f", str(page), "-l", str(page),
+                "-enc", "UTF-8", path, out_txt,
+            ]
+            rc, stderr, err = _run_tool(cmd, timeout)
+            if err is not None or rc != 0:
+                result["pages"][key] = {
+                    "queries": [],
+                    "excluded": "reference_text_error",
+                    "error": _poppler_failure("pdftotext", rc, stderr, err, page),
+                }
+                continue
+            if not os.path.isfile(out_txt):
+                result["pages"][key] = {
+                    "queries": [],
+                    "excluded": "reference_text_error",
+                    "error": "pdftotext produced no text file for page %d" % (page,),
+                }
+                continue
+            try:
+                text, _truncated = _read_text_bounded(out_txt)
+            except OSError as exc:
+                result["pages"][key] = {
+                    "queries": [],
+                    "excluded": "reference_text_error",
+                    "error": "cannot read pdftotext output: %s" % (exc,),
+                }
+                continue
+            if not normalize_text(text):
+                result["pages"][key] = {
+                    "queries": [],
+                    "excluded": "no_reference_text",
+                    "error": None,
+                }
+                continue
+            queries = reference_query_terms(
+                text,
+                max_queries=max_queries,
+                min_length=min_length,
+                max_length=max_length,
+            )
+            if not queries:
+                result["pages"][key] = {
+                    "queries": [],
+                    "excluded": "no_reference_query",
+                    "error": None,
+                }
+                continue
+            result["pages"][key] = {
+                "queries": queries,
+                "excluded": None,
+                "error": None,
+            }
+    return result
 
 
 def compare(

@@ -8,8 +8,15 @@ document, using `libkret_pdf_engine.so`) and scored through
 Poppler reference. Every planned page ends up either measured or in an explicit
 failure list: nothing is skipped silently.
 
-Owned here: `run.py` and this README. `worker.py`, `metrics.py`, the corpus
-JSON/scripts and the engine library belong to their own owners.
+Search quality has two separate views. The original `summary.search` keeps its
+exact meaning (candidate-derived query, hit presence and latency) so existing
+gate results remain comparable. Alongside it, `summary.search_recall` is a
+reference-derived recall metric: queries come only from Poppler `pdftotext`
+text for the page, never from the candidate engine's own extraction, and the
+worker asks the engine's full-document search for them in a pass that runs
+after all timed phases. Copy-restricted (`copy:no`) documents are excluded
+from reference-query extraction and search, and pages without an eligible
+reference query are counted as explicit exclusions, never as misses or zeros.
 
 ## Quick start
 
@@ -160,6 +167,26 @@ without it. The worker writes `OUTDIR/result.json`, `OUTDIR/<page>.png` and
   `search_target_hits` all null. A numeric score for an unmeasured text phase
   is rejected as a contract violation, never averaged in.
 
+**Independent reference search (optional file).** For a full (not
+render-only) document the coordinator may stage
+`worker/reference-queries.json` inside the document's `worker/` output folder
+with `{"pages": {"<n>": ["term", ...]}}` before starting the worker; the terms
+are derived by `metrics.derive_reference_queries` from Poppler reference text
+and the file is deleted as soon as the worker exits. The file is optional, so
+a worker invoked without it behaves exactly as before. When present, the
+worker runs `bp_search_text` for each staged term **after** the normal page
+loop and second render pass, so the existing `search_ms`/`search_hits` fields
+and their timing/order are untouched, and adds
+`"reference_search": {"pages": {"<n>": {"queries", "found", "missed",
+"inconclusive", "errors"}}}` to `result.json`. Outcomes are one per query:
+`found` (at least one hit on that page), `missed` (rc 0, no target hit, not
+hit-capped), `inconclusive` (the 1000-hit cap was reached before the target
+page, so the target may lie beyond the cap) or `errors` (nonzero rc or an
+exception). Query terms are not written to `result.json` or the report.
+Render-only documents never read the file, never run reference searches and
+must not carry `reference_search`; a render-only result that does is rejected
+as `invalid_result`.
+
 **Search not applicable.** Blank and image-only scan pages produce no
 searchable token, so the stored search is skipped and the worker reports
 `search_ms: null` with no error (`search_term` null/empty, `search_rc` null or
@@ -220,7 +247,9 @@ State lives under `<output>/work/<doc id>/`: `worker/` (the staged worker
 output: `result.json`, `N.png`, `N.txt`), `worker.stdout.log`,
 `worker.stderr.log` and `state.json` (the worker result parsed into the
 contract, the per-page quality entries including failed compares with the
-artifact paths needed to retry them, and the document's `complete` flag).
+artifact paths needed to retry them, the document's reference-query exclusion
+metadata (reasons only, never query terms), and the document's `complete`
+flag). State schema is version 2 (reference recall metadata added).
 `report.json` is rewritten atomically at the end of every run.
 
 Each document has a fingerprint over everything that can change its numbers:
@@ -295,9 +324,12 @@ Top level:
   coordinator explanation, null when ok), `render_ms`, `extract_ms`,
   `search_ms`, `repeat_ms` (second render of the same page: repeated
   navigation), `repeat_x` (`repeat_ms / render_ms`), `search_hits`,
-  `text_skipped` (true only on render-only pages), `search_na`, `mae`, `cer`,
-  `missing_glyphs`, `quality_error`, `png` and `txt` (paths relative to
-  `<output>`, null when not produced).
+  `text_skipped` (true only on render-only pages), `search_na`, `ref_queries`,
+  `ref_found`, `ref_missed`, `ref_inconclusive`, `ref_errors`, `ref_excluded`,
+  `mae`, `cer`, `missing_glyphs`, `quality_error`, `png` and `txt` (paths
+  relative to `<output>`, null when not produced). The `ref_*` counts are
+  non-null only when a reference-query search ran for that page;
+  `ref_excluded` is a reason string when it did not (table below).
 - `failures`: the flat, explicit list of every planned page that is not `ok`:
   `doc`, `relpath`, `page`, `stage`, `reason`, `error`, `encrypted`,
   `copy_restricted`. Pages of a document that never produced a result appear
@@ -333,12 +365,35 @@ pages.
 `pages_with_hits`, `total_hits` and `hits` (distribution of `search_hits` per
 measured search); `hits` and `total_hits` are null when no search was measured.
 
+`summary.search_recall` (independent recall, separate from `hit_rate`):
+`queries_issued` = `queries_found` + `queries_missed` + `queries_inconclusive`
++ `queries_errored`; `queries_evaluated` = `queries_found` + `queries_missed`
+(definitive outcomes only); `recall` = `queries_found / queries_evaluated`
+(rounded to 4 decimals, `null` when nothing was evaluated). At page level
+`pages_planned` = `pages_evaluated` + `pages_not_evaluated`,
+`pages_with_any_found` counts evaluated pages with at least one found query,
+and `page_recall` = `pages_with_any_found / pages_evaluated` (`null` when no
+page was evaluated). `excluded_by_reason` counts every page not evaluated:
+`copy_restricted` (copy:no document, render-only, never text-extracted),
+`copy_permission_unknown` (permission bits could not be read, extraction
+refused), `no_reference_text` (blank/scanned page or empty Poppler text),
+`no_reference_query` (text has no token of at least 4 characters with a
+letter), `reference_text_error` (pdftotext failed/timed out),
+`reference_query_error` (derivation or staged terms malformed),
+`reference_query_unavailable` (metrics helper missing),
+`page_not_measured` (worker page failed), `no_evaluable_query` (all queries
+inconclusive or errored) and `recall_not_measured` (measured page had no
+reference-search result, e.g. a worker without the optional file). Summing
+`excluded_by_reason` gives `pages_not_evaluated`. Inconclusive, errored and
+excluded queries/pages never enter the recall denominator.
+
 `summary.cohorts`: the same accounting computed separately for `encrypted`
 (documents pdfinfo reports encrypted), `unencrypted` and `unknown`
 (encryption could not be determined), each `null` when no planned document
 belongs to it. Every cohort carries doc/page/failure counts, `failures_by_stage
 and `failures_by_reason`, `latency_ms`, `peak_mib`, `quality`, `search`,
-`warnings_total` and `resume`; cohort totals add up to the overall summary.
+`search_recall`, `warnings_total` and `resume`; cohort totals add up to the
+overall summary.
 Encrypted and unencrypted documents therefore have separate failure and quality
 statistics, and render-only pages never dilute the text statistics of either.
 
@@ -347,7 +402,9 @@ independent of the chosen subset), `plan_sha256` (= `plan.selection_sha256`),
 `inputs` (`lib_sha256`, `worker_sha256`, `metrics_sha256`,
 `coordinator_sha256`, `reference` with the version string of each Poppler tool
 used (`pdfinfo`, `pdftoppm`, `pdftotext`), `python`, `platform` system and
-machine, `jobs`, `allocation_method`, `render_only_policy`) and `fingerprints`
+machine, `jobs`, `allocation_method`, `render_only_policy`,
+`reference_query_policy` with `source`, `max_queries_per_page`,
+`min_token_length` and `max_token_length`) and `fingerprints`
 (document id to fingerprint). Two runs over the same corpus
 with the same tools produce identical `corpus`, `plan`, `manifest`, planned
 pages and quality numbers, regardless of the output directory, the clock or
@@ -355,16 +412,22 @@ pages and quality numbers, regardless of the output directory, the clock or
 
 ## Verification
 
-The coordinator was tested in three layers (the test scripts are scratch
-material and are not part of `bench/manuals`, which holds only `run.py` and
-this README):
+The coordinator is tested in three layers. `test_metrics.py` and
+`test_search_recall.py` live next to the scripts and run with
+`python3 bench/manuals/test_metrics.py` and
+`python3 bench/manuals/test_search_recall.py` (standard library `unittest`;
+Poppler/Ghostscript cases skip when those tools are missing):
 
 1. Unit tests of the pure functions: stratified page selection and all
    allocation/waterfall cases, plan determinism and doc sampling, percentile
    interpolation, `summary`/cohort accounting, `metrics.compare` result
    normalisation and unmeasured-phase handling, worker `result.json`
    validation (including render-only and search-not-applicable pages), timeout
-   and stderr tail helpers.
+   and stderr tail helpers, reference-query token derivation and Poppler query
+   staging, copy:no refusal without running pdftotext, recall/exclusion
+   accounting and its invariants, worker query-file validation and reference
+   pass aggregation, and render-only guards that keep reference queries and
+   `reference_search` out of copy-restricted runs.
 2. CLI tests of a copy of `run.py` against fake `worker.py`/`metrics.py`/
    `pdfinfo` fixtures: happy path, encrypted/copy-restricted cohorts, blank
    scan pages, timeout with surviving process groups, worker crashes and
@@ -384,6 +447,11 @@ inspect `summary`, `failures` and `manifest` in `report.json`.
   and are reported as such; there is no password support.
 - Worker timing comes from the worker's own `result.json`; the coordinator
   checks values are finite and non-negative but does not re-time phases.
+- Reference recall compares Poppler `pdftotext` page tokens with the engine's
+  own search; tokenisation, ligature or reading-order differences between the
+  two text layers are part of what it measures. Queries are reference tokens
+  only (not candidate terms), and the recall pass runs after the timed phases
+  so it cannot warm caches for or change the existing latency metrics.
 - `metrics.compare` runs in threads of one process, so `--metrics-jobs` trades
   reference-render concurrency for a single imported `metrics` module; the
   reference renderer itself runs as external processes.

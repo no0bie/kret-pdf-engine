@@ -22,6 +22,19 @@ Environment:
         carries a top-level ``"text_skipped": true``.  Unset, empty or 0
         selects the full benchmark (``"text_skipped": false`` on every page
         and at the top level); any other value is rejected with exit code 2.
+
+Reference-derived search recall (non render-only runs only):
+    When OUTDIR contains ``reference-queries.json`` written by the
+    coordinator, the worker runs those independently derived queries (Poppler
+    ``pdftotext`` text of the same page, never the engine's own extract)
+    through ``bp_search_text`` *after* every timed phase and after the second
+    render, so the existing render/extract/search timings and hit counts are
+    unchanged.  ``result.json`` then carries a top-level
+    ``"reference_search": {"pages": {"<page>": {"queries", "found", "missed",
+    "inconclusive", "errors"}}}`` (counts only, no query text).  A query is
+    ``found`` when at least one hit is on the target page and ``inconclusive``
+    when the engine hit MAX_SEARCH_HITS without a target-page hit.  Render-only
+    (copy:no) runs never read the file and never emit ``reference_search``.
 """
 
 from __future__ import annotations
@@ -45,6 +58,9 @@ MAX_SEARCH_HITS = 1000
 OPEN_ERR_CAP = 1024
 # Set to "1" to benchmark copy:no documents render-only (see module docstring).
 RENDER_ONLY_ENV = "BP_MANUAL_RENDER_ONLY"
+REFERENCE_QUERY_FILE = "reference-queries.json"
+MAX_REFERENCE_QUERIES_PER_PAGE = 8
+MAX_REFERENCE_QUERY_CHARS = 256
 
 _UINT_RE = re.compile(r"[0-9]+")
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
@@ -331,6 +347,114 @@ def choose_search_term(span_texts: list[str]):
 
 
 # ---------------------------------------------------------------------------
+# Independent reference-derived search recall (optional second search)
+# ---------------------------------------------------------------------------
+
+def load_reference_queries(outdir: str):
+    """Load OUTDIR/reference-queries.json, or None when the file is absent.
+
+    The expected shape is ``{"pages": {"<1-based page>": ["term", ...]}}``.
+    A malformed file raises ValueError; the caller records that as a recall
+    error without invalidating the normal page measurements.
+    """
+    path = os.path.join(outdir, REFERENCE_QUERY_FILE)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read {REFERENCE_QUERY_FILE}: {type(exc).__name__}: {exc}")
+    if not isinstance(raw, dict) or not isinstance(raw.get("pages"), dict):
+        raise ValueError(f"{REFERENCE_QUERY_FILE} must be an object with a 'pages' object")
+    parsed: dict[int, list[str]] = {}
+    for key, terms in raw["pages"].items():
+        if not isinstance(key, str) or not _UINT_RE.fullmatch(key):
+            raise ValueError(f"invalid page key {key!r} in {REFERENCE_QUERY_FILE}")
+        page = int(key)
+        if page < 1:
+            raise ValueError(f"page keys are 1-based, got {key!r} in {REFERENCE_QUERY_FILE}")
+        if not isinstance(terms, list) or not terms or len(terms) > MAX_REFERENCE_QUERIES_PER_PAGE:
+            raise ValueError(f"page {page} must have 1..{MAX_REFERENCE_QUERIES_PER_PAGE} query terms")
+        clean: list[str] = []
+        for term in terms:
+            if not isinstance(term, str) or not term.strip() or "\x00" in term:
+                raise ValueError(f"page {page} has an invalid query term")
+            term = term.strip()
+            if len(term) > MAX_REFERENCE_QUERY_CHARS:
+                raise ValueError(f"page {page} query term is longer than {MAX_REFERENCE_QUERY_CHARS} characters")
+            clean.append(term)
+        parsed[page] = clean
+    return parsed
+
+
+def summarize_reference_outcomes(outcomes: list[str]) -> dict:
+    """Count query outcomes; no query text is retained."""
+    counts = {"queries": len(outcomes), "found": 0, "missed": 0, "inconclusive": 0, "errors": 0}
+    field = {"found": "found", "miss": "missed", "inconclusive": "inconclusive", "error": "errors"}
+    for outcome in outcomes:
+        if outcome not in field:
+            raise ValueError(f"unknown reference search outcome {outcome!r}")
+        counts[field[outcome]] += 1
+    return counts
+
+
+def search_reference_term(lib: ctypes.CDLL, doc, page_idx: int, term: str) -> str:
+    """Run one reference query and classify its outcome as found/miss/inconclusive/error."""
+    hits_ptr = ctypes.POINTER(BpSearchHit)()
+    count = ctypes.c_int(0)
+    rc = int(lib.bp_search_text(
+        doc,
+        term.encode("utf-8"),
+        ctypes.byref(hits_ptr),
+        ctypes.byref(count),
+        MAX_SEARCH_HITS,
+    ))
+    try:
+        if rc != 0:
+            return "error"
+        n = int(count.value)
+        if n < 0 or n > MAX_SEARCH_HITS:
+            raise RuntimeError(f"reference search returned invalid hit count {n}")
+        if n == 0:
+            return "miss"
+        if not hits_ptr:
+            raise RuntimeError(f"reference search returned {n} hits with a NULL pointer")
+        target = False
+        for i in range(n):
+            if int(hits_ptr[i].page_idx) == page_idx:
+                target = True
+                break
+        if target:
+            return "found"
+        if n >= MAX_SEARCH_HITS:
+            return "inconclusive"
+        return "miss"
+    finally:
+        if hits_ptr:
+            lib.bp_free_search_hits(hits_ptr)
+
+
+def run_reference_search(lib: ctypes.CDLL, doc, page_count: int,
+                         entries: list[dict], reference_queries: dict) -> dict:
+    """Search every planned page's reference-derived queries, after timing is done."""
+    pages_out: dict[str, dict] = {}
+    by_page = {int(entry["page"]): entry for entry in entries}
+    for page in sorted(reference_queries):
+        entry = by_page.get(page)
+        if entry is None or page < 1 or page > page_count or entry.get("error"):
+            continue
+        outcomes: list[str] = []
+        for term in reference_queries[page]:
+            try:
+                outcomes.append(search_reference_term(lib, doc, page - 1, term))
+            except Exception:
+                outcomes.append("error")
+        pages_out[str(page)] = summarize_reference_outcomes(outcomes)
+    return {"pages": pages_out}
+
+
+# ---------------------------------------------------------------------------
 # Page operations
 # ---------------------------------------------------------------------------
 
@@ -593,6 +717,14 @@ def run_benchmark(lib_path: str, pdf_path: str, pages: list[int], outdir: str,
         "text_skipped": bool(render_only),
         "pages": entries,
     }
+    # Copy:no documents run render-only: never even read a reference query file.
+    reference_queries = None
+    reference_load_error = None
+    if not render_only:
+        try:
+            reference_queries = load_reference_queries(outdir)
+        except Exception as exc:
+            reference_load_error = f"{type(exc).__name__}: {exc}"
 
     try:
         lib = load_library(lib_path)
@@ -654,6 +786,21 @@ def run_benchmark(lib_path: str, pdf_path: str, pages: list[int], outdir: str,
         )
         revisit = run_first_pass(lib, doc, entries, page_count, outdir, opts, render_only)
         run_second_pass(lib, doc, revisit, opts)
+        # Reference-derived queries are searched last, after every timed phase
+        # and the repeated render, so the existing timing/hit fields are not
+        # affected by the extra searches.  Render-only runs never search.
+        if not render_only and reference_queries is not None:
+            try:
+                result["reference_search"] = run_reference_search(
+                    lib, doc, page_count, entries, reference_queries
+                )
+            except Exception as exc:
+                result["reference_search"] = {
+                    "pages": {},
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+        elif not render_only and reference_load_error is not None:
+            result["reference_search"] = {"pages": {}, "error": reference_load_error}
     finally:
         if doc:
             try:

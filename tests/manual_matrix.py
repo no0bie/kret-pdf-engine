@@ -15,6 +15,12 @@ What it does, all from real sources in this checkout (never stubs or fakes):
        - Make, all optional features off (static + shared)
        - CMake, all optional features on  (static and shared, separate dirs)
        - CMake, all optional features off (static and shared, separate dirs)
+       - the same four configurations as non-native scalar builds: Make runs
+         with ARCH_FLAGS= (and the ordinary CFLAGS without any -march=native),
+         CMake runs with -DKRET_PDF_NATIVE_ARCH=OFF.  Their compile commands
+         are checked to contain no -march=native/-mcpu=native/-mtune=native,
+         so the portable baseline/scalar code paths are compiled, not AVX2
+         or other host-native ISA paths.
      "All on" requires the four optional libraries (freetype2, libopenjp2,
      jbig2dec, lcms2) to be discoverable; compile commands are inspected to
      prove the expected BP_HAVE_* macros were active (on) or absent (off).
@@ -53,6 +59,10 @@ What it does, all from real sources in this checkout (never stubs or fakes):
      status, exit code, error lines and message, and is never hidden,
      downgraded or rewritten.  Other script/C tests get a light output scan
      that only notes encryption mentions.
+     The top-level summary also carries a separate honest unencrypted
+     breakdown: only cases whose pdfinfo says Encrypted: no are counted as
+     successes; encrypted (and unknown) cases are reported separately and are
+     never counted as successes even if a test happened to print PASS for one.
   5. ASan/UBSan: build sanitized static libraries with Make for all-off and
      all-on (ordinary flags, no fuzzing), generate ordinary valid font fixture
      PDFs (embedded Type0/Identity-H TrueType from manual_fonts, a simple
@@ -60,8 +70,15 @@ What it does, all from real sources in this checkout (never stubs or fakes):
      run a small public-API harness (open, page info, text extraction, search,
      outlines, annotations, render at two sizes/thread counts, trim, close) on
      every fixture under AddressSanitizer + UndefinedBehaviorSanitizer with
-     halt_on_error.  This validates normal font handling only; it is not
-     vulnerability research.
+     halt_on_error.  The same sanitized archives also build and run a separate
+     image harness over every generated inline-image and stencil-image fixture
+     from tests/inline.py and tests/stencil.py: it renders at the fixture's
+     exact size and thread count through bp_open_memory/bp_render_page, checks
+     pixels against the test's analytic expectation within its tolerance,
+     checks serial-vs-parallel and inline-vs-XObject parity where the test
+     does, and checks text extraction for the inline-text fixture.  This
+     validates normal font/image handling only; it is not vulnerability
+     research.
 
 All build trees, logs, fixtures, harnesses and report.json live under the
 scratch directory (default below).  Only this script is written in the project.
@@ -141,6 +158,8 @@ SANITIZER_RE = re.compile(
     r"AddressSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer|runtime error:|"
     r"SUMMARY: (?:AddressSanitizer|UndefinedBehaviorSanitizer)"
 )
+NATIVE_ARCH_RE = re.compile(r"(?:^|\s)(-march=native|-mcpu=native|-mtune=native)(?=\s|$)")
+SCALAR_MAKE_CFLAGS = "-O3 -ffast-math -fno-finite-math-only"
 
 
 # --------------------------------------------------------------------------- #
@@ -443,8 +462,40 @@ def build_matrix():
         {"name": "cmake-all-on-shared", "system": "cmake", "mode": "on", "linkage": "shared"},
         {"name": "cmake-all-off-static", "system": "cmake", "mode": "off", "linkage": "static"},
         {"name": "cmake-all-off-shared", "system": "cmake", "mode": "off", "linkage": "shared"},
+        # Non-native scalar builds: host-native ISA tuning is disabled so the
+        # portable scalar fallbacks are compiled and exercised as well.
+        {"name": "make-all-on-nonative-scalar", "system": "make", "mode": "on", "linkage": "static+shared", "native_arch": False},
+        {"name": "make-all-off-nonative-scalar", "system": "make", "mode": "off", "linkage": "static+shared", "native_arch": False},
+        {"name": "cmake-all-on-nonative-scalar-static", "system": "cmake", "mode": "on", "linkage": "static", "native_arch": False},
+        {"name": "cmake-all-on-nonative-scalar-shared", "system": "cmake", "mode": "on", "linkage": "shared", "native_arch": False},
+        {"name": "cmake-all-off-nonative-scalar-static", "system": "cmake", "mode": "off", "linkage": "static", "native_arch": False},
+        {"name": "cmake-all-off-nonative-scalar-shared", "system": "cmake", "mode": "off", "linkage": "shared", "native_arch": False},
     ]
     return cfgs
+
+
+def native_arch_flags_in_text(text: str) -> list[str]:
+    """Host-native ISA flags found in compiler command text, sorted unique."""
+    return sorted(set(m.group(1) for m in NATIVE_ARCH_RE.finditer(text or "")))
+
+
+def compile_command_text(build_dir: Path, combined: str) -> str:
+    """Compiler command text for a build: compile_commands.json when present."""
+    cc_json = build_dir / "compile_commands.json"
+    if cc_json.is_file():
+        try:
+            entries = json.loads(cc_json.read_text(encoding="utf-8"))
+            cmds = []
+            for e in entries:
+                cmd = e.get("command")
+                if not cmd:
+                    cmd = " ".join(e.get("arguments", []))
+                cmds.append(cmd)
+            if cmds:
+                return "\n".join(cmds)
+        except Exception:  # noqa: BLE001
+            pass
+    return combined
 
 
 def artifact_entry(path: Path) -> dict:
@@ -496,6 +547,9 @@ def build_one(cfg, *, root, scratch, jobs, all_on_available, optional_link_flags
         "build_system": cfg["system"],
         "mode": cfg["mode"],
         "linkage": cfg["linkage"],
+        "native_arch": cfg.get("native_arch", True),
+        "non_native_scalar": cfg.get("native_arch", True) is False,
+        "compile_native_arch_flags": [],
         "status": "FAIL",
         "ok": False,
         "required": True,
@@ -530,7 +584,12 @@ def build_one(cfg, *, root, scratch, jobs, all_on_available, optional_link_flags
 
     if cfg["system"] == "make":
         toggles = [f"{MAKE_VAR[k]}={1 if cfg['mode'] == 'on' else 0}" for k in FEATURES]
-        cmd = ["make", "-C", str(root), f"-j{jobs}", f"BUILD_DIR={build_dir}", *toggles, "all"]
+        cmd = ["make", "-C", str(root), f"-j{jobs}", f"BUILD_DIR={build_dir}", *toggles]
+        if cfg.get("native_arch", True) is False:
+            # Empty ARCH_FLAGS removes -march=native/-mcpu=native; explicit
+            # CFLAGS keeps a stray environment CFLAGS from re-enabling it.
+            cmd += ["ARCH_FLAGS=", f"CFLAGS={SCALAR_MAKE_CFLAGS}"]
+        cmd += ["all"]
         log_path = logs_dir / f"build-{name}.log"
         res = run_cmd(cmd, cwd=root, timeout=BUILD_TIMEOUT, log_path=log_path)
         combined = combined_output(res)
@@ -543,6 +602,7 @@ def build_one(cfg, *, root, scratch, jobs, all_on_available, optional_link_flags
         entry["artifacts"] = {"static": st, "shared": sh}
         macros, msrc = parse_make_macros(combined)
         entry["macros"], entry["macro_source"] = macros, msrc
+        entry["compile_native_arch_flags"] = native_arch_flags_in_text(combined)
 
         if res["timed_out"]:
             entry["failure_kind"] = "timeout"
@@ -566,6 +626,8 @@ def build_one(cfg, *, root, scratch, jobs, all_on_available, optional_link_flags
             f"-DBUILD_SHARED_LIBS={'ON' if shared else 'OFF'}",
             "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         ] + [f"-D{CMAKE_VAR[k]}={'ON' if cfg['mode'] == 'on' else 'OFF'}" for k in FEATURES]
+        if cfg.get("native_arch", True) is False:
+            conf_cmd.append("-DKRET_PDF_NATIVE_ARCH=OFF")
         conf_log = logs_dir / f"build-{name}-configure.log"
         build_log = logs_dir / f"build-{name}.log"
         conf = run_cmd(conf_cmd, cwd=root, timeout=CONFIGURE_TIMEOUT, log_path=conf_log)
@@ -583,6 +645,7 @@ def build_one(cfg, *, root, scratch, jobs, all_on_available, optional_link_flags
             }
             entry["warnings"] = len(re.findall(r"\bwarning:", combined))
             entry["error_lines"] = error_lines(combined)
+            entry["compile_native_arch_flags"] = native_arch_flags_in_text(combined)
             return entry
 
         build_cmd = ["cmake", "--build", str(build_dir), "--parallel", str(jobs)]
@@ -597,6 +660,9 @@ def build_one(cfg, *, root, scratch, jobs, all_on_available, optional_link_flags
         entry["artifacts"] = {"static": st, "shared": sh}
         macros, msrc = parse_cmake_macros(build_dir)
         entry["macros"], entry["macro_source"] = macros, msrc
+        entry["compile_native_arch_flags"] = native_arch_flags_in_text(
+            compile_command_text(build_dir, combined)
+        )
 
         if res["timed_out"]:
             entry["failure_kind"] = "timeout"
@@ -628,6 +694,14 @@ def build_one(cfg, *, root, scratch, jobs, all_on_available, optional_link_flags
         elif entry["unexpected_macros"]:
             entry["failure_kind"] = "feature-mismatch"
             entry["reason"] = "all-off build defined optional macros: " + ", ".join(entry["unexpected_macros"])
+
+    if entry["failure_kind"] is None and cfg.get("native_arch", True) is False:
+        if entry["compile_native_arch_flags"]:
+            entry["failure_kind"] = "native-arch"
+            entry["reason"] = (
+                "non-native scalar build compiled with host-native ISA flags: "
+                + ", ".join(entry["compile_native_arch_flags"])
+            )
 
     entry["ok"] = entry["failure_kind"] is None
     entry["status"] = "PASS" if entry["ok"] else "FAIL"
@@ -982,6 +1056,129 @@ def classify_run_encryption(script: Path, stdout: str, stderr: str) -> dict:
     if script.stem == "manual_real":
         return classify_manual_real_encryption(stdout, stderr, script.parent)
     return scan_output_encryption(stdout, stderr)
+
+
+def build_unencrypted_breakdown(feature_runs: list[dict]) -> dict:
+    """Separate, honest per-case breakdown for manual_real corpus cases.
+
+    Only cases whose Poppler pdfinfo metadata says "Encrypted: no" are counted
+    in any passed/failed success totals.  Cases on encrypted PDFs (and cases
+    whose metadata could not be determined) are reported in their own buckets;
+    an encrypted case that printed PASS is recorded as
+    printed_pass_not_counted_as_success and is never counted as a success.
+    Existing run/test gates are not affected by this breakdown.
+    """
+    out: dict = {
+        "source": "pdfinfo Encrypted: metadata + tests/manual_real.py per-case status",
+        "note": (
+            "Only cases classified unencrypted (pdfinfo Encrypted: no) count as "
+            "successes. Encrypted and unknown cases are listed separately and are "
+            "never counted as successes, even if the test printed PASS for one. "
+            "This breakdown does not change any gate status or failure."
+        ),
+        "runs": 0,
+        "counted_as_successes": 0,
+        "encrypted_counted_as_successes": 0,
+        "cases": {
+            "unencrypted": {"passed": 0, "failed": 0},
+            "encrypted_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
+            "unknown_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
+        },
+        "distinct": {
+            "unencrypted_cases_total": 0,
+            "unencrypted_cases_passed_in_every_run": [],
+            "unencrypted_cases_failed_in_any_run": [],
+            "encrypted_cases": [],
+            "encrypted_cases_printed_pass_not_counted": [],
+        },
+        "per_run": [],
+    }
+    seen_unenc: dict[str, dict] = {}
+    seen_enc: dict[str, dict] = {}
+    for tr in feature_runs:
+        enc = tr.get("encryption") or {}
+        if enc.get("source") != "pdfinfo-metadata+manual_real-cases":
+            continue
+        out["runs"] += 1
+        run_rec = {
+            "config": tr.get("config"),
+            "test": tr.get("test"),
+            "required": bool(tr.get("required")),
+            "ok": bool(tr.get("ok")),
+            "unencrypted": {"passed": 0, "failed": 0},
+            "encrypted_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
+            "unknown_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
+        }
+        for case in enc.get("cases") or []:
+            name = str(case.get("name"))
+            cls = case.get("classification")
+            printed_pass = case.get("status") == "PASS"
+            if cls == "unencrypted":
+                key = "passed" if printed_pass else "failed"
+                run_rec["unencrypted"][key] += 1
+                out["cases"]["unencrypted"][key] += 1
+                if printed_pass:
+                    out["counted_as_successes"] += 1
+                rec = seen_unenc.setdefault(name, {
+                    "name": name,
+                    "pdf": case.get("pdf"),
+                    "appearances": 0,
+                    "passed": 0,
+                    "failed": 0,
+                    "passed_configs": [],
+                    "failed_configs": [],
+                })
+                rec["appearances"] += 1
+                rec["passed" if printed_pass else "failed"] += 1
+                (rec["passed_configs"] if printed_pass else rec["failed_configs"]).append(tr.get("config"))
+            elif cls == "unsupported-encrypted":
+                if printed_pass:
+                    run_rec["encrypted_not_counted"]["printed_pass_not_counted"] += 1
+                    out["cases"]["encrypted_not_counted"]["printed_pass_not_counted"] += 1
+                else:
+                    run_rec["encrypted_not_counted"]["failed"] += 1
+                    out["cases"]["encrypted_not_counted"]["failed"] += 1
+                rec = seen_enc.setdefault(name, {
+                    "name": name,
+                    "pdf": case.get("pdf"),
+                    "appearances": 0,
+                    "printed_pass_not_counted": 0,
+                    "failed": 0,
+                    "failed_configs": [],
+                })
+                rec["appearances"] += 1
+                if printed_pass:
+                    rec["printed_pass_not_counted"] += 1
+                else:
+                    rec["failed"] += 1
+                    rec["failed_configs"].append(tr.get("config"))
+            else:
+                if printed_pass:
+                    run_rec["unknown_not_counted"]["printed_pass_not_counted"] += 1
+                    out["cases"]["unknown_not_counted"]["printed_pass_not_counted"] += 1
+                else:
+                    run_rec["unknown_not_counted"]["failed"] += 1
+                    out["cases"]["unknown_not_counted"]["failed"] += 1
+        out["per_run"].append(run_rec)
+    out["distinct"]["unencrypted_cases_total"] = len(seen_unenc)
+    out["distinct"]["unencrypted_cases_passed_in_every_run"] = sorted(
+        name for name, rec in seen_unenc.items()
+        if rec["appearances"] > 0 and rec["failed"] == 0
+    )
+    out["distinct"]["unencrypted_cases_failed_in_any_run"] = sorted(
+        name for name, rec in seen_unenc.items() if rec["failed"] > 0
+    )
+    out["distinct"]["encrypted_cases"] = sorted(seen_enc)
+    out["distinct"]["encrypted_cases_printed_pass_not_counted"] = sorted(
+        name for name, rec in seen_enc.items() if rec["printed_pass_not_counted"] > 0
+    )
+    out["distinct_encrypted_cases"] = [
+        seen_enc[name] for name in sorted(seen_enc)
+    ]
+    out["distinct_unencrypted_cases"] = [
+        seen_unenc[name] for name in sorted(seen_unenc)
+    ]
+    return out
 
 
 def encryption_failure_note(tr: dict) -> str:
@@ -1643,6 +1840,317 @@ int main(int argc, char **argv) {
 '''
 
 
+IMAGE_HARNESS_C = r"""
+#include "kret_pdf_engine.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint8_t *read_all(const char *path, size_t *len_out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "cannot open %s\n", path);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        fprintf(stderr, "cannot seek %s\n", path);
+        return NULL;
+    }
+    long n = ftell(f);
+    if (n < 0) {
+        fclose(f);
+        fprintf(stderr, "cannot tell %s\n", path);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        fprintf(stderr, "cannot rewind %s\n", path);
+        return NULL;
+    }
+    uint8_t *data = (uint8_t *)malloc((size_t)n + 1u);
+    if (!data) {
+        fclose(f);
+        fprintf(stderr, "out of memory reading %s\n", path);
+        return NULL;
+    }
+    if (n > 0 && fread(data, 1, (size_t)n, f) != (size_t)n) {
+        fprintf(stderr, "short read on %s\n", path);
+        free(data);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *len_out = (size_t)n;
+    return data;
+}
+
+static int write_all(const char *path, const uint8_t *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "cannot create %s\n", path);
+        return 1;
+    }
+    if (len > 0 && fwrite(data, 1, len, f) != len) {
+        fprintf(stderr, "short write on %s\n", path);
+        fclose(f);
+        return 1;
+    }
+    if (fclose(f) != 0) {
+        fprintf(stderr, "cannot close %s\n", path);
+        return 1;
+    }
+    return 0;
+}
+
+static int render_one(const char *path, int w, int h, int threads, const char *out_path) {
+    char err[256];
+    size_t len = 0;
+    uint8_t *data = read_all(path, &len);
+    if (!data) return 1;
+    memset(err, 0, sizeof err);
+    bp_doc *doc = bp_open_memory(data, len, err, sizeof err);
+    if (!doc) {
+        fprintf(stderr, "bp_open_memory failed: %s: %s\n", path, err);
+        free(data);
+        return 1;
+    }
+    int pages = bp_page_count(doc);
+    if (pages != 1) {
+        fprintf(stderr, "bp_page_count returned %d for %s (expected 1)\n", pages, path);
+        bp_close(doc);
+        free(data);
+        return 1;
+    }
+    bp_render_opts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.num_threads = threads;
+    opts.use_viewport = 0;
+    opts.bg_rgba = 0xFFFFFFFFu;
+    opts.font_dir = NULL;
+    size_t nbytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *rgba = (uint8_t *)malloc(nbytes ? nbytes : 1u);
+    if (!rgba) {
+        fprintf(stderr, "out of memory allocating render buffer\n");
+        bp_close(doc);
+        free(data);
+        return 1;
+    }
+    int rc = bp_render_page(doc, 0, w, h, &opts, rgba);
+    if (rc != 0) {
+        fprintf(stderr, "bp_render_page(%s, %dx%d, threads=%d) returned %d\n",
+                path, w, h, threads, rc);
+        free(rgba);
+        bp_close(doc);
+        free(data);
+        return 1;
+    }
+    int wr = write_all(out_path, rgba, nbytes);
+    free(rgba);
+    bp_close(doc);
+    free(data);
+    return wr;
+}
+
+static int extract_one(const char *path, const char *out_path) {
+    char err[256];
+    size_t len = 0;
+    uint8_t *data = read_all(path, &len);
+    if (!data) return 1;
+    memset(err, 0, sizeof err);
+    bp_doc *doc = bp_open_memory(data, len, err, sizeof err);
+    if (!doc) {
+        fprintf(stderr, "bp_open_memory failed: %s: %s\n", path, err);
+        free(data);
+        return 1;
+    }
+    bp_text_span *spans = NULL;
+    int count = 0;
+    int rc = bp_extract_text(doc, 0, &spans, &count);
+    if (rc != 0) {
+        fprintf(stderr, "bp_extract_text(%s) returned %d\n", path, rc);
+        if (spans) bp_free_text_spans(spans, count);
+        bp_close(doc);
+        free(data);
+        return 1;
+    }
+    FILE *f = fopen(out_path, "wb");
+    if (!f) {
+        fprintf(stderr, "cannot create %s\n", out_path);
+        if (spans) bp_free_text_spans(spans, count);
+        bp_close(doc);
+        free(data);
+        return 1;
+    }
+    int wr = 0;
+    if (spans) {
+        for (int i = 0; i < count; i++) {
+            if (!spans[i].text) continue;
+            size_t tlen = strlen(spans[i].text);
+            if (tlen > 0 && fwrite(spans[i].text, 1, tlen, f) != tlen) wr = 1;
+        }
+        bp_free_text_spans(spans, count);
+    }
+    if (fclose(f) != 0) wr = 1;
+    bp_close(doc);
+    free(data);
+    if (wr) fprintf(stderr, "short write on %s\n", out_path);
+    return wr;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 10) {
+        fprintf(stderr, "usage: image_harness pdf w h threads out_rgba serial_rgba|- "
+                        "parity_pdf|- parity_rgba|- text_out|-\n");
+        return 2;
+    }
+    const char *pdf = argv[1];
+    int w = atoi(argv[2]);
+    int h = atoi(argv[3]);
+    int threads = atoi(argv[4]);
+    const char *out = argv[5];
+    const char *serial = argv[6];
+    const char *parity_pdf = argv[7];
+    const char *parity_out = argv[8];
+    const char *text_out = argv[9];
+    if (w <= 0 || h <= 0 || threads <= 0) {
+        fprintf(stderr, "invalid geometry/threads: w=%d h=%d threads=%d\n", w, h, threads);
+        return 2;
+    }
+    if (render_one(pdf, w, h, threads, out) != 0) return 1;
+    if (strcmp(serial, "-") != 0 && render_one(pdf, w, h, 1, serial) != 0) return 1;
+    if (strcmp(parity_pdf, "-") != 0) {
+        if (strcmp(parity_out, "-") == 0) {
+            fprintf(stderr, "parity output path missing\n");
+            return 2;
+        }
+        if (render_one(parity_pdf, w, h, threads, parity_out) != 0) return 1;
+    }
+    if (strcmp(text_out, "-") != 0 && extract_one(pdf, text_out) != 0) return 1;
+    printf("IMAGE_HARNESS_OK w=%d h=%d threads=%d serial=%s parity=%s text=%s\n",
+           w, h, threads, strcmp(serial, "-") != 0 ? "yes" : "no",
+           strcmp(parity_pdf, "-") != 0 ? "yes" : "no",
+           strcmp(text_out, "-") != 0 ? "yes" : "no");
+    fflush(stdout);
+    return 0;
+}
+"""
+
+
+def load_image_case_module(tests_dir: Path, name: str):
+    path = tests_dir / f"{name}.py"
+    mod_name = f"{name}_for_matrix"
+    spec = importlib.util.spec_from_file_location(mod_name, str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path.name} as a module")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(mod_name, None)
+    return mod
+
+
+def expected_rgba_bytes(expected) -> bytes:
+    if isinstance(expected, (bytes, bytearray, memoryview)):
+        return bytes(expected)
+    out = bytearray()
+    for px in expected:
+        out.extend(int(v) & 0xFF for v in px[:4])
+    return bytes(out)
+
+
+def compare_rgba_tol(raw: bytes, expected: bytes, tol: int, w: int, h: int) -> tuple[int, int, list]:
+    """Count pixels whose per-channel diff exceeds tol; return (nbad, maxd, samples)."""
+    if len(raw) != len(expected) or len(raw) != w * h * 4:
+        return w * h + 1, 999, [("size", len(raw), len(expected))]
+    nbad = 0
+    maxd = 0
+    samples = []
+    for i in range(w * h):
+        o = i * 4
+        d = 0
+        for c in range(4):
+            diff = abs(raw[o + c] - expected[o + c])
+            if diff > d:
+                d = diff
+        if d > maxd:
+            maxd = d
+        if d > tol:
+            nbad += 1
+            if len(samples) < 4:
+                samples.append((i % w, i // w, tuple(raw[o:o + 4]), tuple(expected[o:o + 4])))
+    return nbad, maxd, samples
+
+
+def generate_inline_stencil_fixtures(tests_dir: Path, fixtures_dir: Path) -> tuple[list[dict], dict]:
+    """Generate inline-image and stencil-image PDF fixtures from their own tests.
+
+    Every fixture is the exact PDF built by tests/inline.py or tests/stencil.py;
+    the analytic expected RGBA is written beside it.  Returns (entries, info).
+    """
+    fixtures_dir.mkdir(parents=True, exist_ok=True)
+    fixtures: list[dict] = []
+    info: dict = {"modules": {}, "total": 0}
+    for kind in ("inline", "stencil"):
+        mod = load_image_case_module(tests_dir, kind)
+        cases = mod.build_cases()
+        if not cases:
+            raise RuntimeError(f"tests/{kind}.py build_cases() returned no cases")
+        info["modules"][kind] = {"cases": len(cases), "names": []}
+        for case in cases:
+            entry = {
+                "kind": kind,
+                "name": f"{kind}/{case.name}",
+                "case_name": case.name,
+                "path": "",
+                "w": int(case.w),
+                "h": int(case.h),
+                "threads": int(getattr(case, "threads", 1)),
+                "tol": int(getattr(case, "tol", getattr(mod, "TOL", 2))),
+                "compare_serial": bool(getattr(case, "compare_serial", False)),
+                "expected_path": None,
+                "parity_pdf": None,
+                "text_contains": None,
+            }
+            stem = f"{kind}_{case.name}"
+            pdf_path = fixtures_dir / f"{stem}.pdf"
+            pdf_path.write_bytes(case.pdf)
+            entry["path"] = str(pdf_path)
+            entry["pdf_size"] = len(case.pdf)
+            entry["pdf_sha256"] = sha256_file(pdf_path)
+            if case.expected is not None:
+                raw_expected = expected_rgba_bytes(case.expected)
+                want = entry["w"] * entry["h"] * 4
+                if len(raw_expected) != want:
+                    raise RuntimeError(
+                        f"{kind}/{case.name}: expected RGBA is {len(raw_expected)} bytes, want {want}"
+                    )
+                exp_path = fixtures_dir / f"{stem}.expected.rgba"
+                exp_path.write_bytes(raw_expected)
+                entry["expected_path"] = str(exp_path)
+            parity_pdf = getattr(case, "parity_pdf", None)
+            if parity_pdf is not None:
+                parity_path = fixtures_dir / f"{stem}.parity.pdf"
+                parity_path.write_bytes(parity_pdf)
+                entry["parity_pdf"] = str(parity_path)
+                entry["parity_pdf_sha256"] = sha256_file(parity_path)
+            check_fn = getattr(case, "check", None)
+            if check_fn is not None:
+                if kind == "inline" and case.name == "extract_text_after_inline":
+                    entry["text_contains"] = "Hello inline"
+                else:
+                    raise RuntimeError(f"unsupported custom check on {kind}/{case.name}")
+            if entry["expected_path"] is None and entry["text_contains"] is None:
+                raise RuntimeError(f"{kind}/{case.name}: no expected pixels and no known check")
+            fixtures.append(entry)
+            info["modules"][kind]["names"].append(case.name)
+            info["total"] += 1
+    return fixtures, info
+
+
 def sanitizer_cflags() -> str:
     return (
         "-std=c11 -O1 -g -fsanitize=address,undefined "
@@ -1652,7 +2160,10 @@ def sanitizer_cflags() -> str:
 
 
 def run_sanitizers(*, root, scratch, jobs, cc_cmd, optional_link_flags, all_on_available, tests_dir, failures, incomplete):
-    san = {"configs": [], "fixtures": [], "runs": [], "fixture_info": {}, "harness": {}}
+    san = {
+        "configs": [], "fixtures": [], "runs": [], "fixture_info": {}, "harness": {},
+        "image_fixtures": [], "image_runs": [], "image_fixture_info": {}, "image_harness": {},
+    }
     san_dir = scratch / "sanitize"
     san_dir.mkdir(parents=True, exist_ok=True)
     logs_dir = scratch / "logs"
@@ -1671,10 +2182,29 @@ def run_sanitizers(*, root, scratch, jobs, cc_cmd, optional_link_flags, all_on_a
         print(f"[FAIL] sanitizer fixtures: {type(exc).__name__}: {exc}")
         return san
 
-    # 2) harness source
+    # 1b) inline-image and stencil-image fixtures from their own test modules
+    image_fixtures: list[dict] = []
+    image_setup_error: str | None = None
+    try:
+        image_fixtures, image_info = generate_inline_stencil_fixtures(tests_dir, fixtures_dir)
+        san["image_fixtures"] = image_fixtures
+        san["image_fixture_info"] = image_info
+        counts = ", ".join(
+            f"{kind}={v['cases']}" for kind, v in image_info["modules"].items()
+        )
+        print(f"inline/stencil fixtures generated: {len(image_fixtures)} ({counts})")
+    except Exception as exc:  # noqa: BLE001
+        image_setup_error = f"{type(exc).__name__}: {exc}"
+        failures.append(f"inline/stencil sanitizer fixtures could not be generated: {image_setup_error}")
+        print(f"[FAIL] inline/stencil sanitizer fixtures: {image_setup_error}")
+
+    # 2) harness sources
     harness_src = san_dir / "font_harness.c"
     harness_src.write_text(HARNESS_C, encoding="utf-8")
     san["harness"]["source"] = str(harness_src)
+    image_harness_src = san_dir / "image_harness.c"
+    image_harness_src.write_text(IMAGE_HARNESS_C, encoding="utf-8")
+    san["image_harness"]["source"] = str(image_harness_src)
 
     asan_env = os.environ.copy()
     asan_env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1:abort_on_error=1:print_summary=1"
@@ -1698,6 +2228,8 @@ def run_sanitizers(*, root, scratch, jobs, cc_cmd, optional_link_flags, all_on_a
             "error_lines": [],
             "harness_compile_rc": None,
             "harness_bin": str(san_dir / f"font_harness_{'on' if on else 'off'}"),
+            "image_harness_compile_rc": None,
+            "image_harness_bin": str(san_dir / f"image_harness_{'on' if on else 'off'}"),
         }
         # all-on sanitizer requires the optional pkg-config libs as well
         if on and not all_on_available:
@@ -1826,13 +2358,182 @@ def run_sanitizers(*, root, scratch, jobs, cc_cmd, optional_link_flags, all_on_a
                     f"spans={parsed.get('spans')} text_bytes={parsed.get('text_bytes')}"
                 )
 
-        cfg["ok"] = all_runs_ok
-        cfg["status"] = "PASS" if all_runs_ok else "FAIL"
-        if all_runs_ok:
+        # 5) inline-image and stencil-image fixtures, same sanitized archive
+        image_runs_ok = True
+        image_ok_count = 0
+        if image_setup_error is not None:
+            image_runs_ok = False
+            if cfg["failure_kind"] is None:
+                cfg["failure_kind"] = "fixture"
+                cfg["reason"] = f"inline/stencil sanitizer fixtures unavailable: {image_setup_error}"
+        else:
+            image_bin = Path(cfg["image_harness_bin"])
+            ilog = logs_dir / f"image-harness-compile-{cname}.log"
+            icmd = (
+                cc_cmd
+                + [
+                    "-std=c11", "-O1", "-g", "-fsanitize=address,undefined",
+                    "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
+                    "-I", str(root / "include"), str(image_harness_src), str(archive["path"]),
+                ]
+                + link_libs("on" if on else "off", optional_link_flags)
+                + ["-o", str(image_bin)]
+            )
+            ires = run_cmd(icmd, cwd=root, timeout=PROBE_TIMEOUT, log_path=ilog)
+            cfg["logs"]["image_harness_compile"] = str(ilog)
+            cfg["image_harness_compile_rc"] = ires["rc"]
+            icombined = combined_output(ires)
+            if ires["rc"] != 0 or ires["timed_out"]:
+                image_runs_ok = False
+                cfg["failure_kind"] = "link" if LINK_ERROR_RE.search(icombined) else "harness-compile"
+                cfg["reason"] = f"inline/stencil sanitizer harness link/compile failed rc={ires['rc']}"
+                cfg["error_lines"] = error_lines(icombined)
+                failures.append(f"{cname}: {cfg['reason']}")
+                print(f"[FAIL] {cname} inline/stencil harness compile: {cfg['reason']}")
+            else:
+                image_dir = san_dir / "image_runs" / cname
+                image_dir.mkdir(parents=True, exist_ok=True)
+                for fx in image_fixtures:
+                    kind = fx["kind"]
+                    case_name = fx["case_name"]
+                    stem = f"{kind}_{case_name}"
+                    tag = f"{cname}-{kind}-{case_name}"
+                    rlog = logs_dir / f"sanitizer-{tag}.log"
+                    raw_path = image_dir / f"{stem}.rgba"
+                    serial_path = image_dir / f"{stem}.serial.rgba" if fx["compare_serial"] else None
+                    parity_out = image_dir / f"{stem}.parity.rgba" if fx["parity_pdf"] else None
+                    text_out = image_dir / f"{stem}.txt" if fx["text_contains"] else None
+                    for stale in (raw_path, serial_path, parity_out, text_out):
+                        if stale is not None and stale.exists():
+                            stale.unlink()
+                    cmd = [
+                        str(image_bin), fx["path"], str(fx["w"]), str(fx["h"]), str(fx["threads"]),
+                        str(raw_path),
+                        str(serial_path) if serial_path is not None else "-",
+                        fx["parity_pdf"] or "-",
+                        str(parity_out) if parity_out is not None else "-",
+                        str(text_out) if text_out is not None else "-",
+                    ]
+                    t1 = time.monotonic()
+                    run = run_cmd(cmd, cwd=image_dir, env=asan_env, timeout=SANITIZER_TIMEOUT, log_path=rlog)
+                    dur = round(time.monotonic() - t1, 3)
+                    out = run["stdout"] or ""
+                    err = run["stderr"] or ""
+                    san_err = bool(SANITIZER_RE.search(out + "\n" + err))
+                    raw = raw_path.read_bytes() if raw_path.is_file() else None
+                    expected_raw = (
+                        Path(fx["expected_path"]).read_bytes() if fx.get("expected_path") else None
+                    )
+                    checks: dict = {}
+                    measured: dict = {"threads": fx["threads"], "w": fx["w"], "h": fx["h"]}
+                    errs: list[str] = []
+                    checks["harness_ok"] = bool(
+                        re.search(r"^IMAGE_HARNESS_OK\b", out, re.MULTILINE)
+                    )
+                    if not checks["harness_ok"]:
+                        errs.append(f"missing IMAGE_HARNESS_OK (rc={run['rc']})")
+                    want_bytes = fx["w"] * fx["h"] * 4
+                    checks["rgba_written"] = raw is not None and len(raw) == want_bytes
+                    if raw is None:
+                        errs.append("renderer output file missing")
+                    elif len(raw) != want_bytes:
+                        errs.append(f"rendered RGBA is {len(raw)} bytes, want {want_bytes}")
+                    if expected_raw is not None:
+                        if raw is not None:
+                            nbad, maxd, samples = compare_rgba_tol(
+                                raw, expected_raw, fx["tol"], fx["w"], fx["h"]
+                            )
+                            measured["max_abs_diff"] = maxd
+                            measured["bad_pixels"] = nbad
+                            measured["tol"] = fx["tol"]
+                            checks["pixels_within_tol"] = nbad == 0 and len(raw) == len(expected_raw)
+                            if not checks["pixels_within_tol"]:
+                                errs.append(
+                                    f"{nbad} pixels differ by more than {fx['tol']} "
+                                    f"(max |d|={maxd}): {samples[:2]}"
+                                )
+                        else:
+                            checks["pixels_within_tol"] = False
+                    if fx["compare_serial"]:
+                        sraw = serial_path.read_bytes() if serial_path and serial_path.is_file() else None
+                        same = raw is not None and sraw == raw
+                        checks["serial_matches_parallel"] = same
+                        measured["serial_parallel_identical"] = same
+                        if not same:
+                            errs.append(
+                                f"threads=1 render differs from threads={fx['threads']} render"
+                            )
+                    if fx["parity_pdf"]:
+                        praw = parity_out.read_bytes() if parity_out and parity_out.is_file() else None
+                        same = raw is not None and praw == raw
+                        checks["parity_matches_primary"] = same
+                        measured["parity_identical"] = same
+                        if not same:
+                            errs.append("inline render differs from Image XObject Do render")
+                    if fx["text_contains"]:
+                        txt = ""
+                        if text_out is not None and text_out.is_file():
+                            txt = text_out.read_text(encoding="utf-8", errors="replace")
+                        hit = fx["text_contains"] in txt
+                        checks["text_contains_expected"] = hit
+                        measured["extracted_text_bytes"] = len(txt)
+                        if not hit:
+                            errs.append(f"extracted text does not contain {fx['text_contains']!r}")
+                    ok = (
+                        run["rc"] == 0 and not run["timed_out"] and not san_err
+                        and bool(checks) and all(checks.values()) and not errs
+                    )
+                    if not ok:
+                        image_runs_ok = False
+                    else:
+                        image_ok_count += 1
+                    img_entry = {
+                        "config": cname,
+                        "kind": kind,
+                        "fixture": fx["name"],
+                        "required": True,
+                        "ok": ok,
+                        "status": "PASS" if ok else "FAIL",
+                        "returncode": run["rc"],
+                        "timed_out": run["timed_out"],
+                        "duration_s": dur,
+                        "sanitizer_error": san_err,
+                        "checks": checks,
+                        "measured": measured,
+                        "errors": errs,
+                        "stdout_tail": tail_lines(out, 2),
+                        "stderr_tail": tail_lines(err, 8) if not ok else [],
+                        "error_lines": error_lines(out + "\n" + err),
+                        "log": str(rlog),
+                    }
+                    cfg.setdefault("image_fixture_runs", []).append(img_entry)
+                    if not ok:
+                        why = "sanitizer/runtime error" if san_err else "; ".join(errs[:3] or [f"rc={run['rc']}"])
+                        failures.append(f"{cname} {fx['name']}: {why}")
+                        print(f"  [FAIL] {cname} {fx['name']} ({dur}s): {why}")
+                if image_fixtures:
+                    if image_runs_ok:
+                        print(
+                            f"  [OK] {cname} inline/stencil fixtures {image_ok_count}/{len(image_fixtures)} clean"
+                        )
+                    else:
+                        print(
+                            f"  [FAIL] {cname} inline/stencil fixtures {image_ok_count}/{len(image_fixtures)} clean"
+                        )
+
+        cfg["ok"] = all_runs_ok and image_runs_ok
+        cfg["status"] = "PASS" if cfg["ok"] else "FAIL"
+        if cfg["ok"]:
             cfg["reason"] = None
+        elif cfg["failure_kind"] is None:
+            cfg["failure_kind"] = "sanitizer-fixture"
+            cfg["reason"] = "one or more sanitizer font/inline/stencil fixture runs failed"
         san["configs"].append(cfg)
 
     san["runs"] = [r for c in san["configs"] for r in c.get("fixture_runs", [])]
+    san["image_runs"] = [
+        r for c in san["configs"] for r in c.get("image_fixture_runs", [])
+    ]
     return san
 
 
@@ -1902,7 +2603,10 @@ def main(argv=None) -> int:
         "link_probes": [],
         "dlopen_checks": [],
         "tests": {"manual_fonts": [], "fallback_checks": [], "feature_discovered": [], "feature_runs": []},
-        "sanitizers": {"configs": [], "fixtures": [], "fixture_info": {}, "harness": {}},
+        "sanitizers": {
+            "configs": [], "fixtures": [], "fixture_info": {}, "harness": {},
+            "image_fixtures": [], "image_runs": [], "image_fixture_info": {}, "image_harness": {},
+        },
         "missing_sources": [],
         "failures": [],
         "incomplete": [],
@@ -2182,10 +2886,19 @@ def main(argv=None) -> int:
     enc_cls = {
         "source": "pdfinfo Encrypted: metadata for tests/manual_real.py corpus cases (annotations only; failures are kept)",
         "runs": 0,
+        "counted_as_successes": 0,
         "cases": {
-            "unsupported-encrypted": {"passed": 0, "failed": 0},
-            "unencrypted": {"passed": 0, "failed": 0},
-            "unknown": {"passed": 0, "failed": 0},
+            "unsupported-encrypted": {
+                "passed": 0, "failed": 0,
+                "printed_pass_not_counted_as_success": 0,
+                "counted_as_successes": 0,
+            },
+            "unencrypted": {"passed": 0, "failed": 0, "counted_as_successes": 0},
+            "unknown": {
+                "passed": 0, "failed": 0,
+                "printed_pass_not_counted_as_success": 0,
+                "counted_as_successes": 0,
+            },
         },
         "failed_unsupported_encrypted_cases": [],
         "failed_unencrypted_cases": [],
@@ -2199,25 +2912,51 @@ def main(argv=None) -> int:
         es = enc.get("summary") or {}
         for cls in ("unsupported-encrypted", "unencrypted", "unknown"):
             b = es.get(cls) or {}
-            enc_cls["cases"][cls]["passed"] += int(b.get("passed", 0))
-            enc_cls["cases"][cls]["failed"] += int(b.get("failed", 0))
+            passed = int(b.get("passed", 0))
+            failed = int(b.get("failed", 0))
+            if cls == "unencrypted":
+                enc_cls["cases"][cls]["passed"] += passed
+                enc_cls["cases"][cls]["counted_as_successes"] += passed
+                enc_cls["counted_as_successes"] += passed
+            else:
+                # Encrypted/unknown cases are never successes, even if the test
+                # printed PASS for one: keep that only as a printed status.
+                enc_cls["cases"][cls]["printed_pass_not_counted_as_success"] += passed
+                enc_cls["cases"][cls]["counted_as_successes"] += 0
+            enc_cls["cases"][cls]["failed"] += failed
         for key in ("failed_unsupported_encrypted_cases", "failed_unencrypted_cases",
                     "failed_unknown_cases"):
             for name in es.get(key, []):
                 if name not in enc_cls[key]:
                     enc_cls[key].append(name)
+    unenc_breakdown = build_unencrypted_breakdown(report["tests"]["feature_runs"])
     if enc_cls["runs"]:
         print(
             "manual_real encryption classification (pdfinfo; failures above are kept): "
-            + ", ".join(
-                f"{cls} passed={enc_cls['cases'][cls]['passed']} failed={enc_cls['cases'][cls]['failed']}"
-                for cls in ("unsupported-encrypted", "unencrypted", "unknown")
-            )
+            f"unencrypted passed={enc_cls['cases']['unencrypted']['passed']} "
+            f"failed={enc_cls['cases']['unencrypted']['failed']}; "
+            f"unsupported-encrypted failed={enc_cls['cases']['unsupported-encrypted']['failed']} "
+            f"printed_pass_not_counted={enc_cls['cases']['unsupported-encrypted']['printed_pass_not_counted_as_success']}; "
+            f"unknown failed={enc_cls['cases']['unknown']['failed']} "
+            f"printed_pass_not_counted={enc_cls['cases']['unknown']['printed_pass_not_counted_as_success']}"
+        )
+        ub = unenc_breakdown
+        print(
+            "unencrypted case breakdown (only pdfinfo Encrypted: no counts as a success; "
+            "encrypted never counted as successes): "
+            f"unencrypted passed={ub['cases']['unencrypted']['passed']} "
+            f"failed={ub['cases']['unencrypted']['failed']} "
+            f"distinct_passed={len(ub['distinct']['unencrypted_cases_passed_in_every_run'])}"
+            f"/{ub['distinct']['unencrypted_cases_total']}; "
+            f"encrypted printed_pass_not_counted={ub['cases']['encrypted_not_counted']['printed_pass_not_counted']} "
+            f"failed={ub['cases']['encrypted_not_counted']['failed']} "
+            f"counted_as_successes={ub['encrypted_counted_as_successes']}; "
+            f"counted_as_successes={ub['counted_as_successes']}"
         )
 
     # ---------------- sanitizers ----------------
     print()
-    print("== ASan/UBSan validation of ordinary generated font fixtures ==")
+    print("== ASan/UBSan validation of generated font, inline-image and stencil-image fixtures ==")
     san = run_sanitizers(
         root=root,
         scratch=scratch,
@@ -2233,7 +2972,12 @@ def main(argv=None) -> int:
     for c in san["configs"]:
         if c["status"] == "PASS":
             runs = c.get("fixture_runs", [])
-            print(f"[OK] {c['config']} build+harness ({c['duration_s']}s): {sum(1 for r in runs if r['ok'])}/{len(runs)} fixtures clean")
+            iruns = c.get("image_fixture_runs", [])
+            print(
+                f"[OK] {c['config']} build+harness ({c['duration_s']}s): "
+                f"{sum(1 for r in runs if r['ok'])}/{len(runs)} font fixtures and "
+                f"{sum(1 for r in iruns if r['ok'])}/{len(iruns)} inline/stencil fixtures clean"
+            )
         elif c["status"] == "UNAVAILABLE":
             print(f"[SKIP] {c['config']}: {c['reason']}")
         else:
@@ -2253,6 +2997,7 @@ def main(argv=None) -> int:
     req_feat = [r for r in feat_runs if r["required"]]
     info_feat = [r for r in feat_runs if not r["required"]]
     san_runs = [r for c in san["configs"] for r in c.get("fixture_runs", [])]
+    san_image_runs = [r for c in san["configs"] for r in c.get("image_fixture_runs", [])]
     summary = {
         "builds": build_counts,
         "static_link_probes": {"passed": sum(1 for p in probes if p["ok"]), "total": len(probes)},
@@ -2271,6 +3016,16 @@ def main(argv=None) -> int:
         "feature_runs_required": {"passed": sum(1 for r in req_feat if r["ok"]), "total": len(req_feat)},
         "feature_runs_informational_off": {"passed": sum(1 for r in info_feat if r["ok"]), "total": len(info_feat)},
         "manual_real_encryption_classification": enc_cls,
+        "manual_real_unencrypted_breakdown": unenc_breakdown,
+        "unencrypted_case_breakdown": {
+            "source": unenc_breakdown["source"],
+            "unencrypted_passed": unenc_breakdown["cases"]["unencrypted"]["passed"],
+            "unencrypted_failed": unenc_breakdown["cases"]["unencrypted"]["failed"],
+            "counted_as_successes": unenc_breakdown["counted_as_successes"],
+            "encrypted_counted_as_successes": unenc_breakdown["encrypted_counted_as_successes"],
+            "encrypted_printed_pass_not_counted": unenc_breakdown["cases"]["encrypted_not_counted"]["printed_pass_not_counted"],
+            "encrypted_failed": unenc_breakdown["cases"]["encrypted_not_counted"]["failed"],
+        },
         "sanitizer_configs": {
             "passed": sum(1 for c in san["configs"] if c["status"] == "PASS"),
             "failed": sum(1 for c in san["configs"] if c["status"] == "FAIL"),
@@ -2279,8 +3034,19 @@ def main(argv=None) -> int:
         },
         "sanitizer_fixture_runs": {"passed": sum(1 for r in san_runs if r["ok"]), "total": len(san_runs)},
         "fixtures": [f["name"] for f in san.get("fixtures", [])],
+        "sanitizer_image_fixture_runs": {
+            "passed": sum(1 for r in san_image_runs if r["ok"]),
+            "total": len(san_image_runs),
+        },
+        "image_fixtures": [f["name"] for f in san.get("image_fixtures", [])],
+        "non_native_scalar_builds": {
+            "passed": sum(1 for c in built if c.get("non_native_scalar") and c["status"] == "PASS"),
+            "total": sum(1 for c in built if c.get("non_native_scalar")),
+            "configs": [c["config"] for c in built if c.get("non_native_scalar")],
+        },
     }
     report["summary"] = summary
+    report["manual_real_unencrypted_breakdown"] = unenc_breakdown
     if not feature_tests:
         warnings.append("no new feature tests (tests/*.py, *.sh, *.c) are present in tests/ yet (only manual_fonts.py was run)")
 
