@@ -129,6 +129,18 @@ typedef struct bp_extract_report {
 int bp_extract_text_ex(bp_doc *doc, int page_idx, bp_text_span **out_spans,
                        int *out_count, bp_extract_report *out_report);
 
+/* /ActualText marked-content replacement (ISO 32000 14.9.4). BDC/DP property
+ * lists are read inline or by name from the stream's /Properties resource
+ * subdictionary. The replacement text of a completed BDC...EMC sequence
+ * replaces the glyphs inside it in extraction and therefore in search; text
+ * and paths inside the sequence only contribute geometry. An enclosing
+ * replacement wins over nested /ActualText sequences. A non-empty replacement
+ * becomes one span whose box is the union of the replaced glyph cells and
+ * painted path bounds (emptied sequences use a half-em cell at the text pen
+ * where BDC opened); vector-only content is still walked when it has
+ * /ActualText, even on a page or Form with no Font or XObject resources. An
+ * empty /ActualText string suppresses its content and emits no span. */
+
 /* Per-character (glyph-cell) quads, in PDF content-stream order.
  *
  * bp_extract_char_quads() collects one bp_char_quad per decoded character code (one
@@ -138,9 +150,12 @@ int bp_extract_text_ex(bp_doc *doc, int page_idx, bp_text_span **out_spans,
  * are contiguous and never overlap. A ToUnicode mapping that expands one code
  * to several Unicode scalars, such as a fi ligature mapping to U+0066 U+0069,
  * stays one cluster with codepoint_count > 1 and BP_CHAR_FLAG_LIGATURE set;
- * both characters map to that one quad. The text contains only decoded
- * clusters: TJ numeric gaps do not insert synthetic spaces, while a real
- * space character is a cluster of its own.
+ * both characters map to that one quad. An /ActualText replacement is one
+ * such expanded cluster for the whole sequence (codepoint_count is its number
+ * of Unicode scalars, with BP_CHAR_FLAG_LIGATURE when that is > 1); empty
+ * /ActualText emits no cluster. The text contains only decoded clusters and
+ * replacements: TJ numeric gaps do not insert synthetic spaces, while a real
+ * space character (or whitespace in /ActualText) is kept as written.
  *
  * Geometry: x/y[0..3] are the four corners of the glyph's text cell in
  * rotated top-down normalized page coordinates [0,1]^2, ordered top-left,
@@ -148,7 +163,12 @@ int bp_extract_text_ex(bp_doc *doc, int page_idx, bp_text_span **out_spans,
  * (before rotation), then mapped through the text matrix, CTM and page
  * /Rotate/CropBox. Rotated or sheared text therefore yields a rotated or
  * sheared quad, not an axis-aligned approximation; each corner is clamped to
- * [0,1]. x0/y0/x1/y1 are the axis-aligned bounds of those corners.
+ * [0,1]. x0/y0/x1/y1 are the axis-aligned bounds of those corners. A
+ * replacement sequence takes its orientation from its first shown text run
+ * (so its quad bounds the replaced cells in that text space); a graphic-only
+ * sequence uses page-axis corners over its replaced path bounds. Its
+ * font_size comes from the first shown run, or the current font at BDC for
+ * graphic-only content.
  *
  * Cells use the same text-space bands as bp_text_span: in horizontal writing
  * a cell spans the pen to the next pen and y = rise + [-0.20, +0.85] font
@@ -195,7 +215,8 @@ void bp_free_char_quads(bp_char_page *page);
  * bp_search_text() delegates to bp_layout_search(), which scans every page
  * with layout-ordered, Unicode-aware cross-span matching and no hidden page
  * count or wall-clock cap. For explicit page/time budgets and a coverage
- * report, call bp_layout_search_ex().
+ * report, call bp_layout_search_ex(). Replacement text from /ActualText is
+ * part of the span stream, so queries match and highlight that text.
  *
  * Extraction truncation is surfaced, not silent: bp_layout_search_ex()
  * extracts each page with bp_extract_text_ex(), and a page whose status is

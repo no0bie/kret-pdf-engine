@@ -1459,6 +1459,7 @@ typedef struct bp_op_val {
         int64_t b;
         struct { size_t off; size_t len; } str;
         struct { size_t start; size_t count; } arr;
+        struct { const uint8_t *ptr; size_t len; } raw; /* TOK_DICT bytes */
     } u;
 } bp_op_val;
 
@@ -2048,6 +2049,7 @@ retry:
     /* Dict << ... >> or Hex string < ... > */
     if (c == '<') {
         if (p + 1 < end && p[1] == '<') {
+            const uint8_t *dict_start = p;
             p += 2;
             int depth = 1;
             while (depth > 0) {
@@ -2067,6 +2069,13 @@ retry:
                 } else p++;
             }
             tok.kind = TOK_DICT;
+            /* Extraction tokenizes a complete in-memory stream (cr == NULL),
+             * so the raw dictionary span stays valid for /ActualText. The
+             * render/content-reader path never reads dictionaries. */
+            if (!cr) {
+                tok.u.raw.ptr = dict_start;
+                tok.u.raw.len = (size_t)(p - dict_start);
+            }
             *pp = p;
             *pend = end;
             return tok;
@@ -7218,25 +7227,32 @@ static void bp_push_span_box(bp_span_vec *vec, const char *utf8, size_t ulen,
  * pen sits one glyph step past the last glyph's origin, so the far edge of
  * the last cell is at the end-of-run pen + 0.12 fs (downward writing) or the
  * end-of-run pen - 0.88 fs (upward writing). */
+static void bp_run_box_local(bool vertical, double lo, double hi, double fs, double rise,
+                             double *x0, double *y0, double *x1, double *y1) {
+    if (!vertical) {
+        *x0 = lo < hi ? lo : hi;
+        *x1 = lo < hi ? hi : lo;
+        *y0 = rise - 0.20 * fs;
+        *y1 = rise + 0.85 * fs;
+    } else {
+        *x0 = -0.50 * fs;
+        *x1 = 0.50 * fs;
+        if (hi <= 0.0) {           /* downward writing (w1y < 0): lo is the far pen */
+            *y0 = lo + 0.12 * fs + rise;
+            *y1 = hi + 0.12 * fs + rise;
+        } else {                   /* upward writing (w1y > 0): hi is the far pen */
+            *y0 = lo - 0.88 * fs + rise;
+            *y1 = hi - 0.88 * fs + rise;
+        }
+    }
+}
+
 static void bp_push_run_box(bp_span_vec *vec, const char *utf8, size_t ulen,
                             const bp_mat *text_to_norm, bool vertical, double lo, double hi,
                             double fs, double rise) {
     if (!utf8 || ulen == 0) return;
     double x0, y0, x1, y1;
-    if (!vertical) {
-        x0 = lo < hi ? lo : hi;
-        x1 = lo < hi ? hi : lo;
-        y0 = rise - 0.20 * fs; y1 = rise + 0.85 * fs;
-    } else {
-        x0 = -0.50 * fs; x1 = 0.50 * fs;
-        if (hi <= 0.0) {           /* downward writing (w1y < 0): lo is the far pen */
-            y0 = lo + 0.12 * fs + rise;
-            y1 = hi + 0.12 * fs + rise;
-        } else {                   /* upward writing (w1y > 0): hi is the far pen */
-            y0 = lo - 0.88 * fs + rise;
-            y1 = hi - 0.88 * fs + rise;
-        }
-    }
+    bp_run_box_local(vertical, lo, hi, fs, rise, &x0, &y0, &x1, &y1);
     bp_push_span_box(vec, utf8, ulen, text_to_norm, x0, y0, x1, y1, fs);
 }
 
@@ -7245,6 +7261,40 @@ static void bp_push_run_box(bp_span_vec *vec, const char *utf8, size_t ulen,
 #define BP_TEXT_MAX_SPANS BP_EXTRACT_BUDGET_RUNS
 #define BP_TEXT_RUN_BYTES BP_EXTRACT_BUDGET_RUN_TEXT
 #define BP_TEXT_NO_TEXT_CACHE 64
+
+/* ---- Marked-content /ActualText replacement ----
+ * A marked-content sequence with /ActualText replaces everything it encloses:
+ * the enclosed text and graphics are not emitted, and the replacement string
+ * is emitted once when the sequence closes. An outer replacement shadows any
+ * nested one. Geometry is accumulated from the enclosed glyph cells and
+ * painted path bounds; the quad path also keeps the affine frame of the first
+ * ornament so a rotated replacement keeps oriented corners. */
+#define BP_ACTUAL_DEPTH 256
+
+typedef struct bp_actual_geom {
+    bool has;                  /* at least one point captured */
+    double x0, y0, x1, y1;     /* normalized axis-aligned bounds */
+    bool framed;               /* affine frame below is invertible */
+    double fx, fy;             /* frame origin in normalized page coords */
+    double ux, uy, vx, vy;     /* frame axes: origin + a*u + b*v */
+    double i00, i01, i10, i11; /* inverse of [u v] for projecting points */
+    double a0, b0, a1, b1;     /* captured bounds in frame coordinates */
+} bp_actual_geom;
+
+typedef struct bp_actual_frame {
+    bool owner;                /* replacement emitted when this frame closes */
+    char *text;                /* decoded replacement (owner only; may be empty) */
+    size_t text_len;
+    uint32_t cp_count;
+    double font_size;
+    bool vertical;
+    bool has_text_font;        /* a shown run supplied font_size/vertical */
+    bool text_frame;           /* quad orientation came from a shown run */
+    bp_actual_geom geom;
+    double fb_x[4], fb_y[4];   /* cell used when the sequence has no geometry */
+} bp_actual_frame;
+
+typedef struct bp_text_ctx bp_text_ctx;
 
 /* ---- Character-quad sink (bp_extract_char_quads) ----
  * One cluster per decoded character code. `text` stores the clusters'
@@ -7269,9 +7319,11 @@ typedef struct bp_chars_ctx {
     double rise;           /* Ts in text space */
     bool vertical;
     double pen_x, pen_y;   /* local pen after emitted clusters; x is Tz-scaled */
+    bp_text_ctx *tctx;     /* active /ActualText owner, if any */
+    bool captured;         /* this run fed the owner's geometry */
 } bp_chars_ctx;
 
-typedef struct bp_text_ctx {
+struct bp_text_ctx {
     int forms_visited;
     int ops_seen;
     int runs_seen;         /* shown strings/runs in quad mode (span mode uses vec->len) */
@@ -7280,21 +7332,251 @@ typedef struct bp_text_ctx {
     bp_char_sink *chars;   /* NULL: span extraction; non-NULL: quad extraction */
     int no_text_forms[BP_TEXT_NO_TEXT_CACHE];
     int n_no_text;
-} bp_text_ctx;
+    bp_actual_frame actual[BP_ACTUAL_DEPTH];
+    int actual_len;        /* BMC/BDC frames open in the current stream */
+    int actual_owner;      /* index of the active replacement frame, or -1 */
+    int actual_extra;      /* BMC/BDC frames beyond BP_ACTUAL_DEPTH */
+    unsigned long long content_seq; /* text/path/image activity (Form cache guard) */
+};
 
 static void bp_text_budget_hit(bp_text_ctx *tctx, uint32_t flag) {
     tctx->flags |= flag;
     tctx->budget_hit = true;
 }
 
-/* Append one decoded cluster and its oriented cell quad. Budgets are checked
- * before growing either array, so an aborted emit never leaves a partial
- * cluster: sink->text and sink->quads always describe the same prefix. */
-static bool bp_chars_emit(void *vctx, const char *utf8, size_t utf8_len,
-                          uint32_t codepoint_count, uint32_t code, double advance) {
-    (void)code;
-    bp_chars_ctx *ctx = (bp_chars_ctx *)vctx;
-    bp_char_sink *s = ctx->sink;
+/* ---- /ActualText decoding and geometry helpers ---- */
+
+/* ActualText is a PDF text string: UTF-16BE with a BOM, UTF-8 with a BOM
+ * (PDF 2.0), or PDFDocEncoding. Unlike a font's ToUnicode text, its whitespace
+ * (notably the line feed KiCad writes into <0A>) must be kept verbatim. */
+static uint32_t bp_pdfdoc_cp(uint8_t c) {
+    static const uint16_t low[8] = {
+        0x02D8, 0x02C7, 0x02C6, 0x02D9, 0x02DD, 0x02DB, 0x02DA, 0x02DC
+    };
+    static const uint16_t high[31] = {
+        0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x0192, 0x2044,
+        0x2039, 0x203A, 0x2212, 0x2030, 0x201E, 0x201C, 0x201D, 0x2018,
+        0x2019, 0x201A, 0x2122, 0xFB01, 0xFB02, 0x0141, 0x0152, 0x0160,
+        0x0178, 0x017D, 0x0131, 0x0142, 0x0153, 0x0161, 0x017E
+    };
+    if (c >= 0x18 && c <= 0x1F) return low[c - 0x18];
+    if (c >= 0x80 && c <= 0x9E) return high[c - 0x80];
+    if (c == 0x7F || c == 0x9F || c == 0xAD) return 0xFFFD;
+    if (c == 0xA0) return 0x20AC;
+    return c;
+}
+
+static void bp_actual_put_utf8(char *dst, size_t *n, uint32_t cp) {
+    if (cp < 0x80) {
+        dst[(*n)++] = (char)cp;
+    } else if (cp < 0x800) {
+        dst[(*n)++] = (char)(0xC0 | (cp >> 6));
+        dst[(*n)++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        dst[(*n)++] = (char)(0xE0 | (cp >> 12));
+        dst[(*n)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        dst[(*n)++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        dst[(*n)++] = (char)(0xF0 | (cp >> 18));
+        dst[(*n)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        dst[(*n)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        dst[(*n)++] = (char)(0x80 | (cp & 0x3F));
+    }
+}
+
+static void bp_actual_append_cp(char *dst, size_t *n, uint32_t cp) {
+    if (cp == 0) return;                       /* C strings cannot carry NUL */
+    if (cp < 0x20 && cp != '\t' && cp != '\n' && cp != '\r') return;
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+    bp_actual_put_utf8(dst, n, cp);
+}
+
+static size_t bp_actual_decode_utf8(const uint8_t *s, size_t len, char *dst, size_t n) {
+    size_t i = 0;
+    while (i < len) {
+        uint8_t c = s[i];
+        uint32_t cp = 0xFFFD;
+        size_t take = 1;
+        if (c < 0x80) {
+            cp = c;
+        } else if (c >= 0xC2 && c <= 0xDF && i + 1 < len &&
+                   (s[i + 1] & 0xC0) == 0x80) {
+            cp = ((uint32_t)(c & 0x1F) << 6) | (s[i + 1] & 0x3F);
+            take = 2;
+        } else if (c >= 0xE0 && c <= 0xEF && i + 2 < len &&
+                   (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80) {
+            uint32_t v = ((uint32_t)(c & 0x0F) << 12) |
+                         ((uint32_t)(s[i + 1] & 0x3F) << 6) | (s[i + 2] & 0x3F);
+            if (v >= 0x800 && !(v >= 0xD800 && v <= 0xDFFF)) { cp = v; take = 3; }
+        } else if (c >= 0xF0 && c <= 0xF4 && i + 3 < len &&
+                   (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80 &&
+                   (s[i + 3] & 0xC0) == 0x80) {
+            uint32_t v = ((uint32_t)(c & 0x07) << 18) |
+                         ((uint32_t)(s[i + 1] & 0x3F) << 12) |
+                         ((uint32_t)(s[i + 2] & 0x3F) << 6) | (s[i + 3] & 0x3F);
+            if (v >= 0x10000 && v <= 0x10FFFF) { cp = v; take = 4; }
+        }
+        bp_actual_append_cp(dst, &n, cp);
+        i += take;
+    }
+    return n;
+}
+
+/* Decode a PDF string value into UTF-8. Returns false only on allocation
+ * failure; a valid but empty text string yields *out_len == 0 and true. */
+static bool bp_actual_decode(const bp_val *v, char **out, size_t *out_len) {
+    *out = NULL;
+    *out_len = 0;
+    if (!v || v->type != BP_VAL_STR) return false;
+    const uint8_t *s = (const uint8_t *)v->u.str.s;
+    size_t slen = v->u.str.len;
+    if (slen > (SIZE_MAX - 16u) / 3u) return false;
+    char *dst = (char *)malloc(slen * 3u + 16u);
+    if (!dst) return false;
+    size_t n = 0;
+    if (slen >= 2 && s[0] == 0xFE && s[1] == 0xFF) {
+        for (size_t i = 2; i < slen;) {
+            uint32_t cp;
+            if (i + 1 >= slen) { cp = 0xFFFD; i++; }
+            else {
+                cp = ((uint32_t)s[i] << 8) | s[i + 1];
+                i += 2;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    if (i + 1 < slen) {
+                        uint32_t lo = ((uint32_t)s[i] << 8) | s[i + 1];
+                        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                            cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                            i += 2;
+                        } else cp = 0xFFFD;
+                    } else cp = 0xFFFD;
+                } else if (cp >= 0xDC00 && cp <= 0xDFFF) cp = 0xFFFD;
+            }
+            bp_actual_append_cp(dst, &n, cp);
+        }
+    } else if (slen >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) {
+        n = bp_actual_decode_utf8(s + 3, slen - 3, dst, n);
+    } else {
+        for (size_t i = 0; i < slen; i++) {
+            bp_actual_append_cp(dst, &n, bp_pdfdoc_cp(s[i]));
+        }
+    }
+    dst[n] = '\0';
+    *out = dst;
+    *out_len = n;
+    return true;
+}
+
+static uint32_t bp_actual_cp_count(const char *s, size_t len) {
+    uint32_t n = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (((unsigned char)s[i] & 0xC0) != 0x80) n++;
+    }
+    return n;
+}
+
+static void bp_actual_geom_add(bp_actual_geom *g, double x, double y);
+
+/* Install an affine frame for the oriented replacement quad. Geometry that
+ * was already collected (for example a path painted before the first text
+ * run) is re-projected from its page-space bounds. */
+static void bp_actual_geom_set_frame(bp_actual_geom *g, const bp_mat *m) {
+    double det = m->a * m->d - m->b * m->c;
+    if (fabs(det) < 1e-300) {
+        g->framed = false;
+        return;
+    }
+    g->fx = m->e; g->fy = m->f;
+    g->ux = m->a; g->uy = m->b;
+    g->vx = m->c; g->vy = m->d;
+    double id = 1.0 / det;
+    g->i00 =  m->d * id;
+    g->i01 = -m->c * id;
+    g->i10 = -m->b * id;
+    g->i11 =  m->a * id;
+    g->framed = true;
+    if (g->has) {
+        double x[4] = {g->x0, g->x1, g->x1, g->x0};
+        double y[4] = {g->y0, g->y0, g->y1, g->y1};
+        g->has = false;
+        for (int k = 0; k < 4; k++) bp_actual_geom_add(g, x[k], y[k]);
+    }
+}
+
+static void bp_actual_geom_init(bp_actual_geom *g, const bp_mat *m) {
+    memset(g, 0, sizeof(*g));
+    bp_actual_geom_set_frame(g, m);
+}
+
+static void bp_actual_geom_add(bp_actual_geom *g, double x, double y) {
+    if (!g->has) {
+        g->has = true;
+        g->x0 = g->x1 = x;
+        g->y0 = g->y1 = y;
+        if (g->framed) {
+            double dx = x - g->fx, dy = y - g->fy;
+            g->a0 = g->a1 = g->i00 * dx + g->i01 * dy;
+            g->b0 = g->b1 = g->i10 * dx + g->i11 * dy;
+        }
+        return;
+    }
+    if (x < g->x0) g->x0 = x;
+    if (x > g->x1) g->x1 = x;
+    if (y < g->y0) g->y0 = y;
+    if (y > g->y1) g->y1 = y;
+    if (g->framed) {
+        double dx = x - g->fx, dy = y - g->fy;
+        double a = g->i00 * dx + g->i01 * dy;
+        double b = g->i10 * dx + g->i11 * dy;
+        if (a < g->a0) g->a0 = a;
+        if (a > g->a1) g->a1 = a;
+        if (b < g->b0) g->b0 = b;
+        if (b > g->b1) g->b1 = b;
+    }
+}
+
+static void bp_actual_geom_add_quad(bp_actual_geom *g, const double *x, const double *y) {
+    for (int k = 0; k < 4; k++) bp_actual_geom_add(g, x[k], y[k]);
+}
+
+/* A replacement sequence with no drawn content still has a position: the
+ * text pen at the opening BDC, with the cell of one half-em character. */
+static void bp_actual_fallback_cell(const bp_mat *m, bool vertical, double fs, double th,
+                                    double rise, double fx[4], double fy[4]) {
+    double lo = vertical ? -fs : 0.0;
+    double hi = vertical ? 0.0 : 0.5 * fs * th;
+    double x0, y0, x1, y1;
+    bp_run_box_local(vertical, lo, hi, fs, rise, &x0, &y0, &x1, &y1);
+    const double lx[4] = {x0, x1, x1, x0};
+    const double ly[4] = {y1, y1, y0, y0};
+    for (int k = 0; k < 4; k++) bp_mat_apply(*m, lx[k], ly[k], &fx[k], &fy[k]);
+}
+
+static void bp_actual_frame_init(bp_actual_frame *f, const bp_mat *text_to_norm,
+                                 bool vertical, double fs, double th, double rise) {
+    memset(f, 0, sizeof(*f));
+    f->font_size = fs;
+    f->vertical = vertical;
+    bp_actual_geom_init(&f->geom, text_to_norm);
+    bp_actual_fallback_cell(text_to_norm, vertical, fs, th, rise, f->fb_x, f->fb_y);
+}
+
+/* The first shown run fixes the replacement's text-space frame. BDC may have
+ * opened before BT/Tm, so the frame captured at BDC is only a provisional
+ * page/text-state frame; graphic-only sequences keep using page axes. */
+static void bp_actual_note_text_frame(bp_text_ctx *tctx, const bp_mat *m) {
+    if (tctx->actual_owner < 0) return;
+    bp_actual_frame *f = &tctx->actual[tctx->actual_owner];
+    if (f->text_frame) return;
+    f->text_frame = true;
+    bp_actual_geom_set_frame(&f->geom, m);
+}
+
+/* Append one decoded cluster and its oriented cell quad to the sink. Budgets
+ * are checked before growing either array, so an aborted append never leaves a
+ * partial cluster: sink->text and sink->quads always describe the same prefix. */
+static bool bp_chars_append_cell(bp_char_sink *s, const char *utf8, size_t utf8_len,
+                                 uint32_t codepoint_count, const double qx[4],
+                                 const double qy[4], double fs, bool vertical) {
     if (!utf8 || utf8_len == 0) return true;
     if (s->len >= (int)BP_EXTRACT_BUDGET_CLUSTERS) {
         s->flags |= BP_EXTRACT_FLAG_CLUSTERS;
@@ -7326,6 +7608,41 @@ static bool bp_chars_emit(void *vctx, const char *utf8, size_t utf8_len,
         s->text_cap = nc;
     }
 
+    bp_char_quad *q = &s->quads[s->len];
+    memset(q, 0, sizeof(*q));
+    for (int k = 0; k < 4; k++) {
+        q->x[k] = bp_clampd(qx[k], 0.0, 1.0);
+        q->y[k] = bp_clampd(qy[k], 0.0, 1.0);
+    }
+    q->x0 = q->x[0]; q->x1 = q->x[0];
+    q->y0 = q->y[0]; q->y1 = q->y[0];
+    for (int k = 1; k < 4; k++) {
+        if (q->x[k] < q->x0) q->x0 = q->x[k];
+        if (q->x[k] > q->x1) q->x1 = q->x[k];
+        if (q->y[k] < q->y0) q->y0 = q->y[k];
+        if (q->y[k] > q->y1) q->y1 = q->y[k];
+    }
+    q->font_size = fs;
+    q->text_start = (uint32_t)s->text_len;
+    q->text_len = (uint32_t)utf8_len;
+    q->codepoint_count = codepoint_count;
+    q->flags = (vertical ? BP_CHAR_FLAG_VERTICAL : 0u) |
+               (codepoint_count > 1 ? BP_CHAR_FLAG_LIGATURE : 0u);
+    q->writing_mode = vertical ? 1u : 0u;
+
+    memcpy(s->text + s->text_len, utf8, utf8_len);
+    s->text_len += utf8_len;
+    s->text[s->text_len] = '\0';
+    s->len++;
+    return true;
+}
+
+static bool bp_chars_emit(void *vctx, const char *utf8, size_t utf8_len,
+                          uint32_t codepoint_count, uint32_t code, double advance) {
+    (void)code;
+    bp_chars_ctx *ctx = (bp_chars_ctx *)vctx;
+    if (!utf8 || utf8_len == 0) return true;
+
     /* Text cell in local text-showing space. The four corners are the local
      * TL, TR, BR, BL of the cell; after mapping they stay with the glyph when
      * Tm, CTM or the page /Rotate turns it. */
@@ -7352,53 +7669,83 @@ static bool bp_chars_emit(void *vctx, const char *utf8, size_t utf8_len,
         ctx->pen_y += advance;
     }
 
-    bp_char_quad *q = &s->quads[s->len];
-    memset(q, 0, sizeof(*q));
     const double lx[4] = {xmin, xmax, xmax, xmin};
     const double ly[4] = {ymax, ymax, ymin, ymin};
+    double qx[4], qy[4];
     for (int k = 0; k < 4; k++) {
-        double nx, ny;
-        bp_mat_apply(ctx->tm_norm, lx[k], ly[k], &nx, &ny);
-        q->x[k] = bp_clampd(nx, 0.0, 1.0);
-        q->y[k] = bp_clampd(ny, 0.0, 1.0);
+        bp_mat_apply(ctx->tm_norm, lx[k], ly[k], &qx[k], &qy[k]);
     }
-    q->x0 = q->x[0]; q->x1 = q->x[0];
-    q->y0 = q->y[0]; q->y1 = q->y[0];
-    for (int k = 1; k < 4; k++) {
-        if (q->x[k] < q->x0) q->x0 = q->x[k];
-        if (q->x[k] > q->x1) q->x1 = q->x[k];
-        if (q->y[k] < q->y0) q->y0 = q->y[k];
-        if (q->y[k] > q->y1) q->y1 = q->y[k];
-    }
-    q->font_size = ctx->fs;
-    q->text_start = (uint32_t)s->text_len;
-    q->text_len = (uint32_t)utf8_len;
-    q->codepoint_count = codepoint_count;
-    q->flags = (ctx->vertical ? BP_CHAR_FLAG_VERTICAL : 0u) |
-               (codepoint_count > 1 ? BP_CHAR_FLAG_LIGATURE : 0u);
-    q->writing_mode = ctx->vertical ? 1u : 0u;
 
-    memcpy(s->text + s->text_len, utf8, utf8_len);
-    s->text_len += utf8_len;
-    s->text[s->text_len] = '\0';
-    s->len++;
-    return true;
+    /* Inside /ActualText this cell is geometry of the replacement, not a
+     * cluster of its own. Budgets therefore count emitted clusters only. */
+    if (ctx->tctx && ctx->tctx->chars && ctx->tctx->actual_owner >= 0) {
+        bp_actual_geom_add_quad(&ctx->tctx->actual[ctx->tctx->actual_owner].geom, qx, qy);
+        ctx->captured = true;
+        return true;
+    }
+    return bp_chars_append_cell(ctx->sink, utf8, utf8_len, codepoint_count, qx, qy,
+                                ctx->fs, ctx->vertical);
+}
+
+/* Capture the cell box of one shown run (Tj/TJ) as geometry of the active
+ * /ActualText replacement. ulen is irrelevant: even undecodable glyphs draw
+ * and therefore contribute their cells. */
+static void bp_actual_capture_run(bp_text_ctx *tctx, const bp_mat *text_to_norm,
+                                  bool vertical, double lo, double hi, double fs,
+                                  double rise) {
+    if (tctx->actual_owner < 0) return;
+    bp_actual_frame *f = &tctx->actual[tctx->actual_owner];
+    if (!f->has_text_font) {
+        /* BDC commonly opens before BT/Tf; take size and writing mode from
+         * the first shown run rather than the stale default font at BDC. */
+        f->font_size = fs;
+        f->vertical = vertical;
+        f->has_text_font = true;
+    }
+    bp_actual_note_text_frame(tctx, text_to_norm);
+    double x0, y0, x1, y1;
+    bp_run_box_local(vertical, lo, hi, fs, rise, &x0, &y0, &x1, &y1);
+    const double lx[4] = {x0, x1, x1, x0};
+    const double ly[4] = {y1, y1, y0, y0};
+    double qx[4], qy[4];
+    for (int k = 0; k < 4; k++) bp_mat_apply(*text_to_norm, lx[k], ly[k], &qx[k], &qy[k]);
+    bp_actual_geom_add_quad(&f->geom, qx, qy);
+}
+
+static void bp_actual_capture_box(bp_text_ctx *tctx, double x0, double y0,
+                                  double x1, double y1) {
+    if (tctx->actual_owner < 0) return;
+    const double x[4] = {x0, x1, x1, x0};
+    const double y[4] = {y0, y0, y1, y1};
+    bp_actual_geom_add_quad(&tctx->actual[tctx->actual_owner].geom, x, y);
 }
 
 /* Decode one shown string into clusters and move the text matrix by the whole
  * run's advance, exactly as the span path does. Returns false only when the
  * sink aborted (its flags say why); the caller then stops the walk. */
-static bool bp_chars_run_string(bp_char_sink *sink, bp_gstate *gs,
+static bool bp_chars_run_string(bp_text_ctx *tctx, bp_gstate *gs,
                                 const uint8_t *s, size_t len) {
+    if (len == 0) return true;
+    bp_char_sink *sink = tctx->chars;
     double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
     bp_chars_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.sink = sink;
+    ctx.tctx = tctx;
     ctx.tm_norm = bp_mat_mul(gs->tm, gs->ctm);
     ctx.fs = fs;
     ctx.th = gs->h_scale / 100.0;
     ctx.rise = gs->text_rise;
     ctx.vertical = bp_font_vertical(gs->pdf_font) ? true : false;
+    if (tctx->actual_owner >= 0) {
+        bp_actual_frame *af = &tctx->actual[tctx->actual_owner];
+        if (!af->has_text_font) {
+            af->font_size = fs;
+            af->vertical = ctx.vertical;
+            af->has_text_font = true;
+        }
+        bp_actual_note_text_frame(tctx, &ctx.tm_norm);
+    }
 
     bool complete = true;
     double total_advance = 0.0;
@@ -7420,6 +7767,14 @@ static bool bp_chars_run_string(bp_char_sink *sink, bp_gstate *gs,
                 break;
             }
         }
+    }
+    if (tctx->actual_owner >= 0 && !ctx.captured) {
+        /* The font produced no cluster (unresolved glyphs), but the shown
+         * string still occupies a cell inside the replacement. */
+        bp_actual_capture_run(tctx, &ctx.tm_norm, ctx.vertical,
+                              total_advance < 0.0 ? total_advance : 0.0,
+                              total_advance > 0.0 ? total_advance : 0.0,
+                              fs, ctx.rise);
     }
     if (total_advance != 0.0) {
         bp_mat adv = ctx.vertical
@@ -7445,6 +7800,201 @@ static void bp_text_form_mark_empty(bp_text_ctx *tctx, int obj_num) {
     }
 }
 
+/* ---- Marked-content operator helpers ---- */
+
+/* Resolve the property list of BDC/DP to its /ActualText value. The operand
+ * is either an inline dictionary or a name in the current /Properties
+ * resource subdictionary. Returns NULL when there is no valid string. */
+static const bp_val *bp_actual_value(bp_doc *doc, bp_arena *arena, bp_res_cache *rc,
+                                     const bp_val *resources, const bp_tok_buf *tb,
+                                     const bp_op_val *prop) {
+    if (!prop) return NULL;
+    const bp_val *dict = NULL;
+    if (prop->kind == TOK_DICT) {
+        if (prop->u.raw.ptr && prop->u.raw.len > 0) {
+            size_t pos = 0;
+            bp_val *v = bp_parse_obj_at(doc, arena, prop->u.raw.ptr, prop->u.raw.len, &pos);
+            if (v && v->type == BP_VAL_DICT) dict = v;
+        }
+    } else if (prop->kind == TOK_NAME) {
+        bp_val *v = bp_res_lookup(rc, doc, arena, resources, "Properties",
+                                  bp_op_name(tb, prop));
+        if (v) {
+            v = bp_resolve(doc, arena, v);
+            if (v && v->type == BP_VAL_DICT) dict = v;
+        }
+    }
+    if (!dict) return NULL;
+    const bp_val *av = bp_dict_get_resolved(doc, arena, dict, "ActualText");
+    return (av && av->type == BP_VAL_STR) ? av : NULL;
+}
+
+/* Emit a completed replacement frame. Empty /ActualText suppresses its
+ * content and emits nothing; a non-empty one becomes one span (or, in quad
+ * mode, one cluster that expands to its Unicode scalars). */
+static void bp_actual_emit_frame(bp_text_ctx *tctx, bp_span_vec *vec,
+                                 bp_actual_frame *f) {
+    if (!f->owner || f->text_len == 0 || !f->text) return;
+    bp_actual_geom *g = &f->geom;
+    bool used_fallback = !g->has;
+    if (used_fallback) bp_actual_geom_add_quad(g, f->fb_x, f->fb_y);
+
+    if (tctx->chars) {
+        double qx[4], qy[4];
+        if (g->framed && (f->text_frame || used_fallback)) {
+            /* Frame v follows local +y (up in PDF text space), so the
+             * projected top edge is b1 and the bottom edge is b0. */
+            const double aa[4] = {g->a0, g->a1, g->a1, g->a0};
+            const double bb[4] = {g->b1, g->b1, g->b0, g->b0};
+            for (int k = 0; k < 4; k++) {
+                qx[k] = g->fx + aa[k] * g->ux + bb[k] * g->vx;
+                qy[k] = g->fy + aa[k] * g->uy + bb[k] * g->vy;
+            }
+        } else {
+            const double ax[4] = {g->x0, g->x1, g->x1, g->x0};
+            const double ay[4] = {g->y0, g->y0, g->y1, g->y1};
+            memcpy(qx, ax, sizeof(qx));
+            memcpy(qy, ay, sizeof(qy));
+        }
+        if (!bp_chars_append_cell(tctx->chars, f->text, f->text_len, f->cp_count,
+                                  qx, qy, f->font_size, f->vertical)) {
+            tctx->budget_hit = true;
+        }
+    } else {
+        if (vec->len >= (int)BP_TEXT_MAX_SPANS) {
+            bp_text_budget_hit(tctx, BP_EXTRACT_FLAG_RUNS);
+            return;
+        }
+        bp_span_vec_push(vec, f->text, f->text_len, g->x0, g->y0, g->x1, g->y1,
+                         f->font_size);
+        if (vec->failed) bp_text_budget_hit(tctx, BP_EXTRACT_FLAG_ALLOC);
+    }
+}
+
+static void bp_actual_push(bp_text_ctx *tctx, bp_doc *doc, bp_arena *arena,
+                           bp_res_cache *rc, const bp_val *resources,
+                           const bp_tok_buf *tb, const bp_op_val *prop,
+                           const bp_gstate *gs) {
+    if (tctx->actual_extra > 0) {
+        tctx->actual_extra++;
+        return;
+    }
+    if (tctx->actual_len >= BP_ACTUAL_DEPTH) {
+        tctx->actual_extra = 1;
+        return;
+    }
+    bp_actual_frame *f = &tctx->actual[tctx->actual_len++];
+    double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+    bool vertical = bp_font_vertical(gs->pdf_font) ? true : false;
+    bp_mat tn = bp_mat_mul(gs->tm, gs->ctm);
+    bp_actual_frame_init(f, &tn, vertical, fs, gs->h_scale / 100.0, gs->text_rise);
+
+    /* An enclosing replacement already covers this sequence, including any
+     * nested /ActualText of its own. */
+    if (tctx->actual_owner >= 0) return;
+    const bp_val *av = bp_actual_value(doc, arena, rc, resources, tb, prop);
+    if (!av) return;
+    char *txt = NULL;
+    size_t tlen = 0;
+    if (!bp_actual_decode(av, &txt, &tlen)) {
+        bp_text_budget_hit(tctx, BP_EXTRACT_FLAG_ALLOC);
+        return;
+    }
+    f->owner = true;
+    f->text = txt;
+    f->text_len = tlen;
+    f->cp_count = bp_actual_cp_count(txt, tlen);
+    tctx->actual_owner = tctx->actual_len - 1;
+}
+
+static void bp_actual_pop(bp_text_ctx *tctx, bp_span_vec *vec, bool emit) {
+    if (tctx->actual_extra > 0) {
+        tctx->actual_extra--;
+        return;
+    }
+    if (tctx->actual_len <= 0) return;
+    int idx = tctx->actual_len - 1;
+    bp_actual_frame *f = &tctx->actual[idx];
+    if (tctx->actual_owner == idx) {
+        if (emit && !tctx->budget_hit) bp_actual_emit_frame(tctx, vec, f);
+        tctx->actual_owner = -1;
+    }
+    free(f->text);
+    f->text = NULL;
+    f->text_len = 0;
+    tctx->actual_len--;
+}
+
+/* DP marks a point rather than a sequence. With no enclosing replacement its
+ * /ActualText is emitted at once, using the same cell fallback as an empty
+ * BDC...EMC. MP has no property list and is ignored. */
+static void bp_actual_point(bp_text_ctx *tctx, bp_span_vec *vec, bp_doc *doc,
+                            bp_arena *arena, bp_res_cache *rc, const bp_val *resources,
+                            const bp_tok_buf *tb, const bp_op_val *prop,
+                            const bp_gstate *gs) {
+    if (tctx->actual_owner >= 0) return;
+    const bp_val *av = bp_actual_value(doc, arena, rc, resources, tb, prop);
+    if (!av) return;
+    char *txt = NULL;
+    size_t tlen = 0;
+    if (!bp_actual_decode(av, &txt, &tlen)) {
+        bp_text_budget_hit(tctx, BP_EXTRACT_FLAG_ALLOC);
+        return;
+    }
+    if (tlen == 0) { free(txt); return; }
+    bp_actual_frame f;
+    double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+    bool vertical = bp_font_vertical(gs->pdf_font) ? true : false;
+    bp_mat tn = bp_mat_mul(gs->tm, gs->ctm);
+    bp_actual_frame_init(&f, &tn, vertical, fs, gs->h_scale / 100.0, gs->text_rise);
+    f.owner = true;
+    f.text = txt;
+    f.text_len = tlen;
+    f.cp_count = bp_actual_cp_count(txt, tlen);
+    bp_actual_emit_frame(tctx, vec, &f);
+    free(txt);
+}
+
+/* ---- Path bounds for graphic-only replacements ----
+ * ActualText is also used for outlined text and plotted vector strokes. Keep
+ * the current path's bounds in normalized page space so a paint inside the
+ * sequence gives the replacement a real box. Curves use their control-point
+ * hull, which is tight enough for a highlight and exact for line/rectangle
+ * paths. */
+typedef struct bp_actual_path {
+    bool has;
+    double x0, y0, x1, y1;
+} bp_actual_path;
+
+static void bp_actual_path_xy(bp_actual_path *pb, const bp_mat *ctm, double x, double y) {
+    double nx, ny;
+    bp_mat_apply(*ctm, x, y, &nx, &ny);
+    if (!pb->has) {
+        pb->has = true;
+        pb->x0 = pb->x1 = nx;
+        pb->y0 = pb->y1 = ny;
+        return;
+    }
+    if (nx < pb->x0) pb->x0 = nx;
+    if (nx > pb->x1) pb->x1 = nx;
+    if (ny < pb->y0) pb->y0 = ny;
+    if (ny > pb->y1) pb->y1 = ny;
+}
+
+static void bp_actual_path_pair(bp_actual_path *pb, const bp_mat *ctm,
+                                const bp_op_val *ops, int n_ops, int first) {
+    bp_actual_path_xy(pb, ctm, bp_op_num(ops, n_ops, first, 0.0),
+                      bp_op_num(ops, n_ops, first + 1, 0.0));
+}
+
+static bool bp_stream_has_marked_props(const uint8_t *d, size_t n) {
+    for (size_t i = 0; i + 3 <= n; i++) {
+        if (d[i] == 'B' && d[i + 1] == 'D' && d[i + 2] == 'C') return true;
+        if (d[i] == 'D' && d[i + 1] == 'P') return true;
+    }
+    return false;
+}
+
 static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                                    const uint8_t *stream_data, size_t stream_len,
                                    const bp_val *resources, bp_mat base_ctm,
@@ -7464,6 +8014,13 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
     bp_gstate_init_default(&gs_stack[0], base_ctm);
+
+    int actual_base = tctx->actual_len;
+    int actual_extra_base = tctx->actual_extra;
+    bool track_paths = tctx->actual_owner >= 0 || depth > 0 ||
+                       bp_stream_has_marked_props(stream_data, stream_len);
+    bp_actual_path path_b;
+    memset(&path_b, 0, sizeof(path_b));
 
     bp_op_val ops[BP_MAX_OPS];
     int n_ops = 0;
@@ -7501,6 +8058,21 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             if (gs_top + 1 < BP_MAX_GSTATE) { gs_stack[gs_top + 1] = *gs; gs_top++; }
         } else if (strcmp(op, "Q") == 0) {
             if (gs_top > 0) gs_top--;
+        } else if (strcmp(op, "BMC") == 0) {
+            bp_actual_push(tctx, doc, arena, &rc, resources, &tb, NULL, gs);
+        } else if (strcmp(op, "BDC") == 0) {
+            const bp_op_val *prop = (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME)
+                                        ? &ops[n_ops - 1] : NULL;
+            bp_actual_push(tctx, doc, arena, &rc, resources, &tb, prop, gs);
+        } else if (strcmp(op, "EMC") == 0) {
+            /* A Form XObject's content is its own marked-content stream. */
+            if (tctx->actual_len > actual_base) bp_actual_pop(tctx, vec, true);
+        } else if (strcmp(op, "DP") == 0) {
+            const bp_op_val *prop = (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME)
+                                        ? &ops[n_ops - 1] : NULL;
+            bp_actual_point(tctx, vec, doc, arena, &rc, resources, &tb, prop, gs);
+        } else if (strcmp(op, "MP") == 0) {
+            /* Marked point without a property list: nothing to replace. */
         } else if (strcmp(op, "cm") == 0 && n_ops >= 6) {
             bp_mat m = {
                 bp_op_num(ops, n_ops, n_ops - 6, 1.0), bp_op_num(ops, n_ops, n_ops - 5, 0.0),
@@ -7564,8 +8136,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
                 const uint8_t *s = tb.str_buf + ops[n_ops - 1].u.str.off;
                 size_t slen = ops[n_ops - 1].u.str.len;
+                if (slen > 0) tctx->content_seq++;
                 if (tctx->chars) {
-                    if (!bp_chars_run_string(tctx->chars, gs, s, slen)) {
+                    if (!bp_chars_run_string(tctx, gs, s, slen)) {
                         tctx->budget_hit = true;
                         break;
                     }
@@ -7575,12 +8148,21 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                     double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
                     bool vertical = bp_font_vertical(gs->pdf_font);
                     bool cut = false;
+                    bool actual = tctx->actual_owner >= 0;
                     size_t ulen = bp_extract_run(gs, s, slen, ubuf, sizeof(ubuf), fs, &adv, &cut);
-                    if (cut) tctx->flags |= BP_EXTRACT_FLAG_TEXT;
+                    if (cut && !actual) tctx->flags |= BP_EXTRACT_FLAG_TEXT;
                     bp_mat text_to_norm = bp_mat_mul(gs->tm, gs->ctm);
-                    bp_push_run_box(vec, ubuf, ulen, &text_to_norm, vertical,
-                                    adv < 0.0 ? adv : 0.0, adv > 0.0 ? adv : 0.0,
-                                    fs, gs->text_rise);
+                    if (actual) {
+                        if (slen > 0) {
+                            bp_actual_capture_run(tctx, &text_to_norm, vertical,
+                                                  adv < 0.0 ? adv : 0.0, adv > 0.0 ? adv : 0.0,
+                                                  fs, gs->text_rise);
+                        }
+                    } else {
+                        bp_push_run_box(vec, ubuf, ulen, &text_to_norm, vertical,
+                                        adv < 0.0 ? adv : 0.0, adv > 0.0 ? adv : 0.0,
+                                        fs, gs->text_rise);
+                    }
                     bp_mat m_adv = vertical ? (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, adv}
                                             : (bp_mat){1.0, 0.0, 0.0, 1.0, adv, 0.0};
                     gs->tm = bp_mat_mul(m_adv, gs->tm);
@@ -7599,7 +8181,8 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                         if (it->kind == TOK_STR) {
                             const uint8_t *s = tb.str_buf + it->u.str.off;
                             size_t slen = it->u.str.len;
-                            if (!bp_chars_run_string(tctx->chars, gs, s, slen)) {
+                            if (slen > 0) tctx->content_seq++;
+                            if (!bp_chars_run_string(tctx, gs, s, slen)) {
                                 aborted = true;
                                 break;
                             }
@@ -7618,17 +8201,20 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                 } else {
                     size_t ulen = 0;
                     double pen = 0.0, pen_lo = 0.0, pen_hi = 0.0;
+                    bool actual = tctx->actual_owner >= 0;
+                    bool any_show = false;
                     bp_mat start_mat = bp_mat_mul(gs->tm, gs->ctm);
                     for (size_t k = 0; k < cnt; k++) {
                         bp_op_val *it = &tb.arr_buf[st + k];
                         if (it->kind == TOK_STR) {
                             const uint8_t *s = tb.str_buf + it->u.str.off;
                             size_t slen = it->u.str.len;
+                            if (slen > 0) { any_show = true; tctx->content_seq++; }
                             double adv;
                             bool cut = false;
                             ulen += bp_extract_run(gs, s, slen, ubuf + ulen,
                                                    sizeof(ubuf) - ulen, fs, &adv, &cut);
-                            if (cut) tctx->flags |= BP_EXTRACT_FLAG_TEXT;
+                            if (cut && !actual) tctx->flags |= BP_EXTRACT_FLAG_TEXT;
                             pen += adv;
                             if (pen < pen_lo) pen_lo = pen;
                             if (pen > pen_hi) pen_hi = pen;
@@ -7636,7 +8222,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                                                     : (bp_mat){1.0, 0.0, 0.0, 1.0, adv, 0.0};
                             gs->tm = bp_mat_mul(m_adv, gs->tm);
                         } else if (it->kind == TOK_NUM) {
-                            if (it->u.num < -150.0) {
+                            if (it->u.num < -150.0 && !actual) {
                                 if (ulen + 2 < sizeof(ubuf)) ubuf[ulen++] = ' ';
                                 else tctx->flags |= BP_EXTRACT_FLAG_TEXT;
                             }
@@ -7652,8 +8238,15 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                             gs->tm = bp_mat_mul(adv, gs->tm);
                         }
                     }
-                    bp_push_run_box(vec, ubuf, ulen, &start_mat, vertical, pen_lo, pen_hi,
-                                    fs, gs->text_rise);
+                    if (actual) {
+                        if (any_show) {
+                            bp_actual_capture_run(tctx, &start_mat, vertical, pen_lo, pen_hi,
+                                                  fs, gs->text_rise);
+                        }
+                    } else {
+                        bp_push_run_box(vec, ubuf, ulen, &start_mat, vertical, pen_lo, pen_hi,
+                                        fs, gs->text_rise);
+                    }
                 }
             }
         } else if (strcmp(op, "Do") == 0 && n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
@@ -7676,46 +8269,82 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                     } else {
                         const bp_val *own_res = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Resources");
                         const bp_val *fres = (own_res && own_res->type == BP_VAL_DICT) ? own_res : resources;
-                        bool f_has_font_or_xobj = false;
-                        if (fres && fres->type == BP_VAL_DICT) {
-                            if (bp_dict_get_resolved(doc, arena, fres, "Font") ||
-                                bp_dict_get_resolved(doc, arena, fres, "XObject")) {
-                                f_has_font_or_xobj = true;
-                            }
+                        /* A Form without /Font or /XObject can still carry /ActualText
+                         * or an inline BDC dictionary over vector outlines, so only an
+                         * actual scan may prove it empty. */
+                        tctx->forms_visited++;
+                        bp_mat fm = bp_mat_identity();
+                        bp_val *mv = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Matrix");
+                        if (mv) bp_read_matrix(doc, arena, mv, &fm);
+                        size_t flen = 0;
+                        uint8_t *fdata = bp_decode_stream(doc, arena, xobj, &flen);
+                        int before_len = vec->len;
+                        int before_clusters = tctx->chars ? tctx->chars->len : 0;
+                        bool before_hit = tctx->budget_hit;
+                        unsigned long long before_content = tctx->content_seq;
+                        if (fdata && flen > 0) {
+                            bp_extract_stream_text(doc, arena, fdata, flen, fres,
+                                                   bp_mat_mul(fm, gs->ctm), vec, depth + 1, tctx);
                         }
-                        if (!f_has_font_or_xobj) {
+                        free(fdata);
+                        /* When an enclosing /ActualText is active, the Form can
+                         * contribute geometry without adding a span or cluster;
+                         * it must not be cached as empty. */
+                        if (tctx->actual_owner < 0 &&
+                            vec->len == before_len &&
+                            (!tctx->chars || tctx->chars->len == before_clusters) &&
+                            tctx->content_seq == before_content &&
+                            !tctx->budget_hit && !before_hit) {
                             bp_text_form_mark_empty(tctx, fobj);
-                        } else {
-                            tctx->forms_visited++;
-                            bp_mat fm = bp_mat_identity();
-                            bp_val *mv = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Matrix");
-                            if (mv) bp_read_matrix(doc, arena, mv, &fm);
-                            size_t flen = 0;
-                            uint8_t *fdata = bp_decode_stream(doc, arena, xobj, &flen);
-                            int before_len = vec->len;
-                            int before_clusters = tctx->chars ? tctx->chars->len : 0;
-                            bool before_hit = tctx->budget_hit;
-                            if (fdata && flen > 0) {
-                                bp_extract_stream_text(doc, arena, fdata, flen, fres,
-                                                       bp_mat_mul(fm, gs->ctm), vec, depth + 1, tctx);
-                            }
-                            free(fdata);
-                            if (vec->len == before_len &&
-                                (!tctx->chars || tctx->chars->len == before_clusters) &&
-                                !tctx->budget_hit && !before_hit) {
-                                bp_text_form_mark_empty(tctx, fobj);
-                            }
                         }
                     }
                 }
             }
+        } else if (track_paths && n_ops >= 2 &&
+                   (strcmp(op, "m") == 0 || strcmp(op, "l") == 0)) {
+            bp_actual_path_pair(&path_b, &gs->ctm, ops, n_ops, n_ops - 2);
+        } else if (track_paths && n_ops >= 6 && strcmp(op, "c") == 0) {
+            for (int j = n_ops - 6; j <= n_ops - 2; j += 2)
+                bp_actual_path_pair(&path_b, &gs->ctm, ops, n_ops, j);
+        } else if (track_paths && n_ops >= 4 &&
+                   (strcmp(op, "v") == 0 || strcmp(op, "y") == 0)) {
+            bp_actual_path_pair(&path_b, &gs->ctm, ops, n_ops, n_ops - 4);
+            bp_actual_path_pair(&path_b, &gs->ctm, ops, n_ops, n_ops - 2);
+        } else if (track_paths && n_ops >= 4 && strcmp(op, "re") == 0) {
+            double x = bp_op_num(ops, n_ops, n_ops - 4, 0.0);
+            double y = bp_op_num(ops, n_ops, n_ops - 3, 0.0);
+            double w = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
+            double h = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
+            bp_actual_path_xy(&path_b, &gs->ctm, x, y);
+            bp_actual_path_xy(&path_b, &gs->ctm, x + w, y);
+            bp_actual_path_xy(&path_b, &gs->ctm, x + w, y + h);
+            bp_actual_path_xy(&path_b, &gs->ctm, x, y + h);
+        } else if (track_paths &&
+                   (strcmp(op, "f") == 0 || strcmp(op, "F") == 0 || strcmp(op, "f*") == 0 ||
+                    strcmp(op, "S") == 0 || strcmp(op, "s") == 0 ||
+                    strcmp(op, "B") == 0 || strcmp(op, "B*") == 0 ||
+                    strcmp(op, "b") == 0 || strcmp(op, "b*") == 0)) {
+            if (path_b.has) {
+                tctx->content_seq++;
+                bp_actual_capture_box(tctx, path_b.x0, path_b.y0, path_b.x1, path_b.y1);
+            }
+            path_b.has = false;
+        } else if (track_paths && strcmp(op, "n") == 0) {
+            path_b.has = false;
         } else if (strcmp(op, "BI") == 0) {
+            tctx->content_seq++;
             bp_skip_inline_image(&p, &end, NULL);
         }
 
         n_ops = 0;
         bp_tok_buf_reset(&tb);
     }
+    /* A stream's marked-content sequences cannot leak into its caller. Close
+     * any frames this stream left open (emit only on a normal end, never
+     * after a budget cut), then restore its scope floor. */
+    bool cut = tctx->budget_hit;
+    while (tctx->actual_len > actual_base) bp_actual_pop(tctx, vec, !cut);
+    tctx->actual_extra = actual_extra_base;
     bp_tok_buf_free(&tb);
 }
 
@@ -7952,9 +8581,10 @@ static int bp_extract_core(bp_doc *doc, int page_idx, bool want_chars,
     }
 
     /* Guard against decompressing massive multi-hundred-MB vector-only streams (e.g. CAD/quadtree
-     * sheets) into RAM during text extraction: skip if no fonts/XObjects exist or stream > 4 MiB raw.
-     * A page that has fonts/XObjects and exceeds the raw budget is a bounded skip, reported as
-     * BP_EXTRACT_FLAG_CONTENT_SIZE rather than an empty successful extraction. */
+     * sheets) into RAM during text extraction: skip streams > 4 MiB raw, reported as a bounded skip
+     * with BP_EXTRACT_FLAG_CONTENT_SIZE rather than an empty successful extraction. Pages without
+     * /Font or /XObject still take this walk: /ActualText may describe plotted vector outlines
+     * (KiCad schematics) or sit on an otherwise empty marked-content sequence. */
     bp_val *contents = bp_dict_get_resolved(doc, &arena, page.page_dict, "Contents");
     size_t total_raw = 0;
     if (contents) {
@@ -7967,21 +8597,13 @@ static int bp_extract_core(bp_doc *doc, int page_idx, bool want_chars,
             }
         }
     }
-    bool has_font_or_xobj = false;
-    if (page.resources && page.resources->type == BP_VAL_DICT) {
-        if (bp_dict_get_resolved(doc, &arena, page.resources, "Font") ||
-            bp_dict_get_resolved(doc, &arena, page.resources, "XObject")) {
-            has_font_or_xobj = true;
-        }
-    }
-
     bp_span_vec vec;
     memset(&vec, 0, sizeof(vec));
     bp_char_sink sink;
     memset(&sink, 0, sizeof(sink));
     uint32_t flags = 0;
 
-    if (total_raw != 0 && has_font_or_xobj) {
+    if (total_raw != 0) {
         if (total_raw > BP_EXTRACT_BUDGET_CONTENT_BYTES) {
             flags = BP_EXTRACT_FLAG_CONTENT_SIZE;
         } else {
@@ -7992,6 +8614,7 @@ static int bp_extract_core(bp_doc *doc, int page_idx, bool want_chars,
                 bp_text_ctx tctx;
                 memset(&tctx, 0, sizeof(tctx));
                 tctx.chars = want_chars ? &sink : NULL;
+                tctx.actual_owner = -1;
                 bp_extract_stream_text(doc, &arena, sdata, slen, page.resources, norm_ctm,
                                        &vec, 0, &tctx);
                 flags |= tctx.flags;
