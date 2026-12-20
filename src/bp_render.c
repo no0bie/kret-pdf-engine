@@ -4696,10 +4696,14 @@ static void bp_show_type3(bp_doc *doc, bp_arena *arena, const bp_val *fallback_r
 
     uint32_t local_budget = BP_TYPE3_GLYPH_BUDGET;
     uint32_t *budget = gs->type3_budget ? gs->type3_budget : &local_budget;
-    /* Text rendering modes 3 (invisible) and 7 (clip only) do not execute glyph
-     * descriptions for Type 3 fonts; the pen still advances below. */
+    /* Only rendering mode 3 (neither fill nor stroke text) has any effect on
+     * text shown with a Type 3 font (ISO 32000-1 9.3.6, 9.6.5): the glyph
+     * description is not executed, but the pen still advances below. Modes 4
+     * to 7 do not add Type 3 glyphs to the caller's text clip and mode 7
+     * paints like mode 0 rather than being skipped. A CharProc's own graphics
+     * and nested text still see render_mode inherited as graphics state. */
     bool may_paint = gs->type3_depth < BP_TYPE3_MAX_NESTING &&
-                     gs->render_mode != 3 && gs->render_mode != 7;
+                     gs->render_mode != 3;
 
     const double fs = gs->font_size;
     double pen = 0.0;

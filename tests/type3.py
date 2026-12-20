@@ -11,8 +11,9 @@ Ghostscript and Poppler when those tools are installed.
 Focused cases then cover the FontMatrix, Encoding variants (/Differences,
 BaseEncoding, WinAnsi/MacRoman/Symbol/Standard names), resource inheritance
 (font /Resources vs Tf context vs form /Resources), inherited and glyph-local
-clipping, graphics-state inheritance/override, text-state operators, d0/d1
-width fallback, recursion bounding and the unsupported-font fallback.
+clipping, graphics-state inheritance/override, text-state operators, text
+rendering modes 0-7 (only mode 3 affects Type 3 text), d0/d1 width fallback,
+recursion bounding and the unsupported-font fallback.
 
 Usage: python3 tests/type3.py /path/to/libkret_pdf_engine.so [--dump DIR]
 """
@@ -945,6 +946,66 @@ def test_text_state_clip(lib):
     check_pair("text state + clip", lib, t3_pdf, ref_pdf, int(W * S), int(H * S))
 
 
+def test_render_modes(lib):
+    """Text rendering modes 0-7 on Type 3 text.
+
+    ISO 32000-1 9.3.6: only mode 3 affects text displayed in a Type 3 font. Modes
+    1, 2 and 4-7 execute the CharProc exactly like mode 0; modes 4-7 add nothing
+    to the caller's text clip and do not clip later page content. Mode 3 does not
+    execute the CharProc, while the pen advances to the next glyph.
+    """
+    print("case: text rendering modes 0-7 on Type 3 text (only mode 3 has an effect)")
+    fm = (0.001, 0.0, 0.0, 0.001, 0.0, 0.0)
+    W, H, S = 480.0, 140.0, 2
+    CW = 60.0
+    fs = 30.0
+    gs = 800.0 * fm[0] * fs
+    top_y = 96.0
+    bot_y = 22.0
+    red, blue, bg = "0.85 0.1 0.1 rg", "0.1 0.25 0.85 rg", "0.93 0.93 0.93 rg"
+
+    pdf = PDF()
+    res = pdf.reserve()
+    # Glyph artwork inherits the current fill colour from the text-showing state.
+    font = add_t3_font(pdf, [("g", "800 0 d0", "0 0 800 800 re f")], fm=fm, widths=[800],
+                       first=1, encoding="<< /Type /Encoding /Differences [1 /g] >>",
+                       bbox=(0, 0, 800, 800))
+    ops = [bg, f"0 0 {fnum(W)} {fnum(H)} re f"]
+    # Top row: glyph artwork only. Every mode except 3 must show the red square.
+    # Mode 3 is followed in the same text object by mode 0: the invisible glyph
+    # must not paint, yet it must advance the pen to the second square's position.
+    for mode in range(8):
+        x = mode * CW + 8.0
+        if mode == 3:
+            ops += [red, f"BT /FT {fnum(fs)} Tf 3 Tr 1 0 0 1 {fnum(x)} {fnum(top_y)} Tm "
+                         f"<01> Tj 0 Tr <01> Tj ET"]
+        else:
+            ops += [red, f"BT /FT {fnum(fs)} Tf {mode} Tr 1 0 0 1 {fnum(x)} {fnum(top_y)} Tm <01> Tj ET"]
+    # Bottom row: a blue fill covers the whole cell after ET. Modes 4-7 must not
+    # have accumulated a Type 3 text clip that clips this fill (or later cells).
+    for mode in range(8):
+        x = mode * CW + 8.0
+        ops += [red, f"BT /FT {fnum(fs)} Tf {mode} Tr 1 0 0 1 {fnum(x)} {fnum(bot_y)} Tm <01> Tj ET",
+                blue, f"{fnum(mode * CW + 2.0)} 12 56 48 re f"]
+    cid = pdf.add_stream("\n".join(ops))
+    pdf.set(res, f"<< /Font << /FT {font} 0 R >> >>")
+    t3_pdf = finish_doc(pdf, W, H, res, cid)
+
+    # Independent reference: plain rectangles at the positions the glyphs map to.
+    rops = [bg, f"0 0 {fnum(W)} {fnum(H)} re f", red]
+    for mode in range(8):
+        x = mode * CW + 8.0
+        if mode == 3:
+            x += gs
+        rops.append(f"{fnum(x)} {fnum(top_y)} {fnum(gs)} {fnum(gs)} re f")
+    rops.append(blue)
+    for mode in range(8):
+        rops.append(f"{fnum(mode * CW + 2.0)} 12 56 48 re f")
+    rcid = pdf.add_stream("\n".join(rops))
+    ref_pdf = finish_doc(pdf, W, H, res, rcid)
+    check_pair("render modes 0-7", lib, t3_pdf, ref_pdf, int(W * S), int(H * S))
+
+
 def test_widths_fallback(lib):
     """d0 width fallback when /Widths is absent, /Widths precedence, and .notdef fallback."""
     print("case: widths (d0 fallback, /Widths priority, .notdef fallback)")
@@ -1077,6 +1138,7 @@ def main():
     test_encodings(lib)
     test_resources(lib)
     test_text_state_clip(lib)
+    test_render_modes(lib)
     test_widths_fallback(lib)
     test_recursion_bound(lib)
     test_fallback(lib)
