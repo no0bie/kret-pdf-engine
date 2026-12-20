@@ -341,8 +341,248 @@ static void test_simple_fallback(void) {
             double adv = 0;
             static const uint8_t bytes[] = {0x01, 0x02, 0x03, 0x41};
             size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
-            CHECK(n == 9);
-            CHECK_STR(out, "\xEF\xAC\x81\xE2\x82\xAC\xC3\x81" "A");
+            CHECK(n == 8);
+            CHECK_STR(out, "fi\xE2\x82\xAC\xC3\x81" "A");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        /* Ligature glyph names become all of their letters, not U+FB00..FB04:
+         * both the AGL names (/fi, /ffi) and the TeX-style names (/f_i). */
+        pdf_t p = {0};
+        simple_pdf(&p,
+                   "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding "
+                   "/Differences [1 /fi /fl /ff /ffi /ffl /f_i /f_f_i] >>",
+                   NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x41};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == strlen("fiflffffifl" "fifffi" "A"));
+            CHECK_STR(out, "fi" "fl" "ff" "ffi" "ffl" "fi" "ffi" "A");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        /* MacRomanEncoding's fi/fl bytes hold U+FB01/U+FB02; without
+         * ToUnicode they extract as the two letters, as viewers do. */
+        pdf_t p = {0};
+        simple_pdf(&p, "/Encoding /MacRomanEncoding", NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0xDE, 0xDF, 0x83};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK_STR(out, "fifl\xC3\x89");
+            CHECK(n == strlen(out));
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+}
+
+static const char VALUE_BF[] =
+    "/CIDInit /ProcSet findresource begin\n"
+    "12 dict begin\n"
+    "begincmap\n"
+    "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+    "20 beginbfchar\n"
+    "<41> <0058>\n"
+    "<0042> <0059>\n"
+    "<00000043> <005A>\n"
+    "<44> <0056>\n"
+    "<0044> <0057>\n"
+    "<0045> <0055>\n"
+    "<0045> <0054>\n"
+    "<0046> <0053>\n"
+    "<0146> <0072>\n"
+    "<0047> <FFFF>\n"
+    "<0048> <FDD0>\n"
+    "<0049> <D83DDE00>\n"
+    "<014A> <0071>\n"
+    "<4B> <FB02>\n"
+    "<004C> <00660069>\n"
+    "<004D> <0051>\n"
+    "<4D> <0052>\n"
+    "<00004D> <0053>\n"
+    "<004E> <0054>\n"
+    "<0000004E> <0055>\n"
+    "endbfchar\n"
+    "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+
+/* A simple font reads one-byte codes. Its ToUnicode keys match at that width
+ * first; a key padded with leading zero bytes (<0042>, <00000043>) is a
+ * fallback only when no exact key exists, so <44> beats a later <0044>. A key
+ * whose high byte is nonzero (<0146>) is a different code. Noncharacters and
+ * lone surrogates in destinations become U+FFFD; a ToUnicode mapping to a
+ * ligature scalar is kept as written, while an unmapped /fi glyph name (or
+ * MacRoman fi/fl) expands to its letters for extraction only. */
+static void test_cmap_values_and_ligatures(void) {
+    pdf_t p = {0};
+    simple_pdf(&p, "/Encoding /WinAnsiEncoding", VALUE_BF, NULL, 0);
+    buf pdf = emit_pdf(&p);
+    opened o;
+    if (open_font(&o, &pdf) == 0) {
+        char out[128] = {0};
+        double adv = 0;
+        static const uint8_t bytes[] = {0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+                                        0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E};
+        size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+        CHECK_STR(out, "XYZVTS" "\xEF\xBF\xBD\xEF\xBF\xBD" "\xF0\x9F\x98\x80" "J"
+                       "\xEF\xAC\x82" "fi" "RU");
+        CHECK(n == strlen(out));
+        close_font(&o);
+    }
+    free(pdf.p);
+    pdf_free(&p);
+}
+
+static const char CID_WIDTH_BF[] =
+    "/CIDInit /ProcSet findresource begin\n"
+    "12 dict begin\n"
+    "begincmap\n"
+    "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+    "6 beginbfchar\n"
+    "<0041> <0058>\n"
+    "<42> <0059>\n"
+    "<00000043> <005A>\n"
+    "<0045> <00660069>\n"
+    "<0046> <0051>\n"
+    "<46> <0052>\n"
+    "endbfchar\n"
+    "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+
+static const char ONE_BYTE_CMAP[] =
+    "/CIDInit /ProcSet findresource begin\n"
+    "12 dict begin\n"
+    "begincmap\n"
+    "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def\n"
+    "/CMapName /FontTest-1 def\n"
+    "/CMapType 1 def\n"
+    "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+    "2 begincidchar\n<41> 1\n<42> 2\nendcidchar\n"
+    "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+
+static const char ONE_BYTE_BF[] =
+    "/CIDInit /ProcSet findresource begin\n"
+    "12 dict begin\n"
+    "begincmap\n"
+    "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+    "2 beginbfchar\n"
+    "<0041> <0058>\n"
+    "<42> <0059>\n"
+    "endbfchar\n"
+    "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+
+/* Composite fonts read codes at the width their encoding gives them. A
+ * ToUnicode key of another width is a different code and must neither match
+ * nor override it, even for a one-byte custom CMap; only simple fonts get the
+ * padded-key fallback. Exact multi-scalar destinations still expand. */
+static void test_cid_widths_not_conflated(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    {
+        /* Custom one-byte CMap: the two-byte <0041> key must not match code
+         * 0x41 (no fallback Unicode for a custom CMap, so U+FFFD), while the
+         * one-byte <42> key matches code 0x42. */
+        pdf_t p = {0};
+        cid_pdf(&p, "CIDFontType2", "/Encoding 8 0 R", "/DW 500", NULL, 0, NULL,
+                ONE_BYTE_BF, (const uint8_t *)ONE_BYTE_CMAP, strlen(ONE_BYTE_CMAP),
+                content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        int ok = open_font(&o, &pdf) == 0;
+        CHECK(ok);
+        if (ok) {
+            char out[32] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x41, 0x42};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK_STR(out, "\xEF\xBF\xBDY");
+            CHECK(n == strlen(out));
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        /* Identity-H: only two-byte keys are exact. The one-byte <42> and the
+         * four-byte <00000043>/<00000046> entries must not apply to 0x0042,
+         * 0x0043 and 0x0046; those fall back to CID 0x42 'B', 0x43 'C', while
+         * 0x0046 keeps its exact two-byte key "Q" (not the later <46> "R"). */
+        pdf_t p = {0};
+        cid_pdf(&p, "CIDFontType2", "/Encoding /Identity-H", "/DW 500", NULL, 0, NULL,
+                CID_WIDTH_BF, NULL, 0, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        int ok = open_font(&o, &pdf) == 0;
+        CHECK(ok);
+        if (ok) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x00, 0x41, 0x00, 0x42, 0x00, 0x43,
+                                            0x00, 0x44, 0x00, 0x45, 0x00, 0x46};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK_STR(out, "XBCDfiQ");
+            CHECK(n == strlen(out));
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+}
+
+/* Extraction expands a ligature's letters, but painting still selects the
+ * ligature glyph named by the encoding (and the ToUnicode drawing lookup stays
+ * exact), so the advance is the ligature's rather than a single letter's. */
+static void test_ligature_paint(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    static const struct {
+        const char *enc;
+        unsigned char code;
+    } cases[] = {
+        {"/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding "
+         "/Differences [1 /fi] >>", 0x01},
+        {"/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding "
+         "/Differences [1 /ffi] >>", 0x01},
+        {"/Encoding /MacRomanEncoding", 0xDE},
+        {"/Encoding /MacRomanEncoding", 0xDF},
+    };
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        pdf_t p = {0};
+        simple_pdf(&p, cases[c].enc, NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        int ok = open_font(&o, &pdf) == 0;
+        CHECK(ok);
+        if (ok) {
+            bp_font_cache *cache = bp_font_cache_create(NULL);
+            CHECK(cache != NULL);
+            canvas *cv = canvas_new(240, 120);
+            static const float black[3] = {0, 0, 0};
+            bp_mat m = {1, 0, 0, -1, 20, 100};
+            double padv = 0;
+            bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, true);
+            CHECK(f != NULL);
+            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &cv->s};
+            CHECK(bp_font_run(f, &cases[c].code, 1, 24.0, 0.0, 0.0, &pp, NULL, 0, &padv) == 0);
+            /* No /Widths: the collection face advances these ligatures by more
+             * than half an em (12, 18, 12, 12 at 24 pt; a single letter 'f'
+             * measures about 6.67). */
+            CHECK(padv > 11.0);
+            int x0, y0, x1, y1;
+            CHECK(canvas_ink(cv, &x0, &y0, &x1, &y1) > 0);
+            canvas_free(cv);
+            bp_font_cache_destroy(cache);
             close_font(&o);
         }
         free(pdf.p);
@@ -812,6 +1052,9 @@ static void test_vertical_paint(int argc, char **argv) {
 int main(int argc, char **argv) {
     test_simple_fallback();
     test_simple_multi();
+    test_cmap_values_and_ligatures();
+    test_cid_widths_not_conflated();
+    test_ligature_paint();
     test_identity_fallback();
     test_vertical_extract();
     test_vertical_paint(argc, argv);

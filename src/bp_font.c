@@ -384,6 +384,12 @@ static inline uint32_t font_scalar(uint32_t cp) {
     return cp;
 }
 
+/* Extraction additionally turns Unicode noncharacters into U+FFFD. */
+static inline uint32_t font_text_scalar(uint32_t cp) {
+    if ((cp & 0xfffeu) == 0xfffeu || (cp >= 0xfdd0u && cp <= 0xfdefu)) return 0xfffdu;
+    return font_scalar(cp);
+}
+
 /* Fallback Unicode when ToUnicode has no mapping for a code.
  * Simple fonts use their encoding table (base encoding plus Differences glyph
  * names). Identity-H composite fonts have CID == code, so the CID is used when
@@ -401,6 +407,50 @@ static inline uint32_t font_fallback_cp(const bp_pdf_font *f, uint32_t code, uns
             cp = cid;
     }
     return font_scalar(cp);
+}
+
+/* Extraction fallback Unicode sequence when ToUnicode has no mapping for a code.
+ * Simple fonts use their encoding table (base encoding plus Differences glyph
+ * names); ligature values U+FB00..U+FB06 from a glyph name or from
+ * MacRomanEncoding expand to their letters, as text tools read them. Identity-H
+ * composite fonts have CID == code, so the CID is used when it is a printable
+ * scalar: an unmapped control code, noncharacter or surrogate is a placeholder,
+ * not text. A custom CMap's character codes are an encoding of their own and
+ * its CIDs are glyph selectors, so without ToUnicode there is no Unicode to
+ * recover and U+FFFD is emitted per code. Returns 1, or 2 or 3 for a ligature. */
+static size_t font_fallback_seq(const bp_pdf_font *f, uint32_t code, unsigned cid,
+                                uint32_t out[4]) {
+    uint32_t raw = 0;
+    if (!f->cid) {
+        if (code < 256) raw = f->encoding[code];
+    } else if (!f->cidmap) {
+        if (cid >= 0x20 && cid <= 0x10ffff && !(cid >= 0x7f && cid < 0xa0) &&
+            (cid & 0xfffeu) != 0xfffe)
+            raw = cid;
+    }
+    if (!f->cid && raw >= 0xfb00u && raw <= 0xfb06u) {
+        static const char *const lig[] = {"ff", "fi", "fl", "ffi", "ffl", "st", "st"};
+        const char *letters = lig[raw - 0xfb00u];
+        size_t n = 0;
+        for (; letters[n]; n++) out[n] = (uint32_t)(uint8_t)letters[n];
+        return n;
+    }
+    out[0] = font_text_scalar(raw);
+    return 1;
+}
+
+/* ToUnicode sequence for text extraction. Every font matches the code read at
+ * its own byte width first. Only a simple font also accepts its one-byte code
+ * written with leading zero padding in the CMap (<0042> for 0x42); composite
+ * fonts never do, so distinct codes of different byte widths stay distinct.
+ * The drawing path keeps using bp_cmap_lookup and the single fallback scalar,
+ * so glyph selection is unchanged. */
+static size_t font_unicode_seq(const bp_pdf_font *f, uint32_t code, size_t step,
+                               uint32_t *out, size_t cap) {
+    if (!f->unicode) return 0;
+    size_t n = bp_cmap_sequence(f->unicode, code, (int)step, out, cap);
+    if (!n && !f->cid) n = bp_cmap_sequence_padded(f->unicode, code, out, cap);
+    return n;
 }
 
 /* Advance width for `cid` in text space, with the historical half-em guess for
@@ -597,17 +647,12 @@ static size_t font_extract_run(const bp_pdf_font *f, const uint8_t *bytes, size_
         /* A ToUnicode destination may be a whole sequence (up to
          * BP_CMAP_MAX_SCALARS scalars), so the buffer covers the maximum. */
         uint32_t cps[BP_CMAP_MAX_SCALARS];
-        size_t ncp = f->unicode
-                         ? bp_cmap_sequence(f->unicode, code, (int)step, cps, BP_CMAP_MAX_SCALARS)
-                         : 0;
-        if (!ncp) {
-            cps[0] = font_fallback_cp(f, code, cid);
-            ncp = 1;
-        }
+        size_t ncp = font_unicode_seq(f, code, step, cps, BP_CMAP_MAX_SCALARS);
+        if (!ncp) ncp = font_fallback_seq(f, code, cid, cps);
         if (!full) {
             for (size_t k = 0; k < ncp; k++) {
                 uint8_t buf[4];
-                size_t n = utf8(font_scalar(cps[k]), buf);
+                size_t n = utf8(font_text_scalar(cps[k]), buf);
                 if (n > capacity - used) { full = true; cut = true; break; }
                 memcpy(text + used, buf, n);
                 used += n;
@@ -695,18 +740,13 @@ bool bp_font_walk_glyphs(const bp_pdf_font *f, const uint8_t *bytes, size_t len,
          * (ligature, compatibility decomposition); emit all of it as one
          * cluster. The buffer holds the maximum, four UTF-8 bytes each. */
         uint32_t cps[BP_CMAP_MAX_SCALARS];
-        size_t ncp = f->unicode
-                         ? bp_cmap_sequence(f->unicode, code, (int)step, cps, BP_CMAP_MAX_SCALARS)
-                         : 0;
-        if (!ncp) {
-            cps[0] = font_fallback_cp(f, code, cid);
-            ncp = 1;
-        }
+        size_t ncp = font_unicode_seq(f, code, step, cps, BP_CMAP_MAX_SCALARS);
+        if (!ncp) ncp = font_fallback_seq(f, code, cid, cps);
         uint8_t cluster[BP_CMAP_MAX_SCALARS * 4u];
         size_t clen = 0;
         for (size_t k = 0; k < ncp; k++) {
             uint8_t buf[4];
-            size_t n = utf8(font_scalar(cps[k]), buf);
+            size_t n = utf8(font_text_scalar(cps[k]), buf);
             memcpy(cluster + clen, buf, n);
             clen += n;
         }

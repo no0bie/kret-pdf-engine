@@ -41,6 +41,18 @@ uint32_t bp_cmap_lookup(const bp_cmap *map, uint32_t code, int nbytes);
 size_t bp_cmap_sequence(const bp_cmap *map, uint32_t code, int nbytes,
                         uint32_t *out, size_t cap);
 
+/* Full Unicode scalar sequence for a simple font's one-byte `code` (0..255),
+ * allowing a map whose key is that value padded with leading zero bytes to two,
+ * three or four bytes (e.g. <0042> for code 0x42). An exact one-byte mapping
+ * always wins; a padded mapping is used only when none exists, and the latest
+ * statement wins among padded widths. Distinct codes of other byte lengths are
+ * never matched, and composite fonts must use bp_cmap_sequence with the code's
+ * real width instead. Returns the number of scalars written (a prefix when
+ * `cap` is smaller), or 0 when nothing covers `code`, `code` is above 0xFF,
+ * or `out` is NULL or `cap` is 0. */
+size_t bp_cmap_sequence_padded(const bp_cmap *map, uint32_t code,
+                               uint32_t *out, size_t cap);
+
 /* Release a map. NULL is a no-op. */
 void bp_cmap_free(bp_cmap *map);
 

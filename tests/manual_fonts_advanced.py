@@ -10,7 +10,9 @@ Covers what tests/manual_fonts.py does not:
      destination: extraction emits the whole expansion (text), drawing emits
      one glyph per code (pixels).
   3. Fallback Unicode without ToUnicode: simple-font /Encoding and
-     /Differences, and Identity-H CIDs (printable only, controls and
+     /Differences (ligature names extract as their letters), padded-key
+     ToUnicode fallback for simple fonts only, exact byte-width keys for
+     composite fonts, and Identity-H CIDs (printable only, controls and
      surrogates become U+FFFD).
 
 Usage: python3 tests/manual_fonts_advanced.py /path/to/libkret_pdf_engine.so
@@ -354,7 +356,31 @@ def test_fallback_unicode(lib):
            b"/Differences [1 /fi /Euro /Aacute] >>")
     pdf = simple_pdf(enc, content_show("01020341"))
     got, _ = open_render(lib, pdf, render=False)
-    assert got == "\ufb01\u20ac\u00c1A", f"Differences fallback {got!r}"
+    assert got == "fi\u20ac\u00c1A", f"Differences fallback {got!r}"
+    # MacRomanEncoding fi/fl bytes are U+FB01/U+FB02 in the table; viewers
+    # extract them as the two letters.
+    pdf = simple_pdf(b"/Encoding /MacRomanEncoding", content_show("DEDF"))
+    got, _ = open_render(lib, pdf, render=False)
+    assert got == "fifl", f"MacRoman ligature fallback {got!r}"
+    # A simple font matches its exact one-byte ToUnicode key first; a key
+    # padded with leading zero bytes is only a fallback, so a later <0044>
+    # cannot replace <44>, while <0042> and <0045> still resolve when they
+    # are the only spelling present.
+    tu = to_unicode_cmap([(2, 0, 0xFFFF)], [(0x0042, 2, "Y"), (0x0043, 2, "Q"),
+                                            (0x43, 1, "Z"), (0x44, 1, "D"),
+                                            (0x0044, 2, "X"), (0x0045, 2, "E")])
+    pdf = simple_pdf(b"/Encoding /WinAnsiEncoding", content_show("4142434445"), to_unicode=tu)
+    got, _ = open_render(lib, pdf, render=False)
+    assert got == "AYZDE", f"padded ToUnicode key {got!r}"
+    # Composite fonts match only the code's own byte width: one-byte <42> and
+    # four-byte <00000043> must not apply to Identity-H codes 0x0042 and 0x0043
+    # (CID fallback gives B and C), while the exact two-byte key resolves.
+    tu = to_unicode_cmap([(2, 0, 0xFFFF)], [(0x0041, 2, "X"), (0x42, 1, "Y"),
+                                            (0x00000043, 4, "Z")])
+    pdf = type0_pdf(subtype="CIDFontType2", encoding=b"/Identity-H", to_unicode=tu,
+                    cid_extra=b"/DW 500", content=content_show("004100420043"))
+    got, _ = open_render(lib, pdf, render=False)
+    assert got == "XBC", f"composite ToUnicode width {got!r}"
     # Simple font, undefined control code without Differences -> U+FFFD.
     pdf = simple_pdf(b"/Encoding /WinAnsiEncoding", content_show("0141"))
     got, _ = open_render(lib, pdf, render=False)

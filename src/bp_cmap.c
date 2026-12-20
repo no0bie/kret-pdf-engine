@@ -60,6 +60,7 @@ typedef struct {
     uint32_t low, high;
     uint32_t dst_off;
     uint32_t delta;
+    uint32_t seq;
     uint16_t units;
     uint8_t nbytes;
 } bp_entry;
@@ -471,6 +472,7 @@ static int bp_normalize(bp_raw *raw, size_t n, bp_entry **out, size_t *out_n) {
                 o->delta = (uint32_t)(x - (uint64_t)w->low);
                 o->units = w->units;
                 o->nbytes = w->nbytes;
+                o->seq = w->seq;
             }
             x = end;
         }
@@ -767,6 +769,18 @@ bp_cmap *bp_cmap_parse(const uint8_t *data, size_t len) {
     return map;
 }
 
+static size_t bp_entry_emit(const bp_cmap *map, const bp_entry *e, uint32_t code,
+                            uint32_t *out, size_t cap) {
+    uint32_t d = (uint32_t)(code - e->low) + e->delta;
+    if (e->units == 1u) {
+        uint32_t u = ((uint32_t)map->pool[e->dst_off] + (d & 0xFFFFu)) & 0xFFFFu;
+        if (u >= 0xD800u && u <= 0xDFFFu) u = 0xFFFDu;
+        out[0] = u;
+        return 1;
+    }
+    return bp_emit_units(map->pool + e->dst_off, (unsigned)e->units, d, out, cap);
+}
+
 uint32_t bp_cmap_lookup(const bp_cmap *map, uint32_t code, int nbytes) {
     if (!map || nbytes < 1 || nbytes > 4) return 0;
     const bp_entry *e = bp_find(map, code, (unsigned)nbytes);
@@ -785,14 +799,24 @@ size_t bp_cmap_sequence(const bp_cmap *map, uint32_t code, int nbytes, uint32_t 
     if (!map || !out || cap == 0 || nbytes < 1 || nbytes > 4) return 0;
     const bp_entry *e = bp_find(map, code, (unsigned)nbytes);
     if (!e) return 0;
-    uint32_t d = (uint32_t)(code - e->low) + e->delta;
-    if (e->units == 1u) {
-        uint32_t u = ((uint32_t)map->pool[e->dst_off] + (d & 0xFFFFu)) & 0xFFFFu;
-        if (u >= 0xD800u && u <= 0xDFFFu) u = 0xFFFDu;
-        out[0] = u;
-        return 1;
+    return bp_entry_emit(map, e, code, out, cap);
+}
+
+size_t bp_cmap_sequence_padded(const bp_cmap *map, uint32_t code, uint32_t *out, size_t cap) {
+    if (!map || !out || cap == 0 || code > 0xFFu) return 0;
+    const bp_entry *e = bp_find(map, code, 1);
+    if (!e) {
+        /* No one-byte mapping: accept the same value written with leading zero
+         * bytes, as some simple-font ToUnicode CMaps do. The latest padded
+         * statement wins; an exact key is never overridden by these. */
+        for (unsigned nb = 2; nb <= 4; nb++) {
+            if (!map->gcount[nb]) continue;
+            const bp_entry *p = bp_find(map, code, nb);
+            if (p && (!e || p->seq > e->seq)) e = p;
+        }
     }
-    return bp_emit_units(map->pool + e->dst_off, (unsigned)e->units, d, out, cap);
+    if (!e) return 0;
+    return bp_entry_emit(map, e, code, out, cap);
 }
 
 void bp_cmap_free(bp_cmap *map) {
