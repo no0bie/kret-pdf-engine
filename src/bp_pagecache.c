@@ -119,7 +119,7 @@ static double pc_canon_double(double v) {
 
 static void pc_key_make(bp_pagecache_key *k, int page_idx, int wpx, int hpx,
                         const bp_render_opts *opts) {
-    memset(k, 0, sizeof(*k));
+    /* Every field below is assigned; no need to clear the key first. */
     k->page_idx = page_idx;
     k->wpx = wpx;
     k->hpx = hpx;
@@ -167,20 +167,35 @@ static bool pc_key_equal(const bp_pagecache_key *a, const bp_pagecache_key *b) {
 }
 
 /* Admission-filter fingerprint.  It covers every key component, including the
- * font_dir bytes; a hash match is never enough to serve a cached image. */
+ * font_dir bytes; a hash match is never enough to serve a cached image.  Each
+ * 64-bit word is folded in one multiply rather than an eight-byte FNV loop,
+ * and font_dir is folded in 8-byte chunks, which keeps the cold first-sight
+ * path short without weakening coverage. */
 static uint64_t pc_fnv_bytes(uint64_t h, const void *data, size_t n) {
     const uint8_t *p = (const uint8_t *)data;
-    for (size_t i = 0; i < n; i++) {
-        h ^= (uint64_t)p[i];
+    h ^= (uint64_t)n;
+    h *= 1099511628211ULL;
+    while (n >= 8u) {
+        uint64_t v;
+        memcpy(&v, p, sizeof(v));
+        h ^= v;
+        h *= 1099511628211ULL;
+        p += 8;
+        n -= 8;
+    }
+    if (n != 0u) {
+        uint64_t tail = 0;
+        for (size_t i = 0; i < n; i++) tail |= (uint64_t)p[i] << (8u * i);
+        h ^= tail;
         h *= 1099511628211ULL;
     }
     return h;
 }
 
 static uint64_t pc_fnv_u64(uint64_t h, uint64_t v) {
-    uint8_t b[8];
-    memcpy(b, &v, sizeof(b));
-    return pc_fnv_bytes(h, b, sizeof(b));
+    h ^= v;
+    h *= 1099511628211ULL;
+    return h;
 }
 
 static uint64_t pc_key_fingerprint(const bp_pagecache_key *k) {
@@ -228,11 +243,141 @@ static size_t pc_tile_grid(int wpx, int hpx, int *tw_out, int *th_out) {
     return (size_t)tw * (size_t)th;
 }
 
+/* Is one tile row all c0?  Comparing 64-bit pixel pairs halves the work of
+ * the solid-tile fast path, which is the common case for margins and panels. */
+static bool pc_row_uniform(const uint8_t *row, int cw, uint32_t c0, uint64_t c0pair) {
+    int x = 0;
+    for (; x + 1 < cw; x += 2) {
+        uint64_t v;
+        memcpy(&v, row + (size_t)x * 4u, sizeof(v));
+        if (v != c0pair) return false;
+    }
+    if (x < cw) {
+        uint32_t v;
+        memcpy(&v, row + (size_t)x * 4u, sizeof(v));
+        if (v != c0) return false;
+    }
+    return true;
+}
+
+/* Cheap proof that a tile has more than 256 distinct colours, and therefore
+ * cannot use a palette.  A bitmap can only undercount colours when hash
+ * positions collide, so more than 256 set bits proves the tile is true
+ * colour.  It costs one load/store per pixel and no key comparisons, which
+ * is much cheaper than probing an open-addressing table that is half full
+ * (photo and noise tiles used to spend most of their encode time there).
+ * When the bitmap is still sparse at a checkpoint the tile is likely
+ * low-colour: return false and let the exact palette pass decide.  Both
+ * outcomes are exact; the checkpoints only steer the cost. */
+#define BP_PC_PROBE_WORDS 128u /* 8192 bits, 1 KiB on the stack */
+
+static bool pc_tile_high_color(const uint8_t *p0, size_t row_bytes, int cw, int ch) {
+    uint64_t bits[BP_PC_PROBE_WORDS];
+    memset(bits, 0, sizeof(bits));
+    unsigned nbits = 0;
+    int k = 0;
+    for (int y = 0; y < ch; y++) {
+        const uint8_t *row = p0 + (size_t)y * row_bytes;
+        for (int x = 0; x < cw; x++, k++) {
+            uint32_t c = pc_ld32(row + (size_t)x * 4u);
+            uint32_t h = c * 2654435761u;
+            uint32_t w = (h >> 25) & (BP_PC_PROBE_WORDS - 1u);
+            uint64_t bit = 1ull << ((h >> 18) & 63u);
+            uint64_t old = bits[w];
+            bits[w] = old | bit;
+            nbits += (old & bit) ? 0u : 1u;
+            if (nbits > BP_PC_MAX_COLORS) return true;
+            int seen = k + 1;
+            if (seen == 192 && nbits <= 40u) return false;
+            if (seen == 256 && nbits <= 66u) return false;
+            if (seen == 384 && nbits <= 96u) return false;
+        }
+    }
+    return false;
+}
+
+/* Exact palette scan: true when the tile has at most 256 distinct colours,
+ * filling colours[0..ncol) and one byte index per pixel in idx (tile-local
+ * row-major order with stride cw). */
+static bool pc_tile_palette(const uint8_t *p0, size_t row_bytes, int cw, int ch,
+                            uint32_t *colors, uint8_t *idx, unsigned *ncol_out) {
+    uint32_t keys[BP_PC_HASH_SLOTS];
+    uint16_t vals[BP_PC_HASH_SLOTS];
+    memset(vals, 0xFF, sizeof(vals));
+    unsigned ncol = 0;
+    for (int y = 0; y < ch; y++) {
+        const uint8_t *row = p0 + (size_t)y * row_bytes;
+        uint8_t *irow = idx + (size_t)y * (size_t)cw;
+        for (int x = 0; x < cw; x++) {
+            uint32_t c = pc_ld32(row + (size_t)x * 4u);
+            uint32_t slot = (c * 2654435761u) >> 23;
+            int found = -1;
+            while (vals[slot] != 0xFFFFu) {
+                if (keys[slot] == c) {
+                    found = (int)vals[slot];
+                    break;
+                }
+                slot = (slot + 1u) & (BP_PC_HASH_SLOTS - 1u);
+            }
+            if (found < 0) {
+                if (ncol >= BP_PC_MAX_COLORS) return false;
+                found = (int)ncol;
+                keys[slot] = c;
+                vals[slot] = (uint16_t)ncol;
+                colors[ncol++] = c;
+            }
+            irow[x] = (uint8_t)found;
+        }
+    }
+    *ncol_out = ncol;
+    return true;
+}
+
+/* One-pass encoder with a sampled size estimate.  Up to 16 tiles spread over
+ * the page are classified first; their compact/raw byte ratio sizes the
+ * output buffer (plus 25% and 4 KiB slack), so the common page is written
+ * directly into an allocation close to its final compact size.  If the
+ * estimate was low the buffer grows 1.5x; after a run of raw tiles a badly
+ * underestimated page jumps straight to the raw upper bound, so a large
+ * incompressible region never walks through repeated old+new realloc copies.
+ * Final storage is trimmed to the exact stream length, as before. */
+#define BP_PC_SAMPLE_TILES 16u
+
+/* Payload bytes for a sample tile; also classifies it for the route hint. */
+static size_t pc_sample_payload(const uint8_t *p0, size_t row_bytes, int cw, int ch,
+                                unsigned *high_cnt, unsigned *pal_cnt) {
+    int np = cw * ch;
+    uint32_t c0 = pc_ld32(p0);
+    uint64_t c0pair = ((uint64_t)c0 << 32) | (uint64_t)c0;
+    bool uniform = true;
+    for (int y = 0; y < ch; y++) {
+        if (!pc_row_uniform(p0 + (size_t)y * row_bytes, cw, c0, c0pair)) {
+            uniform = false;
+            break;
+        }
+    }
+    if (uniform) return 0u;
+    uint32_t colors[BP_PC_MAX_COLORS];
+    uint8_t idx[BP_PC_TILE_PIX];
+    unsigned ncol = 0;
+    if (!pc_tile_palette(p0, row_bytes, cw, ch, colors, idx, &ncol)) {
+        (*high_cnt)++;
+        return 1u + (size_t)np * 4u;
+    }
+    size_t pal_payload = 3u + (size_t)ncol * 4u +
+                         ((ncol <= 16u) ? (size_t)((np + 1) / 2) : (size_t)np);
+    if (pal_payload < (size_t)np * 4u) {
+        (*pal_cnt)++;
+        return pal_payload;
+    }
+    return 1u + (size_t)np * 4u;
+}
+
 /* Encode src (wpx * hpx RGBA8888) into one compact allocation holding the
  * tile descriptor array followed by the tile stream.  Returns NULL on
- * allocation failure.  On success *storage_bytes is the exact allocation
- * size and is never larger than ntiles * sizeof(tile) + raw bytes + ntiles
- * (the raw per-tile kind byte accounts for the last term). */
+ * allocation failure.  On success *storage_bytes is the retained stream size
+ * and is never larger than ntiles * sizeof(tile) + raw bytes + ntiles (the raw
+ * per-tile kind byte accounts for the last term). */
 static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
                                 int *tw_out, int *th_out, size_t *storage_bytes) {
     int tw = 0, th = 0;
@@ -241,15 +386,37 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
     size_t dstart = ntiles * sizeof(bp_pc_tile);
     size_t upper = dstart + raw_bytes + ntiles;
     if (upper < dstart || upper < raw_bytes) return NULL; /* overflow guard */
-    uint8_t *buf = (uint8_t *)malloc(upper);
+    size_t row_bytes = (size_t)wpx * 4u;
+
+    /* Sample spread tiles to size the buffer and to learn whether this page
+     * is likely true-colour. */
+    unsigned nsample = ntiles < BP_PC_SAMPLE_TILES ? (unsigned)ntiles : BP_PC_SAMPLE_TILES;
+    size_t sample_sum = 0;
+    unsigned sample_high = 0, sample_pal = 0;
+    for (unsigned k = 0; k < nsample; k++) {
+        size_t ti = (size_t)(((uint64_t)k * (uint64_t)ntiles) / nsample);
+        int ty = (int)(ti / (size_t)tw), tx = (int)(ti % (size_t)tw);
+        int x0 = tx * BP_PC_TILE, y0 = ty * BP_PC_TILE;
+        int cw = wpx - x0 < BP_PC_TILE ? wpx - x0 : BP_PC_TILE;
+        int ch = hpx - y0 < BP_PC_TILE ? hpx - y0 : BP_PC_TILE;
+        const uint8_t *p0 = src + ((size_t)y0 * (size_t)wpx + (size_t)x0) * 4u;
+        sample_sum += pc_sample_payload(p0, row_bytes, cw, ch, &sample_high, &sample_pal);
+    }
+    size_t est_stream = nsample ? (sample_sum / nsample) * ntiles +
+                                  ((sample_sum % nsample) * ntiles) / nsample : 0u;
+    if (est_stream > upper - dstart) est_stream = upper - dstart;
+    size_t cap = dstart + est_stream + est_stream / 4u + 4096u;
+    if (cap < dstart || cap > upper) cap = upper;
+    uint8_t *buf = (uint8_t *)malloc(cap);
     if (!buf) return NULL;
-    bp_pc_tile *tiles = (bp_pc_tile *)buf;
     size_t sp = dstart;
 
     uint32_t colors[BP_PC_MAX_COLORS];
     uint8_t idx[BP_PC_TILE_PIX];
-    uint32_t keys[BP_PC_HASH_SLOTS];
-    uint16_t vals[BP_PC_HASH_SLOTS];
+    /* True-colour pages skip the hash-heavy palette scan for raw runs. */
+    bool probe_mode = sample_high > sample_pal;
+    unsigned pal_streak = 0;
+    unsigned raw_run = 0;
 
     for (int ty = 0; ty < th; ty++) {
         for (int tx = 0; tx < tw; tx++) {
@@ -257,67 +424,95 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
             int cw = wpx - x0 < BP_PC_TILE ? wpx - x0 : BP_PC_TILE;
             int ch = hpx - y0 < BP_PC_TILE ? hpx - y0 : BP_PC_TILE;
             int np = cw * ch;
-            bp_pc_tile *t = &tiles[(size_t)ty * (size_t)tw + (size_t)tx];
+            size_t ti = (size_t)ty * (size_t)tw + (size_t)tx;
             const uint8_t *p0 = src + ((size_t)y0 * (size_t)wpx + (size_t)x0) * 4u;
 
             uint32_t c0 = pc_ld32(p0);
+            uint64_t c0pair = ((uint64_t)c0 << 32) | (uint64_t)c0;
             bool uniform = true;
-            for (int y = 0; y < ch && uniform; y++) {
-                const uint8_t *row = p0 + (size_t)y * (size_t)wpx * 4u;
-                for (int x = 0; x < cw; x++) {
-                    if (pc_ld32(row + (size_t)x * 4u) != c0) {
-                        uniform = false;
-                        break;
-                    }
+            for (int y = 0; y < ch; y++) {
+                if (!pc_row_uniform(p0 + (size_t)y * row_bytes, cw, c0, c0pair)) {
+                    uniform = false;
+                    break;
                 }
             }
             if (uniform) {
+                bp_pc_tile *t = &((bp_pc_tile *)buf)[ti];
                 t->a = c0;
                 t->off = BP_PC_TILE_NONE;
                 continue;
             }
 
-            /* Try a palette.  A tile with more than 256 distinct colours
-             * falls back to raw; the probe table is half empty at that cap. */
-            memset(vals, 0xFF, sizeof(vals));
+            bool used_probe = probe_mode;
+            bool high = used_probe && pc_tile_high_color(p0, row_bytes, cw, ch);
             unsigned ncol = 0;
-            bool fits = true;
-            for (int y = 0; y < ch && fits; y++) {
-                const uint8_t *row = p0 + (size_t)y * (size_t)wpx * 4u;
-                for (int x = 0; x < cw; x++) {
-                    uint32_t c = pc_ld32(row + (size_t)x * 4u);
-                    uint32_t slot = (c * 2654435761u) >> 23;
-                    int found = -1;
-                    while (vals[slot] != 0xFFFFu) {
-                        if (keys[slot] == c) {
-                            found = (int)vals[slot];
-                            break;
-                        }
-                        slot = (slot + 1u) & (BP_PC_HASH_SLOTS - 1u);
-                    }
-                    if (found < 0) {
-                        if (ncol >= BP_PC_MAX_COLORS) {
-                            fits = false;
-                            break;
-                        }
-                        found = (int)ncol;
-                        keys[slot] = c;
-                        vals[slot] = (uint16_t)ncol;
-                        colors[ncol++] = c;
-                    }
-                    idx[(size_t)y * (size_t)cw + (size_t)x] = (uint8_t)found;
+            if (!high) high = !pc_tile_palette(p0, row_bytes, cw, ch, colors, idx, &ncol);
+            if (high) {
+                probe_mode = true;
+                pal_streak = 0;
+            } else if (used_probe) {
+                if (++pal_streak >= 2u) {
+                    probe_mode = false;
+                    pal_streak = 0;
                 }
+            } else {
+                pal_streak = 0;
             }
 
-            t->off = (uint32_t)(sp - dstart);
             bool use_pal = false;
-            if (fits) {
-                size_t payload = (ncol <= 16u) ? (size_t)((np + 1) / 2) : (size_t)np;
-                size_t pal_bytes = 3u + (size_t)ncol * 4u + payload;
-                use_pal = pal_bytes < (size_t)np * 4u;
+            size_t payload = 1u + (size_t)np * 4u;
+            if (!high) {
+                size_t pal_payload = 3u + (size_t)ncol * 4u +
+                                     ((ncol <= 16u) ? (size_t)((np + 1) / 2) : (size_t)np);
+                if (pal_payload < (size_t)np * 4u) {
+                    use_pal = true;
+                    payload = pal_payload;
+                }
             }
-            if (use_pal) {
-                buf[sp++] = (ncol <= 16u) ? (uint8_t)BP_PC_KIND_PAL16 : (uint8_t)BP_PC_KIND_PAL256;
+            if (use_pal) raw_run = 0; else raw_run++;
+
+            if (payload > upper - sp) {
+                free(buf);
+                return NULL;
+            }
+            if (sp + payload > cap) {
+                size_t ncap;
+                if (!use_pal && raw_run >= 4u && cap < upper / 2u) {
+                    /* A hidden true-colour run: one jump to the raw bound
+                     * avoids a chain of large old+new realloc copies. */
+                    ncap = upper;
+                } else {
+                    ncap = cap;
+                    while (ncap < sp + payload) {
+                        size_t step = ncap / 2u;
+                        if (step < 4096u) step = 4096u;
+                        if (step >= upper - ncap) {
+                            ncap = upper;
+                            break;
+                        }
+                        ncap += step;
+                    }
+                    if (ncap < sp + payload) ncap = sp + payload;
+                }
+                uint8_t *grown = (uint8_t *)realloc(buf, ncap);
+                if (!grown) {
+                    free(buf);
+                    return NULL;
+                }
+                buf = grown;
+                cap = ncap;
+            }
+            bp_pc_tile *t = &((bp_pc_tile *)buf)[ti];
+            t->off = (uint32_t)(sp - dstart);
+            if (!use_pal) {
+                buf[sp++] = (uint8_t)BP_PC_KIND_RAW;
+                for (int y = 0; y < ch; y++) {
+                    memcpy(buf + sp, p0 + (size_t)y * row_bytes, (size_t)cw * 4u);
+                    sp += (size_t)cw * 4u;
+                }
+            } else {
+                buf[sp++] = (ncol <= 16u) ? (uint8_t)BP_PC_KIND_PAL16
+                                          : (uint8_t)BP_PC_KIND_PAL256;
                 uint16_t nc = (uint16_t)ncol;
                 memcpy(buf + sp, &nc, 2);
                 sp += 2;
@@ -332,24 +527,27 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
                 } else {
                     for (int k = 0; k < np; k++) buf[sp++] = idx[k];
                 }
-            } else {
-                buf[sp++] = (uint8_t)BP_PC_KIND_RAW;
-                for (int y = 0; y < ch; y++) {
-                    memcpy(buf + sp, p0 + (size_t)y * (size_t)wpx * 4u, (size_t)cw * 4u);
-                    sp += (size_t)cw * 4u;
-                }
             }
         }
     }
 
-    /* Trim the upper-bound allocation (typically a large fraction of it was
-     * never touched).  If shrinking fails the larger block stays valid. */
-    uint8_t *shrunk = (uint8_t *)realloc(buf, sp);
-    if (shrunk) buf = shrunk;
+    /* Trim the slack to the exact retained size.  If the shrink fails the
+     * larger block stays valid and storage_bytes still reports the stream. */
+    if (sp < cap) {
+        uint8_t *shrunk = (uint8_t *)realloc(buf, sp);
+        if (shrunk) buf = shrunk;
+    }
     *tw_out = tw;
     *th_out = th;
     *storage_bytes = sp;
     return buf;
+}
+
+static inline void pc_fill_row(uint8_t *row, int cw, uint32_t c) {
+    uint64_t pair = ((uint64_t)c << 32) | (uint64_t)c;
+    int x = 0;
+    for (; x + 1 < cw; x += 2) memcpy(row + (size_t)x * 4u, &pair, 8);
+    if (x < cw) memcpy(row + (size_t)x * 4u, &c, 4);
 }
 
 /* Decode a compact entry into a wpx * hpx RGBA8888 caller buffer, byte-exact. */
@@ -368,8 +566,7 @@ static void pc_tiles_decode(const bp_pagecache_entry *e, int wpx, int hpx, uint8
 
             if (t->off == BP_PC_TILE_NONE) {
                 for (int y = 0; y < ch; y++) {
-                    uint8_t *row = o0 + (size_t)y * (size_t)wpx * 4u;
-                    for (int x = 0; x < cw; x++) pc_st32(row + (size_t)x * 4u, t->a);
+                    pc_fill_row(o0 + (size_t)y * (size_t)wpx * 4u, cw, t->a);
                 }
                 continue;
             }
@@ -404,7 +601,22 @@ static void pc_tiles_decode(const bp_pagecache_entry *e, int wpx, int hpx, uint8
                 for (int y = 0; y < ch; y++) {
                     uint8_t *row = o0 + (size_t)y * (size_t)wpx * 4u;
                     const uint8_t *irow = ip + (size_t)y * (size_t)cw;
-                    for (int x = 0; x < cw; x++) pc_st32(row + (size_t)x * 4u, pal[irow[x]]);
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                    int x = 0;
+                    for (; x + 1 < cw; x += 2) {
+                        uint32_t c0 = pal[irow[x]];
+                        uint32_t c1 = pal[irow[x + 1]];
+                        uint64_t pair = ((uint64_t)c1 << 32) | (uint64_t)c0;
+                        memcpy(row + (size_t)x * 4u, &pair, 8);
+                    }
+                    if (x < cw) pc_st32(row + (size_t)x * 4u, pal[irow[x]]);
+#else
+                    /* The 64-bit pair store puts c1 first on big-endian hosts. */
+                    for (int x = 0; x < cw; x++) {
+                        pc_st32(row + (size_t)x * 4u, pal[irow[x]]);
+                    }
+#endif
                 }
             }
         }
@@ -685,16 +897,6 @@ static void pc_cancel_reservation(bp_pagecache *pc, size_t charge) {
 static void pc_commit(bp_pagecache *pc, const bp_pagecache_key *key, int wpx, int hpx,
                       const uint8_t *src, size_t raw_bytes, size_t budget_bytes,
                       bool timed, uint64_t render_ns) {
-    int tw = 0, th = 0;
-    size_t ntiles = pc_tile_grid(wpx, hpx, &tw, &th);
-    size_t font_len = key->font_dir ? strlen(key->font_dir) : 0u;
-    size_t dstart = ntiles * sizeof(bp_pc_tile);
-    size_t upper_storage = dstart + raw_bytes + ntiles;
-    if (upper_storage < dstart || upper_storage < raw_bytes) return;
-    size_t extra = (key->font_dir && font_len != 0u) ? font_len + 1u : 0u;
-    if (upper_storage > SIZE_MAX - sizeof(bp_pagecache_entry) - extra) return;
-    size_t upper_charge = upper_storage + sizeof(bp_pagecache_entry) + extra;
-
     pthread_mutex_lock(&pc->mu);
     pc->budget = budget_bytes;
     pc_enforce_budget(pc);
@@ -727,6 +929,24 @@ static void pc_commit(bp_pagecache *pc, const bp_pagecache_key *key, int wpx, in
             return;
         }
     }
+
+    /* Admission accepted: only now pay for the grid and storage-bound math
+     * (a first-sight fingerprint-only call never needs it). */
+    int tw = 0, th = 0;
+    size_t ntiles = pc_tile_grid(wpx, hpx, &tw, &th);
+    size_t font_len = key->font_dir ? strlen(key->font_dir) : 0u;
+    size_t dstart = ntiles * sizeof(bp_pc_tile);
+    size_t upper_storage = dstart + raw_bytes + ntiles;
+    if (upper_storage < dstart || upper_storage < raw_bytes) {
+        pthread_mutex_unlock(&pc->mu);
+        return;
+    }
+    size_t extra = (key->font_dir && font_len != 0u) ? font_len + 1u : 0u;
+    if (upper_storage > SIZE_MAX - sizeof(bp_pagecache_entry) - extra) {
+        pthread_mutex_unlock(&pc->mu);
+        return;
+    }
+    size_t upper_charge = upper_storage + sizeof(bp_pagecache_entry) + extra;
 
     /* Reserve only when the store fits without evicting anyone and the
      * entry table has room; otherwise encode first and evict at insert. */

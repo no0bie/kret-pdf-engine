@@ -992,6 +992,125 @@ static void test_compact_tiles_exact(void) {
     free(expected);
 }
 
+/* Varied codec routes: alternating true-colour and palette tiles, a page of
+ * only true-colour tiles, palette256 tiles, solid tiles at odd dimensions,
+ * and the usual solid/palette/raw bands.  Each retained page must repeat
+ * byte-exactly without calling the renderer, and the aggregate retained bytes
+ * must stay well below raw RGBA for the whole set. */
+static uint32_t varied_pixel(int page, int x, int y, int w, int h) {
+    (void)w;
+    int mode = page % 5;
+    int tx = x / 32, ty = y / 32;
+    if (mode == 0) {
+        if (((tx + ty + page) & 1) == 0) {
+            uint32_t idx = (uint32_t)((x / 3 + y / 5 + page) % 20);
+            return 0xFF000000u | (idx * 0x00071325u); /* 20 colours: pal256 */
+        }
+        uint64_t m = mix64(((uint64_t)(uint32_t)page << 40) ^
+                           ((uint64_t)y << 20) ^ (uint64_t)x);
+        return 0xFF000000u | (uint32_t)m; /* >256 colours: raw */
+    }
+    if (mode == 1) {
+        uint64_t m = mix64(((uint64_t)(uint32_t)page << 40) ^
+                           ((uint64_t)y << 20) ^ (uint64_t)x);
+        return 0xFF000000u | (uint32_t)m;
+    }
+    if (mode == 2) {
+        uint32_t idx = (uint32_t)((x * 7 + y * 11 + (x / 4) * 3 + page) % 96);
+        return 0xFF000000u | (idx * 0x00010203u); /* 96 colours: pal256 */
+    }
+    if (mode == 3) {
+        uint32_t idx = (uint32_t)((tx * 5 + ty * 7 + page) % 31);
+        return 0xFF000000u | (idx * 0x01030507u); /* solid per tile */
+    }
+    if (y * 4 < h) {
+        uint32_t idx = (uint32_t)((tx + ty + page) % 7);
+        return 0xFF000000u | (idx * 0x00010203u); /* solid tiles */
+    }
+    if (y * 2 < h) {
+        uint32_t idx = (uint32_t)((x / 2 + y / 2 + page) % 12);
+        return 0xFF000000u | (idx * 0x0015243Au); /* 12 colours: pal16 */
+    }
+    if (y * 4 < h * 3) {
+        uint32_t idx = (uint32_t)((x * 3 + y * 5 + page) % 96);
+        return 0xFF000000u | (idx * 0x00010203u); /* 96 colours: pal256 */
+    }
+    uint64_t m = mix64(((uint64_t)(uint32_t)page << 40) ^
+                       ((uint64_t)y << 20) ^ (uint64_t)x);
+    return 0xFF000000u | (uint32_t)m;
+}
+
+static void fill_varied(uint8_t *out, int page, int wpx, int hpx) {
+    for (int y = 0; y < hpx; y++) {
+        for (int x = 0; x < wpx; x++) {
+            uint32_t c = varied_pixel(page, x, y, wpx, hpx);
+            memcpy(out + ((size_t)y * (size_t)wpx + (size_t)x) * 4u, &c, 4);
+        }
+    }
+}
+
+typedef struct VariedCtx {
+    atomic_int calls;
+    uint64_t delay_ns;
+} VariedCtx;
+
+static int varied_calls(const VariedCtx *v) {
+    return atomic_load((atomic_int *)&v->calls);
+}
+
+static int varied_render(void *vctx, int page_idx, int wpx, int hpx,
+                         const bp_render_opts *opts, uint8_t *rgba_out) {
+    (void)opts;
+    VariedCtx *v = (VariedCtx *)vctx;
+    atomic_fetch_add(&v->calls, 1);
+    fill_varied(rgba_out, page_idx, wpx, hpx);
+    if (v->delay_ns) spin_ns(v->delay_ns);
+    return 0;
+}
+
+static void test_varied_tile_runs_exact(void) {
+    enum { VW = 641, VH = 401, VPAGES = 5 };
+    const size_t raw = (size_t)VW * (size_t)VH * 4u;
+    const size_t budget = 16u * MIB;
+    uint8_t *out = (uint8_t *)malloc(raw);
+    uint8_t *expected = (uint8_t *)malloc(raw);
+    CHECK(out != NULL && expected != NULL);
+    VariedCtx vc;
+    atomic_init(&vc.calls, 0);
+    vc.delay_ns = 3000000ull; /* above the first-sight speculative store estimate */
+    bp_pagecache *slot = NULL;
+    bp_pagecache_stats s;
+    size_t prev_bytes = 0;
+
+    for (int page = 0; page < VPAGES; page++) {
+        fill_varied(expected, page, VW, VH);
+        memset(out, 0xA5, raw);
+        CHECK(bp_pagecache_render(&slot, page, VW, VH, NULL, out, budget,
+                                  varied_render, &vc) == 0);
+        CHECK(varied_calls(&vc) == page + 1);
+        CHECK(memcmp(out, expected, raw) == 0);
+        bp_pagecache_get_stats(slot, &s);
+        CHECK(s.entries == (size_t)page + 1 && s.stores == (size_t)page + 1);
+        CHECK(s.bytes > prev_bytes);
+        prev_bytes = s.bytes;
+        for (int rep = 0; rep < 2; rep++) {
+            memset(out, 0x5A, raw);
+            CHECK(bp_pagecache_render(&slot, page, VW, VH, NULL, out, budget,
+                                      varied_render, &vc) == 0);
+            CHECK(varied_calls(&vc) == page + 1);
+            CHECK(memcmp(out, expected, raw) == 0);
+        }
+        check_invariants(slot, budget);
+    }
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.hits == VPAGES * 2u);
+    CHECK(s.bytes < (size_t)VPAGES * raw); /* compact pages are not raw RGBA */
+    bp_pagecache_destroy(slot);
+    free(out);
+    free(expected);
+    (void)prev_bytes;
+}
+
 /* Large images are timed: a clearly expensive first render is retained at
  * once and the repeat is a hit; a render near the store/re-render crossover
  * is retained by the second call at the latest; a no-op cheap render is never
@@ -1317,6 +1436,7 @@ int main(void) {
     test_entry_cap();
     test_concurrency();
     test_compact_tiles_exact();
+    test_varied_tile_runs_exact();
     test_cost_gated_admission();
     test_adversarial_no_reuse();
     test_benchmark();

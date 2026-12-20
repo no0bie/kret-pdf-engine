@@ -83,6 +83,20 @@ typedef struct emb_cid_pair {
     uint32_t gid;
 } emb_cid_pair;
 
+/* Compact scanline edge / crossing records for the glyph fast fill below.
+ * Layout matches the generic rasterizer records in bp_rast.c exactly. */
+typedef struct emb_edge {
+    float ymin;
+    float ymax_s; /* sign carries the winding direction */
+    float x0;
+    float dx_dy;
+} emb_edge;
+
+typedef struct emb_act_x {
+    float x;
+    int8_t dir;
+} emb_act_x;
+
 struct bp_embedded {
     FT_Library lib;
     FT_Face face;
@@ -107,6 +121,12 @@ struct bp_embedded {
     uint64_t misses;          /* draws that loaded the glyph through FreeType */
     uint64_t refines;         /* misses that re-flattened a cached outline finer */
     uint64_t evictions;       /* entries dropped to stay inside the bounds */
+
+    /* Reusable scratch for the glyph fill fast path (see emb_fill_glyph). */
+    float *rast_cov;          /* w zeroed coverage accumulators, or NULL */
+    int rast_cov_cap;         /* allocated length of rast_cov */
+    int *rast_act;            /* active edge indices per sub-scanline (4 x 512) */
+    emb_act_x *rast_xs;       /* crossings for the 4 sub-scanlines (4 x 512) */
 };
 
 /* Bytes of point/subpath storage a path currently owns (its capacities). */
@@ -403,6 +423,9 @@ void bp_embedded_close(bp_embedded *f) {
         free(f->slots);
     }
     bp_path_free(&f->scratch);
+    free(f->rast_cov);
+    free(f->rast_act);
+    free(f->rast_xs);
     free(f->cid_map);
     if (f->face) FT_Done_Face(f->face);
     if (f->lib) FT_Done_FreeType(f->lib);
@@ -594,6 +617,512 @@ int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code
     return emb_get_outline(f, gid, unicode, code, em_to_dev, out_path, out_upem);
 }
 
+
+/* ============================================================================
+ * Small-glyph fill fast path
+ *
+ * One filled glyph outline is a small, single-band, non-zero-winding path.
+ * The generic bp_rast_fill_path() handles every paint operation, so for each
+ * glyph it allocates per-call buffers, sorts edges with qsort and carries the
+ * general branches (bands, threads, even-odd, left prefix sums, clip masks).
+ * Text pages pay that overhead thousands of times, so glyph fills that meet
+ * the narrow conditions below run this equivalent rasterizer instead.  It
+ * performs the same arithmetic in the same order on the same page
+ * coordinates, writing the same pixels; anything unusual returns false and
+ * the caller falls back to bp_rast_fill_path().
+ * ========================================================================== */
+
+static inline float emb_edge_ymax(const emb_edge *e) {
+    return fabsf(e->ymax_s);
+}
+
+static inline int8_t emb_edge_dir(const emb_edge *e) {
+    return (e->ymax_s >= 0.0f) ? 1 : -1;
+}
+
+static inline void emb_sort_act_x(emb_act_x *arr, int n) {
+    for (int i = 1; i < n; i++) {
+        emb_act_x key = arr[i];
+        int j = i - 1;
+        while (j >= 0 && arr[j].x > key.x) {
+            arr[j + 1] = arr[j];
+            j--;
+        }
+        arr[j + 1] = key;
+    }
+}
+
+static int emb_cmp_act_x_qsort(const void *a, const void *b) {
+    const emb_act_x *pa = (const emb_act_x *)a;
+    const emb_act_x *pb = (const emb_act_x *)b;
+    if (pa->x < pb->x) return -1;
+    if (pa->x > pb->x) return 1;
+    return 0;
+}
+
+/* Same result as composite_straight_px_u8() for a normal blend. */
+static inline void emb_composite_u8_normal(uint8_t *dst, float sr, float sg, float sb,
+                                           float sa) {
+    if (sa <= 1e-7f) return;
+    if (sa > 1.0f) sa = 1.0f;
+
+    if (sa >= 0.9999f) {
+        dst[0] = bp_f32_to_u8(sr);
+        dst[1] = bp_f32_to_u8(sg);
+        dst[2] = bp_f32_to_u8(sb);
+        dst[3] = 255u;
+        return;
+    }
+    uint8_t ba8 = dst[3];
+    if (ba8 == 255u) {
+        float inv = 1.0f - sa;
+        float sa255 = sa * 255.0f;
+        float r = sr * sa255 + (float)dst[0] * inv + 0.5f;
+        float g = sg * sa255 + (float)dst[1] * inv + 0.5f;
+        float b = sb * sa255 + (float)dst[2] * inv + 0.5f;
+        dst[0] = r <= 0.0f ? 0u : (r >= 255.0f ? 255u : (uint8_t)r);
+        dst[1] = g <= 0.0f ? 0u : (g >= 255.0f ? 255u : (uint8_t)g);
+        dst[2] = b <= 0.0f ? 0u : (b >= 255.0f ? 255u : (uint8_t)b);
+        return;
+    }
+    if (ba8 == 0u) {
+        dst[0] = bp_f32_to_u8(sr);
+        dst[1] = bp_f32_to_u8(sg);
+        dst[2] = bp_f32_to_u8(sb);
+        dst[3] = bp_f32_to_u8(sa);
+        return;
+    }
+    if (sa >= 0.9999f) {
+        dst[0] = bp_f32_to_u8(sr);
+        dst[1] = bp_f32_to_u8(sg);
+        dst[2] = bp_f32_to_u8(sb);
+        dst[3] = 255u;
+        return;
+    }
+    const float inv255 = 1.0f / 255.0f;
+    float tmp[4] = {
+        (float)dst[0] * inv255,
+        (float)dst[1] * inv255,
+        (float)dst[2] * inv255,
+        (float)dst[3] * inv255
+    };
+    float ba = tmp[3];
+    float ar = sa + ba * (1.0f - sa);
+    if (ar > 1e-7f) {
+        float inv_ar = 1.0f / ar;
+        float bw = ba * (1.0f - sa);
+        tmp[0] = (tmp[0] * bw + sr * sa) * inv_ar;
+        tmp[1] = (tmp[1] * bw + sg * sa) * inv_ar;
+        tmp[2] = (tmp[2] * bw + sb * sa) * inv_ar;
+        tmp[3] = ar;
+    }
+    dst[0] = bp_f32_to_u8(tmp[0]);
+    dst[1] = bp_f32_to_u8(tmp[1]);
+    dst[2] = bp_f32_to_u8(tmp[2]);
+    dst[3] = bp_f32_to_u8(tmp[3]);
+}
+
+/* Adds one inside span to the row coverage accumulators: the exact update the
+ * generic scanline worker performs when winding leaves the inside, with the
+ * last-span case (sx1 = w) expressed by the same code. */
+static inline void emb_add_span(float *row_cov, int w, int *min_tx, int *max_tx,
+                                double sx0raw, double sx1raw) {
+    double sx0 = sx0raw < 0.0 ? 0.0 : sx0raw;
+    double sx1 = sx1raw > (double)w ? (double)w : sx1raw;
+    if (sx1 > sx0) {
+        int ix0 = (int)floor(sx0);
+        int ix1 = (int)floor(sx1);
+        if (ix0 < *min_tx) *min_tx = ix0;
+        int clamp_x1 = ix1 < w ? ix1 : (w - 1);
+        if (clamp_x1 > *max_tx) *max_tx = clamp_x1;
+
+        if (ix0 == ix1) {
+            if (ix0 >= 0 && ix0 < w) {
+                row_cov[ix0] += (float)(sx1 - sx0);
+            }
+        } else {
+            if (ix0 >= 0 && ix0 < w) {
+                row_cov[ix0] += (float)((double)(ix0 + 1) - sx0);
+            }
+            int end_full = ix1 < w ? ix1 : w;
+            for (int px = ix0 + 1; px < end_full; px++) {
+                row_cov[px] += 1.0f;
+            }
+            if (ix1 >= 0 && ix1 < w) {
+                row_cov[ix1] += (float)(sx1 - (double)ix1);
+            }
+        }
+    }
+}
+
+/* Fills one glyph outline in the common case (single band, non-zero winding,
+ * normal blend, direct straight RGBA8 surface). Returns true when the fill was
+ * handled, including no-ops; false asks the caller to run the generic path. */
+static bool emb_fill_glyph(bp_embedded *f, const bp_path *path, bp_mat ctm,
+                           float r, float g, float b, float a, bp_blend_mode bm,
+                           const uint8_t *clip, bp_surface *surf) {
+    if (!f || !path || path->sub_len <= 0 || !surf) return false;
+    if (surf->w <= 0 || surf->h <= 0) return false;
+    if (a <= 1e-7f) return true; /* the generic entry returns without drawing */
+    if (!surf->rgba8_direct || surf->rgba || surf->premul) return false;
+    if (bm != BP_BM_NORMAL) return false;
+    /* The generic path has two special cases these sizes would enter:
+     * multi-band extraction for giant paths and the thin-stroke rasterizer
+     * for paths with 128+ subpaths. */
+    int max_edges = path->pt_len + path->sub_len;
+    if (path->pt_len >= 200000 || path->sub_len >= 128) return false;
+    if (max_edges <= 0 || max_edges > 512) return false;
+
+    if (surf->sbatch) bp_surface_flush_sbatch(surf, 1);
+
+    int w = surf->w, h = surf->h;
+
+    /* The generic single-subpath fast path takes over when the device box is
+     * at most 1.2 px on both axes; leave those glyphs to it. */
+    if (path->sub_len == 1) {
+        int cnt0 = BP_SUB_COUNT(&path->subs[0]);
+        if (cnt0 >= 3 && cnt0 <= 16) {
+            double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+            for (int i = 0; i < cnt0; i++) {
+                bp_pt sp = path->pts[path->subs[0].start + i];
+                double dx, dy;
+                bp_mat_apply(ctm, sp.x, sp.y, &dx, &dy);
+                if (dx < minx) minx = dx;
+                if (dx > maxx) maxx = dx;
+                if (dy < miny) miny = dy;
+                if (dy > maxy) maxy = dy;
+            }
+            if (maxx - minx <= 1.2 && maxy - miny <= 1.2) return false;
+        }
+    }
+
+    /* Edge extraction: same clipping, horizontal culling and edge fields as
+     * build_clipped_edges_band() with a single band spanning the surface. */
+    emb_edge edges[512];
+    int ne = 0;
+    double cy0 = 0.0, cy1 = (double)h;
+    double dw = (double)w;
+    double global_ymin = cy1, global_ymax = cy0;
+
+    for (int si = 0; si < path->sub_len; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        int cnt = BP_SUB_COUNT(sub);
+        if (cnt < 2) continue;
+
+        bp_pt sp0 = path->pts[sub->start];
+        double first_x = ctm.a * sp0.x + ctm.c * sp0.y + ctm.e;
+        double first_y = ctm.b * sp0.x + ctm.d * sp0.y + ctm.f;
+        double p0x = first_x, p0y = first_y;
+
+        for (int i = 0; i < cnt; i++) {
+            double p1x, p1y;
+            if (i + 1 == cnt) {
+                p1x = first_x;
+                p1y = first_y;
+            } else {
+                bp_pt sp1 = path->pts[sub->start + i + 1];
+                p1x = ctm.a * sp1.x + ctm.c * sp1.y + ctm.e;
+                p1y = ctm.b * sp1.x + ctm.d * sp1.y + ctm.f;
+            }
+            if (fabs(p0y - p1y) >= 1e-12) {
+                double ymin, ymax, x0, x1;
+                int8_t dir;
+                if (p0y < p1y) {
+                    ymin = p0y; ymax = p1y; x0 = p0x; x1 = p1x; dir = 1;
+                } else {
+                    ymin = p1y; ymax = p0y; x0 = p1x; x1 = p0x; dir = -1;
+                }
+                if (ymax > cy0 && ymin < cy1) {
+                    double dx_dy = (x1 - x0) / (ymax - ymin);
+                    if (ymin < cy0) {
+                        x0 += (cy0 - ymin) * dx_dy;
+                        ymin = cy0;
+                    }
+                    double x_end = x1;
+                    if (ymax > cy1) {
+                        x_end = x0 + (cy1 - ymin) * dx_dy;
+                        ymax = cy1;
+                    }
+                    if (ymin < ymax) {
+                        if (x0 >= dw && x_end >= dw) {
+                            /* strictly right of the surface: no contribution */
+                        } else if (x0 <= 0.0 && x_end <= 0.0) {
+                            /* The generic path folds left-of-surface edges into
+                             * a sub-scanline prefix sum; use it for those. */
+                            return false;
+                        } else {
+                            float ym_s = (dir > 0) ? (float)ymax : -(float)ymax;
+                            edges[ne++] = (emb_edge){(float)ymin, ym_s, (float)x0, (float)dx_dy};
+                            if (ymin < global_ymin) global_ymin = ymin;
+                            if (ymax > global_ymax) global_ymax = ymax;
+                        }
+                    }
+                }
+            }
+            p0x = p1x;
+            p0y = p1y;
+        }
+    }
+    if (ne == 0) return true;
+
+    int y0 = (int)floor(global_ymin);
+    int y1 = (int)ceil(global_ymax);
+    if (y0 < 0) y0 = 0;
+    if (y1 > h) y1 = h;
+    if (y0 >= y1) return true;
+    int bh = y1 - y0;
+
+    /* Stable sort by ymin, matching the generic qsort of edges (glibc's
+     * merge sort keeps the original order of equal keys). A glyph's edges
+     * span few rows, so scatter them into destination-row buckets and sort
+     * each small bucket by exact ymin: same order, linear passes. */
+    emb_edge sorted[512];
+    emb_edge *se = edges;
+    if (ne > 1) {
+        if (bh <= 1024) {
+            int cnt[1025];
+            int start[1026];
+            int fill[1025];
+            for (int r = 0; r < bh; r++) cnt[r] = 0;
+            for (int i = 0; i < ne; i++) {
+                int r = (int)edges[i].ymin - y0; /* ymin >= 0: truncation is floor */
+                if (r < 0) r = 0; else if (r >= bh) r = bh - 1;
+                cnt[r]++;
+            }
+            int acc = 0;
+            for (int r = 0; r < bh; r++) { start[r] = acc; fill[r] = acc; acc += cnt[r]; }
+            start[bh] = acc;
+            for (int i = 0; i < ne; i++) {
+                int r = (int)edges[i].ymin - y0;
+                if (r < 0) r = 0; else if (r >= bh) r = bh - 1;
+                sorted[fill[r]++] = edges[i];
+            }
+            for (int r = 0; r < bh; r++) {
+                int a = start[r], b = start[r + 1];
+                for (int i = a + 1; i < b; i++) {
+                    emb_edge key = sorted[i];
+                    int j = i - 1;
+                    while (j >= a && sorted[j].ymin > key.ymin) {
+                        sorted[j + 1] = sorted[j];
+                        j--;
+                    }
+                    sorted[j + 1] = key;
+                }
+            }
+            se = sorted;
+        } else {
+            for (int i = 1; i < ne; i++) {
+                emb_edge key = edges[i];
+                int j = i - 1;
+                while (j >= 0 && edges[j].ymin > key.ymin) {
+                    edges[j + 1] = edges[j];
+                    j--;
+                }
+                edges[j + 1] = key;
+            }
+        }
+    }
+
+    /* Per-instance scratch: coverage is kept all-zero between rows, exactly as
+     * the generic worker's per-call calloc'd row_cov is. */
+    if (f->rast_cov_cap < w) {
+        int old_cap = f->rast_cov_cap;
+        float *nc = (float *)realloc(f->rast_cov, (size_t)w * sizeof(float));
+        if (!nc) return false;
+        memset(nc + old_cap, 0, (size_t)(w - old_cap) * sizeof(float));
+        f->rast_cov = nc;
+        f->rast_cov_cap = w;
+    }
+    if (!f->rast_act || !f->rast_xs) {
+        if (!f->rast_act) f->rast_act = (int *)malloc(4 * 512 * sizeof(int));
+        if (!f->rast_xs) f->rast_xs = (emb_act_x *)malloc(4 * 512 * sizeof(emb_act_x));
+        if (!f->rast_act || !f->rast_xs) return false;
+    }
+
+    float *row_cov = f->rast_cov;
+    int *act_all = f->rast_act;
+    emb_act_x *xs_all = f->rast_xs;
+    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
+    int next_e[4] = {0, 0, 0, 0};
+    int act_len[4] = {0, 0, 0, 0};
+
+    for (int y = y0; y < y1; y++) {
+        int min_tx = w, max_tx = -1;
+
+        for (int sub = 0; sub < 4; sub++) {
+            double ys = (double)y + sub_off[sub];
+            int *act = &act_all[(size_t)sub * 512u];
+            emb_act_x *xs = &xs_all[(size_t)sub * 512u];
+            int alen = act_len[sub];
+            int ne_i = next_e[sub];
+            /* Add edges that have started at this sub-scanline (ymin <= ys). */
+            while (ne_i < ne && se[ne_i].ymin <= ys) {
+                act[alen++] = ne_i;
+                ne_i++;
+            }
+            next_e[sub] = ne_i;
+
+            /* Walk the active edges in start order: retire those ending at or
+             * before ys and collect the crossings of those still crossing it. */
+            int winding = 0;
+            int n_xs = 0;
+            int keep = 0;
+            for (int i = 0; i < alen; i++) {
+                const emb_edge *e = &se[act[i]];
+                if (emb_edge_ymax(e) <= ys) continue; /* retired */
+                if (keep != i) act[keep] = act[i];
+                keep++;
+                double ex = e->x0 + (ys - e->ymin) * e->dx_dy;
+                int d = emb_edge_dir(e);
+                if (ex <= 0.0) {
+                    winding += d;
+                } else if (ex < (double)w) {
+                    xs[n_xs].x = ex;
+                    xs[n_xs].dir = (int8_t)d;
+                    n_xs++;
+                }
+            }
+            act_len[sub] = keep;
+
+            if (n_xs == 0) {
+                if (winding != 0) {
+                    min_tx = 0;
+                    max_tx = w - 1;
+                    for (int px = 0; px < w; px++) row_cov[px] += 1.0f;
+                }
+                continue;
+            }
+
+            /* Common case: two crossings with no winding carried in from the
+             * left. Generic rule: exchange the pair if out of order, then one
+             * span between them, or to the right edge if both go the same way. */
+            if (n_xs == 2 && winding == 0) {
+                emb_act_x a = xs[0], b = xs[1];
+                if (a.x > b.x) { emb_act_x t = a; a = b; b = t; }
+                if (a.dir == -b.dir) {
+                    emb_add_span(row_cov, w, &min_tx, &max_tx, a.x, b.x);
+                } else {
+                    emb_add_span(row_cov, w, &min_tx, &max_tx, a.x, (double)w);
+                }
+                continue;
+            }
+
+            /* Frequent second case: four crossings with zero winding carried in.
+             * Same stable order and the same generic winding steps, unrolled. */
+            if (n_xs == 4 && winding == 0) {
+                emb_act_x q0 = xs[0], q1 = xs[1], q2 = xs[2], q3 = xs[3];
+                emb_act_x t;
+                if (q0.x > q1.x) { t = q0; q0 = q1; q1 = t; }
+                if (q1.x > q2.x) {
+                    t = q1; q1 = q2; q2 = t;
+                    if (q0.x > q1.x) { t = q0; q0 = q1; q1 = t; }
+                }
+                if (q2.x > q3.x) {
+                    t = q2; q2 = q3; q3 = t;
+                    if (q1.x > q2.x) {
+                        t = q1; q1 = q2; q2 = t;
+                        if (q0.x > q1.x) { t = q0; q0 = q1; q1 = t; }
+                    }
+                }
+                int wind = 0;
+                bool ins = false;
+                double spx = 0.0;
+#define EMB_XSTEP(xc)                                                          \
+                do {                                                           \
+                    wind += (xc).dir;                                          \
+                    bool now_in = (wind != 0);                                 \
+                    if (!ins && now_in) {                                      \
+                        spx = (xc).x;                                          \
+                        ins = true;                                            \
+                    } else if (ins && !now_in) {                               \
+                        emb_add_span(row_cov, w, &min_tx, &max_tx, spx, (xc).x); \
+                        ins = false;                                           \
+                    }                                                          \
+                } while (0)
+                EMB_XSTEP(q0);
+                EMB_XSTEP(q1);
+                EMB_XSTEP(q2);
+                EMB_XSTEP(q3);
+                if (ins) emb_add_span(row_cov, w, &min_tx, &max_tx, spx, (double)w);
+                continue;
+            }
+
+            if (n_xs <= 32) {
+                emb_sort_act_x(xs, n_xs);
+            } else {
+                qsort(xs, (size_t)n_xs, sizeof(emb_act_x), emb_cmp_act_x_qsort);
+            }
+
+            bool inside = (winding != 0);
+            double span_x0 = 0.0;
+            for (int i = 0; i < n_xs; i++) {
+                winding += xs[i].dir;
+                bool now_inside = (winding != 0);
+                if (!inside && now_inside) {
+                    span_x0 = xs[i].x;
+                    inside = true;
+                } else if (inside && !now_inside) {
+                    emb_add_span(row_cov, w, &min_tx, &max_tx, span_x0, xs[i].x);
+                    inside = false;
+                }
+            }
+            if (inside) {
+                emb_add_span(row_cov, w, &min_tx, &max_tx, span_x0, (double)w);
+            }
+        }
+
+        if (max_tx >= min_tx) {
+            size_t row_off = (size_t)y * (size_t)w;
+            uint8_t *dst = surf->rgba8_direct;
+            if (!clip && r == 0.0f && g == 0.0f && b == 0.0f && a == 1.0f) {
+                /* Opaque black text: same arithmetic as emb_composite_u8_normal()
+                 * with the zero source terms folded away. */
+                for (int px = min_tx; px <= max_tx; px++) {
+                    float cov = row_cov[px] * 0.25f;
+                    row_cov[px] = 0.0f;
+                    if (cov <= 1e-6f) continue;
+                    if (cov > 1.0f) cov = 1.0f;
+                    size_t idx = row_off + (size_t)px;
+                    uint8_t *p = &dst[idx * 4];
+                    if (cov >= 0.9999f) {
+                        p[0] = 0u; p[1] = 0u; p[2] = 0u; p[3] = 255u;
+                    } else if (p[3] == 255u) {
+                        float inv = 1.0f - cov;
+                        float rv = (float)p[0] * inv + 0.5f;
+                        float gv = (float)p[1] * inv + 0.5f;
+                        float bv = (float)p[2] * inv + 0.5f;
+                        p[0] = rv <= 0.0f ? 0u : (rv >= 255.0f ? 255u : (uint8_t)rv);
+                        p[1] = gv <= 0.0f ? 0u : (gv >= 255.0f ? 255u : (uint8_t)gv);
+                        p[2] = bv <= 0.0f ? 0u : (bv >= 255.0f ? 255u : (uint8_t)bv);
+                    } else {
+                        emb_composite_u8_normal(p, r, g, b, cov);
+                    }
+                }
+            } else if (!clip) {
+                for (int px = min_tx; px <= max_tx; px++) {
+                    float cov = row_cov[px] * 0.25f;
+                    row_cov[px] = 0.0f;
+                    if (cov <= 1e-6f) continue;
+                    if (cov > 1.0f) cov = 1.0f;
+                    size_t idx = row_off + (size_t)px;
+                    emb_composite_u8_normal(&dst[idx * 4], r, g, b, a * cov);
+                }
+            } else {
+                for (int px = min_tx; px <= max_tx; px++) {
+                    float cov = row_cov[px] * 0.25f;
+                    row_cov[px] = 0.0f;
+                    if (cov <= 1e-6f) continue;
+                    if (cov > 1.0f) cov = 1.0f;
+                    size_t idx = row_off + (size_t)px;
+                    if (!clip[idx]) continue;
+                    emb_composite_u8_normal(&dst[idx * 4], r, g, b, a * cov);
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
                       bp_mat em_to_dev, float r, float g, float b, float a,
                       bp_blend_mode bm, const uint8_t *clip, bp_surface *surf) {
@@ -605,7 +1134,8 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
     if (!ol || upem <= 0.0) return false;
     /* Vertices stay unscaled in font units for the rasterizer. */
     bp_mat ctm = bp_mat_mul((bp_mat){1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0}, em_to_dev);
-    bp_rast_fill_path(ol, ctm, false, r, g, b, a, bm, clip, surf, 1);
+    if (!emb_fill_glyph(f, ol, ctm, r, g, b, a, bm, clip, surf))
+        bp_rast_fill_path(ol, ctm, false, r, g, b, a, bm, clip, surf, 1);
     if (ol == &f->scratch && emb_path_bytes(&f->scratch) > BP_EMBEDDED_SCRATCH_MAX_BYTES)
         bp_path_free(&f->scratch);
     return true;
