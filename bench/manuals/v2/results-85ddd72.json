@@ -1,0 +1,711 @@
+{
+ "schema": "bestpdf-manuals-v2-results/v1",
+ "generated_at": "2026-12-20T22:03:46Z",
+ "corpus": "manuals-v2 (offline-verified, 100 PDFs, 0 symlinks)",
+ "anonymized": "doc ids (dNNN) and hashes only; no paths, relpaths, document hashes, PDF text or search terms",
+ "runs": {
+  "baseline": {
+   "commit": "f76adc948affc6843f0ac21838dfc5d3a655146b",
+   "lib_sha256": "35444aee87f43919bee98b483e8167ef5fbe7756f56c7848a1f3a2ea23c7c0a7",
+   "source": "clean git archive, make shared -j16",
+   "started_at": "2026-12-20T21:17:55Z",
+   "duration_s": 204.165,
+   "complete": false,
+   "plan_complete": true,
+   "all_pages_ok": false,
+   "counts": {
+    "docs_planned": 100,
+    "docs_complete": 90,
+    "docs_incomplete": 10,
+    "docs_worker_failed": 0,
+    "pages_planned": 1000,
+    "pages_measured": 900,
+    "pages_ok": 900,
+    "pages_metrics_failed": 0,
+    "pages_failed": 100,
+    "failures_total": 100,
+    "failures_by_stage": {
+     "doc": 0,
+     "worker": 100,
+     "metrics": 0
+    },
+    "failures_by_reason": {
+     "worker_error": 100
+    },
+    "warnings_total": 0
+   },
+   "build": "clean git archive f76adc9, make shared -j16, default flags"
+  },
+  "candidate": {
+   "commit": "85ddd7297475c35cfedd09f5dec687dd20ed6cc4",
+   "lib_sha256": "00bd1513c5d889c65c27b7c127cc338496c3279dd8f756485ae3926d0ca597a6",
+   "source": "clean git archive, make shared -j16",
+   "started_at": "2026-12-20T22:00:17Z",
+   "duration_s": 189.418,
+   "complete": false,
+   "plan_complete": true,
+   "all_pages_ok": false,
+   "counts": {
+    "docs_planned": 100,
+    "docs_complete": 90,
+    "docs_incomplete": 10,
+    "docs_worker_failed": 0,
+    "pages_planned": 1000,
+    "pages_measured": 900,
+    "pages_ok": 900,
+    "pages_metrics_failed": 0,
+    "pages_failed": 100,
+    "failures_total": 100,
+    "failures_by_stage": {
+     "doc": 0,
+     "worker": 100,
+     "metrics": 0
+    },
+    "failures_by_reason": {
+     "worker_error": 100
+    },
+    "warnings_total": 0
+   },
+   "build": "clean git archive 85ddd72, make shared -j16, default flags"
+  }
+ },
+ "runner": {
+  "coordinator_sha256": "43c852732ff98d1183430fafdd5d07ed1c4c5d16775a56d0daefc5fb0736a0b8",
+  "worker_sha256": "0e50a7ce13a03441815ac0680881ec4bcde60c636e72a6c68847c78cebae0160",
+  "metrics_sha256": "e5264de194109cc3b14717f278eb0acbddb3b01af9db7be7bf6ad7642f10ff91",
+  "identical_both": true
+ },
+ "config": {
+  "target_docs": 100,
+  "target_pages": 1000,
+  "seed": 2026,
+  "page_allocation": "even",
+  "jobs": 3,
+  "metrics_jobs": 2,
+  "timeout_s": 300.0,
+  "kill_grace_s": 5.0,
+  "render_only_policy": {
+   "env": "BP_MANUAL_RENDER_ONLY",
+   "value": "1",
+   "when": "copy:no"
+  },
+  "reference_query_policy": {
+   "source": "poppler-pdftotext",
+   "max_queries_per_page": 3,
+   "min_token_length": 4,
+   "max_token_length": 64
+  }
+ },
+ "config_identical_both": true,
+ "plan": {
+  "docs_selected": 100,
+  "pages_selected": 1000,
+  "pages_per_doc": {
+   "min": 10,
+   "max": 10,
+   "even": true
+  },
+  "page_selection": {
+   "method": "stratified-midpoint-v1",
+   "allocation": "even-waterfill-v1"
+  },
+  "selection_sha256": "969193c3067e876af41576f7fd5d6ac80b841122caa59e7ab53c786d1e0a8e39",
+  "selection_identical_both": true,
+  "content_sha256": "3b0a15e317aed2a4fd5a3ed2794007a5543d973c7cea9ba6d7f24e5c3f2add91",
+  "content_identical_both": true,
+  "encrypted_docs": 17,
+  "copy_restricted_docs": 6
+ },
+ "identical": {
+  "runner": {
+   "coordinator": true,
+   "worker": true,
+   "metrics": true
+  },
+  "selection_sha256": true,
+  "content_sha256": true,
+  "config": true
+ },
+ "page_pairing": {
+  "planned_union": 1000,
+  "both_ok": 900,
+  "baseline_only_ok": 0,
+  "candidate_only_ok": 0,
+  "both_failed": 100
+ },
+ "cohorts": {
+  "unencrypted": {
+   "pages_ok": {
+    "b": 830,
+    "c": 830,
+    "d": 0
+   },
+   "pages_failed": {
+    "b": 0,
+    "c": 0,
+    "d": 0
+   },
+   "docs_complete": {
+    "b": 83,
+    "c": 83,
+    "d": 0
+   },
+   "mae_mean": {
+    "b": 5.8033,
+    "c": 5.7947,
+    "d": -0.0086
+   },
+   "mae_p50": {
+    "b": 5.3103,
+    "c": 5.2788,
+    "d": -0.0315
+   },
+   "mae_p95": {
+    "b": 11.1359,
+    "c": 11.1359,
+    "d": 0.0
+   },
+   "mae_max": {
+    "b": 17.6531,
+    "c": 17.6531,
+    "d": 0.0
+   },
+   "cer_mean": {
+    "b": 0.1624,
+    "c": 0.1606,
+    "d": -0.0018
+   },
+   "cer_p50": {
+    "b": 0.0645,
+    "c": 0.0624,
+    "d": -0.0021
+   },
+   "cer_p95": {
+    "b": 0.5725,
+    "c": 0.5725,
+    "d": 0.0
+   },
+   "missing_glyphs_sum": {
+    "b": 159,
+    "c": 137,
+    "d": -22
+   },
+   "missing_glyphs_pages": {
+    "b": 71,
+    "c": 64,
+    "d": -7
+   },
+   "search_hit_rate": {
+    "b": 1.0,
+    "c": 1.0,
+    "d": 0.0
+   },
+   "search_pages_with_hits": {
+    "b": 801,
+    "c": 801,
+    "d": 0
+   },
+   "search_mean_ms": {
+    "b": 33.4629,
+    "c": 21.5266,
+    "d": -11.9363
+   },
+   "search_p95_ms": {
+    "b": 82.808,
+    "c": 80.596,
+    "d": -2.212
+   },
+   "search_total_hits": {
+    "b": 51666,
+    "c": 51665,
+    "d": -1
+   },
+   "recall": {
+    "b": 0.9837,
+    "c": 0.9837,
+    "d": 0.0
+   },
+   "page_recall": {
+    "b": 1.0,
+    "c": 1.0,
+    "d": 0.0
+   },
+   "open_mean_ms": {
+    "b": 0.3064,
+    "c": 0.3033,
+    "d": -0.0031
+   },
+   "render_mean_ms": {
+    "b": 31.9601,
+    "c": 27.478,
+    "d": -4.4821
+   },
+   "render_p50_ms": {
+    "b": 12.2665,
+    "c": 10.115,
+    "d": -2.1515
+   },
+   "render_p95_ms": {
+    "b": 163.5368,
+    "c": 144.8554,
+    "d": -18.6814
+   },
+   "render_max_ms": {
+    "b": 663.578,
+    "c": 641.539,
+    "d": -22.039
+   },
+   "extract_mean_ms": {
+    "b": 0.6712,
+    "c": 0.5299,
+    "d": -0.1413
+   },
+   "extract_p95_ms": {
+    "b": 1.8256,
+    "c": 1.2782,
+    "d": -0.5474
+   },
+   "repeat_mean_ms": {
+    "b": 0.2723,
+    "c": 0.2646,
+    "d": -0.0077
+   },
+   "rerender_ratio_mean": {
+    "b": 0.0357,
+    "c": 0.0582,
+    "d": 0.0225
+   },
+   "rerender_ratio_max": {
+    "b": 1.5574,
+    "c": 1.9626,
+    "d": 0.4052
+   },
+   "rss_mean_mib": {
+    "b": 47.1929,
+    "c": 45.9322,
+    "d": -1.2607
+   },
+   "rss_p50_mib": {
+    "b": 41.742,
+    "c": 40.805,
+    "d": -0.937
+   },
+   "rss_p95_mib": {
+    "b": 84.8362,
+    "c": 82.8598,
+    "d": -1.9764
+   },
+   "rss_max_mib": {
+    "b": 114.262,
+    "c": 110.434,
+    "d": -3.828
+   },
+   "new_failures": 0,
+   "fixed_failures": 0,
+   "gate_checks": {
+    "no_failures": true,
+    "no_new_failures": true,
+    "coverage_not_lower": true,
+    "mae_non_regression": true,
+    "cer_non_regression": true,
+    "missing_glyphs_non_regression": true,
+    "search_hit_rate_non_regression": true,
+    "search_mean_ms_non_regression": true,
+    "render_mean_ms_non_regression": true,
+    "extract_mean_ms_non_regression": true,
+    "rerender_ratio_non_regression": false,
+    "rss_p95_non_regression": true,
+    "recall_non_regression": true
+   },
+   "gate_pass_informational": false
+  },
+  "encrypted": {
+   "pages_ok": {
+    "b": 70,
+    "c": 70,
+    "d": 0
+   },
+   "pages_failed": {
+    "b": 100,
+    "c": 100,
+    "d": 0
+   },
+   "docs_complete": {
+    "b": 7,
+    "c": 7,
+    "d": 0
+   },
+   "mae_mean": {
+    "b": 15.4193,
+    "c": 15.4193,
+    "d": 0.0
+   },
+   "mae_p50": {
+    "b": 13.6469,
+    "c": 13.6469,
+    "d": 0.0
+   },
+   "mae_p95": {
+    "b": 29.4226,
+    "c": 29.4226,
+    "d": 0.0
+   },
+   "mae_max": {
+    "b": 68.0692,
+    "c": 68.0692,
+    "d": 0.0
+   },
+   "cer_mean": {
+    "b": 1.0,
+    "c": 1.0,
+    "d": 0.0
+   },
+   "cer_p50": {
+    "b": 1.0,
+    "c": 1.0,
+    "d": 0.0
+   },
+   "cer_p95": {
+    "b": 1.0,
+    "c": 1.0,
+    "d": 0.0
+   },
+   "missing_glyphs_sum": {
+    "b": 0,
+    "c": 0,
+    "d": 0
+   },
+   "missing_glyphs_pages": {
+    "b": 0,
+    "c": 0,
+    "d": 0
+   },
+   "search_hit_rate": {
+    "b": null,
+    "c": null,
+    "d": null
+   },
+   "search_pages_with_hits": {
+    "b": 0,
+    "c": 0,
+    "d": 0
+   },
+   "search_mean_ms": {
+    "b": null,
+    "c": null,
+    "d": null
+   },
+   "search_p95_ms": {
+    "b": null,
+    "c": null,
+    "d": null
+   },
+   "search_total_hits": {
+    "b": null,
+    "c": null,
+    "d": null
+   },
+   "recall": {
+    "b": 0.0,
+    "c": 0.0,
+    "d": 0.0
+   },
+   "page_recall": {
+    "b": 0.0,
+    "c": 0.0,
+    "d": 0.0
+   },
+   "open_mean_ms": {
+    "b": 0.355,
+    "c": 0.3299,
+    "d": -0.0251
+   },
+   "render_mean_ms": {
+    "b": 0.1443,
+    "c": 0.0754,
+    "d": -0.0689
+   },
+   "render_p50_ms": {
+    "b": 0.105,
+    "c": 0.068,
+    "d": -0.037
+   },
+   "render_p95_ms": {
+    "b": 0.3925,
+    "c": 0.113,
+    "d": -0.2795
+   },
+   "render_max_ms": {
+    "b": 0.516,
+    "c": 0.169,
+    "d": -0.347
+   },
+   "extract_mean_ms": {
+    "b": 0.0789,
+    "c": 0.0144,
+    "d": -0.0645
+   },
+   "extract_p95_ms": {
+    "b": 0.356,
+    "c": 0.0251,
+    "d": -0.3309
+   },
+   "repeat_mean_ms": {
+    "b": 0.1191,
+    "c": 0.067,
+    "d": -0.0521
+   },
+   "rerender_ratio_mean": {
+    "b": 0.8829,
+    "c": 0.9191,
+    "d": 0.0362
+   },
+   "rerender_ratio_max": {
+    "b": 1.6711,
+    "c": 1.8154,
+    "d": 0.1443
+   },
+   "rss_mean_mib": {
+    "b": 27.2306,
+    "c": 27.2181,
+    "d": -0.0125
+   },
+   "rss_p50_mib": {
+    "b": 27.504,
+    "c": 26.977,
+    "d": -0.527
+   },
+   "rss_p95_mib": {
+    "b": 29.0931,
+    "c": 29.6175,
+    "d": 0.5244
+   },
+   "rss_max_mib": {
+    "b": 29.133,
+    "c": 29.73,
+    "d": 0.597
+   },
+   "new_failures": 0,
+   "fixed_failures": 0,
+   "gate_checks": {
+    "no_failures": false,
+    "no_new_failures": true,
+    "coverage_not_lower": true,
+    "mae_non_regression": true,
+    "cer_non_regression": true,
+    "missing_glyphs_non_regression": true,
+    "search_hit_rate_non_regression": false,
+    "search_mean_ms_non_regression": false,
+    "render_mean_ms_non_regression": true,
+    "extract_mean_ms_non_regression": true,
+    "rerender_ratio_non_regression": false,
+    "rss_p95_non_regression": false,
+    "recall_non_regression": true
+   },
+   "gate_pass_informational": false
+  },
+  "overall": {
+   "pages_ok": {
+    "b": 900,
+    "c": 900,
+    "d": 0
+   },
+   "pages_failed": {
+    "b": 100,
+    "c": 100,
+    "d": 0
+   },
+   "docs_complete": {
+    "b": 90,
+    "c": 90,
+    "d": 0
+   },
+   "mae_mean": {
+    "b": 6.5512,
+    "c": 6.5433,
+    "d": -0.0079
+   },
+   "mae_p50": {
+    "b": 5.6185,
+    "c": 5.6037,
+    "d": -0.0148
+   },
+   "mae_p95": {
+    "b": 13.3171,
+    "c": 13.3122,
+    "d": -0.0049
+   },
+   "mae_max": {
+    "b": 68.0692,
+    "c": 68.0692,
+    "d": 0.0
+   },
+   "cer_mean": {
+    "b": 0.2009,
+    "c": 0.1992,
+    "d": -0.0017
+   },
+   "cer_p50": {
+    "b": 0.0733,
+    "c": 0.072,
+    "d": -0.0013
+   },
+   "cer_p95": {
+    "b": 0.7911,
+    "c": 0.7911,
+    "d": 0.0
+   },
+   "missing_glyphs_sum": {
+    "b": 159,
+    "c": 137,
+    "d": -22
+   },
+   "missing_glyphs_pages": {
+    "b": 71,
+    "c": 64,
+    "d": -7
+   },
+   "search_hit_rate": {
+    "b": 1.0,
+    "c": 1.0,
+    "d": 0.0
+   },
+   "search_pages_with_hits": {
+    "b": 801,
+    "c": 801,
+    "d": 0
+   },
+   "search_mean_ms": {
+    "b": 33.4629,
+    "c": 21.5266,
+    "d": -11.9363
+   },
+   "search_p95_ms": {
+    "b": 82.808,
+    "c": 80.596,
+    "d": -2.212
+   },
+   "search_total_hits": {
+    "b": 51666,
+    "c": 51665,
+    "d": -1
+   },
+   "recall": {
+    "b": 0.9367,
+    "c": 0.9367,
+    "d": 0.0
+   },
+   "page_recall": {
+    "b": 0.9524,
+    "c": 0.9524,
+    "d": 0.0
+   },
+   "open_mean_ms": {
+    "b": 0.3102,
+    "c": 0.3054,
+    "d": -0.0048
+   },
+   "render_mean_ms": {
+    "b": 29.4855,
+    "c": 25.3467,
+    "d": -4.1388
+   },
+   "render_p50_ms": {
+    "b": 11.224,
+    "c": 9.316,
+    "d": -1.908
+   },
+   "render_p95_ms": {
+    "b": 160.9317,
+    "c": 138.771,
+    "d": -22.1607
+   },
+   "render_max_ms": {
+    "b": 663.578,
+    "c": 641.539,
+    "d": -22.039
+   },
+   "extract_mean_ms": {
+    "b": 0.644,
+    "c": 0.5062,
+    "d": -0.1378
+   },
+   "extract_p95_ms": {
+    "b": 1.7361,
+    "c": 1.2462,
+    "d": -0.4899
+   },
+   "repeat_mean_ms": {
+    "b": 0.2604,
+    "c": 0.2492,
+    "d": -0.0112
+   },
+   "rerender_ratio_mean": {
+    "b": 0.1016,
+    "c": 0.1251,
+    "d": 0.0235
+   },
+   "rerender_ratio_max": {
+    "b": 1.6711,
+    "c": 1.9626,
+    "d": 0.2915
+   },
+   "rss_mean_mib": {
+    "b": 45.6402,
+    "c": 44.4766,
+    "d": -1.1636
+   },
+   "rss_p50_mib": {
+    "b": 41.4195,
+    "c": 39.7695,
+    "d": -1.65
+   },
+   "rss_p95_mib": {
+    "b": 84.2209,
+    "c": 81.7811,
+    "d": -2.4398
+   },
+   "rss_max_mib": {
+    "b": 114.262,
+    "c": 110.434,
+    "d": -3.828
+   },
+   "new_failures": 0,
+   "fixed_failures": 0,
+   "gate_checks": {
+    "no_failures": false,
+    "no_new_failures": true,
+    "coverage_not_lower": true,
+    "mae_non_regression": true,
+    "cer_non_regression": true,
+    "missing_glyphs_non_regression": true,
+    "search_hit_rate_non_regression": true,
+    "search_mean_ms_non_regression": true,
+    "render_mean_ms_non_regression": true,
+    "extract_mean_ms_non_regression": true,
+    "rerender_ratio_non_regression": false,
+    "rss_p95_non_regression": true,
+    "recall_non_regression": true
+   },
+   "gate_pass_informational": false
+  }
+ },
+ "new_failures": {
+  "unencrypted": [],
+  "encrypted": [],
+  "overall": []
+ },
+ "fixed_failures": {
+  "unencrypted": [],
+  "encrypted": [],
+  "overall": []
+ },
+ "notes": [
+  "Paired run: same runner (git b9e1885 run/worker/metrics), corpus roots, selection and flags; only --lib and output dir differ.",
+  "delta = candidate - baseline; negative is better for mae/cer/missing_glyphs/failures/timings/rss, positive is better for recall/hit_rate/pages_ok.",
+  "gate_checks are informational zero-tolerance non-regression checks from v2_report.py pair; recorded, not enforced.",
+  "Encrypted cohort failures (100 pages on 10 docs) are a baseline limitation shared by both sides; both_failed pages are paired, not losses.",
+  "Single run each side; absolute timings are subject to machine load, use paired deltas.",
+  "Candidate 85ddd72 built from clean git archive (lib sha256 00bd1513...); baseline f76adc9 lib sha256 35444aee...; runner unchanged (b9e1885)."
+ ]
+}
