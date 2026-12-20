@@ -25,6 +25,8 @@
 #include "bp_font.h"
 #include "bp_widths.h"
 #include "bp_cidmap.h"
+#include "bp_encoding.h"
+#include "bp_embedded.h"
 
 static int g_fail = 0;
 static size_t g_checks = 0;
@@ -1173,6 +1175,185 @@ static void test_vertical_paint(int argc, char **argv) {
     free(font);
 }
 
+/* Glyph names: bp_encoding_init() exposes the /Differences and embedded
+ * built-in encoding names per code, bp_embedded_named_gid() resolves a name
+ * in a name-keyed face, and an embedded simple font selects glyphs by that
+ * name (including non-AGL subset names such as C0043) before Unicode/raw code
+ * lookup.  The Adobe Custom charmap of a font whose own encoding maps a code
+ * the Unicode charmap does not cover is also reachable. */
+static void test_named_glyphs(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    static const char t1_prog[] =
+        "%!PS-AdobeFont-1.0: Test 001.000\n"
+        "/Encoding 256 array\n"
+        "0 1 255 {1 index exch /.notdef put} for\n"
+        "dup 66 /C0043 put\n"
+        "dup 67 /A put\n"
+        "readonly def\n"
+        "currentdict end\n"
+        "currentfile eexec\n"
+        "0123456789abcdef\n";
+    static const uint8_t cff[] = {
+        0x01, 0x00, 0x04, 0x01, 0x00, 0x01, 0x01, 0x01, 0x05, 0x54, 0x65, 0x73, 0x74, 0x00, 0x01,
+        0x01, 0x01, 0x0d, 0x1c, 0x00, 0x48, 0x0f, 0x1c, 0x00, 0x51, 0x10, 0x1c, 0x00, 0x3a, 0x11,
+        0x00, 0x02, 0x01, 0x01, 0x0d, 0x15, 0x63, 0x69, 0x72, 0x63, 0x6c, 0x65, 0x63, 0x6f, 0x70,
+        0x79, 0x72, 0x74, 0x65, 0x70, 0x73, 0x69, 0x6c, 0x6f, 0x6e, 0x31, 0x00, 0x00, 0x00, 0x05,
+        0x01, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0e, 0x0e, 0x0e, 0x0e, 0x0e, 0x00, 0x00, 0x22,
+        0x01, 0x87, 0x01, 0x88, 0x00, 0xa1, 0x00, 0x04, 0x41, 0x0d, 0x14, 0x42};
+    const bp_mat em = {0.01, 0, 0, -0.01, 0, 10};
+
+    /* /Differences names reach the caller; codes without a name stay NULL and
+     * the Unicode array is unchanged whether or not names are requested. */
+    {
+        pdf_t p = {0};
+        simple_pdf(&p,
+                   "/Encoding << /Type /Encoding /Differences [1 /C0043 /A /fi] >>",
+                   NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256], enc2[256];
+        const char *names[256];
+        memset(names, 0x5A, sizeof names);
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, names);
+        CHECK(names[1] && !strcmp(names[1], "C0043"));
+        CHECK(names[2] && !strcmp(names[2], "A"));
+        CHECK(names[3] && !strcmp(names[3], "fi"));
+        CHECK(names[0] == NULL && names[4] == NULL && names[255] == NULL);
+        CHECK(enc[0] == 0 && enc[2] == 'A');
+        CHECK(enc[3] == 0xFB01u); /* glyph("fi") still maps through the AGL */
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc2, NULL);
+        CHECK(!memcmp(enc, enc2, sizeof enc));
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* Embedded Type 1 built-in encoding: names come from the font program. */
+    {
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile", "ABCDEF+Test", NULL, (const uint8_t *)t1_prog,
+                     sizeof t1_prog - 1, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        const char *names[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, names);
+        CHECK(names[66] && !strcmp(names[66], "C0043"));
+        CHECK(names[67] && !strcmp(names[67], "A"));
+        CHECK(names[65] == NULL);
+        CHECK(enc[67] == 'A');
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* Embedded Type1C built-in encoding: names from the CFF charset. */
+    {
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Symbol", NULL, cff, sizeof cff, content,
+                     sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        const char *names[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, names);
+        CHECK(names[65] && !strcmp(names[65], "A"));
+        CHECK(names[13] && !strcmp(names[13], "circlecopyrt"));
+        CHECK(names[20] && !strcmp(names[20], "epsilon1"));
+        CHECK(names[66] && !strcmp(names[66], "degree"));
+        CHECK(names[1] == NULL);
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* bp_embedded_named_gid: name-keyed CFF names resolve, missing/empty/NULL
+     * names and NULL faces return 0, and the Adobe Custom charmap reaches a
+     * code (13 = circlecopyrt) the Unicode charmap does not cover. */
+    {
+        bp_embedded *f = bp_embedded_open(cff, sizeof cff);
+        if (!f) { FAILF("bp_embedded_open(cff) failed"); return; }
+        CHECK(!bp_embedded_is_cid_keyed(f));
+        int g = bp_embedded_named_gid(f, "circlecopyrt");
+        CHECK(g > 0);
+        CHECK(bp_embedded_named_gid(f, "epsilon1") > 0);
+        CHECK(bp_embedded_named_gid(f, "C0043") == 0);
+        CHECK(bp_embedded_named_gid(f, "") == 0);
+        CHECK(bp_embedded_named_gid(f, NULL) == 0);
+        CHECK(bp_embedded_named_gid(NULL, "A") == 0);
+        const bp_path *ol = NULL;
+        double upem = 0.0;
+        CHECK(bp_embedded_outline(f, g, 0, 0, em, &ol, &upem) == 0);
+        CHECK(bp_embedded_outline(f, -1, 0, 13, em, &ol, &upem) == 0);
+        bp_embedded_close(f);
+    }
+
+    /* End to end: an embedded Type1C font whose /Differences names a non-AGL
+     * subset glyph (C0043zzzzzzz) is drawn from that glyph (outline_ok true)
+     * instead of falling back; the same CFF answers raw code 13 through its
+     * Adobe Custom encoding under the new name too. */
+    {
+        uint8_t alt[sizeof cff];
+        memcpy(alt, cff, sizeof alt);
+        int renamed = 0;
+        for (size_t i = 0; i + 12 <= sizeof alt; i++)
+            if (!memcmp(alt + i, "circlecopyrt", 12)) {
+                memcpy(alt + i, "C0043zzzzzzz", 12);
+                renamed = 1;
+            }
+        CHECK(renamed);
+        bp_embedded *ef = bp_embedded_open(alt, sizeof alt);
+        CHECK(ef != NULL);
+        int eg = bp_embedded_named_gid(ef, "C0043zzzzzzz");
+        CHECK(eg > 0);
+        CHECK(bp_embedded_named_gid(ef, "circlecopyrt") == 0);
+        const bp_path *ol = NULL;
+        double upem = 0.0;
+        CHECK(bp_embedded_outline(ef, -1, 0, 13, em, &ol, &upem) == 0);
+        bp_embedded_close(ef);
+
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Test",
+                     "/Encoding << /Differences [1 /C0043zzzzzzz] >>", alt, sizeof alt,
+                     content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, true);
+        CHECK(f != NULL);
+        bp_font_cache *cache = bp_font_cache_create(NULL);
+        CHECK(cache != NULL);
+        canvas *cv = canvas_new(120, 120);
+        static const float black[3] = {0, 0, 0};
+        bp_path path;
+        bp_path_init(&path);
+        bp_font_paint pp;
+        memset(&pp, 0, sizeof pp);
+        pp.cache = cache;
+        pp.rgb = black;
+        pp.alpha = 1.0f;
+        pp.blend = BP_BM_NORMAL;
+        pp.surface = &cv->s;
+        pp.outline = &path;
+        pp.text_to_user = (bp_mat){1, 0, 0, 1, 0, 0};
+        pp.ctm = (bp_mat){1, 0, 0, -1, 20, 100};
+        pp.matrix = pp.ctm;
+        double padv = 0;
+        static const uint8_t code[] = {0x01};
+        CHECK(bp_font_run(f, code, 1, 24.0, 0.0, 0.0, &pp, NULL, 0, &padv) == 0);
+        CHECK(pp.outline_ok); /* selected by glyph name, not the fallback face */
+        bp_path_free(&path);
+        canvas_free(cv);
+        bp_font_cache_destroy(cache);
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+}
+
 int main(int argc, char **argv) {
     test_simple_fallback();
     test_simple_builtin_encoding();
@@ -1183,6 +1364,7 @@ int main(int argc, char **argv) {
     test_identity_fallback();
     test_vertical_extract();
     test_vertical_paint(argc, argv);
+    test_named_glyphs();
     if (g_fail) {
         fprintf(stderr, "font tests: %d failure(s) out of %zu checks\n", g_fail, g_checks);
         return 1;

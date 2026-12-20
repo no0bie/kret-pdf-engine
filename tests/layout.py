@@ -79,6 +79,10 @@ def load_library(argv):
 
     LIB.bp_layout_order.argtypes = [C.POINTER(TextSpan), C.c_int]
     LIB.bp_layout_order.restype = None
+    LIB.bp_layout_order_lines.argtypes = [C.POINTER(TextSpan), C.c_int]
+    LIB.bp_layout_order_lines.restype = None
+    LIB.bp_layout_has_columns.argtypes = [C.POINTER(TextSpan), C.c_int]
+    LIB.bp_layout_has_columns.restype = C.c_int
     LIB.bp_layout_search_spans.argtypes = [
         C.POINTER(TextSpan), C.c_int, C.c_char_p,
         C.POINTER(C.POINTER(SearchHit)), C.POINTER(C.c_int), C.c_int,
@@ -936,6 +940,105 @@ def test_search_reading_order_across_structures():
     # last table cell precedes everything after the table.
     h = expect_one(order, "10 4.50 After table left")
     assert snip(h) == "10 4.50 After table left"
+
+
+# ---------------------------------------------------------------------------
+# Column probe, line-only order and hyphenated span order
+# ---------------------------------------------------------------------------
+
+def test_has_columns_and_order_lines():
+    two_col = [
+        ("Left one", (0.08, 0.10, 0.42, 0.12)),
+        ("Left two", (0.08, 0.15, 0.42, 0.17)),
+        ("Left three", (0.08, 0.20, 0.42, 0.22)),
+        ("Right one", (0.58, 0.10, 0.92, 0.12)),
+        ("Right two", (0.58, 0.15, 0.92, 0.17)),
+        ("Right three", (0.58, 0.20, 0.92, 0.22)),
+    ]
+    _ss, arr = make_array(shuffled(two_col, 4))
+    assert LIB.bp_layout_has_columns(arr, len(two_col)) == 1
+    # Degenerate inputs report no columns and never modify anything.
+    assert LIB.bp_layout_has_columns(None, 0) == 0
+    assert LIB.bp_layout_has_columns(None, 5) == 0
+
+    single = lines_specs(["Only one", "Only two", "Only three"])
+    _ss, arr = make_array(single)
+    assert LIB.bp_layout_has_columns(arr, len(single)) == 0
+
+    # Line-only order ignores the gutter: rows top to bottom, left to right.
+    _ss, arr = make_array(list(reversed(two_col)))
+    LIB.bp_layout_order_lines(arr, len(two_col))
+    assert [(arr[i].text or b"").decode() for i in range(len(two_col))] == [
+        "Left one", "Right one", "Left two", "Right two", "Left three", "Right three",
+    ]
+    LIB.bp_layout_order_lines(None, 0)  # safe no-ops
+    LIB.bp_layout_order_lines(arr, 1)
+
+
+def test_order_small_side_gutter_is_not_a_column():
+    # A full-page single-column body with two stray margin fragments beside it:
+    # the 2-against-60 side must not be treated as a column and lifted out of
+    # its vertical place; the region keeps ordinary line order.
+    body = [("Body line %02d" % (i + 1), (0.40, 0.05 + i * 0.012, 0.95, 0.060 + i * 0.012))
+            for i in range(60)]
+    stray = [
+        ("stray one", (0.05, 0.30, 0.35, 0.31)),
+        ("stray two", (0.05, 0.35, 0.35, 0.36)),
+    ]
+    out = order_texts(body + stray)
+    assert len(out) == 62
+    assert out[0] == "Body line 01" and out[-1] == "Body line 60"
+    assert out.index("stray one") == 21
+    assert out.index("stray two") == 26
+    # The same spans with a real second column still order column-major.
+    col = [("Side %d" % (i + 1), (0.05, 0.05 + i * 0.012, 0.35, 0.060 + i * 0.012))
+           for i in range(8)]
+    assert order_texts(body + col) == ["Side %d" % (i + 1) for i in range(8)] + \
+        ["Body line %02d" % (i + 1) for i in range(60)]
+
+
+def test_search_hyphen_span_order():
+    # Stream order interleaves a second column between the hyphenated line and
+    # its continuation: search pairs the hyphen with the continuation directly
+    # below it on the left, not with whatever span follows in stream order.
+    specs = [
+        ("Schmitt-", (0.08, 0.10, 0.30, 0.12)),
+        ("Right alpha", (0.55, 0.10, 0.92, 0.12)),
+        ("Right beta", (0.55, 0.15, 0.92, 0.17)),
+        ("trigger works", (0.08, 0.15, 0.30, 0.17)),
+    ]
+    h = expect_one(specs, "Schmitttrigger")
+    assert snip(h) == "Schmitt-trigger works"
+    check_box(h, 0.08, 0.10, 0.30, 0.17)
+    h = expect_one(specs, "Schmitt-trigger")
+    assert snip(h) == "Schmitt-trigger works"
+    check_box(h, 0.08, 0.10, 0.30, 0.17)
+    expect_none(specs, "Schmitt - trigger")
+    # The right column keeps its own adjacency: its lines join with a space.
+    h = expect_one(specs, "Right alpha Right beta")
+    assert snip(h) == "Right alpha Right beta"
+    check_box(h, 0.55, 0.10, 0.92, 0.17)
+
+    # The hyphen may be its own span between the columns in stream order.
+    split = [
+        ("Schmitt", (0.08, 0.10, 0.28, 0.12)),
+        ("Right alpha", (0.55, 0.10, 0.92, 0.12)),
+        ("-", (0.28, 0.10, 0.30, 0.12)),
+        ("Right beta", (0.55, 0.15, 0.92, 0.17)),
+        ("trigger works", (0.08, 0.15, 0.30, 0.17)),
+    ]
+    h = expect_one(split, "Schmitttrigger")
+    assert snip(h) == "Schmitt-trigger works"
+    check_box(h, 0.08, 0.10, 0.30, 0.17)
+    expect_none(split, "Schmitt - trigger")
+    # A span with no hyphenated continuation keeps stream order untouched.
+    plain = [
+        ("alpha", (0.08, 0.10, 0.30, 0.12)),
+        ("beta", (0.55, 0.10, 0.92, 0.12)),
+        ("gamma", (0.08, 0.15, 0.30, 0.17)),
+    ]
+    rc, hits, n = search_specs(plain, "alpha beta")
+    assert rc == 0 and n == 1 and snip(hits[0]) == "alpha beta"
 
 
 # ---------------------------------------------------------------------------

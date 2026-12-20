@@ -217,19 +217,45 @@ static int cff_charset_sids(const uint8_t *d, size_t n, long charset_off, unsign
     return 0;
 }
 
-static uint32_t cff_sid_cp(unsigned sid, const cff_index *strings) {
-    if (sid < sizeof(cff_std_names) / sizeof(cff_std_names[0]))
-        return glyph(cff_std_names[sid]);
+/* SID -> glyph name bytes (without NUL).  The name is kept as well as the
+ * Unicode value: a renderer can ask the embedded face for the glyph by its
+ * name when Unicode lookup fails (subset fonts whose names are not in the
+ * Adobe Glyph List, such as C0043). */
+static int cff_sid_name(unsigned sid, const cff_index *strings, const char **name, size_t *len) {
+    if (sid < sizeof(cff_std_names) / sizeof(cff_std_names[0])) {
+        *name = cff_std_names[sid];
+        *len = strlen(*name);
+        return 1;
+    }
     const uint8_t *p = NULL;
-    size_t len = 0;
-    if (!cff_index_get(strings, sid - 391, &p, &len) || !len || len > 127) return 0;
-    char key[128];
-    memcpy(key, p, len);
-    key[len] = 0;
-    return glyph(key);
+    size_t n = 0;
+    if (!cff_index_get(strings, sid - 391, &p, &n) || !n || n > 127) return 0;
+    *name = (const char *)p;
+    *len = n;
+    return 1;
 }
 
-static int cff_builtin_encoding(const uint8_t *d, size_t n, uint32_t out[256]) {
+/* Fills one encoding entry with its Unicode value and, when requested, its
+ * glyph name (copied into the document arena). */
+static void cff_sid_put(unsigned sid, const cff_index *strings, bp_arena *arena,
+                        unsigned code, uint32_t out[256], const char *names[256]) {
+    const char *nm = NULL;
+    size_t len = 0;
+    char key[128];
+    if (code > 255) return;
+    if (!cff_sid_name(sid, strings, &nm, &len)) {
+        out[code] = 0;
+        if (names) names[code] = NULL;
+        return;
+    }
+    memcpy(key, nm, len);
+    key[len] = 0;
+    out[code] = glyph(key);
+    if (names) names[code] = bp_arena_strdup(arena, nm, len);
+}
+
+static int cff_builtin_encoding(const uint8_t *d, size_t n, bp_arena *arena,
+                                uint32_t out[256], const char *names[256]) {
     if (n < 4 || d[0] != 1) return 0;
     size_t hdr = d[2];
     if (hdr < 4 || hdr > n) return 0;
@@ -263,7 +289,8 @@ static int cff_builtin_encoding(const uint8_t *d, size_t n, uint32_t out[256]) {
         if (off >= n) return 0;
         unsigned ncodes = d[off++];
         if (n - off < ncodes) return 0;
-        for (unsigned i = 0; i < ncodes && i < 255; i++) out[d[off + i]] = cff_sid_cp(sids[i + 1], &strings);
+        for (unsigned i = 0; i < ncodes && i < 255; i++)
+            cff_sid_put(sids[i + 1], &strings, arena, d[off + i], out, names);
         off += ncodes;
     } else if (fmt == 1) {
         if (off >= n) return 0;
@@ -274,7 +301,8 @@ static int cff_builtin_encoding(const uint8_t *d, size_t n, uint32_t out[256]) {
             unsigned first = d[off], left = d[off + 1];
             off += 2;
             for (unsigned k = 0; k <= left; k++, gid++)
-                if (gid <= 255) out[(first + k) & 0xffu] = cff_sid_cp(sids[gid], &strings);
+                if (gid <= 255)
+                    cff_sid_put(sids[gid], &strings, arena, (first + k) & 0xffu, out, names);
         }
     } else {
         return 0;
@@ -284,14 +312,15 @@ static int cff_builtin_encoding(const uint8_t *d, size_t n, uint32_t out[256]) {
         unsigned nsups = d[off++];
         if (n - off < (size_t)nsups * 3) return 0;
         for (unsigned i = 0; i < nsups; i++, off += 3)
-            out[d[off]] = cff_sid_cp(cff_be16(d + off + 1), &strings);
+            cff_sid_put(cff_be16(d + off + 1), &strings, arena, d[off], out, names);
     }
     return 1;
 }
 
 static int ps_ws(uint8_t c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'; }
 
-static int type1_builtin_encoding(const uint8_t *d, size_t n, uint32_t out[256]) {
+static int type1_builtin_encoding(const uint8_t *d, size_t n, bp_arena *arena,
+                                  uint32_t out[256], const char *names[256]) {
     const uint8_t *p = d;
     size_t len = n;
     if (n >= 6 && d[0] == 0x80 && d[1] == 0x01) { /* PFB ASCII segment */
@@ -360,7 +389,10 @@ static int type1_builtin_encoding(const uint8_t *d, size_t n, uint32_t out[256])
             while (i < limit && ps_ws(p[i])) i++;
             if (limit - i >= 3 && !memcmp(p + i, "put", 3) && (i + 3 == limit || ps_ws(p[i + 3]))) {
                 i += 3;
-                if (code < 256) out[code] = glyph(nm);
+                if (code < 256) {
+                    out[code] = glyph(nm);
+                    if (names) names[code] = bp_arena_strdup(arena, nm, nl);
+                }
                 found = 1;
             }
             continue;
@@ -370,7 +402,8 @@ static int type1_builtin_encoding(const uint8_t *d, size_t n, uint32_t out[256])
     return found;
 }
 
-static int embedded_builtin_encoding(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[256]) {
+static int embedded_builtin_encoding(bp_doc *doc, bp_arena *arena, bp_val *font,
+                                     uint32_t out[256], const char *names[256]) {
     if (bp_val_is_name(bp_dict_get_resolved(doc, arena, font, "Subtype"), "Type3")) return 0;
     bp_val *fd = bp_dict_get_resolved(doc, arena, font, "FontDescriptor");
     if (!fd || fd->type != BP_VAL_DICT) return 0;
@@ -399,13 +432,16 @@ static int embedded_builtin_encoding(bp_doc *doc, bp_arena *arena, bp_val *font,
     }
     int ok = 0;
     if (bytes && n && n <= BP_BUILTIN_PROGRAM_LIMIT)
-        ok = cff ? cff_builtin_encoding(bytes, n, out) : type1_builtin_encoding(bytes, n, out);
+        ok = cff ? cff_builtin_encoding(bytes, n, arena, out, names)
+                 : type1_builtin_encoding(bytes, n, arena, out, names);
     if (program) bp_font_program_release(program);
     free(owned);
     return ok;
 }
 
-void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[256]) {
+void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[256],
+                      const char *names[256]) {
+    if (names) memset(names, 0, 256 * sizeof *names);
     bp_val *enc = bp_dict_get_resolved(doc, arena, font, "Encoding");
     bp_val *base = enc && enc->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, enc, "BaseEncoding") : enc;
     bp_val *bf = bp_dict_get_resolved(doc, arena, font, "BaseFont");
@@ -423,7 +459,7 @@ void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[2
     int no_base = !enc || enc->type == BP_VAL_NULL ||
                   (enc->type == BP_VAL_DICT && (!base || base->type != BP_VAL_NAME));
     if (no_base && !bp_dict_get_resolved(doc, arena, font, "ToUnicode"))
-        have = embedded_builtin_encoding(doc, arena, font, out);
+        have = embedded_builtin_encoding(doc, arena, font, out, names);
     if (!have) for (int i = 0; i < 256; i++) out[i] = table[i];
     if (!enc || enc->type != BP_VAL_DICT) return;
     bp_val *diff = bp_dict_get_resolved(doc, arena, enc, "Differences");
@@ -433,6 +469,10 @@ void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[2
         bp_val *v = bp_resolve(doc, arena, diff->u.arr.items[i]);
         if (!v) continue;
         if (v->type == BP_VAL_INT) code = v->u.i;
-        else if (v->type == BP_VAL_NAME && code >= 0 && code < 256) out[code++] = glyph(v->u.str.s);
+        else if (v->type == BP_VAL_NAME && code >= 0 && code < 256) {
+            out[code] = glyph(v->u.str.s);
+            if (names) names[code] = bp_arena_strdup(arena, v->u.str.s, strlen(v->u.str.s));
+            code++;
+        }
     }
 }

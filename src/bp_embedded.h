@@ -30,9 +30,10 @@ void bp_embedded_close(bp_embedded *f);
  *           charset does not define returns false. All other faces (TrueType,
  *           name-keyed CFF, Type 1): `gid` is the glyph index directly.
  * gid < 0 : resolve a simple-font character code: `unicode` through the Unicode
- *           charmap first, then `code` raw through the active charmap, then the
- *           symbolic fallback (code in 0..0xFF through the Microsoft Symbol
- *           charmap as 0xF000 + code).
+ *           charmap first, then `code` raw through the active charmap and the
+ *           face's Adobe Custom (native code) charmap, then the symbolic
+ *           fallback (code in 0..0xFF through the Microsoft Symbol charmap as
+ *           0xF000 + code).
  *
  * Repeated draws reuse a bounded per-instance outline cache (set-associative
  * LRU: at most 1024 entries and 4 MiB of point data by default, tunable at build
@@ -66,6 +67,14 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
  * needs. It shares the outline cache with bp_embedded_draw(). */
 int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
                         bp_mat em_to_dev, const bp_path **out_path, double *out_upem);
+
+/* Glyph index `name` in a name-keyed face (0 when absent, for CID-keyed faces,
+ * or in builds without FreeType).  A simple font's /Differences or built-in
+ * encoding can name a glyph that Unicode lookup cannot reach because the name
+ * is not in the Adobe Glyph List (subset fonts such as C0043); the caller can
+ * pass the returned glyph index as gid to bp_embedded_draw() /
+ * bp_embedded_outline(). */
+int bp_embedded_named_gid(bp_embedded *f, const char *name);
 
 /* True when the opened face is CID-keyed, i.e. bp_embedded_draw() treats gid >= 0
  * as a CID. Covers raw CIDFontType0C as well as CID-keyed CFF wrapped in OpenType

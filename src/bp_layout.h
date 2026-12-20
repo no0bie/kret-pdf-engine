@@ -158,6 +158,16 @@ int bp_layout_search_spans(const bp_text_span *spans, int count, const char *que
  * or allocation failure. */
 void bp_layout_order(bp_text_span *spans, int count);
 
+/* True when bp_layout_order() would split the page at a top-level gutter into
+ * two substantial columns.  Lets a caller keep content-stream order on pages
+ * that are not column layouts. */
+int bp_layout_has_columns(const bp_text_span *spans, int count);
+
+/* Sort spans line by line (top to bottom, left to right) and ignore column
+ * gutters and table blocks.  For streams that are out of reading order with no
+ * column structure to preserve. */
+void bp_layout_order_lines(bp_text_span *spans, int count);
+
 /*
  * Coalesce glyph-per-span word fragments in place.  Call after
  * bp_layout_order(): the spans must already be in reading order.

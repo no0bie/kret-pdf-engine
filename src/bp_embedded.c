@@ -102,6 +102,8 @@ struct bp_embedded {
     FT_Face face;
     FT_CharMap unicode_cmap; /* Best Unicode charmap, or NULL if the face has none */
     FT_CharMap symbol_cmap;  /* Microsoft Symbol charmap, or NULL */
+    FT_CharMap custom_cmap;  /* Adobe Custom charmap: character codes to glyphs in the
+                              * font's own encoding, or NULL */
 
     /* CID-keyed CFF/OTF: the gid argument is a CID, mapped here to a glyph index. */
     bool cid_keyed;           /* face is CID-keyed: gid >= 0 means CID */
@@ -400,10 +402,9 @@ bp_embedded *bp_embedded_open(const uint8_t *data, size_t len) {
     if (FT_Select_Charmap(f->face, FT_ENCODING_UNICODE) == 0) f->unicode_cmap = f->face->charmap;
     for (FT_Int i = 0; i < f->face->num_charmaps; i++) {
         FT_CharMap cm = f->face->charmaps[i];
-        if (cm && cm->encoding == FT_ENCODING_MS_SYMBOL) {
-            f->symbol_cmap = cm;
-            break;
-        }
+        if (!cm) continue;
+        if (cm->encoding == FT_ENCODING_MS_SYMBOL && !f->symbol_cmap) f->symbol_cmap = cm;
+        if (cm->encoding == FT_ENCODING_ADOBE_CUSTOM && !f->custom_cmap) f->custom_cmap = cm;
     }
     if (!emb_init_cid(f)) {
         /* CID-keyed face whose table could not be allocated: refuse the face
@@ -432,7 +433,15 @@ void bp_embedded_close(bp_embedded *f) {
     free(f);
 }
 
-/* Simple-font code lookup: Unicode, then raw code, then symbolic (0xF000 + code). */
+/* Simple-font code lookup: Unicode, then raw code, then symbolic (0xF000 + code).
+ *
+ * Raw code is looked up first through the active charmap (unchanged behaviour)
+ * and then through the face's Adobe Custom charmap.  A font that has both a
+ * Unicode charmap (possibly synthesised from glyph names, and therefore
+ * incomplete) and an Adobe Custom charmap addresses its glyphs by character
+ * code in the latter: TeX's CMEX10, for example, has no Unicode charmap entries
+ * for its bracket pieces (U+23A1..U+23A6) but code 0x32..0x37 reaches them
+ * through Adobe Custom. */
 static FT_UInt embedded_lookup(bp_embedded *f, uint32_t unicode, unsigned code) {
     FT_Face face = f->face;
     FT_UInt gi = 0;
@@ -444,6 +453,11 @@ static FT_UInt embedded_lookup(bp_embedded *f, uint32_t unicode, unsigned code) 
     if (code != 0) {
         gi = FT_Get_Char_Index(face, (FT_ULong)code);
         if (gi) return gi;
+        if (f->custom_cmap) {
+            if (face->charmap != f->custom_cmap) FT_Set_Charmap(face, f->custom_cmap);
+            gi = FT_Get_Char_Index(face, (FT_ULong)code);
+            if (gi) return gi;
+        }
     }
     if (f->symbol_cmap && code <= 0xFFu) {
         if (face->charmap != f->symbol_cmap) FT_Set_Charmap(face, f->symbol_cmap);
@@ -1146,6 +1160,12 @@ bool bp_embedded_is_cid_keyed(const bp_embedded *f) {
     return f && f->cid_keyed;
 }
 
+int bp_embedded_named_gid(bp_embedded *f, const char *name) {
+    if (!f || !f->face || f->cid_keyed || !name || !*name) return 0;
+    if (!(f->face->face_flags & FT_FACE_FLAG_GLYPH_NAMES)) return 0;
+    return (int)FT_Get_Name_Index(f->face, (FT_String *)name);
+}
+
 bool bp_embedded_cid_to_gid(const bp_embedded *f, uint32_t cid, uint32_t *gid) {
     if (!f || !f->face || !f->cid_keyed) return false;
     FT_UInt g = 0;
@@ -1200,6 +1220,12 @@ int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code
 bool bp_embedded_is_cid_keyed(const bp_embedded *f) {
     (void)f;
     return false;
+}
+
+int bp_embedded_named_gid(bp_embedded *f, const char *name) {
+    (void)f;
+    (void)name;
+    return 0;
 }
 
 bool bp_embedded_cid_to_gid(const bp_embedded *f, uint32_t cid, uint32_t *gid) {

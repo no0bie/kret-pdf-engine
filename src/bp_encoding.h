@@ -2,5 +2,11 @@
 #ifndef BP_ENCODING_H
 #define BP_ENCODING_H
 #include "bp_internal.h"
-void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[256]);
+/* Fills `out` with one Unicode scalar per character code.  When `names` is
+ * not NULL it also receives, per code, the PDF glyph name from /Differences or
+ * the embedded font program's built-in encoding (arena-owned, NULL when the
+ * code has no name).  Renderers use the name to select a glyph in embedded
+ * faces whose glyph names are not in the Adobe Glyph List. */
+void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[256],
+                      const char *names[256]);
 #endif

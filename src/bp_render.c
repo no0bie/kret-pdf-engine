@@ -8458,6 +8458,48 @@ static int bp_ord_partners(const bp_ord_y *a, int na, const bp_ord_y *b, int nb,
     return cnt;
 }
 
+/* True when the content stream is visibly out of top-to-bottom order: at
+ * least three jumps back up the page by more than 1.5 line heights, and more
+ * than 10% of consecutive spans are such jumps (footer emitted first, figure
+ * labels or table cells filled in a different order).  Local scatter inside a
+ * figure gives few drops; a single footer-first jump gives one.  Pages whose
+ * text is largely rotated a quarter turn are left alone: their stream already
+ * reads the sideways table in order. */
+static int bp_spans_stream_scrambled(const bp_text_span *spans, int count) {
+    if (!spans || count < 8) return 0;
+    double *hs = (double *)malloc((size_t)count * sizeof(double));
+    if (!hs) return 0;
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        if (!bp_ord_span_has_text(&spans[i])) continue;
+        double y0 = spans[i].y0 < spans[i].y1 ? spans[i].y0 : spans[i].y1;
+        double y1 = spans[i].y0 < spans[i].y1 ? spans[i].y1 : spans[i].y0;
+        hs[n++] = y1 - y0;
+    }
+    if (n < 8) { free(hs); return 0; }
+    qsort(hs, (size_t)n, sizeof(*hs), bp_ord_dbl_cmp);
+    double medh = (n & 1) ? hs[n / 2] : 0.5 * (hs[n / 2 - 1] + hs[n / 2]);
+    free(hs);
+    if (!(medh > 0.0)) medh = 0.01;
+    int drops = 0, seen = 0, tall = 0;
+    double prev_y0 = 0.0;
+    for (int i = 0; i < count; i++) {
+        if (!bp_ord_span_has_text(&spans[i])) continue;
+        double y0 = spans[i].y0 < spans[i].y1 ? spans[i].y0 : spans[i].y1;
+        double y1 = spans[i].y0 < spans[i].y1 ? spans[i].y1 : spans[i].y0;
+        double x0 = spans[i].x0 < spans[i].x1 ? spans[i].x0 : spans[i].x1;
+        double x1 = spans[i].x0 < spans[i].x1 ? spans[i].x1 : spans[i].x0;
+        if (seen && y0 < prev_y0 - 1.5 * medh) drops++;
+        prev_y0 = y0;
+        seen++;
+        /* Upright glyph runs are wider than tall; tall narrow boxes are text
+         * rotated a quarter turn (sideways table headers, chart axes). */
+        if (y1 - y0 > 1.2 * (x1 - x0) && y1 - y0 > 0.004) tall++;
+    }
+    if ((double)tall > 0.35 * (double)n) return 0;
+    return drops >= 3 && (double)drops > 0.10 * (double)(n - 1);
+}
+
 static int bp_spans_prefer_layout_order(const bp_text_span *spans, int count) {
     if (!spans || count < 16) return 0;
     int n = 0;
@@ -8683,8 +8725,14 @@ static int bp_extract_core(bp_doc *doc, int page_idx, bool want_chars,
          * whitespace spans stay barriers and word-space gaps never coalesce.
          * Quad extraction skips this: its array must stay aligned with text. */
         if (vec.len > 1) {
-            if (bp_spans_prefer_layout_order(vec.items, vec.len))
+            if (bp_spans_prefer_layout_order(vec.items, vec.len)) {
                 bp_layout_order(vec.items, vec.len);
+            } else if (bp_spans_stream_scrambled(vec.items, vec.len) &&
+                       !bp_layout_has_columns(vec.items, vec.len)) {
+                /* Out-of-order stream with no column layout to preserve:
+                 * sort line by line instead of trusting the stream. */
+                bp_layout_order_lines(vec.items, vec.len);
+            }
             vec.len = bp_layout_merge(vec.items, vec.len);
         }
         *out_spans = vec.items;

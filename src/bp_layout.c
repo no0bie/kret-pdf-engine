@@ -1292,6 +1292,8 @@ typedef struct LayCtx {
     int *out;
     int out_n;
     int out_cap;
+    int probe_only;   /* stop at the first accepted top-level gutter */
+    int found_split;  /* set when the probe found one */
 } LayCtx;
 
 static double bp_lg_sane(double v) {
@@ -1896,9 +1898,21 @@ static void bp_lg_order_units(LayCtx *ctx, const int *uids, int n, int depth) {
         else if (u->x0 < gx0 - BP_LG_GAP_EPS && u->x1 > gx1 + BP_LG_GAP_EPS) cross[nc++] = uids[i];
         else { nl = -1; break; }
     }
-    if (nl < 0 || nl + nr + nc != n || nl < 2 || nr < 2) {
+    /* A gutter only separates two text columns when both sides carry a
+     * real share of the region.  Two stray units beside a full page body
+     * (2 against 60) are margin or footer fragments, not a column; ordering
+     * them column by column would lift them out of their place, so such a
+     * run is left to the line sorter. */
+    int small_side = nl < nr ? nl : nr;
+    if (nl < 0 || nl + nr + nc != n || small_side < 2 ||
+        (small_side == 2 && (double)small_side < 0.08 * (double)n)) {
         free(left); free(right); free(cross);
         bp_lg_line_sort(ctx, uids, n);
+        return;
+    }
+    if (ctx->probe_only) {
+        ctx->found_split = 1;
+        free(left); free(right); free(cross);
         return;
     }
 
@@ -1962,8 +1976,11 @@ static void bp_lg_order_units(LayCtx *ctx, const int *uids, int n, int depth) {
     free(left); free(right); free(cross);
 }
 
-void bp_layout_order(bp_text_span *spans, int count) {
-    if (!spans || count <= 1) return;
+/* mode 0: full reading order.  mode 1: report whether a confident top-level
+ * gutter exists (returns 1) without reordering.  mode 2: line sort only,
+ * ignoring column gutters and table blocks. */
+static int bp_lg_run(bp_text_span *spans, int count, int mode) {
+    if (!spans || count <= 1) return 0;
 
     LSpan *lsp = (LSpan *)malloc((size_t)count * sizeof(LSpan));
     int *in_block = (int *)calloc((size_t)count, sizeof(int));
@@ -1975,7 +1992,7 @@ void bp_layout_order(bp_text_span *spans, int count) {
     int nblocks = 0;
     if (!lsp || !in_block || !units || !all || !out || !tmp) {
         free(lsp); free(in_block); free(units); free(all); free(out); free(tmp);
-        return;
+        return 0;
     }
     for (int i = 0; i < count; i++) {
         bp_lg_span_rect(&spans[i], &lsp[i].x0, &lsp[i].y0, &lsp[i].x1, &lsp[i].y1, &lsp[i].h);
@@ -1983,7 +2000,8 @@ void bp_layout_order(bp_text_span *spans, int count) {
         lsp[i].idx = i;
     }
 
-    if (bp_lg_detect_tables(spans, lsp, count, &blocks, &nblocks, in_block) != 0) {
+    if (mode != 2 &&
+        bp_lg_detect_tables(spans, lsp, count, &blocks, &nblocks, in_block) != 0) {
         blocks = NULL;
         nblocks = 0;
     }
@@ -2026,9 +2044,12 @@ void bp_layout_order(bp_text_span *spans, int count) {
     ctx.blocks = blocks;
     ctx.units = units;
     ctx.out = out;
-    ctx.out_cap = count;
-    bp_lg_order_units(&ctx, all, nu, 0);
-    if (ctx.out_n == count) {
+    ctx.out_cap = mode == 1 ? 0 : count;
+    ctx.probe_only = mode == 1;
+    if (mode == 2) bp_lg_line_sort(&ctx, all, nu);
+    else bp_lg_order_units(&ctx, all, nu, 0);
+    int found = ctx.found_split;
+    if (mode != 1 && ctx.out_n == count) {
         for (int k = 0; k < count; k++) tmp[k] = spans[out[k]];
         memcpy(spans, tmp, (size_t)count * sizeof(bp_text_span));
     }
@@ -2037,6 +2058,24 @@ void bp_layout_order(bp_text_span *spans, int count) {
         free(blocks);
     }
     free(lsp); free(in_block); free(units); free(all); free(out); free(tmp);
+    return found;
+}
+
+void bp_layout_order(bp_text_span *spans, int count) {
+    (void)bp_lg_run(spans, count, 0);
+}
+
+/* True when the page splits at a top-level gutter into two substantial
+ * columns, i.e. the case bp_layout_order() is built for. */
+int bp_layout_has_columns(const bp_text_span *spans, int count) {
+    return bp_lg_run((bp_text_span *)spans, count, 1);
+}
+
+/* Sort the spans line by line (top to bottom, left to right) without looking
+ * for columns or tables.  Used when the content stream is visibly out of
+ * reading order but the page has no column structure to preserve. */
+void bp_layout_order_lines(bp_text_span *spans, int count) {
+    (void)bp_lg_run(spans, count, 2);
 }
 
 /* ==================== Word Fragment Merge ==================== */
@@ -2365,6 +2404,214 @@ static int bp_base_push(NChar **base, int *n, int *cap, NChar v) {
     return 0;
 }
 
+
+/* ---- Dehyphenation adjacency across interleaved span orders ----
+ *
+ * bp_layout_order() can interleave the lines of side-by-side columns or a
+ * caption with body text when a page has no clean constant-coverage gutter
+ * (figures, tables, indented blocks).  A word hyphenated at a line break then
+ * lands next to a span from the other column, and the optional-hyphen rule in
+ * bp_pageidx_build(), which works on adjacent segments, never sees the
+ * continuation.  Before normalising a page, pair every line-final hyphen with
+ * the span that actually continues it: the first span of the nearest visual
+ * line below, aligned with the left edge of the hyphen's own horizontal run
+ * on its line.  The continuation (and a standalone trailing "-" span) is
+ * moved next to the hyphenated span in the segment order only; span
+ * coordinates and text are untouched, so hit boxes are the union of exactly
+ * the same spans as any other match.  Nothing is paired unless the next
+ * visual line begins with a letter at that column edge, so ordinary
+ * reading-order matches are not affected. */
+#define BP_DH_GAP_FACTOR 1.2
+#define BP_DH_COL_TOL 1.0
+#define BP_DH_LINE_GAP 0.35
+
+typedef struct DhSpan {
+    double x0, y0, x1, y1, h, yc;
+    int text;        /* carries a visible (non-space) character */
+    int ends_hyph;   /* last visible code point folds to '-' */
+    int only_hyph;   /* visible text is exactly one '-' */
+    int starts_letter;
+} DhSpan;
+
+static int bp_dh_scan_text(const char *t, int *only_hyph, int *ends_hyph, int *starts_letter) {
+    *only_hyph = 0; *ends_hyph = 0; *starts_letter = 0;
+    if (!t) return 0;
+    const unsigned char *s = (const unsigned char *)t;
+    size_t len = strlen(t), pos = 0;
+    int count = 0;
+    uint32_t first = 0, last = 0;
+    while (pos < len) {
+        uint32_t cp = bp_utf8_next(s, len, &pos);
+        if (bp_is_space_cp(cp) || bp_is_ignorable_cp(cp)) continue;
+        cp = bp_map_punct_cp(cp);
+        if (!count) first = cp;
+        last = cp;
+        count++;
+    }
+    if (!count) return 0;
+    *only_hyph = (count == 1 && last == '-');
+    *ends_hyph = (last == '-');
+    *starts_letter = bp_is_letter_cp(first);
+    return 1;
+}
+
+static void bp_dh_load(const bp_text_span *s, DhSpan *d) {
+    memset(d, 0, sizeof(*d));
+    if (!s || !s->text) return;
+    bp_lg_span_rect(s, &d->x0, &d->y0, &d->x1, &d->y1, &d->h);
+    d->yc = 0.5 * (d->y0 + d->y1);
+    d->text = bp_dh_scan_text(s->text, &d->only_hyph, &d->ends_hyph, &d->starts_letter);
+}
+
+static int bp_dh_same_line(const DhSpan *a, const DhSpan *b) {
+    return bp_same_line_stats(a->yc, a->h, a->y0, a->y1, b->yc, b->h, b->y0, b->y1);
+}
+
+static double bp_dh_gap_thr(const DhSpan *a, const DhSpan *b) {
+    double h = bp_lg_dmin(a->h, b->h);
+    return BP_DH_GAP_FACTOR * (h > 0.0 ? h : 0.0);
+}
+
+/* True when span i is followed on its visual line by another visible span j
+ * within touching/word-space distance, so i is not the last piece of its
+ * line.  Spans in a side-by-side column are farther away than the gap
+ * threshold and do not count. */
+static int bp_dh_has_right_neighbour(const DhSpan *d, int n, int i) {
+    for (int j = 0; j < n; j++) {
+        if (j == i || !d[j].text) continue;
+        if (!bp_dh_same_line(&d[i], &d[j])) continue;
+        if (d[j].x1 <= d[i].x1 + BP_LG_GAP_EPS) continue;
+        if (d[j].x0 < d[i].x0 - BP_LG_GAP_EPS) continue;
+        if (d[j].x0 - d[i].x1 <= bp_dh_gap_thr(&d[i], &d[j]) + BP_LG_GAP_EPS) return 1;
+    }
+    return 0;
+}
+
+/* Left edge of the horizontal run on i's visual line that contains i: walk
+ * left over same-line spans whose gap to the run is no wider than a word
+ * space, never crossing a column gutter. */
+static double bp_dh_run_left(const DhSpan *d, int n, int i) {
+    double left = d[i].x0;
+    for (int step = 0; step < n; step++) {
+        int best = -1;
+        double best_x1 = -1e300;
+        for (int j = 0; j < n; j++) {
+            if (j == i || !d[j].text) continue;
+            if (!bp_dh_same_line(&d[i], &d[j])) continue;
+            if (d[j].x0 >= left - BP_LG_GAP_EPS) continue;
+            if (left - d[j].x1 > bp_dh_gap_thr(&d[i], &d[j]) + BP_LG_GAP_EPS) continue;
+            if (d[j].x1 > best_x1) { best_x1 = d[j].x1; best = j; }
+        }
+        if (best < 0) break;
+        if (d[best].x0 < left) left = d[best].x0;
+    }
+    return left;
+}
+
+/* First span of the nearest visual line below k that starts at column edge
+ * left and begins with a letter; -1 when there is none. */
+static int bp_dh_continuation(const DhSpan *d, int n, int k, double left) {
+    double best_gap = 1e300;
+    for (int j = 0; j < n; j++) {
+        if (j == k || !d[j].text) continue;
+        if (d[j].yc <= d[k].yc || bp_dh_same_line(&d[k], &d[j])) continue;
+        double gap = d[j].y0 - d[k].y1;
+        if (gap < 0.0) gap = 0.0;
+        if (gap < best_gap) best_gap = gap;
+    }
+    if (best_gap > 1e299) return -1;
+    double hk = d[k].h > 0.0 ? d[k].h : 0.0;
+    int best = -1;
+    double best_dx = 1e300;
+    for (int j = 0; j < n; j++) {
+        if (j == k || !d[j].text || !d[j].starts_letter) continue;
+        if (d[j].yc <= d[k].yc || bp_dh_same_line(&d[k], &d[j])) continue;
+        double gap = d[j].y0 - d[k].y1;
+        if (gap < 0.0) gap = 0.0;
+        if (gap > best_gap + BP_DH_LINE_GAP * hk + BP_LG_GAP_EPS) continue;
+        if (d[j].x0 > d[k].x0 + BP_LG_GAP_EPS) continue;
+        double dx = fabs(d[j].x0 - left);
+        if (dx > BP_DH_COL_TOL * hk + BP_LG_GAP_EPS) continue;
+        if (dx < best_dx - BP_LG_GAP_EPS) { best_dx = dx; best = j; }
+    }
+    return best;
+}
+
+typedef struct DhJoin {
+    int text_span;   /* span carrying the hyphenated word (and any trailing '-') */
+    int hyph_span;   /* standalone "-" span to move after text_span, or -1 */
+    int cont_span;   /* continuation span to move after both, or -1 */
+} DhJoin;
+
+/* Fill ord[] (a permutation of 0..n-1) with the spans in the caller's order
+ * except that every line-final hyphen is immediately followed by a standalone
+ * trailing "-" span (if that is how the hyphen is drawn) and by its geometric
+ * continuation span.  Returns 0, or -1 on allocation failure. */
+static int bp_dh_order(const bp_text_span *spans, int n, int *ord) {
+    for (int i = 0; i < n; i++) ord[i] = i;
+    if (n <= 1) return 0;
+    DhSpan *d = (DhSpan *)malloc((size_t)n * sizeof(DhSpan));
+    DhJoin *joins = (DhJoin *)malloc((size_t)n * sizeof(DhJoin));
+    if (!d || !joins) { free(d); free(joins); return -1; }
+    for (int i = 0; i < n; i++) bp_dh_load(&spans[i], &d[i]);
+    int nj = 0;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].text || d[i].only_hyph) continue;
+        int carrier = -1, text_span = i, hyph_span = -1;
+        if (d[i].ends_hyph) {
+            if (bp_dh_has_right_neighbour(d, n, i)) continue;
+            carrier = i;
+        } else {
+            /* A hyphen drawn as its own span right after the word (e.g.
+             * "Schmitt" + "-" at the line end).  It must be the last piece on
+             * the line and touch the word it ends. */
+            for (int j = 0; j < n; j++) {
+                if (j == i || !d[j].only_hyph) continue;
+                if (!bp_dh_same_line(&d[i], &d[j])) continue;
+                if (d[j].x1 <= d[i].x1 + BP_LG_GAP_EPS) continue;
+                if (d[j].x0 - d[i].x1 > bp_dh_gap_thr(&d[i], &d[j]) + BP_LG_GAP_EPS) continue;
+                if (bp_dh_has_right_neighbour(d, n, j)) continue;
+                carrier = j; hyph_span = j;
+                break;
+            }
+            if (carrier < 0) continue;
+        }
+        double left = bp_dh_run_left(d, n, text_span);
+        int c = bp_dh_continuation(d, n, carrier, left);
+        if (c < 0 || c == text_span || c == hyph_span) continue;
+        joins[nj].text_span = text_span;
+        joins[nj].hyph_span = hyph_span;
+        joins[nj].cont_span = c;
+        nj++;
+    }
+    free(d);
+    for (int k = 0; k < nj; k++) {
+        int seq[2], ns = 0;
+        if (joins[k].hyph_span >= 0) seq[ns++] = joins[k].hyph_span;
+        seq[ns++] = joins[k].cont_span;
+        int after = joins[k].text_span;
+        for (int q = 0; q < ns; q++) {
+            int elem = seq[q], pe = -1, pa = -1;
+            for (int i = 0; i < n; i++) {
+                if (ord[i] == elem) pe = i;
+                if (ord[i] == after) pa = i;
+            }
+            if (pe < 0 || pa < 0 || pe == pa + 1) { if (pe >= 0) after = elem; continue; }
+            int val = ord[pe];
+            if (pe > pa) {
+                for (int i = pe; i > pa + 1; i--) ord[i] = ord[i - 1];
+                ord[pa + 1] = val;
+            } else {
+                for (int i = pe; i < pa; i++) ord[i] = ord[i + 1];
+                ord[pa] = val;
+            }
+            after = elem;
+        }
+    }
+    free(joins);
+    return 0;
+}
+
 /* Build the normalized base stream and the two optional-hyphen views for one
  * page's already ordered spans.  Returns 0 or -1 on allocation failure. */
 static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count, int want_literal) {
@@ -2372,10 +2619,18 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count, i
     pi->spans = spans;
     pi->segs = (Seg *)calloc((size_t)(count > 0 ? count : 1), sizeof(Seg));
     if (!pi->segs) return -1;
+    int *ord = NULL;
+    if (count > 1) {
+        ord = (int *)malloc((size_t)count * sizeof(int));
+        if (!ord) return -1;
+        if (bp_dh_order(spans, count, ord) != 0) { free(ord); return -1; }
+    }
     int m = 0;
-    for (int i = 0; i < count; i++) {
+    for (int oi = 0; oi < count; oi++) {
+        int i = ord ? ord[oi] : oi;
         if (!spans[i].text) continue;
         if (bp_norm_seg(&spans[i], i, &pi->segs[m]) != 0) {
+            free(ord);
             free(pi->segs[m].ch);
             pi->segs[m].ch = NULL;
             pi->nseg = m;
@@ -2389,6 +2644,7 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count, i
             memset(&pi->segs[m], 0, sizeof(Seg));
         }
     }
+    free(ord);
     pi->nseg = m;
     if (m == 0) return 0;
 

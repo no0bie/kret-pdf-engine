@@ -711,6 +711,56 @@ def test_form_size_budget_skips_only_the_form():
 # Invalid arguments and runner
 # ---------------------------------------------------------------------------
 
+def test_out_of_order_stream_sorted_when_single_column():
+    """bp_spans_stream_scrambled() + !bp_layout_has_columns() -> line order.
+
+    A single-column page whose content stream emits lines out of order (four
+    upward drops between line starts) must come out top to bottom, while a
+    genuine two-column page whose stream is out of order keeps its column
+    reading order instead of being line-sorted.
+    """
+    pdf = PdfBuilder()
+    mapping = {c: chr(c) for c in range(48, 58)}
+    mapping[76] = "L"
+    font = add_simple_font(pdf, mapping)
+    res = make_res(pdf, font=font)
+    ys = [250, 230, 210, 190, 170, 150, 130, 110, 90, 70]  # L01 (top) .. L10
+    order = [6, 0, 7, 1, 8, 2, 9, 3, 4, 5]
+    content = "".join(
+        "BT /F1 10 Tf 1 0 0 1 36 %d Tm (L%02d) Tj ET\n" % (ys[i], i + 1) for i in order)
+    with opened(pdf.one_page(content, res, w=300, h=300)) as doc:
+        r = extract_spans(doc, ex=True)
+    assert r["rc"] == STATUS_OK and r["status"] == STATUS_OK and r["flags"] == 0, r
+    assert r["texts"] == [b"L%02d" % (i + 1) for i in range(10)], r["texts"]
+
+    # Two columns (left x 160..320, right x 360..520 on a 600 pt page)
+    # interleaved out of order: a confident gutter must block the line sort
+    # and keep column-major order instead of sorting row by row.
+    pdf = PdfBuilder()
+    mapping = {ord(c): c for c in " abcdefghijklmnopqrstuvwxyz"}
+    font = add_simple_font(pdf, mapping)
+    res = make_res(pdf, font=font)
+    left = ["Left column one", "Left column two", "Left column three",
+            "Left column four", "Left column five"]
+    right = ["Right column one", "Right column two", "Right column three",
+             "Right column four", "Right column five"]
+    rows = [500, 450, 400, 350, 300]
+    stream = [(1, 0), (0, 4), (1, 2), (0, 0), (1, 4), (0, 1), (1, 1), (0, 3), (1, 3), (0, 2)]
+    ops = []
+    for side, i in stream:
+        text = (left if side == 0 else right)[i]
+        x = 160 if side == 0 else 360
+        ops.append("BT /F1 20 Tf 1 0 0 1 %d %d Tm (%s) Tj ET\n" % (x, rows[i], text))
+    with opened(pdf.one_page("".join(ops), res, w=600, h=600)) as doc:
+        r = extract_spans(doc, ex=True)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0, r
+    stream_order = [((left if side == 0 else right)[i]).encode() for side, i in stream]
+    assert r["texts"] == stream_order, r["texts"]
+    # Line sorting would have produced this row-major order instead.
+    row_major = [((left if side == 0 else right)[i]).encode() for i in range(5) for side in (0, 1)]
+    assert r["texts"] != row_major
+
+
 def test_invalid_arguments():
     pdf = PdfBuilder()
     font = add_simple_font(pdf, {65: "A"}, widths={65: 500})
@@ -763,6 +813,7 @@ TESTS = [
     test_form_depth_budget_16_levels,
     test_content_size_budget_4mib,
     test_form_size_budget_skips_only_the_form,
+    test_out_of_order_stream_sorted_when_single_column,
     test_invalid_arguments,
     test_empty_page_is_complete,
 ]

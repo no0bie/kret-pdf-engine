@@ -26,6 +26,8 @@ struct bp_pdf_font {
     bp_cmap *unicode;  /* /ToUnicode, NULL when absent or unreadable */
     bp_cidmap *cidmap; /* custom /Encoding CMap; NULL for simple and Identity */
     uint32_t encoding[256];
+    const char *glyph_names[256]; /* per-code PDF glyph name from /Differences or the
+                                   * embedded built-in encoding, NULL when unnamed */
     bool cid;
     bool cid_type0;    /* CIDFontType0: glyph index is the CID */
     bool identity_v;   /* /Encoding /Identity-V: native two-byte identity, vertical */
@@ -357,7 +359,7 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     f->cid = cid;
     f->identity_v = identity_v;
     if (cid) f->cid_type0 = named(bp_dict_get_resolved(doc, arena, font, "Subtype"), "CIDFontType0");
-    else bp_encoding_init(doc, arena, font, f->encoding);
+    else bp_encoding_init(doc, arena, font, f->encoding, f->glyph_names);
     f->widths = bp_widths_create(doc, arena, font, cid);
     size_t n = 0;
     bp_val *tu = bp_dict_get_resolved(doc, arena, dict, "ToUnicode");
@@ -555,8 +557,18 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
          * CIDFontType2 uses CIDToGIDMap when present, Identity (gid = CID)
          * otherwise. */
         int gid;
-        if (!f->cid) gid = -1;
-        else if (f->cid_type0) gid = cid <= 0x7fffffffu ? (int)cid : 0x7fffffff;
+        if (!f->cid) {
+            gid = -1;
+            /* Prefer the glyph the PDF names for this code (/Differences or the
+             * embedded built-in encoding): subset fonts such as MBKDJC+InterleafMathBT
+             * and ECBIHM+InterleafSymbols name glyphs (C0043, C0071) that neither
+             * Unicode nor a raw code reaches.  gid < 0 keeps the embedded Unicode /
+             * raw / symbolic lookup for every unnamed code. */
+            if (f->face && code < 256 && f->glyph_names[code]) {
+                int named = bp_embedded_named_gid(f->face, f->glyph_names[code]);
+                if (named > 0) gid = named;
+            }
+        } else if (f->cid_type0) gid = cid <= 0x7fffffffu ? (int)cid : 0x7fffffff;
         else if (f->gids) {
             size_t at = (size_t)cid * 2;
             gid = at + 1 < f->gids_len ? (int)(((unsigned)f->gids[at] << 8) | f->gids[at + 1]) : 0;
