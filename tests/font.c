@@ -156,6 +156,30 @@ static void simple_pdf(pdf_t *p, const char *encoding_entry, const char *bf, con
     put_stream(p, cont, content, clen);
 }
 
+/* Embedded simple Type1 font PDF without /ToUnicode: 1 catalog, 2 pages,
+ * 3 page, 4 font, 5 FontDescriptor, 6 font program, 7 content.  The program
+ * key is /FontFile (Type 1 PFA/PFB) or /FontFile3 (Type1C). */
+static void embedded_pdf(pdf_t *p, const char *prog_key, const char *bf, const char *encoding_entry,
+                         const uint8_t *prog, size_t plen, const uint8_t *content, size_t clen) {
+    obj(p); obj(p); obj(p); obj(p); obj(p); int file = obj(p); int cont = obj(p);
+    bstr(objp(p, 1), "<< /Type /Catalog /Pages 2 0 R >>");
+    bstr(objp(p, 2), "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    bstr(objp(p, 3), "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+                     "/Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>");
+    bfmt(objp(p, 4), "<< /Type /Font /Subtype /Type1 /BaseFont /%s /FontDescriptor 5 0 R %s>>",
+         bf, encoding_entry ? encoding_entry : "");
+    bfmt(objp(p, 5),
+         "<< /Type /FontDescriptor /FontName /%s /Flags 4 /FontBBox [-500 -500 1500 1500] "
+         "/ItalicAngle 0 /Ascent 900 /Descent -300 /CapHeight 700 /StemV 80 /%s 6 0 R >>",
+         bf, prog_key);
+    buf *f = objp(p, file);
+    bfmt(f, "<< /Length %zu%s >>\nstream\n", plen,
+         !strcmp(prog_key, "FontFile3") ? " /Subtype /Type1C" : "");
+    bput(f, prog, plen);
+    bstr(f, "\nendstream");
+    put_stream(p, cont, content, clen);
+}
+
 /* Composite font PDF: 1 catalog, 2 pages, 3 page, 4 Type0 font, 5 descendant
  * CIDFont, 6 descriptor, 7 embedded program (prog_key or null), 8 custom CMap
  * stream (cmap or null), 9 ToUnicode stream (bf or null), 10 content. */
@@ -583,6 +607,106 @@ static void test_ligature_paint(void) {
             CHECK(canvas_ink(cv, &x0, &y0, &x1, &y1) > 0);
             canvas_free(cv);
             bp_font_cache_destroy(cache);
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+}
+
+/* Embedded Type 1 / Type 1C built-in encodings, and TeX glyph names from
+ * /Differences.  With no /Encoding and no /ToUnicode the encoding in the font
+ * program decides the text; a Symbol BaseFont is not guessed.  Unknown names
+ * stay U+FFFD (mapsto is deliberately not in either glyph table). */
+static void test_simple_builtin_encoding(void) {
+    static const char t1_prog[] =
+        "%!PS-AdobeFont-1.0: CMSY10 003.002\n"
+        "/Encoding 256 array\n"
+        "0 1 255 {1 index exch /.notdef put} for\n"
+        "dup 66 /degree put\n"
+        "dup 13 /circlecopyrt put\n"
+        "readonly def\n"
+        "currentdict end\n"
+        "currentfile eexec\n"
+        "0123456789abcdef\n";
+    static const uint8_t cff[] = {
+        0x01, 0x00, 0x04, 0x01, 0x00, 0x01, 0x01, 0x01, 0x05, 0x54, 0x65, 0x73, 0x74, 0x00, 0x01,
+        0x01, 0x01, 0x0d, 0x1c, 0x00, 0x48, 0x0f, 0x1c, 0x00, 0x51, 0x10, 0x1c, 0x00, 0x3a, 0x11,
+        0x00, 0x02, 0x01, 0x01, 0x0d, 0x15, 0x63, 0x69, 0x72, 0x63, 0x6c, 0x65, 0x63, 0x6f, 0x70,
+        0x79, 0x72, 0x74, 0x65, 0x70, 0x73, 0x69, 0x6c, 0x6f, 0x6e, 0x31, 0x00, 0x00, 0x00, 0x05,
+        0x01, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0e, 0x0e, 0x0e, 0x0e, 0x0e, 0x00, 0x00, 0x22,
+        0x01, 0x87, 0x01, 0x88, 0x00, 0xa1, 0x00, 0x04, 0x41, 0x0d, 0x14, 0x42};
+    static const uint8_t content[] = CONTENT_TEXT;
+    static const uint8_t text_bytes[] = {0x42, 0x0D};
+    /* PFA and PFB wrappers of the same program. */
+    for (int pfb = 0; pfb < 2; pfb++) {
+        uint8_t wrapped[sizeof t1_prog + 12];
+        const uint8_t *prog = (const uint8_t *)t1_prog;
+        size_t plen = sizeof t1_prog - 1;
+        if (pfb) {
+            size_t n = plen;
+            wrapped[0] = 0x80; wrapped[1] = 0x01;
+            wrapped[2] = (uint8_t)n; wrapped[3] = (uint8_t)(n >> 8);
+            wrapped[4] = (uint8_t)(n >> 16); wrapped[5] = (uint8_t)(n >> 24);
+            memcpy(wrapped + 6, t1_prog, n);
+            wrapped[6 + n] = 0x80; wrapped[7 + n] = 0x03;
+            prog = wrapped;
+            plen = n + 8;
+        }
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile", "ABCDEF+Symbol", NULL, prog, plen, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            size_t n = extract(&o, text_bytes, sizeof text_bytes, 12.0, 0.0, 0.0, out,
+                               sizeof out - 1, &adv);
+            /* Code 66 is /degree in the program, not Symbol's Beta; 13 is
+             * circlecopyrt, which StandardEncoding leaves undefined. */
+            CHECK(n == 5);
+            CHECK_STR(out, "\xC2\xB0\xE2\x97\x8B");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    /* Type1C with a custom charset and encoding: 65 A, 13 circlecopyrt,
+     * 20 epsilon1, 66 degree.  Again the BaseFont says Symbol. */
+    {
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Symbol", NULL, cff, sizeof cff, content,
+                     sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x41, 0x0D, 0x14, 0x42};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == 8);
+            CHECK_STR(out, "A\xE2\x97\x8B\xCF\xB5\xC2\xB0");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    /* /Differences may name TeX glyphs directly; an unknown name is U+FFFD. */
+    {
+        pdf_t p = {0};
+        simple_pdf(&p,
+                   "/Encoding << /Type /Encoding "
+                   "/Differences [1 /circlecopyrt /epsilon1 /A /mapsto] >>",
+                   NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x01, 0x02, 0x03, 0x04};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == 9);
+            CHECK_STR(out, "\xE2\x97\x8B\xCF\xB5" "A" "\xEF\xBF\xBD");
             close_font(&o);
         }
         free(pdf.p);
@@ -1051,6 +1175,7 @@ static void test_vertical_paint(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     test_simple_fallback();
+    test_simple_builtin_encoding();
     test_simple_multi();
     test_cmap_values_and_ligatures();
     test_cid_widths_not_conflated();
