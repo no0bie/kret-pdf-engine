@@ -1,6 +1,37 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Independent pixels hide the latency of dependent modular arithmetic.
  * All operands and intermediates fit nonnegative signed 31-bit arithmetic. */
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
+
+#if defined(__AVX2__)
+/* Floor reciprocal estimate: floor(t * floor(2^31 / d) / 2^31) for eight
+ * nonnegative 31-bit lanes.  Underestimates floor(t / d) by at most one. */
+static inline __m256i ps_avx2_div_est(__m256i t, __m256i inv) {
+    __m256i even = _mm256_mul_epu32(t, inv);
+    __m256i odd = _mm256_mul_epu32(_mm256_srli_epi64(t, 32), inv);
+    even = _mm256_srli_epi64(even, 31);
+    odd = _mm256_slli_epi64(_mm256_srli_epi64(odd, 31), 32);
+    return _mm256_or_si256(even, odd);
+}
+#endif
+
+#if defined(__SSE2__) && !defined(__AVX2__)
+static inline __m128i ps_sse2_mullo(__m128i a, __m128i b) {
+    const __m128i lo = _mm_set1_epi64x(0xffffffffLL);
+    __m128i even = _mm_and_si128(_mm_mul_epu32(a, b), lo);
+    __m128i odd = _mm_slli_epi64(_mm_mul_epu32(_mm_srli_epi64(a, 32), _mm_srli_epi64(b, 32)), 32);
+    return _mm_or_si128(even, odd);
+}
+/* Floor reciprocal estimate for four nonnegative 31-bit lanes. */
+static inline __m128i ps_sse2_div_est(__m128i t, __m128i inv) {
+    __m128i even = _mm_srli_epi64(_mm_mul_epu32(t, inv), 31);
+    __m128i odd = _mm_slli_epi64(_mm_srli_epi64(_mm_mul_epu32(_mm_srli_epi64(t, 32), inv), 31), 32);
+    return _mm_or_si128(even, odd);
+}
+#endif
+
 static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc) {
     const bp_ps_func *fn=ctx->funcs[0]; const bp_ps_prog *p=fn->u.t4.prog;
     if (fn->n_in!=2 || fn->n_out!=nc || nc>4) return 0;
@@ -84,6 +115,96 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
                     }
                 }
                 for(int j=0;j<8;j++){vst1q_s32(a+j*4,ax[j]);vst1q_s32(b+j*4,by[j]);}
+            }
+        }
+#elif defined(__AVX2__)
+        if (lazy) {
+            int i=0;
+            const __m256i inv=_mm256_set1_epi32((int)(2147483648u/(unsigned)d));
+            const __m256i mod=_mm256_set1_epi32(d);
+            for(int j=n;j<G;j++) a[j]=b[j]=0;
+            __m256i ax[5], by[5];
+            for(int j=0;j<5;j++) {
+                ax[j]=_mm256_loadu_si256((const __m256i *)(a+j*8));
+                by[j]=_mm256_loadu_si256((const __m256i *)(b+j*8));
+            }
+            const int *bias=p->bias;
+            for(; i+1<p->steps; i+=2) {
+                const __m256i c1=_mm256_set1_epi32(bias[i]);
+                const __m256i c2=_mm256_set1_epi32(bias[i+1]);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 5
+#endif
+                for(int j=0;j<5;j++) {
+                    __m256i t=_mm256_add_epi32(_mm256_add_epi32(ax[j],c1),_mm256_mullo_epi32(by[j],by[j]));
+                    __m256i n1=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_est(t,inv),mod));
+                    t=_mm256_add_epi32(_mm256_add_epi32(by[j],c2),_mm256_mullo_epi32(n1,n1));
+                    by[j]=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_est(t,inv),mod));
+                    ax[j]=n1;
+                }
+            }
+            for(int j=0;j<5;j++) {
+                _mm256_storeu_si256((__m256i *)(a+j*8),ax[j]);
+                _mm256_storeu_si256((__m256i *)(b+j*8),by[j]);
+            }
+            for(int j=0;j<n;j++){ if(a[j]>=d) a[j]-=d; if(b[j]>=d) b[j]-=d; }
+            if (i<p->steps) {
+                int c=p->bias[i];
+                for(int j=0;j<n;j++) {
+                    int64_t t=(int64_t)a[j]+(int64_t)b[j]*b[j]+c;
+                    a[j]=b[j]; b[j]=(int)(t%d);
+                }
+            }
+        } else {
+            for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++) {
+                int t=(a[j]+b[j]*b[j]+p->bias[i])%d; a[j]=b[j]; b[j]=t;
+            }
+        }
+#elif defined(__SSE2__)
+        if (lazy) {
+            int i=0;
+            const __m128i inv=_mm_set1_epi32((int)(2147483648u/(unsigned)d));
+            const __m128i mod=_mm_set1_epi32(d);
+            for(int j=n;j<G;j++) a[j]=b[j]=0;
+            __m128i ax[10], by[10];
+            for(int j=0;j<10;j++) {
+                ax[j]=_mm_loadu_si128((const __m128i *)(a+j*4));
+                by[j]=_mm_loadu_si128((const __m128i *)(b+j*4));
+            }
+            const int *bias=p->bias;
+            for(; i+1<p->steps; i+=2) {
+                const __m128i c1=_mm_set1_epi32(bias[i]);
+                const __m128i c2=_mm_set1_epi32(bias[i+1]);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 10
+#endif
+                for(int j=0;j<10;j++) {
+                    __m128i t=_mm_add_epi32(_mm_add_epi32(ax[j],c1),ps_sse2_mullo(by[j],by[j]));
+                    __m128i n1=_mm_sub_epi32(t,ps_sse2_mullo(ps_sse2_div_est(t,inv),mod));
+                    t=_mm_add_epi32(_mm_add_epi32(by[j],c2),ps_sse2_mullo(n1,n1));
+                    by[j]=_mm_sub_epi32(t,ps_sse2_mullo(ps_sse2_div_est(t,inv),mod));
+                    ax[j]=n1;
+                }
+            }
+            for(int j=0;j<10;j++) {
+                _mm_storeu_si128((__m128i *)(a+j*4),ax[j]);
+                _mm_storeu_si128((__m128i *)(b+j*4),by[j]);
+            }
+            for(int j=0;j<n;j++){ if(a[j]>=d) a[j]-=d; if(b[j]>=d) b[j]-=d; }
+            if (i<p->steps) {
+                int c=p->bias[i];
+                for(int j=0;j<n;j++) {
+                    int64_t t=(int64_t)a[j]+(int64_t)b[j]*b[j]+c;
+                    a[j]=b[j]; b[j]=(int)(t%d);
+                }
+            }
+        } else {
+            for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++) {
+                int t=(a[j]+b[j]*b[j]+p->bias[i])%d; a[j]=b[j]; b[j]=t;
             }
         }
 #else
