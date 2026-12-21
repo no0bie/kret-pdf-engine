@@ -743,31 +743,115 @@ static inline void pc_decode_pal16_full(const uint8_t *palp, int nc, const uint8
 #endif
 }
 
-/* 8-bit palette tile: four lookups and two pair stores per iteration.  The
- * palette stays in the compact stream, so no per-tile stack copy is made. */
-static inline void pc_decode_pal256_full(const uint8_t *palp, const uint8_t *ip,
+/* Scalar row decode for an 8-bit palette tile: one 32-bit index load feeds
+ * four palette lookups and two pair stores. */
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static inline void pc_decode_pal256_row(const uint8_t *palp, const uint8_t *irow,
+                                        uint8_t *row) {
+    for (int x = 0; x < BP_PC_TILE; x += 4) {
+        uint32_t w;
+        memcpy(&w, irow + x, 4);
+        uint32_t c0 = pc_ld32(palp + (size_t)(w & 0xffu) * 4u);
+        uint32_t c1 = pc_ld32(palp + (size_t)((w >> 8) & 0xffu) * 4u);
+        uint32_t c2 = pc_ld32(palp + (size_t)((w >> 16) & 0xffu) * 4u);
+        uint32_t c3 = pc_ld32(palp + (size_t)((w >> 24) & 0xffu) * 4u);
+        uint64_t p0 = (uint64_t)c0 | ((uint64_t)c1 << 32);
+        uint64_t p1 = (uint64_t)c2 | ((uint64_t)c3 << 32);
+        memcpy(row + (size_t)x * 4u, &p0, 8);
+        memcpy(row + (size_t)x * 4u + 8u, &p1, 8);
+    }
+}
+#endif
+
+/* 8-bit palette tile.  The palette keeps first-seen order, so its early
+ * entries already hold the tile's background and most common edge colours:
+ * a little over half of the rows use only the first 16 entries, and a
+ * further share only the first 32.  Those rows are expanded with the same
+ * AVX2 byte-plane shuffles as the 4-bit tiles (one table for 16 colours,
+ * two blended tables for 32); every other row uses the scalar lookup.  All
+ * three paths write the same RGBA bytes. */
+static inline void pc_decode_pal256_full(const uint8_t *palp, int nc, const uint8_t *ip,
                                          uint8_t *o0, size_t stride) {
+#if defined(__AVX2__) && defined(__BYTE_ORDER__) && \
+    defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint8_t plane[4][32];
+    for (int i = 0; i < 32; i++) {
+        uint32_t c = i < nc ? pc_ld32(palp + (size_t)i * 4u) : 0u;
+        plane[0][i] = (uint8_t)c;
+        plane[1][i] = (uint8_t)(c >> 8);
+        plane[2][i] = (uint8_t)(c >> 16);
+        plane[3][i] = (uint8_t)(c >> 24);
+    }
+    __m256i pa[4], pb[4];
+    for (int c = 0; c < 4; c++) {
+        pa[c] = _mm256_broadcastsi128_si256(
+            _mm_loadu_si128((const __m128i *)(const void *)plane[c]));
+        pb[c] = _mm256_broadcastsi128_si256(
+            _mm_loadu_si128((const __m128i *)(const void *)(plane[c] + 16)));
+    }
+    const __m256i m16 = _mm256_set1_epi8((char)0xF0);
+    const __m256i m32 = _mm256_set1_epi8((char)0xE0);
+    const __m256i b16 = _mm256_set1_epi8(0x10);
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        const uint8_t *irow = ip + (size_t)y * BP_PC_TILE;
+        __m256i idx = _mm256_loadu_si256((const __m256i *)(const void *)irow);
+        __m256i hi = _mm256_and_si256(idx, m16);
+        __m256i r, g, b, a;
+        if (_mm256_testz_si256(hi, hi)) {
+            r = _mm256_shuffle_epi8(pa[0], idx);
+            g = _mm256_shuffle_epi8(pa[1], idx);
+            b = _mm256_shuffle_epi8(pa[2], idx);
+            a = _mm256_shuffle_epi8(pa[3], idx);
+        } else {
+            __m256i h32 = _mm256_and_si256(idx, m32);
+            if (!_mm256_testz_si256(h32, h32)) {
+                pc_decode_pal256_row(palp, irow, row);
+                continue;
+            }
+            __m256i sel = _mm256_cmpeq_epi8(_mm256_and_si256(idx, b16), b16);
+            r = _mm256_blendv_epi8(_mm256_shuffle_epi8(pa[0], idx),
+                                   _mm256_shuffle_epi8(pb[0], idx), sel);
+            g = _mm256_blendv_epi8(_mm256_shuffle_epi8(pa[1], idx),
+                                   _mm256_shuffle_epi8(pb[1], idx), sel);
+            b = _mm256_blendv_epi8(_mm256_shuffle_epi8(pa[2], idx),
+                                   _mm256_shuffle_epi8(pb[2], idx), sel);
+            a = _mm256_blendv_epi8(_mm256_shuffle_epi8(pa[3], idx),
+                                   _mm256_shuffle_epi8(pb[3], idx), sel);
+        }
+        __m256i rg0 = _mm256_unpacklo_epi8(r, g);
+        __m256i rg1 = _mm256_unpackhi_epi8(r, g);
+        __m256i ba0 = _mm256_unpacklo_epi8(b, a);
+        __m256i ba1 = _mm256_unpackhi_epi8(b, a);
+        __m256i out0 = _mm256_unpacklo_epi16(rg0, ba0);
+        __m256i out1 = _mm256_unpackhi_epi16(rg0, ba0);
+        __m256i out2 = _mm256_unpacklo_epi16(rg1, ba1);
+        __m256i out3 = _mm256_unpackhi_epi16(rg1, ba1);
+        _mm256_storeu_si256((__m256i *)(void *)(row + 0),
+                            _mm256_permute2x128_si256(out0, out1, 0x20));
+        _mm256_storeu_si256((__m256i *)(void *)(row + 32),
+                            _mm256_permute2x128_si256(out2, out3, 0x20));
+        _mm256_storeu_si256((__m256i *)(void *)(row + 64),
+                            _mm256_permute2x128_si256(out0, out1, 0x31));
+        _mm256_storeu_si256((__m256i *)(void *)(row + 96),
+                            _mm256_permute2x128_si256(out2, out3, 0x31));
+    }
+#else
+    (void)nc; /* palette entries past nc are never referenced by an index */
     for (int y = 0; y < BP_PC_TILE; y++) {
         uint8_t *row = o0 + (size_t)y * stride;
         const uint8_t *irow = ip + (size_t)y * BP_PC_TILE;
 #if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
     __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        for (int x = 0; x < BP_PC_TILE; x += 4) {
-            uint32_t c0 = pc_ld32(palp + (size_t)irow[x] * 4u);
-            uint32_t c1 = pc_ld32(palp + (size_t)irow[x + 1] * 4u);
-            uint32_t c2 = pc_ld32(palp + (size_t)irow[x + 2] * 4u);
-            uint32_t c3 = pc_ld32(palp + (size_t)irow[x + 3] * 4u);
-            uint64_t p0 = (uint64_t)c0 | ((uint64_t)c1 << 32);
-            uint64_t p1 = (uint64_t)c2 | ((uint64_t)c3 << 32);
-            memcpy(row + (size_t)x * 4u, &p0, 8);
-            memcpy(row + (size_t)x * 4u + 8u, &p1, 8);
-        }
+        pc_decode_pal256_row(palp, irow, row);
 #else
         for (int x = 0; x < BP_PC_TILE; x++) {
             pc_st32(row + (size_t)x * 4u, pc_ld32(palp + (size_t)irow[x] * 4u));
         }
 #endif
     }
+#endif
 }
 
 /* Expand one row of an RGB24 raw tile (alpha implicitly 255) to RGBA8888.
@@ -881,7 +965,7 @@ static void pc_tiles_decode(const bp_pagecache_entry *e, int wpx, int hpx, uint8
                 }
             } else {
                 if (full) {
-                    pc_decode_pal256_full(palp, ip, o0, stride);
+                    pc_decode_pal256_full(palp, (int)nc, ip, o0, stride);
                 } else {
                     for (int y = 0; y < ch; y++) {
                         uint8_t *row = o0 + (size_t)y * stride;
