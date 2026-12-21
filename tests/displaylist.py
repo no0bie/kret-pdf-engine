@@ -703,6 +703,61 @@ def test_marked_content_and_comments(lib: Dlist):
     expect(d["cmds"][0]["op"] == "cm" and d["cmds"][0]["args"][4:] == [10.0, 20.0], "comment inside operands")
 
 
+def test_compatibility_sections(lib: Dlist):
+    # BX...EX brackets operators unknown to an older reader.  Unknown
+    # operators are ignored together with operands of every PDF type
+    # (dictionaries, nested arrays, strings, names, booleans and null);
+    # recognised operators inside the section still run, and sections nest.
+    stream = (b"BX 1 2.5 -3 /Nombre (cadena (anidada)) <414243> [1 [2] (x) /N] "
+              b"<< /K [1 2] /V (v) /D << /S (>> EX) /A [1 /N (x\\)y)] >> >> arenaDesconocido\n"
+              b"BX true false null otroOperador EX\n"
+              b"0 0 1 rg 0 0 200 200 re 3 4 zzz EX\n"
+              b"0.27 0.66 0.35 rg 0 0 200 200 re f")
+    d = parse_once(lib, stream)
+    ops = [c["op"] for c in d["cmds"]]
+    expect(ops == ["BX", "BX", "EX", "rg", "re", "EX", "rg", "re", "f"], f"compat ops: {ops}")
+    expect(d["cmds"][3]["args"] == [0.0, 0.0, 1.0] and d["cmds"][4]["args"] == [0.0, 0.0, 200.0, 200.0],
+           "known operators inside BX...EX keep their operands")
+    expect(d["cmds"][6]["args"] == [expected_number("0.27"), expected_number("0.66"), expected_number("0.35")],
+           "known operators after nested EX")
+    expect(d["cmds"][8]["op"] == "f" and d["cmds"][8]["args"] == [], "paint after compatibility section")
+
+    # Arbitrary operand shapes of an unknown operator, including nested
+    # dictionaries/arrays and strings that contain '>>' or 'EX', are skipped
+    # without touching the command pools; >24 operands are discarded too.
+    stream = (b"BX /A << /K 1 >> zzz "
+              b"[[1 [2] (a(b)c) <4142>]] << /S (>> EX) /N << /X [1 /N (x\\)y)] >> /C 50 20 R >> "
+              b"true false null largerUnknownWord "
+              b"[1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17] /N <<>> "
+              + b"1 " * 26 + b"moreOperands 0 1 0 rg EX")
+    d = parse_once(lib, stream)
+    expect([c["op"] for c in d["cmds"]] == ["BX", "rg", "EX"], f"compat operand shapes: {d['cmds']}")
+    expect(d["cmds"][1]["args"] == [0.0, 1.0, 0.0], "rg after discarded operand runs")
+    expect(len(d["nums"]) == 3 and d["nums"] == [0.0, 1.0, 0.0], "no pool bytes retained by ignored operands")
+    expect(len(d["strs"]) == 0 and len(d["tjs"]) == 0, "no string/TJ bytes retained by ignored operands")
+
+    # A well-formed TJ-shaped array operand of an unknown operator must also
+    # be released from the TJ/string pools; a later real TJ starts clean.
+    d = parse_once(lib, b"BX [(abc) -120 (def)] 0 0 (x) <41> unknownTJ EX [(ok) -50] TJ")
+    expect([c["op"] for c in d["cmds"]] == ["BX", "EX", "TJ"], f"TJ array operand to unknown: {d['cmds']}")
+    expect(len(d["tjs"]) == 2 and d["tjs"][0] == ("s", b"ok"), f"TJ pool after ignored array: {d['tjs']}")
+    expect(d["strs"] == b"ok", f"string pool after ignored array: {d['strs']!r}")
+
+    # Nested sections with only compatibility operators around known ones.
+    d = parse_once(lib, b"BX BX BX EX q BX Q EX EX 1 w")
+    expect([c["op"] for c in d["cmds"]] == ["BX", "BX", "BX", "EX", "q", "BX", "Q", "EX", "EX", "w"], "nested compat")
+
+    # Outside a compatibility section the strict whitelist is unchanged, and
+    # a known operator never treats an arbitrary operand as ignorable.
+    reject_case(lib, b"<< /A 1 >> BX EX", "dictionary outside BX")
+    reject_case(lib, b"BX EX 1 2 zzz", "unknown operator outside BX")
+    reject_case(lib, b"BX << /A 1 >> rg EX", "known operator with dictionary operand in BX")
+    reject_case(lib, b"BX 1 rg EX", "known operator with wrong arity in BX")
+    reject_case(lib, b"BX << /A 1 EX", "unterminated dictionary in BX")
+    reject_case(lib, b"BX [1 2 EX", "unterminated array in BX")
+    reject_case(lib, b"BX (unterminated EX", "unterminated literal string in BX")
+
+
 def test_tj_dash_array_shapes(lib: Dlist):
     # numeric-only arrays are dash operands; >16 values are not supported for d
     d = parse_once(lib, b"[] 0 d [1] 0.5 d [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16] 0 d [1 2] 0 d")
@@ -1068,6 +1123,14 @@ BT /F1 11 Tf 1 0 0 1 24 128 Tm 0 0 0 rg (Vector content with text layers) Tj 0 -
 0.9 0.9 0.9 RG 2 w 24 100 m 280 100 l S
 Q
 """
+PAGE_COMPATIBILITY = b"""q
+0.94 0.92 0.86 rg 0 0 300 200 re f
+BX 1 2 << /Name (value) /Nested << /A [1 2 3] /B true /S (>> EX) >> >> [1 [2] (x) /N] /X (more) unknownOperandWord
+BX true false null 12 13 14 15 nestedUnknown EX
+0 0 0 1 k 40 70 100 70 re 0.90 0.80 0.10 rg 170 60 80 90 re 3 4 zzz EX
+0.10 0.20 0.60 rg 40 30 210 20 re f
+Q
+"""
 PAGE_UNSUPPORTED = b"""q
 0.2 0.4 0.8 rg 0 0 150 100 re f
 Q
@@ -1166,13 +1229,13 @@ def test_engine_integration(lib_path: Path, work: Path, corpus_opt: bool, corpus
         return {"status": "SKIP", "reason": f"engine bridge unavailable ({err})"}
     eng = Engine(bridge_so)
     pdf = work / "fixture_dlist.pdf"
-    pdf.write_bytes(make_pdf([PAGE_SUPPORTED_A, PAGE_SUPPORTED_B, PAGE_UNSUPPORTED]))
+    pdf.write_bytes(make_pdf([PAGE_SUPPORTED_A, PAGE_SUPPORTED_B, PAGE_COMPATIBILITY, PAGE_UNSUPPORTED]))
     out = {"fixture": []}
-    for page, expect_admit in [(0, True), (1, True), (2, False)]:
+    for page, expect_admit in [(0, True), (1, True), (2, True), (3, False)]:
         out["fixture"].append(run_engine_page(eng, pdf, page, None, expect_admit))
     dcheck = eng.open(pdf)
     try:
-        expect(eng.pages(dcheck) == 3, "fixture page count")
+        expect(eng.pages(dcheck) == 4, "fixture page count")
         # The cache is lazy: one render creates it, then its bounds are visible.
         rc, _, _ = eng.render(dcheck, 0, 300, 200, None)
         expect(rc == 0, "fixture cache probe render")
@@ -1251,6 +1314,7 @@ def main(argv=None) -> int:
             ("vector_text_commands", lambda: test_vector_text_commands(lib)),
             ("text_state_and_quotes", lambda: test_text_state_and_quotes(lib)),
             ("marked_content_and_comments", lambda: test_marked_content_and_comments(lib)),
+            ("compatibility_sections", lambda: test_compatibility_sections(lib)),
             ("tj_dash_array_shapes", lambda: test_tj_dash_array_shapes(lib)),
             ("unsupported_falls_back", lambda: test_unsupported_falls_back(lib)),
             ("streaming_size_rejection", lambda: test_streaming_size_rejection(lib)),

@@ -4067,9 +4067,17 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
         for (int i = 0; i < rb->len; i++) {
             float rx0, ry0, rx1, ry1;
             bp_rect_batch_get(rb, i, &rx0, &ry0, &rx1, &ry1);
-            double ux0, uy0, ux1, uy1;
-            bp_mat_apply(inv, (double)rx0, (double)ry0, &ux0, &uy0);
-            bp_mat_apply(inv, (double)rx1, (double)ry1, &ux1, &uy1);
+            double x0, y0, x1, y1;
+            bp_mat_apply(inv, (double)rx0, (double)ry0, &x0, &y0);
+            bp_mat_apply(inv, (double)rx1, (double)ry1, &x1, &y1);
+            /* Normalise in user space, like bp_path_rect() does for `re`
+             * operands: normalising device corners first reverses the winding
+             * under a y-flipped CTM, so a later identical rectangle cancels
+             * it in a non-zero fill. */
+            double ux0 = x0 < x1 ? x0 : x1;
+            double ux1 = x0 > x1 ? x0 : x1;
+            double uy0 = y0 < y1 ? y0 : y1;
+            double uy1 = y0 > y1 ? y0 : y1;
             bp_path_rect(path, ux0, uy0, ux1 - ux0, uy1 - uy0);
         }
     }
