@@ -325,6 +325,9 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
         }
         if (++count >= 128) return NULL;
     }
+    /* The first font in an empty arena never entered the loop: fingerprint it
+     * here so its stored key is real and later copies can deduplicate. */
+    if (!have_key) font_key_hash_val(dict, 0, &key);
     /* Type 3 fonts paint content streams, not glyph programs; the renderer
      * interprets them itself. */
     if (named(bp_dict_get_resolved(doc, arena, dict, "Subtype"), "Type3")) return NULL;

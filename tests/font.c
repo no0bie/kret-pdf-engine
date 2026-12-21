@@ -1448,7 +1448,35 @@ static void test_named_glyphs(void) {
     }
 }
 
+/* The first font ever cached in an arena must carry a real structural key, not
+ * the empty seed: a second copy of the same font object must deduplicate. */
+static void test_first_font_dedup(void) {
+    pdf_t p = {0};
+    simple_pdf(&p, "", NULL, (const uint8_t *)CONTENT_TEXT, strlen(CONTENT_TEXT));
+    buf pdf = emit_pdf(&p);
+    opened o;
+    if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+    bp_pdf_font *first = bp_pdf_font_get(o.doc, &o.arena, o.f1, false);
+    CHECK(first != NULL);
+    bp_page_resolved page2;
+    if (bp_resolve_page(o.doc, &o.arena, 0, &page2) != 0) {
+        FAILF("second bp_resolve_page failed");
+        close_font(&o); free(pdf.p); pdf_free(&p);
+        return;
+    }
+    bp_val *fonts2 = bp_dict_get_resolved(o.doc, &o.arena, page2.resources, "Font");
+    bp_val *f1_copy = bp_dict_get_resolved(o.doc, &o.arena, fonts2, "F1");
+    CHECK(f1_copy != NULL);
+    CHECK(f1_copy != o.f1);
+    bp_pdf_font *second = bp_pdf_font_get(o.doc, &o.arena, f1_copy, false);
+    CHECK(second == first);
+    close_font(&o);
+    free(pdf.p);
+    pdf_free(&p);
+}
+
 int main(int argc, char **argv) {
+    test_first_font_dedup();
     test_simple_fallback();
     test_simple_builtin_encoding();
     test_tex_glyph_names();
