@@ -3,7 +3,7 @@
 #include "bp_docfonts.h"
 #include "bp_encoding_data.h"
 
-static uint32_t glyph(const char *s) {
+uint32_t bp_glyph_name_unicode(const char *s) {
     size_t n = strcspn(s, ".");
     if (n == 1) return (unsigned char)*s;
     if (n > 63 || !n) return 0;
@@ -35,6 +35,10 @@ static uint32_t glyph(const char *s) {
         if (cmp < 0) hi = mid; else lo = mid + 1;
     }
     return 0;
+}
+
+uint32_t bp_encoding_glyph_unicode(const char *name) {
+    return name ? bp_glyph_name_unicode(name) : 0;
 }
 
 /* ------------------------------------------------------------------------
@@ -250,7 +254,7 @@ static void cff_sid_put(unsigned sid, const cff_index *strings, bp_arena *arena,
     }
     memcpy(key, nm, len);
     key[len] = 0;
-    out[code] = glyph(key);
+    out[code] = bp_glyph_name_unicode(key);
     if (names) names[code] = bp_arena_strdup(arena, nm, len);
 }
 
@@ -390,7 +394,7 @@ static int type1_builtin_encoding(const uint8_t *d, size_t n, bp_arena *arena,
             if (limit - i >= 3 && !memcmp(p + i, "put", 3) && (i + 3 == limit || ps_ws(p[i + 3]))) {
                 i += 3;
                 if (code < 256) {
-                    out[code] = glyph(nm);
+                    out[code] = bp_glyph_name_unicode(nm);
                     if (names) names[code] = bp_arena_strdup(arena, nm, nl);
                 }
                 found = 1;
@@ -470,7 +474,7 @@ void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[2
         if (!v) continue;
         if (v->type == BP_VAL_INT) code = v->u.i;
         else if (v->type == BP_VAL_NAME && code >= 0 && code < 256) {
-            out[code] = glyph(v->u.str.s);
+            out[code] = bp_glyph_name_unicode(v->u.str.s);
             if (names) names[code] = bp_arena_strdup(arena, v->u.str.s, strlen(v->u.str.s));
             code++;
         }

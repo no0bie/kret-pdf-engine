@@ -9,4 +9,10 @@
  * faces whose glyph names are not in the Adobe Glyph List. */
 void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[256],
                       const char *names[256]);
+/* Unicode scalar named by a glyph name in the Adobe Glyph List (uniXXXX,
+ * uXXXX[XX] or an AGL name, ignoring a suffix after '.'). 0 when unknown. */
+uint32_t bp_glyph_name_unicode(const char *name);
+/* Unicode scalar for a PostScript glyph name (Adobe Glyph List, uniXXXX,
+ * uXXXX or TeX name); 0 when the name has no Unicode mapping. */
+uint32_t bp_encoding_glyph_unicode(const char *name);
 #endif

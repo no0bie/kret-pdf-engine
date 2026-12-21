@@ -1189,7 +1189,432 @@ bool bp_embedded_get_stats(const bp_embedded *f, bp_embedded_cache_stats *out) {
     return true;
 }
 
-#else /* !BP_HAVE_FREETYPE: no-op stubs */
+#elif defined(BP_HAVE_STANDALONE_CFF) /* no FreeType: built-in outline backends */
+
+/* Without FreeType the engine still owns real outline renderers:
+ *   CFF / Type 1C / CIDFontType0C / OpenType CFF : bp_cff.c
+ *   Type 1 (PFA/PFB, eexec)                     : bp_type1.c
+ *   TrueType-outline sfnt (glyf)                : the stb_truetype already
+ *     vendored for the collection font, compiled into this translation unit as
+ *     an internal (static) copy so it does not collide with the external
+ *     stbtt_* symbols in bp_rast.c. Open accepts TrueType-outline sfnt faces
+ *     only; other programs keep the collection-font fallback.
+ * Outlines stay in font units with a comparable flattening tolerance and are
+ * painted by the same rasterizer as the FreeType backend. */
+
+#include "bp_cff.h"
+#include "bp_type1.h"
+
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wsign-compare"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#endif
+
+#include <limits.h>
+
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "../third_party/stb_truetype.h"
+
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+/* Painting goes through the engine's rasterizer. The weak reference only lets
+ * tests/embedded_cff.py link this object alone as a FreeType-less stub; every
+ * engine build (static or shared, Make or CMake) resolves the strong definition
+ * in bp_rast.o. Where the compiler has no weak objects the call is ordinary. */
+#if defined(__APPLE__)
+#define STBF_ENGINE_RASTER 1
+extern void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
+                              float r, float g, float b, float a, bp_blend_mode bm,
+                              const uint8_t *clip_mask, bp_surface *surf,
+                              int num_threads) __attribute__((weak_import));
+#elif defined(__GNUC__) || defined(__clang__)
+#define STBF_ENGINE_RASTER 1
+extern void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
+                              float r, float g, float b, float a, bp_blend_mode bm,
+                              const uint8_t *clip_mask, bp_surface *surf,
+                              int num_threads) __attribute__((weak));
+#endif
+
+enum { BP_EMB_NONE = 0, BP_EMB_STBTT, BP_EMB_CFF, BP_EMB_TYPE1 };
+
+struct bp_embedded {
+    int kind;                 /* which outline backend opened the program */
+    const uint8_t *data;
+    size_t len;
+    stbtt_fontinfo info;      /* BP_EMB_STBTT */
+    bp_cff *cff;              /* BP_EMB_CFF */
+    bp_type1 *type1;          /* BP_EMB_TYPE1 */
+    double upem;
+    bp_path scratch;          /* outline in font units, rebuilt per resolve */
+    uint64_t hits;            /* always 0: no outline cache in this backend */
+    uint64_t misses;
+    uint64_t refines;
+    uint64_t evictions;
+};
+
+/* Local path builder (same bp_path layout the engine reads, own allocation so
+ * this object needs nothing from bp_rast.o to flatten outlines). */
+static bool stbf_grow_pts(bp_path *p, int extra) {
+    if (p->pt_len + extra <= p->pt_cap) return true;
+    int ncap = p->pt_cap ? p->pt_cap * 2 : 64;
+    while (ncap < p->pt_len + extra) ncap *= 2;
+    bp_pt *np = (bp_pt *)realloc(p->pts, (size_t)ncap * sizeof(bp_pt));
+    if (!np) return false;
+    p->pts = np;
+    p->pt_cap = ncap;
+    return true;
+}
+
+static bool stbf_grow_subs(bp_path *p, int extra) {
+    if (p->sub_len + extra <= p->sub_cap) return true;
+    int ncap = p->sub_cap ? p->sub_cap * 2 : 16;
+    while (ncap < p->sub_len + extra) ncap *= 2;
+    bp_subpath *ns = (bp_subpath *)realloc(p->subs, (size_t)ncap * sizeof(bp_subpath));
+    if (!ns) return false;
+    p->subs = ns;
+    p->sub_cap = ncap;
+    return true;
+}
+
+static void stbf_path_reset(bp_path *p) {
+    p->pt_len = 0;
+    p->sub_len = 0;
+    p->cur_x = 0.0;
+    p->cur_y = 0.0;
+    p->has_cur = false;
+}
+
+static void stbf_path_free(bp_path *p) {
+    free(p->pts);
+    free(p->subs);
+    memset(p, 0, sizeof(*p));
+}
+
+static void stbf_move(bp_path *p, double x, double y) {
+    if (p->sub_len > 0) {
+        bp_subpath *last = &p->subs[p->sub_len - 1];
+        if (last->count_closed == 1u) {
+            p->pts[p->pt_len - 1].x = x;
+            p->pts[p->pt_len - 1].y = y;
+            p->cur_x = x;
+            p->cur_y = y;
+            p->has_cur = true;
+            return;
+        }
+    }
+    if (p->pt_len + 1 > p->pt_cap && !stbf_grow_pts(p, 1)) return;
+    if (p->sub_len + 1 > p->sub_cap && !stbf_grow_subs(p, 1)) return;
+    bp_subpath *sub = &p->subs[p->sub_len++];
+    sub->start = p->pt_len;
+    sub->count_closed = 1u;
+    p->pts[p->pt_len].x = x;
+    p->pts[p->pt_len].y = y;
+    p->pt_len++;
+    p->cur_x = x;
+    p->cur_y = y;
+    p->has_cur = true;
+}
+
+static void stbf_line(bp_path *p, double x, double y) {
+    if (!p->has_cur || p->sub_len == 0) {
+        stbf_move(p, x, y);
+        return;
+    }
+    if (BP_SUB_CLOSED(&p->subs[p->sub_len - 1]))
+        stbf_move(p, p->cur_x, p->cur_y);
+    if (p->pt_len + 1 > p->pt_cap && !stbf_grow_pts(p, 1)) return;
+    p->pts[p->pt_len].x = x;
+    p->pts[p->pt_len].y = y;
+    p->pt_len++;
+    p->subs[p->sub_len - 1].count_closed++;
+    p->cur_x = x;
+    p->cur_y = y;
+}
+
+/* Flattens one TrueType quadratic segment to line segments within flatness. */
+static void stbf_quad(bp_path *p, double cx, double cy, double tx, double ty, double flat) {
+    if (!p->has_cur || p->sub_len == 0) {
+        stbf_move(p, tx, ty);
+        return;
+    }
+    if (BP_SUB_CLOSED(&p->subs[p->sub_len - 1]))
+        stbf_move(p, p->cur_x, p->cur_y);
+    typedef struct { double x0, y0, cx, cy, x1, y1; int depth; } qseg;
+    qseg stack[64];
+    int sp = 0;
+    stack[sp++] = (qseg){p->cur_x, p->cur_y, cx, cy, tx, ty, 0};
+    while (sp > 0) {
+        qseg q = stack[--sp];
+        double mx = 0.5 * (q.x0 + q.x1), my = 0.5 * (q.y0 + q.y1);
+        double dx = q.cx - mx, dy = q.cy - my;
+        /* Maximum deviation of the quadratic from its chord is half the
+         * distance between the control point and the chord midpoint. */
+        bool is_flat = (0.5 * hypot(dx, dy) <= flat) || q.depth >= 12 || sp >= 60;
+        if (is_flat) {
+            stbf_line(p, q.x1, q.y1);
+            continue;
+        }
+        double ax = 0.5 * (q.x0 + q.cx), ay = 0.5 * (q.y0 + q.cy);
+        double bx = 0.5 * (q.cx + q.x1), by = 0.5 * (q.cy + q.y1);
+        double px = 0.5 * (ax + bx), py = 0.5 * (ay + by);
+        /* Push right first so the left half is processed first. */
+        stack[sp++] = (qseg){px, py, bx, by, q.x1, q.y1, q.depth + 1};
+        stack[sp++] = (qseg){q.x0, q.y0, ax, ay, px, py, q.depth + 1};
+    }
+}
+
+/* Fallback for the (unreachable for TrueType-outline faces) cubic vertex:
+ * sixteen line segments are enough for a hint of curvature. */
+static void stbf_cubic(bp_path *p, double x1, double y1, double x2, double y2,
+                       double x3, double y3) {
+    if (!p->has_cur || p->sub_len == 0) {
+        stbf_move(p, x3, y3);
+        return;
+    }
+    if (BP_SUB_CLOSED(&p->subs[p->sub_len - 1]))
+        stbf_move(p, p->cur_x, p->cur_y);
+    double x0 = p->cur_x, y0 = p->cur_y;
+    for (int i = 1; i <= 16; i++) {
+        double t = (double)i / 16.0, u = 1.0 - t;
+        double bx = u * u * u * x0 + 3.0 * u * u * t * x1
+                  + 3.0 * u * t * t * x2 + t * t * t * x3;
+        double by = u * u * u * y0 + 3.0 * u * u * t * y1
+                  + 3.0 * u * t * t * y2 + t * t * t * y3;
+        stbf_line(p, bx, by);
+    }
+}
+
+static unsigned stbf_u16(const uint8_t *p) {
+    return ((unsigned)p[0] << 8) | (unsigned)p[1];
+}
+
+/* Simple-font code lookup, in the same order as the FreeType backend:
+ * Unicode first, then the raw code, then the Microsoft Symbol range. */
+static int stbf_lookup(const bp_embedded *f, uint32_t unicode, unsigned code) {
+    int gi = 0;
+    if (unicode != 0 && unicode <= 0x10FFFFu)
+        gi = stbtt_FindGlyphIndex(&f->info, (int)unicode);
+    if (!gi && code != 0) {
+        gi = stbtt_FindGlyphIndex(&f->info, (int)code);
+        if (!gi && code <= 0xFFu)
+            gi = stbtt_FindGlyphIndex(&f->info, 0xF000 + (int)code);
+    }
+    return gi;
+}
+
+/* Resolves one glyph and flattens its quadratic outline into f->scratch.
+ * Returns 1 with the outline in font units, 0 for a blank glyph, -1 on error. */
+static int stbf_get_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                            bp_mat em_to_dev, const bp_path **out_path, double *out_upem) {
+    if (out_path) *out_path = NULL;
+    if (out_upem) *out_upem = f && f->upem > 0.0 ? f->upem : 1000.0;
+    if (!f || !f->data || f->kind != BP_EMB_STBTT) return -1;
+    int gi;
+    if (gid < 0) {
+        gi = stbf_lookup(f, unicode, code);
+        if (gi <= 0) return -1;
+    } else {
+        if (gid >= f->info.numGlyphs) return -1;
+        gi = gid;
+    }
+    if (out_upem) *out_upem = f->upem;
+
+    bp_mat ctm = bp_mat_mul((bp_mat){1.0 / f->upem, 0.0, 0.0, 1.0 / f->upem, 0.0, 0.0}, em_to_dev);
+    double dev_scale = bp_mat_scale(ctm);
+    double flat = (dev_scale > 1e-9) ? 0.25 / dev_scale : 0.25;
+    if (flat < 1e-3) flat = 1e-3;
+
+    stbf_path_reset(&f->scratch);
+    stbtt_vertex *verts = NULL;
+    int nv = stbtt_GetGlyphShape(&f->info, gi, &verts);
+    if (nv < 0) {
+        stbtt_FreeShape(&f->info, verts);
+        f->misses++;
+        return -1;
+    }
+    bp_path *p = &f->scratch;
+    for (int i = 0; i < nv; i++) {
+        const stbtt_vertex *v = &verts[i];
+        switch (v->type) {
+        case STBTT_vmove:
+            stbf_move(p, (double)v->x, (double)v->y);
+            break;
+        case STBTT_vline:
+            stbf_line(p, (double)v->x, (double)v->y);
+            break;
+        case STBTT_vcurve:
+            stbf_quad(p, (double)v->cx, (double)v->cy, (double)v->x, (double)v->y, flat);
+            break;
+        case STBTT_vcubic:
+            stbf_cubic(p, (double)v->cx, (double)v->cy,
+                       (double)v->cx1, (double)v->cy1,
+                       (double)v->x, (double)v->y);
+            break;
+        default:
+            break;
+        }
+    }
+    stbtt_FreeShape(&f->info, verts);
+    f->misses++;
+    if (p->sub_len == 0 || p->pt_len == 0) return 0;
+    if (out_path) *out_path = p;
+    return 1;
+}
+
+
+/* Type 1 outlines live in a 1000-unit em, so the flattening tolerance is
+ * measured through the normalised device matrix. */
+static int emb_type1_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                             bp_mat em_to_dev, const bp_path **out_path, double *out_upem) {
+    bp_mat norm = {em_to_dev.a * 0.001, em_to_dev.b * 0.001, em_to_dev.c * 0.001,
+                   em_to_dev.d * 0.001, em_to_dev.e, em_to_dev.f};
+    double dev_scale = bp_mat_scale(norm);
+    double flat = dev_scale > 1e-9 ? 0.25 / dev_scale : 0.25;
+    if (!(flat >= 1e-4)) flat = 1e-4;
+    if (flat > 1e6) flat = 1e6;
+    double upem = 1000.0;
+    int result = bp_type1_outline(f->type1, gid, unicode, code, &f->scratch, flat, &upem);
+    if (out_path) *out_path = result > 0 ? &f->scratch : NULL;
+    if (out_upem) *out_upem = upem;
+    return result;
+}
+
+bp_embedded *bp_embedded_open(const uint8_t *data, size_t len) {
+    if (!data || len == 0) return NULL;
+    /* CFF 1: bare Type1C / CIDFontType0C or an OpenType 'OTTO' wrapper. */
+    bp_cff *cff = bp_cff_open(data, len);
+    if (cff) {
+        bp_embedded *f = (bp_embedded *)calloc(1, sizeof(*f));
+        if (!f) { bp_cff_close(cff); return NULL; }
+        f->kind = BP_EMB_CFF;
+        f->data = data;
+        f->len = len;
+        f->cff = cff;
+        return f;
+    }
+    /* stbtt has no length argument; 16 bytes cover the sfnt/TTC headers it
+     * inspects before following any table offset. */
+    if (len >= 16 && len <= (size_t)INT_MAX) {
+        int off = stbtt_GetFontOffsetForIndex(data, 0);
+        if (off >= 0) {
+            bp_embedded *f = (bp_embedded *)calloc(1, sizeof(*f));
+            if (!f) return NULL;
+            if (stbtt_InitFont(&f->info, data, off) && f->info.glyf && f->info.numGlyphs > 0) {
+                f->kind = BP_EMB_STBTT;
+                f->data = data;
+                f->len = len;
+                double upem = (double)stbf_u16(data + f->info.head + 18);
+                f->upem = (upem > 0.0 && upem <= 16384.0) ? upem : 1000.0;
+                return f;
+            }
+            free(f);
+        }
+    }
+    /* Type 1: PFB/PFA with an eexec section. */
+    bp_type1 *type1 = bp_type1_open(data, len);
+    if (type1) {
+        bp_embedded *f = (bp_embedded *)calloc(1, sizeof(*f));
+        if (!f) { bp_type1_close(type1); return NULL; }
+        f->kind = BP_EMB_TYPE1;
+        f->data = data;
+        f->len = len;
+        f->type1 = type1;
+        bp_path_init(&f->scratch);
+        return f;
+    }
+    return NULL;
+}
+
+void bp_embedded_close(bp_embedded *f) {
+    if (!f) return;
+    if (f->kind == BP_EMB_CFF) {
+        bp_cff_close(f->cff);
+    } else if (f->kind == BP_EMB_TYPE1) {
+        bp_path_free(&f->scratch);
+        bp_type1_close(f->type1);
+    } else {
+        stbf_path_free(&f->scratch);
+    }
+    free(f);
+}
+
+int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                        bp_mat em_to_dev, const bp_path **out_path, double *out_upem) {
+    if (out_path) *out_path = NULL;
+    if (out_upem) *out_upem = 1000.0;
+    if (!f) return -1;
+    if (f->kind == BP_EMB_CFF)
+        return f->cff ? bp_cff_outline(f->cff, gid, unicode, code, em_to_dev,
+                                       out_path, out_upem) : -1;
+    if (f->kind == BP_EMB_TYPE1)
+        return f->type1 ? emb_type1_outline(f, gid, unicode, code, em_to_dev,
+                                            out_path, out_upem) : -1;
+    if (f->kind == BP_EMB_STBTT)
+        return stbf_get_outline(f, gid, unicode, code, em_to_dev, out_path, out_upem);
+    return -1;
+}
+
+bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                      bp_mat em_to_dev, float r, float g, float b, float a,
+                      bp_blend_mode bm, const uint8_t *clip, bp_surface *surf) {
+    if (!f || !f->data || !surf || surf->w <= 0 || surf->h <= 0) return false;
+    const bp_path *ol = NULL;
+    double upem = 1000.0;
+    int result = bp_embedded_outline(f, gid, unicode, code, em_to_dev, &ol, &upem);
+    if (result <= 0) return result == 0;
+    if (!ol || upem <= 0.0) return false;
+    /* Vertices stay unscaled in font units for the rasterizer. */
+    bp_mat ctm = bp_mat_mul((bp_mat){1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0}, em_to_dev);
+#ifdef STBF_ENGINE_RASTER
+    if (!bp_rast_fill_path) return false; /* bare object without the engine rasterizer */
+#endif
+    bp_rast_fill_path(ol, ctm, false, r, g, b, a, bm, clip, surf, 1);
+    return true;
+}
+
+bool bp_embedded_is_cid_keyed(const bp_embedded *f) {
+    return f && f->kind == BP_EMB_CFF && bp_cff_is_cid(f->cff);
+}
+
+int bp_embedded_named_gid(bp_embedded *f, const char *name) {
+    if (!f || !name || !*name) return 0;
+    if (f->kind == BP_EMB_CFF) return bp_cff_named_gid(f->cff, name);
+    if (f->kind == BP_EMB_TYPE1) return bp_type1_named_gid(f->type1, name);
+    /* stb_truetype exposes no glyph-name lookup; codes whose Unicode reaches
+     * the cmap still resolve through bp_embedded_draw(). */
+    return 0;
+}
+
+bool bp_embedded_cid_to_gid(const bp_embedded *f, uint32_t cid, uint32_t *gid) {
+    if (f && f->kind == BP_EMB_CFF) return bp_cff_cid_to_gid(f->cff, cid, gid);
+    if (gid) *gid = 0;
+    return false;
+}
+
+bool bp_embedded_get_stats(const bp_embedded *f, bp_embedded_cache_stats *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!f) return false;
+    out->hits = f->hits;
+    out->misses = f->misses;
+    out->refines = f->refines;
+    out->evictions = f->evictions;
+    return true; /* no outline cache in the standalone backends */
+}
+
+#else /* neither FreeType nor standalone modules: no-op stubs */
 
 bp_embedded *bp_embedded_open(const uint8_t *data, size_t len) {
     (void)data;

@@ -4,9 +4,15 @@
 
 #include "bp_internal.h"
 
-/* Optional embedded-font outline renderer backed by FreeType.
- * Built with -DBP_HAVE_FREETYPE and linked against libfreetype; without that macro
- * the same API is provided as no-op stubs (open returns NULL, draw returns false). */
+/* Embedded-font outline renderer. Built with -DBP_HAVE_FREETYPE and linked
+ * against libfreetype it covers TrueType, CFF/Type1 and CID-keyed CFF.
+ * Built without FreeType and with -DBP_HAVE_STANDALONE_CFF (the Make and CMake
+ * default when FreeType is off or absent) the same API renders CFF/Type 1C and
+ * CID-keyed CFF through bp_cff.c, Type 1 programs (PFA/PFB) through bp_type1.c
+ * and TrueType-outline faces (simple TrueType and Type0 CIDFontType2) through
+ * the vendored stb_truetype; programs no backend recognises open as NULL so
+ * the caller keeps its collection-font fallback. With neither macro (objects
+ * compiled bare, e.g. the stub probe) the API is no-op stubs. */
 
 typedef struct bp_embedded bp_embedded;
 

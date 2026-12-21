@@ -229,9 +229,9 @@ static bool font_key_same(const bp_pdf_font *f, bp_val *dict, const bp_font_key 
     return font_key_equal_val(f->dict, dict, 0, &nodes);
 }
 
-#ifdef BP_HAVE_FREETYPE
-/* Opens the embedded font program on first drawing use. Extraction never
- * reaches here, so text search does not decode or keep font files. Each stream
+/* Opens the embedded font program (or TrueType fallback face) on first
+ * drawing use. Extraction never reaches here, so text search does not decode
+ * or keep font files. Each stream
  * is capped before decoding and the decoded size is checked again: font
  * programs at most BP_DOCFONTS_MAX_PROGRAM_BYTES (32 MiB), a CIDToGIDMap at
  * most 128 KiB. The program itself comes from the document-level decoded
@@ -281,7 +281,6 @@ static void font_load_face(bp_doc *doc, bp_arena *arena, bp_pdf_font *f) {
         f->owned_program = NULL;
     }
 }
-#endif
 
 bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool render) {
     if (!dict || dict->type != BP_VAL_DICT) return NULL;
@@ -294,10 +293,8 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     int count = 0;
     for (bp_pdf_font *it = arena->pdf_fonts; it; it = it->next) {
         if (it->dict == dict) {
-#ifdef BP_HAVE_FREETYPE
             /* A font cached by extraction has no embedded face yet. */
             if (render) font_load_face(doc, arena, it);
-#endif
             return it;
         }
         if (font_key_same(it, dict, &key)) {
@@ -318,9 +315,7 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
         !bp_dict_get(dict, "FontDescriptor") && !bp_dict_get(dict, "ToUnicode") &&
         named(bp_dict_get(dict, "BaseFont"), "Helvetica")) return NULL;
     if (key_match) {
-#ifdef BP_HAVE_FREETYPE
         if (render) font_load_face(doc, arena, key_match);
-#endif
         return key_match;
     }
 
@@ -366,9 +361,7 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     uint8_t *buf = bp_decode_stream(doc, arena, tu, &n);
     if (buf && n && n <= 4194304) f->unicode = bp_cmap_parse(buf, n);
     free(buf);
-#ifdef BP_HAVE_FREETYPE
     if (render) font_load_face(doc, arena, f);
-#endif
     return f;
 }
 

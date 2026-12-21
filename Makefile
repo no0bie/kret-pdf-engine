@@ -41,6 +41,9 @@ FREETYPE ?= $(shell pkg-config --exists freetype2 2>/dev/null && echo 1)
 ifeq ($(FREETYPE),1)
   CPPFLAGS += -DBP_HAVE_FREETYPE $(shell pkg-config --cflags freetype2)
   OPT_LIBS += $(shell pkg-config --libs freetype2)
+else
+  # No FreeType: standalone CFF/Type 1/stb_truetype embedded outlines.
+  CPPFLAGS += -DBP_HAVE_STANDALONE_CFF
 endif
 
 # Optional codecs and colour management. Each defaults to 1 when pkg-config
@@ -73,6 +76,7 @@ endif
 
 SRCS := src/bp_stream.c src/bp_par_flate.c src/bp_pool.c src/bp_pdf.c src/bp_ps.c src/bp_mesh_pat.c src/bp_rast.c src/bp_render.c
 SRCS += src/bp_font.c src/bp_cmap.c src/bp_widths.c src/bp_encoding.c src/bp_embedded.c
+SRCS += src/bp_cff.c src/bp_type1.c
 SRCS += src/bp_cidmap.c src/bp_jpx.c src/bp_fax.c src/bp_jbig2.c src/bp_layout.c
 SRCS += src/bp_docfonts.c src/bp_pagecache.c src/bp_prefetch.c src/bp_icc.c
 SRCS += src/bp_dlist.c

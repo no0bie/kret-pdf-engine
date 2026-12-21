@@ -14,6 +14,8 @@ add_library(kret_pdf_engine
     src/bp_widths.c
     src/bp_encoding.c
     src/bp_embedded.c
+    src/bp_cff.c
+    src/bp_type1.c
     src/bp_jpx.c
     src/bp_fax.c
     src/bp_jbig2.c
@@ -88,7 +90,11 @@ if(KRET_PDF_FREETYPE)
     if(Freetype_FOUND)
         target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_FREETYPE)
         target_link_libraries(kret_pdf_engine PRIVATE Freetype::Freetype)
+    else()
+        target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_STANDALONE_CFF)
     endif()
+else()
+    target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_STANDALONE_CFF)
 endif()
 
 # Optional codecs and colour management. Each is used when the toggle is ON and
