@@ -7992,23 +7992,29 @@ static void bp_push_span_box(bp_span_vec *vec, const char *utf8, size_t ulen,
  *   lo, hi        extreme pen coordinates along the writing direction over
  *                 the run: starts and ends of every shown string, including
  *                 TJ numeric adjustments (lo <= 0 <= hi for a glyph run)
- *   fs            absolute font size, rise  Ts, both in text-space units
- * Horizontal glyphs sit on the baseline: y in [rise - 0.20 fs, rise + 0.85 fs].
- * Vertical glyphs are centred on the column, x in [-0.50 fs, +0.50 fs], and
- * each glyph cell hangs from its vertical origin at the pen: with the default
- * /DW2 vy = 880 the cell spans [pen - 0.88 fs, pen + 0.12 fs] in y. The final
- * pen sits one glyph step past the last glyph's origin, so the far edge of
- * the last cell is at the end-of-run pen + 0.12 fs (downward writing) or the
- * end-of-run pen - 0.88 fs (upward writing). */
+ *   fs            signed font size and rise Ts, both in text-space units
+ * Horizontal glyphs sit on the baseline: for a positive fs, y in
+ * [rise - 0.20 fs, rise + 0.85 fs].  A negative /Tfs mirrors the glyph in its
+ * own space (advances also run the other way), so the band becomes
+ * [rise - 0.85 |fs|, rise + 0.20 |fs|].
+ * Vertical glyphs are centred on the column, x in [-0.50 |fs|, +0.50 |fs|],
+ * and each glyph cell hangs from its vertical origin at the pen: with the
+ * default /DW2 vy = 880 the origin is at pen - 0.88 fs and the cell extends
+ * one em along +y * fs, giving [pen - 0.88 fs, pen + 0.12 fs] for fs > 0 and
+ * [pen - 0.12 |fs|, pen + 0.88 |fs|] for fs < 0. The final pen sits one glyph
+ * step past the last glyph's origin, so the far edge of the last cell is at
+ * the end-of-run pen shifted by the trailing offset (downward writing) or
+ * the leading offset (upward writing); both offsets flip sign with fs. */
 static void bp_run_box_local(bool vertical, double lo, double hi, double fs, double rise,
                              double *x0, double *y0, double *x1, double *y1) {
-    /* Signed fs: a negative /Tfs mirrors horizontal glyphs about the baseline
-     * rise (ascent toward -y, descent toward +y).  Boxes are returned ordered. */
+    /* Signed fs: a negative /Tfs mirrors glyphs in their own space while the
+     * pen advance carries the same sign.  Boxes are returned ordered. */
     double mag = fabs(fs);
+    bool flipped = fs < 0.0;
     if (!vertical) {
         *x0 = lo < hi ? lo : hi;
         *x1 = lo < hi ? hi : lo;
-        if (fs < 0.0) {
+        if (flipped) {
             *y0 = rise - 0.85 * mag;
             *y1 = rise + 0.20 * mag;
         } else {
@@ -8016,16 +8022,16 @@ static void bp_run_box_local(bool vertical, double lo, double hi, double fs, dou
             *y1 = rise + 0.85 * mag;
         }
     } else {
-        fs = mag;
-        *x0 = -0.50 * fs;
-        *x1 = 0.50 * fs;
-        if (hi <= 0.0) {           /* downward writing (w1y < 0): lo is the far pen */
-            *y0 = lo + 0.12 * fs + rise;
-            *y1 = hi + 0.12 * fs + rise;
-        } else {                   /* upward writing (w1y > 0): hi is the far pen */
-            *y0 = lo - 0.88 * fs + rise;
-            *y1 = hi - 0.88 * fs + rise;
-        }
+        *x0 = -0.50 * mag;
+        *x1 = 0.50 * mag;
+        /* Offset of the extreme-pen band from the glyph-origin cell: downward
+         * writing (w1y < 0) uses the trailing edge at +0.12 fs, upward
+         * writing (w1y > 0) the leading edge at -0.88 fs; a negative fs
+         * mirrors the cell, swapping those offsets to +0.88 and -0.12. */
+        double off = hi <= 0.0 ? (flipped ? 0.88 : 0.12)
+                               : (flipped ? -0.12 : -0.88);
+        *y0 = lo + off * mag + rise;
+        *y1 = hi + off * mag + rise;
     }
 }
 
@@ -8097,6 +8103,7 @@ typedef struct bp_chars_ctx {
     bp_char_sink *sink;
     bp_mat tm_norm;        /* Tm x CTM at the start of the shown string */
     double fs;             /* effective absolute font size */
+    double fs_signed;      /* signed /Tfs: negative mirrors the cell bands */
     double th;             /* Tz / 100 */
     double rise;           /* Ts in text space */
     bool vertical;
@@ -8321,11 +8328,20 @@ static void bp_actual_geom_add_quad(bp_actual_geom *g, const double *x, const do
 }
 
 /* A replacement sequence with no drawn content still has a position: the
- * text pen at the opening BDC, with the cell of one half-em character. */
+ * text pen at the opening BDC, with the cell of one half-em character.
+ * fs is signed: a negative /Tfs puts that half-em cell on the other side of
+ * the pen and mirrors its band, matching what a shown glyph would occupy. */
 static void bp_actual_fallback_cell(const bp_mat *m, bool vertical, double fs, double th,
                                     double rise, double fx[4], double fy[4]) {
-    double lo = vertical ? -fs : 0.0;
-    double hi = vertical ? 0.0 : 0.5 * fs * th;
+    double lo, hi;
+    if (!vertical) {
+        lo = 0.0;
+        hi = 0.5 * fs * th;
+    } else {
+        double step = -fs;         /* one default downward /DW2 step at this size */
+        lo = step < 0.0 ? step : 0.0;
+        hi = step > 0.0 ? step : 0.0;
+    }
     double x0, y0, x1, y1;
     bp_run_box_local(vertical, lo, hi, fs, rise, &x0, &y0, &x1, &y1);
     const double lx[4] = {x0, x1, x1, x0};
@@ -8335,8 +8351,9 @@ static void bp_actual_fallback_cell(const bp_mat *m, bool vertical, double fs, d
 
 static void bp_actual_frame_init(bp_actual_frame *f, const bp_mat *text_to_norm,
                                  bool vertical, double fs, double th, double rise) {
+    /* fs is signed for the fallback cell; the frame reports |fs|. */
     memset(f, 0, sizeof(*f));
-    f->font_size = fs;
+    f->font_size = fabs(fs);
     f->vertical = vertical;
     bp_actual_geom_init(&f->geom, text_to_norm);
     bp_actual_fallback_cell(text_to_norm, vertical, fs, th, rise, f->fb_x, f->fb_y);
@@ -8427,26 +8444,36 @@ static bool bp_chars_emit(void *vctx, const char *utf8, size_t utf8_len,
 
     /* Text cell in local text-showing space. The four corners are the local
      * TL, TR, BR, BL of the cell; after mapping they stay with the glyph when
-     * Tm, CTM or the page /Rotate turns it. */
+     * Tm, CTM or the page /Rotate turns it.  A negative /Tfs mirrors the cell
+     * bands in the glyph's own space, exactly as bp_run_box_local() does. */
     double xmin, xmax, ymin, ymax;
+    bool flipped = ctx->fs_signed < 0.0;
     if (!ctx->vertical) {
         double dx = advance * ctx->th;
         double x2 = ctx->pen_x + dx;
         xmin = ctx->pen_x < x2 ? ctx->pen_x : x2;
         xmax = ctx->pen_x > x2 ? ctx->pen_x : x2;
-        ymin = ctx->rise - 0.20 * ctx->fs;
-        ymax = ctx->rise + 0.85 * ctx->fs;
+        if (flipped) {          /* ascent below the baseline rise, descent above */
+            ymin = ctx->rise - 0.85 * ctx->fs;
+            ymax = ctx->rise + 0.20 * ctx->fs;
+        } else {
+            ymin = ctx->rise - 0.20 * ctx->fs;
+            ymax = ctx->rise + 0.85 * ctx->fs;
+        }
         ctx->pen_x = x2;
     } else {
         double xa = -0.50 * ctx->fs * ctx->th, xb = 0.50 * ctx->fs * ctx->th;
         xmin = xa < xb ? xa : xb;
         xmax = xa > xb ? xa : xb;
-        if (advance <= 0.0) { /* downward (w1y < 0): cell hangs below the pen */
-            ymin = ctx->pen_y + advance + 0.12 * ctx->fs + ctx->rise;
-            ymax = ctx->pen_y + 0.12 * ctx->fs + ctx->rise;
+        double off = advance <= 0.0
+                         ? (flipped ? 0.88 : 0.12)   /* downward (w1y < 0) */
+                         : (flipped ? -0.12 : -0.88); /* upward */
+        if (advance <= 0.0) { /* downward: cell hangs below the pen */
+            ymin = ctx->pen_y + advance + off * ctx->fs + ctx->rise;
+            ymax = ctx->pen_y + off * ctx->fs + ctx->rise;
         } else {              /* upward: cell rises above the pen */
-            ymin = ctx->pen_y - 0.88 * ctx->fs + ctx->rise;
-            ymax = ctx->pen_y + advance - 0.88 * ctx->fs + ctx->rise;
+            ymin = ctx->pen_y + off * ctx->fs + ctx->rise;
+            ymax = ctx->pen_y + advance + off * ctx->fs + ctx->rise;
         }
         ctx->pen_y += advance;
     }
@@ -8479,8 +8506,9 @@ static void bp_actual_capture_run(bp_text_ctx *tctx, const bp_mat *text_to_norm,
     bp_actual_frame *f = &tctx->actual[tctx->actual_owner];
     if (!f->has_text_font) {
         /* BDC commonly opens before BT/Tf; take size and writing mode from
-         * the first shown run rather than the stale default font at BDC. */
-        f->font_size = fs;
+         * the first shown run rather than the stale default font at BDC.
+         * fs is signed for the cell geometry; the reported size stays abs. */
+        f->font_size = fabs(fs);
         f->vertical = vertical;
         f->has_text_font = true;
     }
@@ -8520,13 +8548,14 @@ static bool bp_chars_run_string(bp_text_ctx *tctx, bp_gstate *gs,
     ctx.tctx = tctx;
     ctx.tm_norm = bp_mat_mul(gs->tm, gs->ctm);
     ctx.fs = fs_abs;
+    ctx.fs_signed = fs;
     ctx.th = gs->h_scale / 100.0;
     ctx.rise = gs->text_rise;
     ctx.vertical = bp_font_vertical(gs->pdf_font) ? true : false;
     if (tctx->actual_owner >= 0) {
         bp_actual_frame *af = &tctx->actual[tctx->actual_owner];
         if (!af->has_text_font) {
-            af->font_size = fs;
+            af->font_size = fs_abs;
             af->vertical = ctx.vertical;
             af->has_text_font = true;
         }
@@ -8671,7 +8700,8 @@ static void bp_actual_push(bp_text_ctx *tctx, bp_doc *doc, bp_arena *arena,
         return;
     }
     bp_actual_frame *f = &tctx->actual[tctx->actual_len++];
-    double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+    /* Signed size orients the fallback cell; the frame stores |fs|. */
+    double fs = fabs(gs->font_size) > 1e-6 ? gs->font_size : 12.0;
     bool vertical = bp_font_vertical(gs->pdf_font) ? true : false;
     bp_mat tn = bp_mat_mul(gs->tm, gs->ctm);
     bp_actual_frame_init(f, &tn, vertical, fs, gs->h_scale / 100.0, gs->text_rise);
@@ -8730,7 +8760,8 @@ static void bp_actual_point(bp_text_ctx *tctx, bp_span_vec *vec, bp_doc *doc,
     }
     if (tlen == 0) { free(txt); return; }
     bp_actual_frame f;
-    double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+    /* Signed size orients the fallback cell; the frame stores |fs|. */
+    double fs = fabs(gs->font_size) > 1e-6 ? gs->font_size : 12.0;
     bool vertical = bp_font_vertical(gs->pdf_font) ? true : false;
     bp_mat tn = bp_mat_mul(gs->tm, gs->ctm);
     bp_actual_frame_init(&f, &tn, vertical, fs, gs->h_scale / 100.0, gs->text_rise);
@@ -9022,7 +9053,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                             double d = -(it->u.num / 1000.0) * fs;
                             double tx = vertical ? 0.0 : d * (gs->h_scale / 100.0);
                             double ty = vertical ? d : 0.0;
-                            pen += d;
+                            /* pen is in text-space units, so horizontal moves
+                             * include the same Tz factor as the Tm step. */
+                            pen += vertical ? d : tx;
                             if (pen < pen_lo) pen_lo = pen;
                             if (pen > pen_hi) pen_hi = pen;
                             bp_mat adv = {1.0, 0.0, 0.0, 1.0, tx, ty};

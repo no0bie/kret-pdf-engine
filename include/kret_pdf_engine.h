@@ -171,14 +171,18 @@ int bp_extract_text_ex(bp_doc *doc, int page_idx, bp_text_span **out_spans,
  * graphic-only content.
  *
  * Cells use the same text-space bands as bp_text_span: in horizontal writing
- * a cell spans the pen to the next pen and y = rise + [-0.20, +0.85] font
- * size; in vertical (WMode 1) writing it spans x = [-0.50, +0.50] font size
- * scaled by Tz, with the cell hanging from the vertical origin at the pen:
- * [pen + advance + 0.12 fs, pen + 0.12 fs] for downward advances and
+ * a cell spans the pen to the next pen and, for positive Tfs, y = rise +
+ * [-0.20, +0.85] fs; in vertical (WMode 1) writing it spans x = [-0.50, +0.50]
+ * |fs| scaled by Tz, with the cell hanging from the vertical origin at the
+ * pen: [pen + advance + 0.12 fs, pen + 0.12 fs] for downward advances and
  * [pen - 0.88 fs, pen + advance - 0.88 fs] for upward advances, plus rise.
+ * A negative Tfs reverses the advance direction and mirrors the cell in the
+ * glyph's own space: horizontal y = rise + [-0.85, +0.20] |fs|, while the
+ * vertical offsets become +0.88 |fs| (downward) and -0.12 |fs| (upward).
  * Horizontal advances and cell widths include Tz; Tc/Tw follow the font
  * decoder, and TJ adjustments move the pen without creating clusters.
- * font_size is the effective absolute size used (12 when Tf is zero).
+ * font_size is the effective absolute size used (12 when Tf is zero),
+ * including for /ActualText replacements shown with a negative Tfs.
  *
  * out_page receives an allocation to release with bp_free_char_quads(), even
  * when TRUNCATED is returned. On INVALID/ALLOC it is NULL. */

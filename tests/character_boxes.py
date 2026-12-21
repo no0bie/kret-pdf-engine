@@ -847,6 +847,208 @@ def test_negative_font_size_advances_and_mirrors_box():
 TESTS.append(test_negative_font_size_advances_and_mirrors_box)
 
 
+def extract_span_boxes(doc, page=0):
+    """Spans with their normalized boxes, for checking placement against quads."""
+    p = C.POINTER(TextSpan)()
+    n = C.c_int(-7)
+    rc = LIB.bp_extract_text(doc, page, C.byref(p), C.byref(n))
+    out = {"rc": rc, "spans": []}
+    if p:
+        for i in range(n.value):
+            s = p[i]
+            out["spans"].append((bytes(s.text), s.x0, s.y0, s.x1, s.y1, s.font_size))
+        LIB.bp_free_text_spans(p, n.value)
+    return out
+
+
+def expect_one_span(sp, text, x0, y0, x1, y1, fs=10.0):
+    assert sp["rc"] == STATUS_OK and len(sp["spans"]) == 1, sp
+    got_text, gx0, gy0, gx1, gy1, gfs = sp["spans"][0]
+    assert got_text == text, (got_text, text)
+    for got, want, name in ((gx0, x0, "x0"), (gy0, y0, "y0"),
+                            (gx1, x1, "x1"), (gy1, y1, "y1"),
+                            (gfs, fs, "font_size")):
+        assert close_enough(got, want), (name, got, want, sp)
+
+
+def test_negative_font_size_character_quads_match_spans():
+    # Quads and spans share the signed cell model.  With -10 Tf the pen runs
+    # left and the horizontal cell band is mirrored about the baseline rise,
+    # for plain text, a rotated text matrix and a rotated page alike.
+    pdf = PdfBuilder()
+    font = add_simple_font(pdf, {65: "A", 66: "B"}, widths={65: 600, 66: 700})
+    res = make_res(pdf, font=font)
+
+    # Pen 20 -> 14 -> 7 pt; PDF y 51.5..62 -> top-down .38...485.
+    with opened(pdf.one_page("BT /F1 -10 Tf 1 0 0 1 20 60 Tm (AB) Tj ET",
+                             res, w=300, h=100)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"AB", r
+    assert len(r["quads"]) == 2
+    check_text_mapping(r)
+    xb0, xa0, xa1 = 7.0 / 300.0, 14.0 / 300.0, 20.0 / 300.0
+    expect_quad(r["quads"][0], [(xa0, .38), (xa1, .38), (xa1, .485), (xa0, .485)],
+                text=b"A", start=0, length=1, flags=0, cp_count=1, writing_mode=0)
+    expect_quad(r["quads"][1], [(xb0, .38), (xa0, .38), (xa0, .485), (xb0, .485)],
+                text=b"B", start=1, length=1)
+    expect_one_span(sp, b"AB", xb0, .38, xa1, .485)
+
+    # 90-degree CCW text matrix (x,y) -> PDF (100-y, 20+x) with -10 Tf:
+    # local cell x [-6, 0], y [-8.5, 2] -> normalized corners below.
+    with opened(pdf.one_page("BT /F1 -10 Tf 0 1 -1 0 100 20 Tm (A) Tj ET",
+                             res, w=200, h=120)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"A", r
+    expect_quad(r["quads"][0], [(.49, 106.0 / 120.0), (.49, 100.0 / 120.0),
+                                (.5425, 100.0 / 120.0), (.5425, 106.0 / 120.0)],
+                text=b"A", start=0, length=1, flags=0, cp_count=1, writing_mode=0)
+    expect_one_span(sp, b"A", .49, 100.0 / 120.0, .5425, 106.0 / 120.0)
+
+    # Same cell on a /Rotate 90 page: PDF x 14..20, y 51.5..62.
+    with opened(pdf.one_page("BT /F1 -10 Tf 1 0 0 1 20 60 Tm (A) Tj ET",
+                             res, w=200, h=100, rotate=90)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"A", r
+    expect_quad(r["quads"][0], [(.62, .07), (.62, .10), (.515, .10), (.515, .07)],
+                text=b"A", start=0, length=1, flags=0, cp_count=1, writing_mode=0)
+    expect_one_span(sp, b"A", .515, .07, .62, .10)
+
+
+TESTS.append(test_negative_font_size_character_quads_match_spans)
+
+
+def test_signed_tfs_tz_and_tj_adjustments_share_pen_geometry():
+    # "-10 Tf -100 Tz" advances toward +x (the product of two negatives)
+    # while the cell band stays mirrored; TJ numbers move the pen and the
+    # reported span box by the same Tz-scaled amount as the quad pen.
+    pdf = PdfBuilder()
+    font = add_simple_font(pdf, {65: "A", 66: "B"}, widths={65: 600, 66: 700})
+    res = make_res(pdf, font=font)
+    with opened(pdf.one_page("BT /F1 -10 Tf -100 Tz 1 0 0 1 20 60 Tm [<41> 200 <42>] TJ ET",
+                             res, w=200, h=100)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"AB", r
+    # A: 6 pt from x=20; TJ 200 moves -2 pt to x=24; B: 7 pt to x=31.
+    expect_quad(r["quads"][0], [(.10, .38), (.13, .38), (.13, .485), (.10, .485)],
+                text=b"A", start=0, length=1, flags=0, cp_count=1, writing_mode=0)
+    expect_quad(r["quads"][1], [(.12, .38), (.155, .38), (.155, .485), (.12, .485)],
+                text=b"B", start=1, length=1)
+    expect_one_span(sp, b"AB", .10, .38, .155, .485)
+
+    # Positive control: 10 Tf 50 Tz, A 3 pt wide, TJ -300 moves +1.5 pt.
+    with opened(pdf.one_page("BT /F1 10 Tf 50 Tz 1 0 0 1 20 60 Tm [<41> -300 <42>] TJ ET",
+                             res, w=200, h=100)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"AB", r
+    # A: PDF x 20..23; B: 24.5..28 -> normalized x .10...115 and .1225...14.
+    expect_quad(r["quads"][0], [(.10, .315), (.115, .315), (.115, .42), (.10, .42)],
+                text=b"A", start=0, length=1, flags=0, cp_count=1, writing_mode=0)
+    expect_quad(r["quads"][1], [(.1225, .315), (.14, .315), (.14, .42), (.1225, .42)],
+                text=b"B", start=1, length=1)
+    # The negative TJ number also inserts a synthetic space in span text.
+    expect_one_span(sp, b"A B", .10, .315, .14, .42)
+
+
+TESTS.append(test_signed_tfs_tz_and_tj_adjustments_share_pen_geometry)
+
+
+def test_negative_font_size_vertical_writing_and_rotation():
+    # Vertical WMode 1 with -10 Tf: the default w1y = -1000 now advances +10
+    # pt (upward), and the cell mirrors about the pen: the /DW2 origin sits
+    # at pen + 8.8 pt and the cell spans PDF y [pen - 1.2, pen + 8.8].
+    pdf = PdfBuilder()
+    font = add_vertical_font(pdf, {1: "A"})
+    res = make_res(pdf, font=font)
+    with opened(pdf.one_page("BT /F1 -10 Tf 1 0 0 1 100 150 Tm <0001> Tj ET",
+                             res, w=200, h=200)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"A", r
+    # PDF x 95..105, y 148.8..158.8 -> x .475...525, y .206...256.
+    expect_quad(r["quads"][0], [(.475, .206), (.525, .206), (.525, .256), (.475, .256)],
+                text=b"A", start=0, length=1, flags=CHAR_VERTICAL, cp_count=1,
+                writing_mode=1)
+    expect_one_span(sp, b"A", .475, .206, .525, .256)
+
+    # Same cell at PDF (50,80) on a /Rotate 90 page, 200x120.
+    with opened(pdf.one_page("BT /F1 -10 Tf 1 0 0 1 50 80 Tm <0001> Tj ET",
+                             res, w=200, h=120, rotate=90)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"A", r
+    expect_quad(r["quads"][0], [(.74, .225), (.74, .275),
+                                (1.0 - 41.2 / 120.0, .275), (1.0 - 41.2 / 120.0, .225)],
+                text=b"A", start=0, length=1, flags=CHAR_VERTICAL, cp_count=1,
+                writing_mode=1)
+    expect_one_span(sp, b"A", 1.0 - 41.2 / 120.0, .225, .74, .275)
+
+    # Tc = -15 cancels the +10 pt step to -5 (downward): the mirrored band
+    # uses the +0.88 |fs| downward offset, PDF y 153.8..158.8.
+    with opened(pdf.one_page("BT /F1 -10 Tf -15 Tc 1 0 0 1 100 150 Tm <0001> Tj ET",
+                             res, w=200, h=200)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"A", r
+    expect_quad(r["quads"][0], [(.475, .206), (.525, .206), (.525, .231), (.475, .231)],
+                text=b"A", start=0, length=1, flags=CHAR_VERTICAL, cp_count=1,
+                writing_mode=1)
+    expect_one_span(sp, b"A", .475, .206, .525, .231)
+
+
+TESTS.append(test_negative_font_size_vertical_writing_and_rotation)
+
+
+def test_negative_font_size_actualtext_geometry_and_size():
+    # /ActualText around text shown with -10 Tf reports font_size as +10 and
+    # bounds the mirrored cells; the affine frame keeps the oriented corners.
+    pdf = PdfBuilder()
+    font = add_simple_font(pdf, {65: "A", 66: "B"}, widths={65: 600, 66: 700})
+    res = make_res(pdf, font=font)
+    with opened(pdf.one_page("/Span << /ActualText (X) >> BDC "
+                             "BT /F1 -10 Tf 1 0 0 1 20 60 Tm (AB) Tj ET EMC",
+                             res, w=300, h=100)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"X", r
+    assert len(r["quads"]) == 1
+    x0a, x1a = 7.0 / 300.0, 20.0 / 300.0
+    expect_quad(r["quads"][0], [(x0a, .38), (x1a, .38), (x1a, .485), (x0a, .485)],
+                text=b"X", start=0, length=1, flags=0, cp_count=1, writing_mode=0)
+    expect_one_span(sp, b"X", x0a, .38, x1a, .485)
+
+    with opened(pdf.one_page("/Span << /ActualText (X) >> BDC "
+                             "BT /F1 -10 Tf 0 1 -1 0 100 20 Tm (A) Tj ET EMC",
+                             res, w=200, h=120)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"X", r
+    expect_quad(r["quads"][0], [(.49, 106.0 / 120.0), (.49, 100.0 / 120.0),
+                                (.5425, 100.0 / 120.0), (.5425, 106.0 / 120.0)],
+                text=b"X", start=0, length=1, flags=0, cp_count=1, writing_mode=0)
+    expect_one_span(sp, b"X", .49, 100.0 / 120.0, .5425, 106.0 / 120.0)
+
+    # No drawn glyph: the fallback half-em cell lies left of the pen under
+    # -10 Tf, not right of it, and still reports the absolute size.
+    with opened(pdf.one_page("BT /F1 -10 Tf 1 0 0 1 20 60 Tm "
+                             "/Span << /ActualText (X) >> BDC EMC ET",
+                             res, w=300, h=100)) as doc:
+        r = extract_chars(doc)
+        sp = extract_span_boxes(doc)
+    assert r["rc"] == STATUS_OK and r["flags"] == 0 and r["text"] == b"X", r
+    expect_quad(r["quads"][0], [(15.0 / 300.0, .38), (20.0 / 300.0, .38),
+                                (20.0 / 300.0, .485), (15.0 / 300.0, .485)],
+                text=b"X", start=0, length=1, flags=0, cp_count=1, writing_mode=0)
+    expect_one_span(sp, b"X", 15.0 / 300.0, .38, 20.0 / 300.0, .485)
+
+
+TESTS.append(test_negative_font_size_actualtext_geometry_and_size)
+
+
 def main():
     load_library(sys.argv)
     failed = 0
