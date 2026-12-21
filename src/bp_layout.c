@@ -27,7 +27,10 @@
  *   - UTF-8 is validated; invalid bytes become U+FFFD.
  *   - Full Unicode case folding plus canonical decomposition with combining
  *     diacritical marks removed (accent-insensitive), stroked and ligature
- *     letters folded (o-slash, l-stroke, d-stroke, ae, oe, ...).
+ *     letters folded (o-slash, l-stroke, d-stroke, ae, oe, ...).  Spacing
+ *     clones of combining accents (diaeresis, acute, circumflex, tilde, ...)
+ *     emitted by TeX/Type1 fonts beside the base letter are removed too, so
+ *     "M¨uller" and "Müller" normalize alike.
  *   - Fullwidth ASCII, curly apostrophes and dash variants are folded.
  *   - All Unicode whitespace collapses to one space; zero-width and soft
  *     hyphen characters are ignored.
@@ -1198,6 +1201,37 @@ static int bp_is_diacritic_cp(uint32_t c) {
            (c >= 0xFE20u && c <= 0xFE2Fu);
 }
 
+/* Spacing clones of combining diacritics: code points whose NFKD is a space
+ * followed only by combining marks, plus the modifier-letter clones that
+ * TeX/Type1 fonts use for circumflex, caron and macron.  Fonts that emit the
+ * accent as a separate glyph next to its base letter ("Sch¨olkopf",
+ * "P´etur", "l’hˆopital") must fold to the same letters as precomposed
+ * accented text, so these are dropped exactly like the combining marks in
+ * bp_is_diacritic_cp(). */
+static const uint32_t bp_spacing_diacritics[] = {
+    0x00A8u, 0x00AFu, 0x00B4u, 0x00B8u, 0x02C6u, 0x02C7u, 0x02C9u,
+    0x02D8u, 0x02D9u, 0x02DAu, 0x02DBu, 0x02DCu, 0x02DDu, 0x037Au,
+    0x0384u, 0x0385u, 0x1FBDu, 0x1FBFu, 0x1FC0u, 0x1FC1u, 0x1FCDu,
+    0x1FCEu, 0x1FCFu, 0x1FDDu, 0x1FDEu, 0x1FDFu, 0x1FEDu, 0x1FEEu,
+    0x1FFDu, 0x1FFEu, 0x2017u, 0x203Eu, 0x309Bu, 0x309Cu, 0xFC5Eu,
+    0xFC5Fu, 0xFC60u, 0xFC61u, 0xFC62u, 0xFC63u, 0xFE49u, 0xFE4Au,
+    0xFE4Bu, 0xFE4Cu, 0xFE70u, 0xFE72u, 0xFE74u, 0xFE76u, 0xFE78u,
+    0xFE7Au, 0xFE7Cu, 0xFE7Eu, 0xFFE3u,
+};
+
+static int bp_is_spacing_diacritic_cp(uint32_t c) {
+    size_t lo = 0, hi = sizeof(bp_spacing_diacritics) / sizeof(bp_spacing_diacritics[0]);
+    if (c < bp_spacing_diacritics[0] || c > bp_spacing_diacritics[hi - 1]) return 0;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        uint32_t t = bp_spacing_diacritics[mid];
+        if (t < c) lo = mid + 1;
+        else if (t > c) hi = mid;
+        else return 1;
+    }
+    return 0;
+}
+
 static int bp_is_space_cp(uint32_t c) {
     if (c == 0x20u || (c >= 0x09u && c <= 0x0Du) || c == 0x85u || c == 0xA0u) return 1;
     if (c == 0x1680u || (c >= 0x2000u && c <= 0x200Au)) return 1;
@@ -1233,6 +1267,53 @@ static int bp_is_letter_cp(uint32_t c) {
         return 1;
     }
     return 0;
+}
+
+/* Line-like spacing marks (macron, overline, low lines) drawn over a symbol
+ * are mathematical bars, not spelling accents: a bar after a letter
+ * ("d¯", "∂µ¯") is notation and stays in the indexed text. */
+static int bp_is_spacing_bar_cp(uint32_t c) {
+    return c == 0x00AFu || c == 0x2017u || c == 0x203Eu || c == 0xFFE3u ||
+           (c >= 0xFE49u && c <= 0xFE4Cu);
+}
+
+/* Letter test for the base of a spacing accent.  Unlike bp_is_letter_cp()
+ * (hyphenation), this excludes digits, punctuation and symbol blocks: an
+ * accent after "(", "=", "/", a digit, an operator or a space belongs to the
+ * notation around it, not to a letter. */
+static int bp_is_accent_base_cp(uint32_t c) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return 1;
+    if (c < 0x00C0u || (c >= 0xD800u && c <= 0xDFFFu) || c == 0xFFFDu) return 0;
+    if (c == 0x00D7u || c == 0x00F7u) return 0;
+    if (bp_is_space_cp(c) || bp_is_diacritic_cp(c) || bp_is_spacing_diacritic_cp(c)) return 0;
+    if (c >= 0x0600u && c <= 0x0605u) return 0;            /* Arabic punctuation */
+    if (c == 0x060Cu || c == 0x061Bu || c == 0x061Fu) return 0;
+    if (c >= 0x0660u && c <= 0x0669u) return 0;            /* Arabic-Indic digits */
+    if (c == 0x06D4u || (c >= 0x0964u && c <= 0x0965u)) return 0;
+    if (c >= 0x2000u && c <= 0x206Fu) return 0;            /* general punctuation */
+    if (c >= 0x20A0u && c <= 0x20CFu) return 0;            /* currency symbols */
+    if (c >= 0x2190u && c <= 0x2BFFu) return 0;            /* arrows, math, symbols */
+    if (c >= 0x3000u && c <= 0x303Fu) return 0;            /* CJK punctuation */
+    if (c >= 0xFE30u && c <= 0xFE6Fu) return 0;            /* CJK compatibility forms */
+    if (c >= 0xFF00u && c <= 0xFF0Fu) return 0;            /* fullwidth punctuation */
+    if ((c >= 0xFF1Au && c <= 0xFF20u) || (c >= 0xFF3Bu && c <= 0xFF40u) ||
+        (c >= 0xFF5Bu && c <= 0xFF65u)) return 0;
+    return 1;
+}
+
+/* True when a spacing diacritic is the orthographic accent of the letter
+ * directly before it rather than a symbol in its own right.  The accent must
+ * touch a letter on the left (no gap) and either close the word/span or be
+ * followed by another letter: "M¨uller", "l’hˆopital", "van Merri¨" +
+ * "enboer".  Standalone marks ("´", "ˆ", "˜"), marks after a digit or a
+ * delimiter ("45˚", "˚C/˚F", "Cal ´ Meas", "f˜(s)", "fˆ(x)", "xˆ∗", "xˆ y")
+ * and bars ("d¯") are notation and are kept. */
+static int bp_spacing_diacritic_folds(uint32_t cp, uint32_t prev_cp, int have_prev,
+                                      uint32_t next_cp, int have_next) {
+    if (bp_is_spacing_bar_cp(cp)) return 0;
+    if (!have_prev || !bp_is_accent_base_cp(prev_cp)) return 0;
+    if (!have_next) return 1;
+    return bp_is_accent_base_cp(next_cp);
 }
 
 /* Decode one code point; invalid sequences consume one byte and yield U+FFFD. */
@@ -2097,11 +2178,264 @@ int bp_layout_has_columns(const bp_text_span *spans, int count) {
     return bp_lg_run((bp_text_span *)spans, count, 1);
 }
 
+/* A span carries substantial text when it has at least one letter or digit;
+ * symbols and punctuation (rules, math operators, box drawing) do not count.
+ * A non-ASCII letter counts once per code point, not once per UTF-8 byte. */
+static int bp_lg_word_weight(const char *s) {
+    if (!s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    size_t len = strlen(s), pos = 0;
+    int n = 0;
+    while (pos < len) {
+        uint32_t c = bp_utf8_next(p, len, &pos);
+        if ((c >= '0' && c <= '9') || bp_is_accent_base_cp(c)) n++;
+    }
+    return n;
+}
+
+/* Geometry of one span inside the sideways-page ordering. */
+typedef struct SideItem {
+    int idx;
+    double x0, y0, x1, y1, xc, yc, w, h;
+    int wgt;
+    int sideways;   /* a real rotated word run, not a single upright glyph */
+    int label;      /* a horizontal word run (upright on the page) */
+} SideItem;
+
+#define BP_LG_SIDEWAYS_MIN_WORD 2
+#define BP_LG_SIDEWAYS_ASPECT 1.2
+#define BP_LG_LABEL_ASPECT 1.5
+
+static void bp_lg_side_item(const bp_text_span *sp, int idx, SideItem *it) {
+    memset(it, 0, sizeof(*it));
+    it->idx = idx;
+    bp_lg_span_rect(sp, &it->x0, &it->y0, &it->x1, &it->y1, &it->h);
+    it->w = it->x1 - it->x0;
+    it->xc = 0.5 * (it->x0 + it->x1);
+    it->yc = 0.5 * (it->y0 + it->y1);
+    it->wgt = bp_lg_word_weight(sp->text);
+    /* One upright glyph can be tall and narrow ("I", "l", "1", a hex digit
+     * in a boxed table cell); it is not evidence of rotated text.  Only a
+     * run of at least two letters/digits that is clearly tall and narrow is. */
+    it->sideways = it->w > 0.0 && it->wgt >= BP_LG_SIDEWAYS_MIN_WORD &&
+                   it->h > BP_LG_SIDEWAYS_ASPECT * it->w && it->h > 0.004;
+    it->label = it->wgt >= BP_LG_SIDEWAYS_MIN_WORD &&
+                it->w > BP_LG_LABEL_ASPECT * it->h && it->w > 0.004;
+}
+
+/* Reading-order keys of a rotated page.  90 degrees (text runs bottom to top,
+ * lines progress left to right): x ascending, then y descending.  270 degrees
+ * (text runs top to bottom, lines progress right to left): x descending, then
+ * y ascending. */
+static int bp_lg_key90_less(const SideItem *a, const SideItem *b) {
+    if (a->xc != b->xc) return a->xc < b->xc;
+    if (a->yc != b->yc) return a->yc > b->yc;
+    return 0;
+}
+
+static int bp_lg_key270_less(const SideItem *a, const SideItem *b) {
+    if (a->xc != b->xc) return a->xc > b->xc;
+    if (a->yc != b->yc) return a->yc < b->yc;
+    return 0;
+}
+
+/* Pairwise agreement between the stream order and the two rotated-frame
+ * orders.  A stream that already reads in 270-degree order is recognised and
+ * sorted in that frame; otherwise 90 degrees (the common quarter turn) is
+ * assumed.  Geometry does the sorting either way. */
+static int bp_lg_sideways_is_270(const SideItem *items, int count) {
+    long pairs = 0, c90 = 0, c270 = 0;
+    for (int i = 0; i < count; i++) {
+        if (!items[i].sideways) continue;
+        for (int j = i + 1; j < count; j++) {
+            if (!items[j].sideways) continue;
+            const SideItem *a = &items[i], *b = &items[j];
+            if (a->xc == b->xc && a->yc == b->yc) continue;
+            pairs++;
+            if (bp_lg_key90_less(a, b)) c90++;
+            if (bp_lg_key270_less(a, b)) c270++;
+        }
+    }
+    if (pairs > 0 && c270 * 5 > c90 * 10 && c270 * 20 >= pairs * 17) return 1;
+    return 0;
+}
+
+static int bp_lg_side_before_normal(const SideItem *a, const SideItem *b) {
+    double tol = 0.5 * bp_lg_dmin(a->h, b->h);
+    if (a->yc < b->yc - tol) return 1;
+    if (b->yc < a->yc - tol) return 0;
+    if (a->x0 != b->x0) return a->x0 < b->x0;
+    return a->idx < b->idx;
+}
+
+static int bp_lg_side_before_x(const SideItem *a, const SideItem *b) {
+    if (a->xc != b->xc) return a->xc < b->xc;
+    if (a->x0 != b->x0) return a->x0 < b->x0;
+    return a->idx < b->idx;
+}
+
+static int bp_lg_side_before_line90(const SideItem *a, const SideItem *b) {
+    if (a->yc != b->yc) return a->yc > b->yc;
+    if (a->x0 != b->x0) return a->x0 < b->x0;
+    return a->idx < b->idx;
+}
+
+static int bp_lg_side_before_line270(const SideItem *a, const SideItem *b) {
+    if (a->yc != b->yc) return a->yc < b->yc;
+    if (a->x0 != b->x0) return a->x0 < b->x0;
+    return a->idx < b->idx;
+}
+
+static void bp_lg_side_sort(SideItem *a, int n, int which) {
+    for (int i = 1; i < n; i++) {
+        SideItem key = a[i];
+        int j = i - 1;
+        while (j >= 0) {
+            int before;
+            if (which == 0) before = bp_lg_side_before_normal(&key, &a[j]);
+            else if (which == 1) before = bp_lg_side_before_x(&key, &a[j]);
+            else if (which == 2) before = bp_lg_side_before_line90(&key, &a[j]);
+            else before = bp_lg_side_before_line270(&key, &a[j]);
+            if (!before) break;
+            a[j + 1] = a[j];
+            j--;
+        }
+        a[j + 1] = key;
+    }
+}
+
+/* One rotated line: consecutive spans whose cross-axis (x) extent overlaps
+ * the first span of the line by at least half the narrower width.  Adjacent
+ * lines of a rotated table have disjoint x bands, so they stay separate. */
+typedef struct SideGroup {
+    int start, n, loose;
+    double key;
+} SideGroup;
+
+/* Order a page whose text is mostly sideways by its rotated-frame geometry.
+ * Upright labels above or below the rotated block keep normal reading order
+ * and wrap the block.  Returns 0 on success, -1 on allocation failure. */
+static int bp_lg_order_sideways(SideItem *items, int count, int is270, int *out) {
+    double sy0 = 1e30, sy1 = -1e30;
+    for (int i = 0; i < count; i++) {
+        if (!items[i].sideways) continue;
+        if (items[i].y0 < sy0) sy0 = items[i].y0;
+        if (items[i].y1 > sy1) sy1 = items[i].y1;
+    }
+    SideItem *top = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    SideItem *bot = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    SideItem *lines = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    SideItem *loose = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    SideGroup *groups = (SideGroup *)malloc((size_t)(count + 1) * sizeof(SideGroup));
+    int *gorder = (int *)malloc((size_t)(count + 1) * sizeof(int));
+    int rc = -1;
+    if (!top || !bot || !lines || !loose || !groups || !gorder) goto done;
+    int nt = 0, nb = 0, nl = 0, nlo = 0;
+    for (int i = 0; i < count; i++) {
+        const SideItem *it = &items[i];
+        if (!it->sideways && it->label && it->yc < sy0) top[nt++] = *it;
+        else if (!it->sideways && it->label && it->yc > sy1) bot[nb++] = *it;
+        else if (it->label) loose[nlo++] = *it;
+        else lines[nl++] = *it;
+    }
+    bp_lg_side_sort(top, nt, 0);
+    bp_lg_side_sort(bot, nb, 0);
+    bp_lg_side_sort(lines, nl, 1);
+    int ng = 0;
+    for (int i = 0; i < nl;) {
+        double ax0 = lines[i].x0, ax1 = lines[i].x1;
+        double key = lines[i].xc;
+        int j = i + 1;
+        while (j < nl) {
+            double ov = bp_lg_dmin(ax1, lines[j].x1) - bp_lg_dmax(ax0, lines[j].x0);
+            double wref = bp_lg_dmin(ax1 - ax0, lines[j].w);
+            if (ov < 0.5 * wref) break;
+            j++;
+        }
+        bp_lg_side_sort(lines + i, j - i, is270 ? 3 : 2);
+        groups[ng].start = i;
+        groups[ng].n = j - i;
+        groups[ng].loose = 0;
+        groups[ng].key = key;
+        gorder[ng] = ng;
+        ng++;
+        i = j;
+    }
+    for (int i = 0; i < nlo; i++) {
+        groups[ng].start = i;
+        groups[ng].n = 1;
+        groups[ng].loose = 1;
+        groups[ng].key = loose[i].xc;
+        gorder[ng] = ng;
+        ng++;
+    }
+    /* Group order along the line-progression axis; a loose upright label
+     * takes its place at its own x position inside the rotated block. */
+    for (int i = 1; i < ng; i++) {
+        int g = gorder[i];
+        int j = i - 1;
+        double key = groups[g].key;
+        while (j >= 0) {
+            double other = groups[gorder[j]].key;
+            int before = is270 ? (key > other) : (key < other);
+            if (!before) break;
+            gorder[j + 1] = gorder[j];
+            j--;
+        }
+        gorder[j + 1] = g;
+    }
+    int no = 0;
+    for (int i = 0; i < nt; i++) out[no++] = top[i].idx;
+    for (int i = 0; i < ng; i++) {
+        const SideGroup *gr = &groups[gorder[i]];
+        if (gr->loose) {
+            out[no++] = loose[gr->start].idx;
+        } else {
+            for (int k = 0; k < gr->n; k++) out[no++] = lines[gr->start + k].idx;
+        }
+    }
+    for (int i = 0; i < nb; i++) out[no++] = bot[i].idx;
+    rc = (no == count) ? 0 : -1;
+done:
+    free(top); free(bot); free(lines); free(loose); free(groups); free(gorder);
+    return rc;
+}
+
 /* Sort the spans line by line (top to bottom, left to right) without looking
  * for columns or tables.  Used when the content stream is visibly out of
- * reading order but the page has no column structure to preserve. */
+ * reading order but the page has no column structure to preserve.  A page
+ * whose text is mostly sideways is ordered in its rotated frame from the span
+ * geometry instead: sorting it by page y would group one table column at a
+ * time and transpose the table.  Individual tall upright glyphs are not
+ * rotated text, and upright labels above/below the block keep normal order. */
 void bp_layout_order_lines(bp_text_span *spans, int count) {
+    if (count < 2 || !spans) return;
+    SideItem *items = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    int *out = (int *)malloc((size_t)count * sizeof(int));
+    bp_text_span *tmp = NULL;
+    long total = 0, sideways = 0;
+    int is_sideways = 0;
+    if (!items || !out) goto done;
+    for (int i = 0; i < count; i++) {
+        bp_lg_side_item(&spans[i], i, &items[i]);
+        total += items[i].wgt;
+        if (items[i].sideways) sideways += items[i].wgt;
+    }
+    is_sideways = total >= 8 && sideways * 2 > total;
+    if (is_sideways) {
+        int is270 = bp_lg_sideways_is_270(items, count);
+        if (bp_lg_order_sideways(items, count, is270, out) == 0) {
+            tmp = (bp_text_span *)malloc((size_t)count * sizeof(bp_text_span));
+            if (tmp) {
+                for (int i = 0; i < count; i++) tmp[i] = spans[out[i]];
+                memcpy(spans, tmp, (size_t)count * sizeof(bp_text_span));
+            }
+        }
+        goto done;
+    }
     (void)bp_lg_run(spans, count, 2);
+done:
+    free(items); free(out); free(tmp);
 }
 
 static int bp_merge_has_text(const bp_text_span *s);
@@ -2458,6 +2792,8 @@ static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg, size_t le
         if (have_pending && seg->n > 0) seg->trail_space = 1;
         return 0;
     }
+    uint32_t prev_cp = 0;
+    int have_prev = 0;
     while (pos < len) {
         size_t b0 = pos;
         uint32_t cp = bp_utf8_next(s, len, &pos);
@@ -2467,14 +2803,31 @@ static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg, size_t le
             pend_b1 = b1;
             if (bp_is_linebreak_cp(cp)) pending_breaks++;
             have_pending = 1;
+            prev_cp = ' ';
+            have_prev = 1;
             continue;
         }
         if (bp_is_ignorable_cp(cp)) continue;
         cp = bp_map_punct_cp(cp);
         if (bp_is_diacritic_cp(cp)) continue;
         uint32_t out[8];
-        int cnt = (int)bp_fold_emit(cp, out);
-        if (cnt <= 0) continue;
+        int cnt;
+        if (bp_is_spacing_diacritic_cp(cp)) {
+            /* The symbol's own glyph decides whether it is an accent on the
+             * letter before it or notation in its own right. */
+            int have_next = pos < len;
+            uint32_t next_cp = 0;
+            if (have_next) { size_t npos = pos; next_cp = bp_utf8_next(s, len, &npos); }
+            if (!have_pending &&
+                bp_spacing_diacritic_folds(cp, prev_cp, have_prev, next_cp, have_next)) {
+                continue;
+            }
+            out[0] = cp;
+            cnt = 1;
+        } else {
+            cnt = (int)bp_fold_emit(cp, out);
+            if (cnt <= 0) continue;
+        }
         if (have_pending) {
             if (seg->n == 0) {
                 seg->lead_space = 1;
@@ -2488,6 +2841,8 @@ static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg, size_t le
         for (int i = 0; i < cnt; i++) {
             if (bp_norm_push(seg, out[i], (int)b0, b1, 0) != 0) return -1;
         }
+        prev_cp = cp;
+        have_prev = 1;
     }
     if (have_pending && seg->n > 0) seg->trail_space = 1;
     return 0;
@@ -2503,15 +2858,30 @@ static int bp_norm_query(const char *query, uint32_t **out_q, int *out_n) {
     uint32_t *q = NULL;
     int n = 0, cap = 0;
     int have_pending = 0;
+    uint32_t prev_cp = 0;
+    int have_prev = 0;
     while (pos < len) {
         uint32_t cp = bp_utf8_next(s, len, &pos);
-        if (bp_is_space_cp(cp)) { have_pending = 1; continue; }
+        if (bp_is_space_cp(cp)) { have_pending = 1; prev_cp = ' '; have_prev = 1; continue; }
         if (bp_is_ignorable_cp(cp)) continue;
         cp = bp_map_punct_cp(cp);
         if (bp_is_diacritic_cp(cp)) continue;
         uint32_t out[8];
-        int cnt = (int)bp_fold_emit(cp, out);
-        if (cnt <= 0) continue;
+        int cnt;
+        if (bp_is_spacing_diacritic_cp(cp)) {
+            int have_next = pos < len;
+            uint32_t next_cp = 0;
+            if (have_next) { size_t npos = pos; next_cp = bp_utf8_next(s, len, &npos); }
+            if (!have_pending &&
+                bp_spacing_diacritic_folds(cp, prev_cp, have_prev, next_cp, have_next)) {
+                continue;
+            }
+            out[0] = cp;
+            cnt = 1;
+        } else {
+            cnt = (int)bp_fold_emit(cp, out);
+            if (cnt <= 0) continue;
+        }
         if (have_pending) {
             if (n > 0) {
                 if (n >= cap) {
@@ -2535,6 +2905,8 @@ static int bp_norm_query(const char *query, uint32_t **out_q, int *out_n) {
             }
             q[n++] = out[i];
         }
+        prev_cp = cp;
+        have_prev = 1;
     }
     *out_q = q;
     *out_n = n;
@@ -2967,6 +3339,54 @@ static int bp_dehyphenate_spans(bp_text_span *spans, int count) {
     return 0;
 }
 
+/* An accent drawn as its own glyph can land as a separate span right after
+ * the word fragment that already carries the same accent, with the rest of
+ * the word opening the next span: "economique europ´" + "´" + "een]".  That
+ * standalone glyph is the accent of the following letter, not notation; the
+ * page index drops it so the word still reads as one. */
+static int bp_text_only_spacing_diacritics(const char *s) {
+    if (!s || !*s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    size_t len = strlen(s), pos = 0;
+    int n = 0;
+    while (pos < len) {
+        uint32_t c = bp_utf8_next(p, len, &pos);
+        if (bp_is_space_cp(c) || bp_is_ignorable_cp(c)) continue;
+        if (!bp_is_spacing_diacritic_cp(bp_map_punct_cp(c))) return 0;
+        n++;
+    }
+    return n > 0;
+}
+
+static int bp_text_ends_spacing_diacritic(const char *s) {
+    if (!s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    size_t len = strlen(s), pos = 0;
+    uint32_t last = 0;
+    int have = 0;
+    while (pos < len) {
+        uint32_t c = bp_utf8_next(p, len, &pos);
+        if (bp_is_space_cp(c) || bp_is_ignorable_cp(c)) continue;
+        last = bp_map_punct_cp(c);
+        have = 1;
+    }
+    return have && bp_is_spacing_diacritic_cp(last);
+}
+
+static int bp_text_starts_accent_base(const char *s) {
+    if (!s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    size_t len = strlen(s), pos = 0;
+    while (pos < len) {
+        uint32_t c = bp_utf8_next(p, len, &pos);
+        if (bp_is_space_cp(c) || bp_is_ignorable_cp(c)) continue;
+        c = bp_map_punct_cp(c);
+        if (bp_is_diacritic_cp(c)) continue;
+        return bp_is_accent_base_cp(c);
+    }
+    return 0;
+}
+
 /* Build the normalized base stream and the two optional-hyphen views for one
  * page's already ordered spans.  want_dehyphen is 0 when the caller already
  * applied bp_dehyphenate_spans() to the spans (fresh pages and cache hits).
@@ -3014,6 +3434,16 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
         sg->lead_space = 0;
         sg->trail_space = 0;
         pool_used += bound;
+        if (oi > 0 && oi + 1 < count &&
+            bp_text_only_spacing_diacritics(spans[i].text)) {
+            int prev_i = ord ? ord[oi - 1] : oi - 1;
+            int next_i = ord ? ord[oi + 1] : oi + 1;
+            if (bp_text_ends_spacing_diacritic(spans[prev_i].text) &&
+                bp_text_starts_accent_base(spans[next_i].text)) {
+                memset(sg, 0, sizeof(Seg));
+                continue;
+            }
+        }
         if (bp_norm_seg(&spans[i], i, sg, len) != 0) {
             free(ord);
             pi->nseg = m;

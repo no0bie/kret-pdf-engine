@@ -724,6 +724,70 @@ def test_search_unicode_diacritics():
     lines = [("Le café crème", (0.08, 0.10, 0.92, 0.12)), ("est chaud", (0.08, 0.15, 0.92, 0.17))]
     h = expect_one(lines, "cafe creme est chaud")
     assert snip(h) == "Le café crème est chaud"
+    # Spacing clones of combining accents (TeX/Type1 fonts emit the accent
+    # as its own glyph next to the base letter) fold like combining marks.
+    for q in ("muller", "MÜLLER", "Müller", "M¨uller", "Mu¨ller"):
+        h = expect_one([("M¨uller", box)], q)
+        assert snip(h) == "M¨uller"
+        check_box(h, box[0], box[1], box[2], box[3], q)
+    for q in ("mobius", "Möbius", "MO¨BIUS"):
+        assert snip(expect_one([("M¨obius", box)], q)) == "M¨obius"
+    for text, q in [
+        ("P´etur Run´olfsson", "petur runolfsson"),
+        ("Sch¨olkopf", "scholkopf"),
+        ("l’hˆopital", "hopital"),
+        ("proc´edure", "procedure"),
+        ("Universit¨at M¨unchen", "universitat munchen"),
+        ("sant´e", "sante"),
+        ("Café", "cafe"),
+    ]:
+        assert snip(expect_one([(text, box)], q)) == text
+    # The accent glyph may sit at the end of the span it modifies, with the
+    # base letter opening the next span on the same line.
+    split = [
+        ("van Merri¨", (0.10, 0.10, 0.40, 0.12)),
+        ("enboer", (0.395, 0.10, 0.70, 0.12)),
+    ]
+    h = expect_one(split, "merrienboer")
+    assert snip(h) == "van Merri¨enboer", snip(h)
+    check_box(h, 0.10, 0.10, 0.70, 0.12, "accent split across spans")
+    h = expect_one(split, "MERRÏENBOER")
+    check_box(h, 0.10, 0.10, 0.70, 0.12, "accented split query")
+    expect_none(split, "merri enboer")
+    # A spacing symbol that is notation rather than a spelling accent is
+    # kept in the indexed text: a query without it must not match across it.
+    notations = [
+        ("f˜(s) ds", "f(s) ds", "f˜(s) ds"),
+        ("fˆ(x) = 0", "f(x) = 0", "fˆ(x) = 0"),
+        ("xˆ y", "x y", "xˆ y"),
+        ("f˜[k]", "f[k]", "f˜[k]"),
+        ("45˚ so", "45 so", "45˚ so"),
+        ("˚C/˚F", "c/f", "˚c/˚f"),
+        ("Cal ´ Meas", "cal meas", "cal ´ meas"),
+        ("Cal ´ Meas", "calmeas", "cal ´ meas"),
+        ("x ´ y", "x y", "x ´ y"),
+        ("a ´ b", "ab", "´"),
+    ]
+    for text, absent, present in notations:
+        expect_none([(text, box)], absent)
+        assert snip(expect_one([(text, box)], present)) == text
+    # Bars drawn over a symbol (macron) are math notation even directly after
+    # a letter or a digit, and a numeric degree mark stays a degree mark.
+    expect_none([("45˚ so", box)], "45c")
+    for text, absent in [("∂µ¯λ", "∂µλ"), ("d¯x", "dx"), ("A¯B", "ab"), ("✷¯ T", "✷ t")]:
+        expect_none([(text, box)], absent)
+        assert snip(expect_one([(text, box)], text)) == text
+    # An accent glyph repeated as its own span between the accented word
+    # fragment and the rest of the word is still an orthographic accent, not
+    # a standalone symbol: the word stays searchable without its accent.
+    repeat = [
+        ("economique europ´", (0.10, 0.10, 0.60, 0.12)),
+        ("´", (0.102, 0.095, 0.112, 0.108)),
+        ("een].", (0.595, 0.10, 0.70, 0.12)),
+    ]
+    h = expect_one(repeat, "europeen")
+    assert snip(h) == "economique europ´een].", snip(h)
+    check_box(h, 0.10, 0.10, 0.70, 0.12, "repeated accent span")
 
 
 def test_search_unicode_compat_punctuation():
@@ -1031,6 +1095,43 @@ def test_has_columns_and_order_lines():
     LIB.bp_layout_order_lines(arr, 1)
 
 
+def test_order_lines_keeps_sideways_table_stream_order():
+    # A table drawn turned a quarter turn has tall, narrow text runs, and its
+    # stream already visits the cells in reading order.  Sorting those spans
+    # by page y would collect one table column at a time and transpose it, so
+    # a page dominated by sideways text must keep its stream order.
+    sideways = [
+        ("Row one cell one", (0.10, 0.40, 0.14, 0.70)),
+        ("Row one cell two", (0.20, 0.10, 0.24, 0.35)),
+        ("Row two cell one", (0.30, 0.40, 0.34, 0.70)),
+        ("Row two cell two", (0.40, 0.10, 0.44, 0.35)),
+    ]
+    _ss, arr = make_array(sideways)
+    LIB.bp_layout_order_lines(arr, len(sideways))
+    assert [arr[i].text.decode() for i in range(len(sideways))] == [t for t, _ in sideways]
+
+    # Ordinary horizontal lines, including a page with a sideways
+    # axis labels, are still sorted top to bottom, left to right.
+    horizontal = [
+        ("Second row right", (0.55, 0.20, 0.90, 0.22)),
+        ("First row left", (0.08, 0.10, 0.40, 0.12)),
+        ("Second row left", (0.08, 0.20, 0.40, 0.22)),
+        ("First row right", (0.55, 0.10, 0.90, 0.12)),
+    ]
+    _ss, arr = make_array(horizontal)
+    LIB.bp_layout_order_lines(arr, len(horizontal))
+    assert [arr[i].text.decode() for i in range(len(horizontal))] == [
+        "First row left", "First row right", "Second row left", "Second row right",
+    ]
+    mixed = horizontal + [("axis 1", (0.02, 0.05, 0.04, 0.16))]
+    _ss, arr = make_array(mixed)
+    LIB.bp_layout_order_lines(arr, len(mixed))
+    out = [arr[i].text.decode() for i in range(len(mixed))]
+    assert [t for t in out if t != "axis 1"] == [
+        "First row left", "First row right", "Second row left", "Second row right",
+    ]
+
+
 def _column_walk_specs(rows=6):
     # Title spanning both columns, then the stream walks the left column top
     # to bottom and the right column top to bottom, as Poppler reads it.
@@ -1040,6 +1141,78 @@ def _column_walk_specs(rows=6):
     for i in range(rows):
         specs.append(("Right line %d" % (i + 1), (0.56, 0.10 + i * 0.04, 0.92, 0.12 + i * 0.04)))
     return specs
+
+
+def _rotated_grid(words, degrees):
+    """A 3x3 table turned a quarter turn: page x is the table row axis, page
+    y runs along each rotated line, so cells of one row share an x band."""
+    out = []
+    for r in range(3):
+        for c in range(3):
+            if degrees == 90:       # text runs bottom to top, lines left to right
+                x0 = 0.10 + r * 0.10
+                y1 = 0.90 - c * 0.15
+                y0 = y1 - 0.12
+            else:                   # 270: text runs top to bottom, lines right to left
+                x0 = 0.80 - r * 0.10
+                y0 = 0.10 + c * 0.15
+                y1 = y0 + 0.12
+            out.append((words[r][c], (round(x0, 3), round(y0, 3),
+                                      round(x0 + 0.05, 3), round(y1, 3))))
+    return out
+
+
+def _ordered_texts(specs):
+    _ss, arr = make_array(specs)
+    LIB.bp_layout_order_lines(arr, len(specs))
+    return [arr[i].text.decode() for i in range(len(specs))]
+
+
+def test_order_lines_sideways_geometry_and_unordered_streams():
+    words = [["one", "two", "three"], ["four", "five", "six"], ["seven", "eight", "nine"]]
+    expected = [w for row in words for w in row]
+
+    # 90 degrees: even a completely shuffled stream is put back into the
+    # rotated reading order from the span geometry.
+    for seed in (1, 2, 7):
+        assert _ordered_texts(shuffled(_rotated_grid(words, 90), seed)) == expected
+    # 270 degrees: the stream is already in 270 reading order (possibly with a
+    # local swap); the rotated frame is recognised and kept.
+    assert _ordered_texts(_rotated_grid(words, 270)) == expected
+    swapped = _rotated_grid(words, 270)
+    swapped[1], swapped[2] = swapped[2], swapped[1]
+    assert _ordered_texts(swapped) == expected
+    # Mixed labels: upright words above and below the rotated block keep their
+    # normal reading order and wrap it, whatever order the stream has.
+    title = ("Table title", (0.10, 0.03, 0.40, 0.044))
+    footer = ("Page 7", (0.10, 0.96, 0.20, 0.974))
+    for degrees in (90, 270):
+        body = _rotated_grid(words, degrees)
+        mixed = body + [title, footer]
+        if degrees == 90:
+            mixed = shuffled(mixed, 11)
+        assert _ordered_texts(mixed) == ["Table title"] + expected + ["Page 7"]
+        # Labels alone (an upright page) are unaffected.
+        assert _ordered_texts(shuffled([title, footer], 3)) == ["Table title", "Page 7"]
+
+
+def test_order_lines_single_glyphs_are_not_sideways():
+    # Tall narrow boxes holding one upright glyph ("I", "l", "1", a hex digit
+    # in a narrow cell) are not rotated text.  A page whose weight is mostly
+    # such glyphs must still be sorted line by line.
+    specs = [("Alpha", (0.10, 0.10, 0.20, 0.114)), ("Beta", (0.10, 0.30, 0.18, 0.314))]
+    for k in range(12):
+        x = 0.10 + 0.05 * k
+        specs.append(("I", (x, 0.20, x + 0.008, 0.225)))
+    assert _ordered_texts(shuffled(specs, 5)) == ["Alpha"] + ["I"] * 12 + ["Beta"]
+    # Punctuation and symbol glyphs in tall boxes carry no word weight, so a
+    # table of them next to real horizontal text cannot flip the page either.
+    symbols = [("Alpha", (0.10, 0.10, 0.20, 0.114)), ("Beta", (0.10, 0.30, 0.18, 0.314))]
+    for k in range(20):
+        x = 0.05 + 0.03 * k
+        symbols.append(("⎢", (x, 0.20, x + 0.008, 0.225)))
+    assert _ordered_texts(shuffled(symbols, 9))[0] == "Alpha"
+    assert _ordered_texts(symbols)[-1] == "Beta"
 
 
 def test_stream_is_column_major_detects_column_walk():
