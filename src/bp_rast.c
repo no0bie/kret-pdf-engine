@@ -4216,6 +4216,9 @@ static inline bool aa_process_row_linear(bp_clip_aa *aa, const bp_surface *surf,
 bool bp_clip_aa_shrink(const bp_path *path, bp_mat ctm, bool even_odd,
                        bp_surface *surf, bp_clip_aa *aa) {
     if (!aa || !surf || !surf->rgba8_direct) return false;
+    /* Retired samples take the previous colour from the surface: settle any
+       deferred background before reading it. */
+    bp_surface_ensure_bg(surf);
     if (aa->ay0 >= aa->ay1) return true;
     int w = surf->w, h = surf->h, ne = 0, y0 = 0, y1 = 0, *left = NULL;
     static _Thread_local bp_edge aa_scratch[512];
@@ -4509,6 +4512,9 @@ bool bp_clip_aa_shrink_rows(const bp_path *path, bp_mat ctm, bool even_odd,
         if (aa_ok) *aa_ok = false;
         return false;
     }
+    /* Retired samples take the previous colour from the surface: settle any
+       deferred background before reading it. */
+    bp_surface_ensure_bg(surf);
     if (aa->ay0 >= aa->ay1)
         return bp_clip_shrink(path, ctm, even_odd, mask, surf, rows, previous, act_y0, act_y1);
     int w = surf->w, h = surf->h, ne = 0, y0 = 0, y1 = 0, *left = NULL;
