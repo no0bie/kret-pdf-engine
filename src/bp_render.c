@@ -915,7 +915,7 @@ static bool bp_form_group_props(bp_doc *doc, bp_arena *arena, const bp_val *fdic
 static bool bp_form_content_ctx_dep(bp_doc *doc, bp_arena *arena, const uint8_t *data, size_t len,
                                     const bp_val *resources, int depth,
                                     int *visited, int *nvis, int vcap);
-static void bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+static bool bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                  const bp_val *form_res, bp_mat form_ctm,
                                  double bx0, double by0, double bx1, double by1,
                                  bool is_group, bool isolated, bool knockout, bool passthrough,
@@ -1020,11 +1020,15 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         }
     }
     if (needs_group_path) {
-        bp_render_form_group(doc, arena, form_stm, form_res, form_ctm, bx0, by0, bx1, by1,
-                             is_group, g_iso, g_ko, !is_group, eff_lum, alpha, bm,
-                             surf, num_threads, depth);
-        free(combined_lum);
-        return;
+        /* true: the float-plane group path handled the form.  false: its
+         * bounded workspace did not fit (or a buffer was unavailable), leave
+         * needs_group_path and render through the bounded offscreen path. */
+        if (bp_render_form_group(doc, arena, form_stm, form_res, form_ctm, bx0, by0, bx1, by1,
+                                 is_group, g_iso, g_ko, !is_group, eff_lum, alpha, bm,
+                                 surf, num_threads, depth)) {
+            free(combined_lum);
+            return;
+        }
     }
 
     int max_dim = surf->w > surf->h ? surf->w : surf->h;
@@ -1919,6 +1923,31 @@ static bp_surface bp_make_f32_surface(int w, int h, float *buf, int threads) {
     return s;
 }
 
+/* Bounded workspace for the transparency-group path.  It paints into full-page
+ * float planes: 4 bytes/px for the coverage mask, 20 for an isolated knockout
+ * group (mask + result) and 52 for a non-isolated group (mask + backdrop +
+ * result + alpha).  Nesting repeats that cost at every depth, so each depth
+ * gets cap/(depth+1) bytes; the sum over the 48 permitted XObject levels stays
+ * below about 4.5x the cap.  The cap is min(128 MiB, mem_budget/8).  A caller
+ * that does not fit returns to the ordinary offscreen form path (isolated
+ * rendering, already bounded) instead of attempting the huge allocation. */
+#define BP_GROUP_WORK_CAP_BYTES (128u * 1024u * 1024u)
+static size_t bp_group_work_limit(const bp_doc *doc, int depth) {
+    size_t cap = BP_GROUP_WORK_CAP_BYTES;
+    if (doc && doc->mem_budget_bytes > 0) {
+        size_t share = doc->mem_budget_bytes / 8u;
+        if (share < cap) cap = share;
+    }
+    unsigned level = depth > 0 ? (unsigned)depth + 1u : 1u;
+    if (level > 48u) level = 48u;
+    return cap / level;
+}
+
+static bool bp_group_work_fits(const bp_doc *doc, int depth, size_t npx, size_t bytes_per_px) {
+    if (npx == 0 || bytes_per_px == 0 || npx > SIZE_MAX / bytes_per_px) return false;
+    return npx * bytes_per_px <= bp_group_work_limit(doc, depth);
+}
+
 /* Device-space coverage of the transformed form /BBox.  The BBox clips the group
  * (including the initial-backdrop restoration of knockout groups): everything outside
  * it must leave the parent untouched. */
@@ -1950,22 +1979,32 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                        const bp_gstate *seed_gs, bp_t3_metrics *t3m,
                                        bp_ko_ctx *ko);
 
-static void bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+static bool bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                  const bp_val *form_res, bp_mat form_ctm,
                                  double bx0, double by0, double bx1, double by1,
                                  bool is_group, bool isolated, bool knockout, bool passthrough,
                                  const float *eff_lum, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int num_threads, int depth) {
-    if (!surf || (!surf->rgba && !surf->rgba8_direct)) return;
-    if (depth >= 48) return;
+    if (!surf || (!surf->rgba && !surf->rgba8_direct)) return false;
+    if (depth >= 48) return false;
     int W = surf->w, H = surf->h;
     size_t npx = (size_t)W * (size_t)H;
-    if (npx == 0) return;
+    if (npx == 0) return false;
 
+    bool iso_effective = is_group ? isolated : false;
+    bool knockout_effective = is_group && knockout;
+    /* Refuse before allocating anything: the caller then takes the ordinary
+     * offscreen path, which is bounded by the form cache tier / crop. */
+    if (!bp_group_work_fits(doc, depth, npx, iso_effective ? 20u : 52u)) return false;
+
+    /* The group's initial backdrop is the destination as it stands now.  A
+     * lazy page background must be materialized before that snapshot (or
+     * before the deferred rect batch replaces it), not read as zeros. */
+    bp_surface_ensure_bg(surf);
     if (surf->rgba16 || surf->sbatch) bp_surface_flush_rgba16(surf);
 
     float *mask = (float *)malloc(npx * sizeof(float));
-    if (!mask) return;
+    if (!mask) return false;
     bp_form_bbox_coverage(form_ctm, bx0, by0, bx1, by1, W, H, mask);
     if (eff_lum) {
         for (size_t i = 0; i < npx; i++) {
@@ -1980,11 +2019,9 @@ static void bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *for
     if (!fdata || flen == 0) {
         free(fdata);
         free(mask);
-        return;
+        return false;
     }
 
-    bool iso_effective = is_group ? isolated : false;
-    bool knockout_effective = is_group && knockout;
     float *Fbuf = NULL, *Rbuf = NULL, *Abuf = NULL;
     bp_surface Fs, Rs, As;
     bool ok = true;
@@ -2000,7 +2037,7 @@ static void bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *for
     }
     if (!ok) {
         free(Fbuf); free(Rbuf); free(Abuf); free(fdata); free(mask);
-        return;
+        return false;
     }
     if (iso_effective) {
         Rs = bp_make_f32_surface(W, H, Rbuf, num_threads);
@@ -2099,6 +2136,7 @@ static void bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *for
     free(Abuf);
     free(fdata);
     free(mask);
+    return true;
 }
 
 /* A plain (non-group) Form XObject invoked inside a knockout group is transparent to
@@ -2142,6 +2180,7 @@ static void bp_exec_ko_plain_form(bp_doc *doc, bp_arena *arena, const bp_val *xo
     const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
     if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
     size_t npx = (size_t)g->w * (size_t)g->h;
+    if (!bp_group_work_fits(doc, depth, npx, 4u)) return;
     float *mask = (float *)malloc(npx * sizeof(float));
     if (!mask) return;
     bp_form_bbox_coverage(fctm, bx0, by0, bx1, by1, g->w, g->h, mask);
@@ -5309,11 +5348,16 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                  * transparent scratch surface; it is knocked into the group when
                  * the next operator is reached (or when the stream ends). */
                 if (!ko_tmp_ready) {
-                    size_t kn = (size_t)surf_in->w * (size_t)surf_in->h * 4u;
-                    float *kbuf = (float *)malloc(kn * sizeof(float));
-                    if (kbuf) {
-                        ko_tmp = bp_make_f32_surface(surf_in->w, surf_in->h, kbuf, num_threads);
-                        ko_tmp_ready = true;
+                    size_t knpx = (size_t)surf_in->w * (size_t)surf_in->h;
+                    /* Same workspace bound as the group buffers: without the
+                     * scratch surface the element paints straight into the
+                     * group (ordinary source-over), never an unbounded cube. */
+                    if (bp_group_work_fits(doc, depth, knpx, 4u * sizeof(float))) {
+                        float *kbuf = (float *)malloc(knpx * 4u * sizeof(float));
+                        if (kbuf) {
+                            ko_tmp = bp_make_f32_surface(surf_in->w, surf_in->h, kbuf, num_threads);
+                            ko_tmp_ready = true;
+                        }
                     }
                 }
                 if (ko_tmp_ready) {

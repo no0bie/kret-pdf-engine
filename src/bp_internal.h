@@ -398,8 +398,9 @@ typedef struct bp_ko_ctx {
 
 void bp_surface_flush_sbatch(bp_surface *surf, int num_threads);
 void bp_surface_free_sbatch(bp_surface *surf);
-/* Read a surface as straight RGBA float (4 floats per pixel). */
-void bp_surface_read_straight(const bp_surface *surf, float *out);
+/* Read a surface as straight RGBA float (4 floats per pixel). Settles a deferred
+ * background first, so a lazy page backdrop is never read as transparent black. */
+void bp_surface_read_straight(bp_surface *surf, float *out);
 /* Composite one knockout element (float straight RGBA source painted over transparency)
  * into group, restoring the initial backdrop inside the element's shape. */
 void bp_knockout_composite(bp_surface *group, const bp_surface *elem, const bp_surface *backdrop,

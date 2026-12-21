@@ -903,8 +903,9 @@ void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *s
     bp_composite_surface_offset(dst, src, 0, 0, smask_lum, group_alpha, bm, num_threads);
 }
 
-void bp_surface_read_straight(const bp_surface *s, float *out) {
+void bp_surface_read_straight(bp_surface *s, float *out) {
     if (!s || !out) return;
+    bp_surface_ensure_bg(s); /* a lazy backdrop must be materialized before it is read */
     size_t npx = (size_t)s->w * (size_t)s->h;
     if (npx == 0) return;
     if (s->rgba) {
