@@ -903,6 +903,101 @@ void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *s
     bp_composite_surface_offset(dst, src, 0, 0, smask_lum, group_alpha, bm, num_threads);
 }
 
+void bp_surface_read_straight(const bp_surface *s, float *out) {
+    if (!s || !out) return;
+    size_t npx = (size_t)s->w * (size_t)s->h;
+    if (npx == 0) return;
+    if (s->rgba) {
+        if (!s->premul) {
+            memcpy(out, s->rgba, npx * 4u * sizeof(float));
+        } else {
+            for (size_t i = 0; i < npx; i++) {
+                float a = s->rgba[i * 4u + 3u];
+                float inv = a > 1e-7f ? 1.0f / a : 0.0f;
+                out[i * 4u + 0u] = s->rgba[i * 4u + 0u] * inv;
+                out[i * 4u + 1u] = s->rgba[i * 4u + 1u] * inv;
+                out[i * 4u + 2u] = s->rgba[i * 4u + 2u] * inv;
+                out[i * 4u + 3u] = a;
+            }
+        }
+    } else if (s->rgba16) {
+        const float inv = 1.0f / 32640.0f;
+        for (size_t k = 0; k < npx * 4u; k++) out[k] = (float)s->rgba16[k] * inv;
+    } else if (s->rgba8_direct) {
+        const float inv255 = 1.0f / 255.0f;
+        if (!s->premul) {
+            for (size_t k = 0; k < npx * 4u; k++) out[k] = (float)s->rgba8_direct[k] * inv255;
+        } else {
+            for (size_t i = 0; i < npx; i++) {
+                float a = (float)s->rgba8_direct[i * 4u + 3u] * inv255;
+                float inv = a > 1e-7f ? 1.0f / a : 0.0f;
+                out[i * 4u + 0u] = (float)s->rgba8_direct[i * 4u + 0u] * inv255 * inv;
+                out[i * 4u + 1u] = (float)s->rgba8_direct[i * 4u + 1u] * inv255 * inv;
+                out[i * 4u + 2u] = (float)s->rgba8_direct[i * 4u + 2u] * inv255 * inv;
+                out[i * 4u + 3u] = a;
+            }
+        }
+    } else {
+        memset(out, 0, npx * 4u * sizeof(float));
+    }
+}
+
+void bp_knockout_composite(bp_surface *group, const bp_surface *elem, const bp_surface *backdrop,
+                           float ca, bp_blend_mode bm, const float *clip, int num_threads) {
+    (void)num_threads;
+    if (!group || !group->rgba || !elem || !elem->rgba) return;
+    if (ca <= 1e-7f) return;
+    size_t npx = (size_t)group->w * (size_t)group->h;
+    if ((size_t)elem->w * (size_t)elem->h < npx) return;
+    float *g = group->rgba;
+    const float *e = elem->rgba;
+    const float *b = (backdrop && backdrop->rgba) ? backdrop->rgba : NULL;
+    for (size_t i = 0; i < npx; i++) {
+        float sa = e[i * 4u + 3u];
+        if (sa <= 1e-7f) continue;
+        float cov = sa / ca;
+        if (cov > 1.0f) cov = 1.0f;
+        if (clip) {
+            float m = clip[i];
+            if (m <= 1e-7f) continue;
+            if (m > 1.0f) m = 1.0f;
+            cov *= m;
+        }
+        if (cov <= 1e-7f) continue;
+        float es0 = e[i * 4u + 0u], es1 = e[i * 4u + 1u], es2 = e[i * 4u + 2u];
+        /* Full-coverage element composited over the group's initial backdrop. */
+        float p[4];
+        if (b) {
+            float ba = b[i * 4u + 3u];
+            if (ba > 1e-7f) {
+                p[0] = b[i * 4u + 0u]; p[1] = b[i * 4u + 1u]; p[2] = b[i * 4u + 2u]; p[3] = ba;
+                composite_straight_px(p, es0, es1, es2, ca, bm);
+            } else {
+                p[0] = es0; p[1] = es1; p[2] = es2; p[3] = ca;
+            }
+        } else {
+            p[0] = es0; p[1] = es1; p[2] = es2; p[3] = ca;
+        }
+        float ga = g[i * 4u + 3u];
+        float inv = 1.0f - cov;
+        float nra = inv * ga + cov * p[3];
+        if (nra <= 1e-7f) {
+            g[i * 4u + 0u] = 0.0f; g[i * 4u + 1u] = 0.0f; g[i * 4u + 2u] = 0.0f; g[i * 4u + 3u] = 0.0f;
+            continue;
+        }
+        float inv_nra = 1.0f / nra;
+        for (int c = 0; c < 3; c++) {
+            float gp = g[i * 4u + (size_t)c] * ga;
+            float pp = p[c] * p[3];
+            float nr = inv * gp + cov * pp;
+            float cs = nr * inv_nra;
+            if (cs < 0.0f) cs = 0.0f; else if (cs > 1.0f) cs = 1.0f;
+            g[i * 4u + (size_t)c] = cs;
+        }
+        g[i * 4u + 3u] = nra > 1.0f ? 1.0f : nra;
+    }
+}
+
 typedef struct comp_affine_task {
     bp_surface *dst;
     const bp_surface *src;

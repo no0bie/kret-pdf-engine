@@ -388,8 +388,22 @@ typedef struct bp_surface {
 } bp_surface;
 
 void bp_surface_ensure_bg(bp_surface *surf);
+/* Knockout transparency group state for the content interpreter: the group buffer,
+ * its initial backdrop (NULL when isolated) and an optional shape mask. */
+typedef struct bp_ko_ctx {
+    bp_surface *group;
+    const bp_surface *backdrop;
+    const float *clip;
+} bp_ko_ctx;
+
 void bp_surface_flush_sbatch(bp_surface *surf, int num_threads);
 void bp_surface_free_sbatch(bp_surface *surf);
+/* Read a surface as straight RGBA float (4 floats per pixel). */
+void bp_surface_read_straight(const bp_surface *surf, float *out);
+/* Composite one knockout element (float straight RGBA source painted over transparency)
+ * into group, restoring the initial backdrop inside the element's shape. */
+void bp_knockout_composite(bp_surface *group, const bp_surface *elem, const bp_surface *backdrop,
+                           float ca, bp_blend_mode bm, const float *clip, int num_threads);
 
 static inline void bp_surface_flush_rgba16(bp_surface *surf) {
     if (!surf) return;
