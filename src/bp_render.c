@@ -5990,6 +5990,15 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             const uint8_t *ilim = istart + 18;
             uint64_t mant = 0;
             unsigned dig;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            while (q + 4 <= ilim && (unsigned)(q[3] - '0') < 10u &&
+                   (unsigned)(*q - '0') < 10u) {
+                uint32_t sub4;
+                if (!bp_swar_is_4_digits(q, &sub4)) break;
+                mant = mant * 10000u + (uint64_t)bp_swar_val_4_digits(sub4);
+                q += 4;
+            }
+#endif
             while (q < ilim && (dig = (unsigned)(*q - '0')) < 10u) {
                 mant = mant * 10u + (uint64_t)dig;
                 q++;
@@ -6003,6 +6012,15 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     const uint8_t *fstart = q;
                     if (idig <= 15u) {
                         const uint8_t *mlim = fstart + (15u - idig);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                        while (q + 4 <= mlim && (unsigned)(q[3] - '0') < 10u &&
+                               (unsigned)(*q - '0') < 10u) {
+                            uint32_t sub4;
+                            if (!bp_swar_is_4_digits(q, &sub4)) break;
+                            mant = mant * 10000u + (uint64_t)bp_swar_val_4_digits(sub4);
+                            q += 4;
+                        }
+#endif
                         while (q < mlim && (dig = (unsigned)(*q - '0')) < 10u) {
                             mant = mant * 10u + (uint64_t)dig;
                             q++;

@@ -4373,6 +4373,35 @@ static inline void stage_binary_row(bp_clip_row *rows, bp_clip_row *dirty, int *
 /* Drive binary interval updates from the spans the 4x4 AA row already
  * computes.  The binary inside set is a subset of the AA live set, so rows
  * that the AA leaves untouched cannot change in the binary mask either. */
+/* True when the four sub-scanline spans [l[k], r[k]] still keep every pixel
+ * of the binary row interval [a, b) at or above the half-coverage threshold.
+ * `slack` must cover the rounding of l/r to float (0 when l/r already are
+ * float-rounded).  When all four spans share a common x their summed overlap
+ * with a unit pixel rises to the shared plateau and falls again, so it is
+ * enough to test the two end pixels. */
+static inline bool aa_row_kept_full(const double *l, const double *r,
+                                    int a, int b, double slack) {
+    double lmax = l[0], rmin = r[0];
+    for (int k = 1; k < 4; k++) {
+        if (l[k] > lmax) lmax = l[k];
+        if (r[k] < rmin) rmin = r[k];
+    }
+    if (lmax > rmin) return false;
+    double need_r = (b == a + 1) ? (double)b : (double)b - 0.5;
+    if (lmax <= (double)a + 0.5 - slack && rmin >= need_r + slack) return true;
+    double ca = 0.0, cb = 0.0;
+    int a1 = a + 1, b1 = b - 1;
+    for (int k = 0; k < 4; k++) {
+        double lo = l[k] > (double)a ? l[k] : (double)a;
+        double hi = r[k] < (double)a1 ? r[k] : (double)a1;
+        if (hi > lo) ca += hi - lo;
+        lo = l[k] > (double)b1 ? l[k] : (double)b1;
+        hi = r[k] < (double)b ? r[k] : (double)b;
+        if (hi > lo) cb += hi - lo;
+    }
+    return ca >= 2.001 + slack && cb >= 2.001 + slack;
+}
+
 static inline bool aa_rows_apply(bp_clip_aa *aa, const bp_surface *surf, int w, int y,
                                  bool linear2, const bp_edge *Le, const bp_edge *Re,
                                  const bp_edge *edges, const int *active, int n,
@@ -4425,23 +4454,39 @@ static inline bool aa_rows_apply(bp_clip_aa *aa, const bp_surface *surf, int w, 
     int a = rows[y].lo, b = rows[y].hi;
     if (a < b) {
         bool bin_full = false;
+        double lmaxd, rmind;
         if (have_lr) {
-            double lmaxr = l[0] > l[3] ? l[0] : l[3];
-            double rminr = r[0] < r[3] ? r[0] : r[3];
-            bin_full = lmaxr <= (double)a + 0.125 && rminr >= (double)b - 0.125;
-        }
-        if (!bin_full) {
-            int nlo = a, nhi = b;
-            double ld[4], rd[4];
+            lmaxd = l[0] > l[3] ? l[0] : l[3];
+            rmind = r[0] < r[3] ? r[0] : r[3];
+        } else {
+            lmaxd = -1e300; rmind = 1e300;
             for (int k = 0; k < 4; k++) {
-                ld[k] = (double)(float)l[k];
-                rd[k] = (double)(float)r[k];
+                if (l[k] > lmaxd) lmaxd = l[k];
+                if (r[k] < rmind) rmind = r[k];
             }
-            bool ok = clip_row_from_aa_spans(a, b, ld, rd, &nlo, &nhi);
-            if (!ok)
-                ok = clip_row_orig(edges, active, n, left, w, y, even_odd, a, b, &nlo, &nhi);
-            if (!ok) return false;
-            stage_binary_row(rows, dirty, ndirty, y, nlo, nhi);
+        }
+        bin_full = lmaxd <= (double)a + 0.125 && rmind >= (double)b - 0.125;
+        if (!bin_full) {
+            double slack = 0.001 + 8.0 * 1.1920929e-7 * (double)w;
+            if (aa_row_kept_full(l, r, a, b, slack)) {
+                bin_full = true;
+            } else {
+                int nlo = a, nhi = b;
+                double ld[4], rd[4];
+                for (int k = 0; k < 4; k++) {
+                    ld[k] = (double)(float)l[k];
+                    rd[k] = (double)(float)r[k];
+                }
+                if (aa_row_kept_full(ld, rd, a, b, 0.0)) {
+                    bin_full = true;
+                } else {
+                    bool ok = clip_row_from_aa_spans(a, b, ld, rd, &nlo, &nhi);
+                    if (!ok)
+                        ok = clip_row_orig(edges, active, n, left, w, y, even_odd, a, b, &nlo, &nhi);
+                    if (!ok) return false;
+                    stage_binary_row(rows, dirty, ndirty, y, nlo, nhi);
+                }
+            }
         }
     }
     return true;
@@ -4718,16 +4763,45 @@ static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
     if (by1 > band_y1) by1 = band_y1;
+    if (bx0 >= bx1 || by0 >= by1) return;
 
-    for (int py = by0; py < by1; py++) {
-        double cy = fmax(0.0, fmin((double)(py + 1), ymax) - fmax((double)py, ymin));
-        if (cy <= 1e-7) continue;
-        for (int px = bx0; px < bx1; px++) {
-            double cx = fmax(0.0, fmin((double)(px + 1), xmax) - fmax((double)px, xmin));
-            float cov = (float)(cx * cy);
-            if (cov > 1e-6f) {
-                stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                              px, py, cov, r, g, b, eff_a, bm);
+    /* Per-column x coverage is independent of the row: compute it once per
+     * block of at most 1024 columns (fixed stack buffer, no heap allocation). */
+    double xcov[1024];
+    bool fast = (clip_mask == NULL && cov_buf == NULL && !surf->premul &&
+                 surf->rgba8_direct != NULL && !surf->rgba && !surf->rgba16 &&
+                 bm == BP_BM_NORMAL);
+    for (int cb = bx0; cb < bx1; cb += 1024) {
+        int cw = bx1 - cb;
+        if (cw > 1024) cw = 1024;
+        for (int i = 0; i < cw; i++) {
+            int px = cb + i;
+            double lo = ((double)px > xmin) ? (double)px : xmin;
+            double hi = ((double)(px + 1) < xmax) ? (double)(px + 1) : xmax;
+            double cx = hi - lo;
+            xcov[i] = cx > 0.0 ? cx : 0.0;
+        }
+        for (int py = by0; py < by1; py++) {
+            double ylo = ((double)py > ymin) ? (double)py : ymin;
+            double yhi = ((double)(py + 1) < ymax) ? (double)(py + 1) : ymax;
+            double cy = yhi - ylo;
+            if (cy <= 1e-7) continue;
+            if (fast) {
+                uint8_t *dst = surf->rgba8_direct + ((size_t)py * (size_t)surf->w + (size_t)cb) * 4u;
+                for (int i = 0; i < cw; i++, dst += 4) {
+                    float cov = (float)(xcov[i] * cy);
+                    if (cov > 1e-6f) {
+                        composite_straight_px_u8(dst, r, g, b, eff_a * cov, BP_BM_NORMAL);
+                    }
+                }
+            } else {
+                for (int i = 0; i < cw; i++) {
+                    float cov = (float)(xcov[i] * cy);
+                    if (cov > 1e-6f) {
+                        stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                                      cb + i, py, cov, r, g, b, eff_a, bm);
+                    }
+                }
             }
         }
     }
@@ -5149,6 +5223,12 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
         if (rx0 < bx0) rx0 = bx0;
         if (rx1 > bx1) rx1 = bx1;
 
+        bool fast_row = (clip_mask == NULL && cov_buf == NULL && !surf->premul &&
+                         surf->rgba8_direct != NULL && !surf->rgba && !surf->rgba16 &&
+                         bm == BP_BM_NORMAL);
+        uint8_t *dst = fast_row
+            ? surf->rgba8_direct + ((size_t)py * (size_t)surf->w + (size_t)rx0) * 4u
+            : NULL;
         for (int px = rx0; px < rx1; px++) {
             double xoff = ((double)px + 0.5) - p0.x;
             double t = xoff * ux + yoff * uy;
@@ -5160,20 +5240,26 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                 sd = hypot(cx, cy) - half_w;
             } else {
                 double d_perp = fabs(xoff * nx + yoff * ny);
-                double d_along = fmax(-t, t - len);
+                double ma = -t, mb2 = t - len;
+                double d_along = ma > mb2 ? ma : mb2;
                 if (line_cap == 2) d_along -= half_w;
                 double d_across = d_perp - half_w;
                 if (d_along > 0.0 && d_across > 0.0) {
                     sd = hypot(d_along, d_across);
                 } else {
-                    sd = fmax(d_along, d_across);
+                    sd = d_along > d_across ? d_along : d_across;
                 }
             }
             float cov = (float)bp_clampd(0.5 - sd, 0.0, 1.0);
             if (cov > 1e-6f) {
-                stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                              px, py, cov, r, g, b, eff_a, bm);
+                if (fast_row) {
+                    composite_straight_px_u8(dst, r, g, b, eff_a * cov, BP_BM_NORMAL);
+                } else {
+                    stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                                  px, py, cov, r, g, b, eff_a, bm);
+                }
             }
+            if (fast_row) dst += 4;
         }
     }
 }
