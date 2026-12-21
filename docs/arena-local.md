@@ -62,6 +62,20 @@ Those inputs come from the official generator at the round seed
 git. The arguments that can point elsewhere are `--repo`, `--inputs`, `--harness` and `--source-ref`.
 `verify` checks them without building anything and exits non-zero on any mismatch.
 
+## Provision fresh inputs
+
+With Git, Python 3.10+, NumPy and 4 GB free, choose **one** source:
+
+```sh
+python3 tools/arena_provision.py --from-clone /path/to/pdf-arena  # offline, must contain a667c10
+python3 tools/arena_provision.py --fetch                          # explicitly allow GitHub access
+```
+
+The helper creates `.tmp/arena-inputs` (override with `--inputs DIR`; must not exist).
+It checks the 13 PDFs and 8 reference PPMs against a pinned 21-file manifest, excluding
+machine-specific artifacts. Use the printed `verify` and `run` commands: they set `--inputs`
+and `--expected-manifest-sha` without changing the evaluator's 56-file default.
+
 ## Options
 
 | option | meaning |
@@ -102,7 +116,7 @@ those are results), `2` build or harness error, `3` integrity check failed.
 
 - **Harness pin**: `HEAD` equals `a667c10...`, `HEAD^{tree}` equals `ebbe4ec...`, tracked files clean,
   origin equals upstream, `docs/datos.js` digest equals the pinned one. On any mismatch the run stops.
-- **Inputs**: the MANIFEST's own sha256 equals the pinned value, then all 56 listed files are hashed.
+- **Inputs**: the MANIFEST's own sha256 must match the selected pin, then all listed files are hashed.
   Verified before the run and again after it.
 - **Read-only clone**: every file under the clone (except `.git`) is fingerprinted (size, mtime) before
   and after; the clone must come out byte-for-byte the same. Nothing is ever extracted or generated in it.
@@ -148,6 +162,7 @@ the comparison is informative, not pass/fail. With `--no-official` the `official
 ## Tests
 
 ```sh
+python3 tests/test_arena_provision.py -v        # provisioning, no downloads
 python3 tests/test_arena_local.py -v            # 41 tests, includes one real partial CLI run (about 35 s, one build)
 ARENA_LOCAL_SLOW=0 python3 tests/test_arena_local.py -v   # unit tests only (about 5 s)
 ```
