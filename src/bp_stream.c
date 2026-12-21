@@ -4058,6 +4058,62 @@ static inline float bp_bilevel_hold_f(float v) {
     return v;
 }
 
+/* Bilinear four-tap interpolation, shared out of line by the generic and
+ * direct-8 samplers.  Inlining the same expression into two different loops
+ * lets the compiler reassociate or contract it differently in each, which
+ * changes the last bit of a pixel. */
+typedef struct {
+    float r00, g00, b00, a00;
+    float r10, g10, b10, a10;
+    float r01, g01, b01, a01;
+    float r11, g11, b11, a11;
+} bp_bilinear_taps;
+
+static __attribute__((noinline)) void bp_bilinear_interp(const bp_bilinear_taps *t,
+                                                         float tx, float ty,
+                                                         float *r, float *g,
+                                                         float *b, float *a) {
+    float w00 = (1.0f - tx) * (1.0f - ty);
+    float w10 = tx * (1.0f - ty);
+    float w01 = (1.0f - tx) * ty;
+    float w11 = tx * ty;
+    *r = t->r00 * w00 + t->r10 * w10 + t->r01 * w01 + t->r11 * w11;
+    *g = t->g00 * w00 + t->g10 * w10 + t->g01 * w01 + t->g11 * w11;
+    *b = t->b00 * w00 + t->b10 * w10 + t->b01 * w01 + t->b11 * w11;
+    *a = t->a00 * w00 + t->a10 * w10 + t->a01 * w01 + t->a11 * w11;
+}
+
+/* Box-filter average, shared out of line by both samplers for the same reason. */
+static __attribute__((noinline)) void bp_box_finish(float sr, float sg, float sb, float sa,
+                                                   int cnt,
+                                                   float *r, float *g, float *b, float *a) {
+    if (cnt > 0 && sa > 0.0f) {
+        float inv_c = 1.0f / (float)cnt;
+        *a = sa * inv_c;
+        *r = sr / sa;
+        *g = sg / sa;
+        *b = sb / sa;
+    }
+}
+
+/* One box-filter tap, shared by both samplers.  The hold after each rounded
+ * operation pins the multiply/add sequence so fast-math builds cannot
+ * reassociate or fuse the accumulation differently in the two loops. */
+static inline void bp_box_add(float *sr, float *sg, float *sb, float *sa,
+                              float pr, float pg, float pb, float pa, float ma) {
+    float wr = bp_bilevel_hold_f(pr * pa);
+    float wg = bp_bilevel_hold_f(pg * pa);
+    float wb = bp_bilevel_hold_f(pb * pa);
+    float wa = bp_bilevel_hold_f(pa * ma);
+    wr = bp_bilevel_hold_f(wr * ma);
+    wg = bp_bilevel_hold_f(wg * ma);
+    wb = bp_bilevel_hold_f(wb * ma);
+    *sr = bp_bilevel_hold_f(*sr + wr);
+    *sg = bp_bilevel_hold_f(*sg + wg);
+    *sb = bp_bilevel_hold_f(*sb + wb);
+    *sa = bp_bilevel_hold_f(*sa + wa);
+}
+
 /* Inline copy of the common direct-RGBA8 NORMAL composite cases from
  * composite_straight_px_u8(); returns false for an uncommon state so the
  * caller can fall back to bp_composite_pixel(). */
@@ -4365,20 +4421,11 @@ static void bp_render_direct8_rows(const bp_norm_worker_args *w) {
                         float pr, pg, pb, pa;
                         bp_direct8_sample(raw, rb, comps, gray, nw, nh, ix, iy,
                                           &pr, &pg, &pb, &pa);
-                        sr += pr * pa;
-                        sg += pg * pa;
-                        sb += pb * pa;
-                        sa += pa;
+                        bp_box_add(&sr, &sg, &sb, &sa, pr, pg, pb, pa, 1.0f);
                         cnt++;
                     }
                 }
-                if (cnt > 0 && sa > 0.0f) {
-                    float inv_c = 1.0f / (float)cnt;
-                    a = sa * inv_c;
-                    r = sr / sa;
-                    g = sg / sa;
-                    b = sb / sa;
-                }
+                bp_box_finish(sr, sg, sb, sa, cnt, &r, &g, &b, &a);
             } else {
                 double fx = sx - 0.5;
                 double fy = sy - 0.5;
@@ -4387,21 +4434,12 @@ static void bp_render_direct8_rows(const bp_norm_worker_args *w) {
                 float tx = (float)(fx - (double)x0);
                 float ty = (float)(fy - (double)y0);
 
-                float r00, g00, b00, a00, r10, g10, b10, a10;
-                float r01, g01, b01, a01, r11, g11, b11, a11;
-                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0,     y0,     &r00, &g00, &b00, &a00);
-                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0 + 1, y0,     &r10, &g10, &b10, &a10);
-                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0,     y0 + 1, &r01, &g01, &b01, &a01);
-                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
-
-                float w00 = (1.0f - tx) * (1.0f - ty);
-                float w10 = tx * (1.0f - ty);
-                float w01 = (1.0f - tx) * ty;
-                float w11 = tx * ty;
-                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
-                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
-                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
-                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                bp_bilinear_taps taps;
+                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0,     y0,     &taps.r00, &taps.g00, &taps.b00, &taps.a00);
+                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0 + 1, y0,     &taps.r10, &taps.g10, &taps.b10, &taps.a10);
+                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0,     y0 + 1, &taps.r01, &taps.g01, &taps.b01, &taps.a01);
+                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0 + 1, y0 + 1, &taps.r11, &taps.g11, &taps.b11, &taps.a11);
+                bp_bilinear_interp(&taps, tx, ty, &r, &g, &b, &a);
             }
 
             float sa = a * w->alpha;
@@ -4474,20 +4512,11 @@ static void *bp_render_normal_worker(void *arg) {
                         if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
                                                               w->ck_row_bytes, w->ck_info,
                                                               w->colorkey, ix, iy)) ma = 0.0f;
-                        sr += pr * pa * ma;
-                        sg += pg * pa * ma;
-                        sb += pb * pa * ma;
-                        sa += pa * ma;
+                        bp_box_add(&sr, &sg, &sb, &sa, pr, pg, pb, pa, ma);
                         cnt++;
                     }
                 }
-                if (cnt > 0 && sa > 0.0f) {
-                    float inv_c = 1.0f / (float)cnt;
-                    a = sa * inv_c;
-                    r = sr / sa;
-                    g = sg / sa;
-                    b = sb / sa;
-                }
+                bp_box_finish(sr, sg, sb, sa, cnt, &r, &g, &b, &a);
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
@@ -4504,33 +4533,24 @@ static void *bp_render_normal_worker(void *arg) {
                 float tx = (float)(fx - (double)x0);
                 float ty = (float)(fy - (double)y0);
 
-                float r00, g00, b00, a00, r10, g10, b10, a10;
-                float r01, g01, b01, a01, r11, g11, b11, a11;
-                bp_sample_native_color(w, x0,     y0,     &r00, &g00, &b00, &a00);
-                bp_sample_native_color(w, x0 + 1, y0,     &r10, &g10, &b10, &a10);
-                bp_sample_native_color(w, x0,     y0 + 1, &r01, &g01, &b01, &a01);
-                bp_sample_native_color(w, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
+                bp_bilinear_taps taps;
+                bp_sample_native_color(w, x0,     y0,     &taps.r00, &taps.g00, &taps.b00, &taps.a00);
+                bp_sample_native_color(w, x0 + 1, y0,     &taps.r10, &taps.g10, &taps.b10, &taps.a10);
+                bp_sample_native_color(w, x0,     y0 + 1, &taps.r01, &taps.g01, &taps.b01, &taps.a01);
+                bp_sample_native_color(w, x0 + 1, y0 + 1, &taps.r11, &taps.g11, &taps.b11, &taps.a11);
                 if (w->smask && w->smask->raw) {
-                    a00 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
-                    a10 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
-                    a01 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
-                    a11 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
+                    taps.a00 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
+                    taps.a10 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
+                    taps.a01 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
+                    taps.a11 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
                 }
                 if (w->colorkey) {
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     a00 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     a10 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0 + 1)) a01 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0 + 1)) a11 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     taps.a00 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     taps.a10 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0 + 1)) taps.a01 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0 + 1)) taps.a11 = 0.0f;
                 }
-
-                float w00 = (1.0f - tx) * (1.0f - ty);
-                float w10 = tx * (1.0f - ty);
-                float w01 = (1.0f - tx) * ty;
-                float w11 = tx * ty;
-                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
-                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
-                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
-                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                bp_bilinear_interp(&taps, tx, ty, &r, &g, &b, &a);
             }
 
             if (info->is_mask) {
