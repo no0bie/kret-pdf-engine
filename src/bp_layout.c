@@ -2078,6 +2078,114 @@ void bp_layout_order_lines(bp_text_span *spans, int count) {
     (void)bp_lg_run(spans, count, 2);
 }
 
+static int bp_merge_has_text(const bp_text_span *s);
+
+/* True when the content stream already reads as side-by-side columns: some
+ * vertical line splits the page into two substantial, vertically overlapping
+ * halves, and the stream walks those halves like a reader would, down one side
+ * and then down the other.  Two shapes qualify:
+ *   - a clean walk: at most a few side changes and no jump back up the page
+ *     inside a side (score = side changes + 2 * upward jumps <= 6);
+ *   - a dominant walk: one unbroken run covers at least 40% of the stream and
+ *     the score stays <= 16, which tolerates full-width headings, equations
+ *     and figures crossing the split on an otherwise two-column page.
+ * Poppler's pdftotext reads two-column pages in this order, so sorting such
+ * spans line by line would interleave the columns and lose it.  Returns 0 when
+ * no split fits, when either side is under 28% of the spans, or when more than
+ * 30% of the spans straddle the split. */
+#define BP_LG_COLMAJOR_CLEAN_SCORE 6
+#define BP_LG_COLMAJOR_RUN_SCORE 16
+#define BP_LG_COLMAJOR_MIN_RUN 0.40
+#define BP_LG_COLMAJOR_MIN_SIDE 0.28
+#define BP_LG_COLMAJOR_MAX_CROSS 0.30
+int bp_layout_stream_is_column_major(const bp_text_span *spans, int count) {
+    if (!spans || count < 6) return 0;
+    double *x0 = (double *)malloc((size_t)count * sizeof(double));
+    double *x1 = (double *)malloc((size_t)count * sizeof(double));
+    double *y0 = (double *)malloc((size_t)count * sizeof(double));
+    double *y1 = (double *)malloc((size_t)count * sizeof(double));
+    double *hs = (double *)malloc((size_t)count * sizeof(double));
+    int *tag = (int *)malloc((size_t)count * sizeof(int));
+    if (!x0 || !x1 || !y0 || !y1 || !hs || !tag) {
+        free(x0); free(x1); free(y0); free(y1); free(hs); free(tag);
+        return 0;
+    }
+    int n = 0;
+    double lo = 0.0, hi = 0.0;
+    for (int i = 0; i < count; i++) {
+        if (!bp_merge_has_text(&spans[i])) continue;
+        double ax0, ay0, ax1, ay1, ah;
+        bp_lg_span_rect(&spans[i], &ax0, &ay0, &ax1, &ay1, &ah);
+        x0[n] = ax0; x1[n] = ax1; y0[n] = ay0; y1[n] = ay1; hs[n] = ah;
+        if (n == 0 || ax0 < lo) lo = ax0;
+        if (n == 0 || ax1 > hi) hi = ax1;
+        n++;
+    }
+    if (n < 6 || !(hi - lo > 0.0)) {
+        free(x0); free(x1); free(y0); free(y1); free(hs); free(tag);
+        return 0;
+    }
+    qsort(hs, (size_t)n, sizeof(double), bp_lg_cmp_dbl_asc);
+    double medh = (n & 1) ? hs[n / 2] : 0.5 * (hs[n / 2 - 1] + hs[n / 2]);
+    if (!(medh > 0.0)) medh = 0.01;
+    int minside = (int)(BP_LG_COLMAJOR_MIN_SIDE * (double)n);
+    if (minside < 3) minside = 3;
+    double maxcross = BP_LG_COLMAJOR_MAX_CROSS * (double)n;
+    double w = hi - lo;
+    int found = 0;
+    for (int c = 2; c < 39 && !found; c++) {
+        double s = lo + w * ((double)c / 40.0);
+        int nl = 0, nr = 0, nc = 0, sw = 0, up = 0;
+        int last = 0, run = 0, longest = 0, seen = 0;
+        double ply = 0.0, pry = 0.0, ly0 = 0.0, ly1 = 0.0, ry0 = 0.0, ry1 = 0.0;
+        for (int i = 0; i < n; i++) {
+            if (x1[i] <= s + 1e-9) tag[i] = 1;
+            else if (x0[i] >= s - 1e-9) tag[i] = 2;
+            else { tag[i] = 3; nc++; }
+        }
+        for (int i = 0; i < n; i++) {
+            int t = tag[i];
+            if (t == 3) continue;
+            if (t != last) {
+                if (last != 0) sw++;
+                last = t;
+                run = 0;
+            }
+            run++;
+            seen++;
+            if (run > longest) longest = run;
+            if (t == 1) {
+                if (nl == 0) { ly0 = y0[i]; ly1 = y1[i]; }
+                else {
+                    if (y0[i] < ly0) ly0 = y0[i];
+                    if (y1[i] > ly1) ly1 = y1[i];
+                    if (y0[i] < ply - 0.75 * medh) up++;
+                }
+                ply = y0[i];
+                nl++;
+            } else {
+                if (nr == 0) { ry0 = y0[i]; ry1 = y1[i]; }
+                else {
+                    if (y0[i] < ry0) ry0 = y0[i];
+                    if (y1[i] > ry1) ry1 = y1[i];
+                    if (y0[i] < pry - 0.75 * medh) up++;
+                }
+                pry = y0[i];
+                nr++;
+            }
+        }
+        if (nl < minside || nr < minside || (double)nc > maxcross) continue;
+        if ((ly1 < ry1 ? ly1 : ry1) - (ly0 > ry0 ? ly0 : ry0) < -1e-9) continue;
+        int score = sw + 2 * up;
+        if (score <= BP_LG_COLMAJOR_CLEAN_SCORE ||
+            (score <= BP_LG_COLMAJOR_RUN_SCORE && seen > 0 &&
+             (double)longest >= BP_LG_COLMAJOR_MIN_RUN * (double)seen))
+            found = 1;
+    }
+    free(x0); free(x1); free(y0); free(y1); free(hs); free(tag);
+    return found;
+}
+
 /* ==================== Word Fragment Merge ==================== */
 
 /* Touching threshold as a fraction of the smaller box height.  This is the

@@ -168,9 +168,17 @@ int bp_layout_has_columns(const bp_text_span *spans, int count);
  * column structure to preserve. */
 void bp_layout_order_lines(bp_text_span *spans, int count);
 
+/* True when the content stream already reads as side-by-side columns: the
+ * page splits into two substantial, vertically overlapping halves that the
+ * stream visits without interleaving and without jumping back up the page.
+ * Sorting such spans line by line would interleave the columns. */
+int bp_layout_stream_is_column_major(const bp_text_span *spans, int count);
+
 /*
- * Coalesce glyph-per-span word fragments in place.  Call after
- * bp_layout_order(): the spans must already be in reading order.
+ * Coalesce glyph-per-span word fragments in place.  Call on the content
+ * stream's spans before sorting them into reading order, so the glyphs of a
+ * word are still adjacent when the merge runs; spans that are already in
+ * reading order may be merged the same way.
  *
  * Two consecutive spans are merged when
  *   - both carry visible text (NULL text and whitespace-only spans are

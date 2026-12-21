@@ -689,7 +689,11 @@ def test_vector_forms_do_not_hide_actualtext():
         c = extract_chars(doc)
         res = search(doc, "Ink")
     check_ok(s); check_ok(c)
-    assert s["text"] == b"InkA" and c["text"] == b"InkA", (s["text"], c["text"])
+    # Text spans are laid out in visual reading order: the glyph "A" sits at
+    # the top of the page (y 80) and precedes the ActualText "Ink" below it
+    # (y 20..50).  Char quads keep content-stream order, where the forms
+    # come before the glyph.
+    assert s["text"] == b"AInk" and c["text"] == b"InkA", (s["text"], c["text"])
     sp = span_named(s, b"Ink")
     assert close((sp["x0"], sp["y0"], sp["x1"], sp["y1"]), (0.05, 0.5, 0.35, 0.8)), sp
     assert res["rc"] == 0 and len(res["hits"]) == 1, res

@@ -83,6 +83,8 @@ def load_library(argv):
     LIB.bp_layout_order_lines.restype = None
     LIB.bp_layout_has_columns.argtypes = [C.POINTER(TextSpan), C.c_int]
     LIB.bp_layout_has_columns.restype = C.c_int
+    LIB.bp_layout_stream_is_column_major.argtypes = [C.POINTER(TextSpan), C.c_int]
+    LIB.bp_layout_stream_is_column_major.restype = C.c_int
     LIB.bp_layout_search_spans.argtypes = [
         C.POINTER(TextSpan), C.c_int, C.c_char_p,
         C.POINTER(C.POINTER(SearchHit)), C.POINTER(C.c_int), C.c_int,
@@ -973,6 +975,71 @@ def test_has_columns_and_order_lines():
     ]
     LIB.bp_layout_order_lines(None, 0)  # safe no-ops
     LIB.bp_layout_order_lines(arr, 1)
+
+
+def _column_walk_specs(rows=6):
+    # Title spanning both columns, then the stream walks the left column top
+    # to bottom and the right column top to bottom, as Poppler reads it.
+    specs = [("Wide Report Title", (0.08, 0.03, 0.92, 0.06), 18.0)]
+    for i in range(rows):
+        specs.append(("Left line %d" % (i + 1), (0.08, 0.10 + i * 0.04, 0.44, 0.12 + i * 0.04)))
+    for i in range(rows):
+        specs.append(("Right line %d" % (i + 1), (0.56, 0.10 + i * 0.04, 0.92, 0.12 + i * 0.04)))
+    return specs
+
+
+def test_stream_is_column_major_detects_column_walk():
+    specs = _column_walk_specs()
+    _ss, arr = make_array(specs)
+    assert LIB.bp_layout_stream_is_column_major(arr, len(specs)) == 1
+    # A wide equation crossing the gutter does not break the walk.
+    crossed = list(specs[:3]) + [("Wide equation", (0.08, 0.20, 0.92, 0.22))] + list(specs[3:])
+    _ss, arr = make_array(crossed)
+    assert LIB.bp_layout_stream_is_column_major(arr, len(crossed)) == 1
+    # Degenerate inputs are rejected and safe.
+    assert LIB.bp_layout_stream_is_column_major(None, 0) == 0
+    assert LIB.bp_layout_stream_is_column_major(None, 5) == 0
+    _ss, arr = make_array(specs[:1])
+    assert LIB.bp_layout_stream_is_column_major(arr, 1) == 0
+
+
+def test_stream_is_column_major_rejects_line_scrambled_stream():
+    # Row-interleaved stream over two aligned columns: sorting line by line is
+    # the right thing here, so the column-walk test must not claim otherwise.
+    specs = _column_walk_specs(5)
+    interleaved = [specs[0]]
+    left, right = specs[1:6], specs[6:11]
+    for a, b in zip(left, right):
+        interleaved += [a, b]
+    _ss, arr = make_array(interleaved)
+    assert LIB.bp_layout_stream_is_column_major(arr, len(interleaved)) == 0
+    # A table whose cells the stream visits cell by cell in row order.
+    table = [("c%d%d" % (r, c), (0.08 + 0.16 * c, 0.10 + 0.05 * r, 0.20 + 0.16 * c, 0.12 + 0.05 * r))
+             for r in range(5) for c in range(5)]
+    _ss, arr = make_array(table)
+    assert LIB.bp_layout_stream_is_column_major(arr, len(table)) == 0
+    # Single-column body text has no two-sided split at all.
+    single = lines_specs(["Body line %d" % (i + 1) for i in range(10)])
+    _ss, arr = make_array(single)
+    assert LIB.bp_layout_stream_is_column_major(arr, len(single)) == 0
+
+
+def test_stream_is_column_major_dominant_run_bounds():
+    # Left column 8 lines, right 8, then four stray left-side labels the stream
+    # emits bottom to top: two side changes and four upward jumps score 10, but
+    # one unbroken run covers 8 of 20 side-classified spans (40%), which still
+    # qualifies as a column walk on a page with headings and figures crossing
+    # the split.
+    stray = [("Stray %d" % (i + 1), (0.08, 0.10 - i * 0.02, 0.30, 0.12 - i * 0.02))
+             for i in range(4)]
+    walk = _column_walk_specs(8) + stray
+    _ss, arr = make_array(walk)
+    assert LIB.bp_layout_stream_is_column_major(arr, len(walk)) == 1
+    # The same 10-point score with only 4-line columns (longest run 4/12 = 33%)
+    # is too weak a walk; the page gets ordinary line order instead.
+    short = _column_walk_specs(4) + stray
+    _ss, arr = make_array(short)
+    assert LIB.bp_layout_stream_is_column_major(arr, len(short)) == 0
 
 
 def test_order_small_side_gutter_is_not_a_column():

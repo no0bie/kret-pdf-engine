@@ -712,12 +712,13 @@ def test_form_size_budget_skips_only_the_form():
 # ---------------------------------------------------------------------------
 
 def test_out_of_order_stream_sorted_when_single_column():
-    """bp_spans_stream_scrambled() + !bp_layout_has_columns() -> line order.
+    """Extraction orders spans line by line unless the stream walks columns.
 
     A single-column page whose content stream emits lines out of order (four
-    upward drops between line starts) must come out top to bottom, while a
-    genuine two-column page whose stream is out of order keeps its column
-    reading order instead of being line-sorted.
+    upward drops between line starts) must come out top to bottom, and so must
+    a two-column page whose stream interleaves the columns cell by cell: the
+    stream is not a column walk there, so line order (row by row) wins over
+    the interleaved stream.
     """
     pdf = PdfBuilder()
     mapping = {c: chr(c) for c in range(48, 58)}
@@ -734,8 +735,8 @@ def test_out_of_order_stream_sorted_when_single_column():
     assert r["texts"] == [b"L%02d" % (i + 1) for i in range(10)], r["texts"]
 
     # Two columns (left x 160..320, right x 360..520 on a 600 pt page)
-    # interleaved out of order: a confident gutter must block the line sort
-    # and keep column-major order instead of sorting row by row.
+    # interleaved out of order: the stream hops between columns on every span,
+    # so it is not a column walk and the words come out in line order.
     pdf = PdfBuilder()
     mapping = {ord(c): c for c in " abcdefghijklmnopqrstuvwxyz"}
     font = add_simple_font(pdf, mapping)
@@ -754,11 +755,9 @@ def test_out_of_order_stream_sorted_when_single_column():
     with opened(pdf.one_page("".join(ops), res, w=600, h=600)) as doc:
         r = extract_spans(doc, ex=True)
     assert r["rc"] == STATUS_OK and r["flags"] == 0, r
-    stream_order = [((left if side == 0 else right)[i]).encode() for side, i in stream]
-    assert r["texts"] == stream_order, r["texts"]
-    # Line sorting would have produced this row-major order instead.
-    row_major = [((left if side == 0 else right)[i]).encode() for i in range(5) for side in (0, 1)]
-    assert r["texts"] != row_major
+    line_order = [((left if side == 0 else right)[i]).encode()
+                  for i in range(5) for side in (0, 1)]
+    assert r["texts"] == line_order, r["texts"]
 
 
 def test_invalid_arguments():
