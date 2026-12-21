@@ -5939,6 +5939,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     uint32_t last_tf_off = 0;
     uint16_t last_tf_len = 0;
     bool have_last_tf = false;
+    bool tf_repeat = false;
 
     while (p < fast_end) {
         if (*p == ' ' || *p == '\n') p++;
@@ -6056,9 +6057,11 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 cmd->n_args = 0;
                 cmd->kind = BP_PBIN_RAW_SEQ;
                 have_last_tf = false;
+                tf_repeat = false;
             } else {
                 if (op_code == BP_OP1('q') || op_code == BP_OP1('Q') || op_code == BP_OP2('D', 'o')) {
                     have_last_tf = false;
+                    tf_repeat = false;
                 }
                 /* Coalesce BT + same-font Tf + (Tm|Td) + (Tj|TJ) + ET -> BP_PBIN_TEXT_BLOCK */
                 if (op_code == BP_OP2('E', 'T') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS &&
@@ -6069,7 +6072,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     bp_pbin_cmd *c_tj = &s->cmds[s->cmds_len - 1];
                     if (c_bt->op_code == BP_OP2('B', 'T') && c_bt->kind == BP_PBIN_NUMS && c_bt->n_args == 0 &&
                         c_tf->op_code == BP_OP2('T', 'f') && c_tf->kind == BP_PBIN_NAME && c_tf->n_args == 1 &&
-                        c_tf->str_off != last_tf_off && c_tf->str_len == last_tf_len &&
+                        tf_repeat && c_tf->str_len == last_tf_len &&
                         memcmp(data + c_tf->str_off, data + last_tf_off, last_tf_len) == 0 &&
                         ((c_tm->op_code == BP_OP2('T', 'm') && c_tm->n_args == 6) ||
                          (c_tm->op_code == BP_OP2('T', 'd') && c_tm->n_args == 2)) &&
@@ -6088,9 +6091,13 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     }
                 }
                 if (op_code == BP_OP2('T', 'f') && tmp_kind == BP_PBIN_NAME && tmp_n == 1) {
-                    if (!have_last_tf || tmp_str_len != last_tf_len ||
-                        memcmp(data + tmp_str_off, data + last_tf_off, tmp_str_len) != 0) {
-                        /* Only update after emitting this Tf so the first use loads gs->font_name */
+                    /* tf_repeat is true only when this Tf re-selects the font already
+                     * active in gs.  TEXT_BLOCK replay does not execute Tf, so only
+                     * such repeat blocks may be coalesced: a font change (or first
+                     * use) must stay a Tf command. */
+                    tf_repeat = have_last_tf && tmp_str_len == last_tf_len &&
+                                memcmp(data + tmp_str_off, data + last_tf_off, tmp_str_len) == 0;
+                    if (!tf_repeat) {
                         last_tf_off = tmp_str_off;
                         last_tf_len = tmp_str_len;
                         have_last_tf = true;
