@@ -2846,10 +2846,10 @@ static void *scanline_fill_worker(void *arg) {
                  * the whole group is full; boundary and partial pixels keep the
                  * exact scalar composite path. */
                 uint8_t *dst_row = t->surf->rgba8_direct + row_off * 4u;
-                uint32_t full_px = (uint32_t)full_r | ((uint32_t)full_g << 8) |
-                                   ((uint32_t)full_b << 16) | 0xFF000000u;
                 int px = min_tx;
 #if defined(__AVX2__)
+                uint32_t full_px = (uint32_t)full_r | ((uint32_t)full_g << 8) |
+                                   ((uint32_t)full_b << 16) | 0xFF000000u;
                 const __m256 quarter = _mm256_set1_ps(0.25f);
                 const __m256 one = _mm256_set1_ps(1.0f);
                 const __m256 full_thresh = _mm256_set1_ps(0.9999f);
@@ -4468,7 +4468,9 @@ static inline void stroke_span_solid(bp_surface *surf, const uint8_t *clip_mask,
             int32_t inv_s = (int32_t)((1.0f - eff_a) * 32768.0f + 0.5f);
             if (inv_s > 32767) inv_s = 32767;
             if (inv_s < 0) inv_s = 0;
+#if defined(__AVX2__) || defined(__ARM_NEON) || defined(__aarch64__)
             int16_t inv15 = (int16_t)inv_s;
+#endif
             int16_t sr15 = (int16_t)(bp_clampf(r * eff_a, 0.0f, 1.0f) * 32640.0f + 0.5f);
             int16_t sg15 = (int16_t)(bp_clampf(g * eff_a, 0.0f, 1.0f) * 32640.0f + 0.5f);
             int16_t sb15 = (int16_t)(bp_clampf(b * eff_a, 0.0f, 1.0f) * 32640.0f + 0.5f);

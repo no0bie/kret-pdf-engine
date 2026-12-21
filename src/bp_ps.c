@@ -4201,7 +4201,9 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
 #endif /* BP_PS_HAVE_JIT */
 
 __attribute__((noinline))
-static v4d exec_ir4_slow_val(ir_op op, v4d a, v4d b) {
+static void exec_ir4_slow_val(ir_op op, const v4d *ap, const v4d *bp, v4d *out) {
+    const v4d a = *ap;
+    const v4d b = *bp;
     v4d d = {0, 0, 0, 0};
     switch (op) {
         case IR_SIN:      for (int l = 0; l < 4; l++) d[l] = sin(a[l] * BP_PS_DEG_TO_RAD); break;
@@ -4224,7 +4226,7 @@ static v4d exec_ir4_slow_val(ir_op op, v4d a, v4d b) {
         case IR_BITSHIFT: for (int l = 0; l < 4; l++) d[l] = ps_bitshift_val(a[l], b[l]); break;
         default: break;
     }
-    return d;
+    *out = d;
 }
 
 static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int end, v4d * restrict reg) {
@@ -4252,7 +4254,7 @@ static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int
                 for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] != 0.0) ? b[l] : c[l];
                 break;
             }
-            default:        reg[in.dst] = exec_ir4_slow_val(in.op, a, b); break;
+            default:        exec_ir4_slow_val(in.op, &a, &b, &reg[in.dst]); break;
         }
     }
 }

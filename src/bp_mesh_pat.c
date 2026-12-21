@@ -2131,10 +2131,12 @@ static BP_NOINLINE void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ct
     const float *row_ymin = ctx->row_ymin;
     const float *row_ymax = ctx->row_ymax;
     bp_sh5_bin *my_bins = pool->bins[tid];
+#if defined(__AVX2__) || defined(__ARM_NEON) || defined(__aarch64__)
     const bool simd_1px_shade = ctx->lazy_rgb8 && ctx->out_rgba8 != NULL &&
                                 ((size_t)w * (size_t)ctx->surf->h <= 0x7FFFFFFFu);
     const uint8_t *stm = ctx->stm_data;
     const float *lut0_255 = ctx->lut0_255, *lut1_255 = ctx->lut1_255, *lut2_255 = ctx->lut2_255;
+#endif
 
     for (int jb = 0; jb < nj; jb++) my_bins[jb].len = 0;
 

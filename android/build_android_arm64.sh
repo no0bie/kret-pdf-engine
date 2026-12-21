@@ -16,7 +16,8 @@ fi
 mkdir -p "${OBJ_DIR}"
 
 TARGET="aarch64-linux-android"
-ZIG_LIBC_INC="${ROOT_DIR}/.tools/zig/lib/libc/include"
+ZIG_BIN_DIR="$(cd "$(dirname "${ZIG_BIN}")" && pwd)"
+ZIG_LIBC_INC="${ZIG_BIN_DIR}/lib/libc/include"
 
 COMMON_CFLAGS=(
     -target "${TARGET}"
