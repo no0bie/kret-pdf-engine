@@ -2698,6 +2698,7 @@ typedef struct Seg {
     int n, cap;
     int span;          /* ordered span index */
     int lead_space, trail_space;
+    int trail_opt;     /* trailing hyphen optional at a line break */
 } Seg;
 
 typedef struct NChar {
@@ -2725,6 +2726,7 @@ typedef struct PageIdx {
     NormCh *segpool;   /* one allocation backing every segs[k].ch */
     int32_t *viewA;    /* base indices, optional hyphens removed; NULL = identity */
     int vlenA, vlenB;
+    int base_ready;    /* base[] is filled only once a page produces a hit */
 } PageIdx;
 
 static int bp_norm_push(Seg *seg, uint32_t cp, int bs, int be, uint8_t opt) {
@@ -2755,16 +2757,19 @@ static int bp_bytes_ascii(const unsigned char *s, size_t len) {
  * Whitespace runs collapse to one internal space (leading/trailing runs are
  * recorded as flags instead), and a hyphen followed by a single line break
  * inside the same span becomes an optional hyphen with the break removed. */
-static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg, size_t len) {
+static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg, size_t len, int asc) {
     seg->span = span_idx;
     if (!sp || !sp->text) return 0;
     const unsigned char *s = (const unsigned char *)sp->text;
     size_t pos = 0;
     int have_pending = 0, pending_breaks = 0;
     int pend_b0 = 0, pend_b1 = 0;
-    if (bp_bytes_ascii(s, len)) {
+    if (asc) {
         /* ASCII fast path: identical folding, punctuation mapping and
-         * whitespace rules, without the UTF-8 / table lookups per byte. */
+         * whitespace rules, without the UTF-8 / table lookups per byte.  The
+         * pool capacity is a proven upper bound, so writes need no checks. */
+        NormCh *outch = seg->ch;
+        int n = seg->n;
         while (pos < len) {
             unsigned char b = s[pos];
             if (b == ' ' || (b >= 0x09 && b <= 0x0D)) {
@@ -2777,19 +2782,28 @@ static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg, size_t le
             }
             uint32_t cp = (b >= 'A' && b <= 'Z') ? (uint32_t)(b + 32) : (uint32_t)b;
             if (have_pending) {
-                if (seg->n == 0) {
+                if (n == 0) {
                     seg->lead_space = 1;
-                } else if (pending_breaks == 1 && seg->ch[seg->n - 1].cp == '-' && !seg->ch[seg->n - 1].opt) {
-                    seg->ch[seg->n - 1].opt = 1;
+                } else if (pending_breaks == 1 && outch[n - 1].cp == '-' && !outch[n - 1].opt) {
+                    outch[n - 1].opt = 1;
                 } else {
-                    if (bp_norm_push(seg, ' ', pend_b0, pend_b1, 0) != 0) return -1;
+                    NormCh *sc = &outch[n++];
+                    sc->cp = ' ';
+                    sc->bstart = pend_b0;
+                    sc->bend = pend_b1;
+                    sc->opt = 0;
                 }
                 have_pending = 0;
             }
-            if (bp_norm_push(seg, cp, (int)pos, (int)pos + 1, 0) != 0) return -1;
+            NormCh *c = &outch[n++];
+            c->cp = cp;
+            c->bstart = (int)pos;
+            c->bend = (int)pos + 1;
+            c->opt = 0;
             pos++;
         }
-        if (have_pending && seg->n > 0) seg->trail_space = 1;
+        seg->n = n;
+        if (have_pending && n > 0) seg->trail_space = 1;
         return 0;
     }
     uint32_t prev_cp = 0;
@@ -3347,6 +3361,8 @@ static int bp_dehyphenate_spans(bp_text_span *spans, int count) {
 static int bp_text_only_spacing_diacritics(const char *s) {
     if (!s || !*s) return 0;
     const unsigned char *p = (const unsigned char *)s;
+    while (*p == ' ' || (*p >= 0x09 && *p <= 0x0D)) p++;
+    if (*p == 0 || *p < 0x80) return 0; /* ASCII is never a spacing diacritic */
     size_t len = strlen(s), pos = 0;
     int n = 0;
     while (pos < len) {
@@ -3362,6 +3378,11 @@ static int bp_text_ends_spacing_diacritic(const char *s) {
     if (!s) return 0;
     const unsigned char *p = (const unsigned char *)s;
     size_t len = strlen(s), pos = 0;
+    /* Most spans end in ASCII: trim ASCII blanks and reject O(1) before the
+     * full decode.  No ASCII code point is ignorable or a spacing diacritic. */
+    size_t tail = len;
+    while (tail > 0 && (p[tail - 1] == ' ' || (p[tail - 1] >= 0x09 && p[tail - 1] <= 0x0D))) tail--;
+    if (tail == 0 || p[tail - 1] < 0x80) return 0;
     uint32_t last = 0;
     int have = 0;
     while (pos < len) {
@@ -3376,6 +3397,9 @@ static int bp_text_ends_spacing_diacritic(const char *s) {
 static int bp_text_starts_accent_base(const char *s) {
     if (!s) return 0;
     const unsigned char *p = (const unsigned char *)s;
+    while (*p == ' ' || (*p >= 0x09 && *p <= 0x0D)) p++;
+    if (*p == 0) return 0;
+    if (*p < 0x80) return (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z');
     size_t len = strlen(s), pos = 0;
     while (pos < len) {
         uint32_t c = bp_utf8_next(p, len, &pos);
@@ -3387,10 +3411,41 @@ static int bp_text_starts_accent_base(const char *s) {
     return 0;
 }
 
-/* Build the normalized base stream and the two optional-hyphen views for one
- * page's already ordered spans.  want_dehyphen is 0 when the caller already
- * applied bp_dehyphenate_spans() to the spans (fresh pages and cache hits).
- * Returns 0 or -1 on allocation failure. */
+/* Materialize the NChar base stream (coordinates, segment and optional-hyphen
+ * flags for hit construction) on the first hit of a page.  Pages without a
+ * match never need it, so the common no-hit page skips this pass entirely. */
+static void bp_pageidx_fill_base(PageIdx *pi) {
+    if (pi->base_ready) return;
+    int nb = 0;
+    for (int k = 0; k < pi->nseg; k++) {
+        if (k > 0 && pi->btype[k] == BP_B_SPACE) {
+            NChar *v = &pi->base[nb++];
+            v->cp = ' ';
+            v->seg = -1;
+            v->bstart = 0;
+            v->bend = 0;
+            v->flags = 0;
+        }
+        Seg *sg = &pi->segs[k];
+        int opt_trail = sg->trail_opt;
+        int lastj = sg->n - 1;
+        for (int j = 0; j < sg->n; j++) {
+            NormCh *c = &sg->ch[j];
+            NChar *v = &pi->base[nb++];
+            v->cp = c->cp;
+            v->seg = k;
+            v->bstart = c->bstart;
+            v->bend = c->bend;
+            v->flags = (uint8_t)((c->opt || (j == lastj && opt_trail)) ? BP_NC_OPT : 0);
+        }
+    }
+    pi->base_ready = 1;
+}
+
+/* Build the normalized character stream and the two optional-hyphen views for
+ * one page's already ordered spans.  want_dehyphen is 0 when the caller
+ * already applied bp_dehyphenate_spans() to the spans (fresh pages and cache
+ * hits).  Returns 0 or -1 on allocation failure. */
 static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
                             int want_literal, int want_dehyphen) {
     memset(pi, 0, sizeof(*pi));
@@ -3405,7 +3460,9 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
     }
     /* One character pool for all segments: each span gets a capacity that is
      * a proven upper bound of its normalized length (one char per ASCII byte,
-     * at most eight per byte when UTF-8 folding expands). */
+     * at most eight per byte when UTF-8 folding expands).  The first pass
+     * caches length and ASCII class in the segment array so the sizing and
+     * normalising passes never re-scan the text with strlen/ASCII checks. */
     size_t poolcap = 0;
     for (int oi = 0; oi < count; oi++) {
         int i = ord ? ord[oi] : oi;
@@ -3413,7 +3470,13 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
         size_t len = strlen(spans[i].text);
         int asc = bp_bytes_ascii((const unsigned char *)spans[i].text, len);
         if (!asc && len > (SIZE_MAX - 8) / 8) { free(ord); return -1; }
-        poolcap += (asc ? len : len * 8) + 1;
+        size_t bound = (asc ? len : len * 8) + 1;
+        if (bound > (size_t)INT32_MAX) { free(ord); return -1; }
+        /* Stage the bound and ASCII flag in slots not yet compacted.  The
+         * compacted write index m never passes the read index oi. */
+        pi->segs[oi].cap = (int)bound;
+        pi->segs[oi].n = asc;
+        poolcap += bound;
     }
     if (poolcap == 0) { free(ord); return 0; }
     pi->segpool = (NormCh *)malloc(poolcap * sizeof(NormCh));
@@ -3423,9 +3486,9 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
     for (int oi = 0; oi < count; oi++) {
         int i = ord ? ord[oi] : oi;
         if (!spans[i].text) continue;
-        size_t len = strlen(spans[i].text);
-        int asc = bp_bytes_ascii((const unsigned char *)spans[i].text, len);
-        size_t bound = (asc ? len : len * 8) + 1;
+        int asc = pi->segs[oi].n;
+        size_t bound = (size_t)pi->segs[oi].cap;
+        size_t len = asc ? bound - 1u : (bound - 1u) / 8u;
         Seg *sg = &pi->segs[m];
         sg->ch = pi->segpool + pool_used;
         sg->cap = (int)bound;
@@ -3433,18 +3496,21 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
         sg->span = i;
         sg->lead_space = 0;
         sg->trail_space = 0;
+        sg->trail_opt = 0;
         pool_used += bound;
-        if (oi > 0 && oi + 1 < count &&
-            bp_text_only_spacing_diacritics(spans[i].text)) {
+        if (oi > 0 && oi + 1 < count) {
             int prev_i = ord ? ord[oi - 1] : oi - 1;
             int next_i = ord ? ord[oi + 1] : oi + 1;
+            /* Check the cheap O(1) neighbours first; a full decode of the
+             * current span is needed only for a standalone accent glyph. */
             if (bp_text_ends_spacing_diacritic(spans[prev_i].text) &&
-                bp_text_starts_accent_base(spans[next_i].text)) {
+                bp_text_starts_accent_base(spans[next_i].text) &&
+                bp_text_only_spacing_diacritics(spans[i].text)) {
                 memset(sg, 0, sizeof(Seg));
                 continue;
             }
         }
-        if (bp_norm_seg(&spans[i], i, sg, len) != 0) {
+        if (bp_norm_seg(&spans[i], i, sg, len, asc) != 0) {
             free(ord);
             pi->nseg = m;
             return -1;
@@ -3462,8 +3528,7 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
 
     pi->btype = (uint8_t *)calloc((size_t)m, sizeof(uint8_t));
     pi->rects = (SRect *)malloc((size_t)m * sizeof(SRect));
-    int *trail_opt = (int *)calloc((size_t)m, sizeof(int));
-    if (!pi->btype || !pi->rects || !trail_opt) { free(trail_opt); return -1; }
+    if (!pi->btype || !pi->rects) return -1;
     for (int k = 0; k < m; k++) {
         bp_lg_span_rect(&spans[pi->segs[k].span], &pi->rects[k].x0, &pi->rects[k].y0,
                         &pi->rects[k].x1, &pi->rects[k].y1, &pi->rects[k].h);
@@ -3472,7 +3537,7 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
     for (int k = 1; k < m; k++) {
         Seg *prev = &pi->segs[k - 1], *cur = &pi->segs[k];
         pi->btype[k] = BP_B_SPACE;
-        trail_opt[k - 1] = 0;
+        prev->trail_opt = 0;
         if (prev->n <= 0 || cur->n <= 0) continue;
         uint32_t last = prev->ch[prev->n - 1].cp;
         uint32_t first = cur->ch[0].cp;
@@ -3487,7 +3552,7 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
          * leading space on the next line are layout artifacts, not a word
          * gap ("inter- \n ference.", "Troubleshooting \n" headings). */
         if (!same && last == '-' && bp_is_letter_cp(first)) {
-            trail_opt[k - 1] = 1;
+            prev->trail_opt = 1;
             pi->btype[k] = BP_B_OPTHYPH;
         } else if (prev->trail_space || cur->lead_space) {
             pi->btype[k] = BP_B_SPACE;
@@ -3503,53 +3568,48 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
 
     size_t total_chars = (size_t)(m > 0 ? m - 1 : 0);
     for (int k = 0; k < m; k++) total_chars += (size_t)pi->segs[k].n;
-    if (total_chars > (size_t)INT32_MAX / sizeof(NChar)) { free(trail_opt); return -1; }
+    if (total_chars > (size_t)INT32_MAX / sizeof(NChar)) return -1;
     pi->base = (NChar *)malloc((total_chars ? total_chars : 1) * sizeof(NChar));
-    if (!pi->base) { free(trail_opt); return -1; }
-    int nb = 0;
+    if (!pi->base) return -1;
+    pi->cps = (uint32_t *)malloc((total_chars ? total_chars : 1) * sizeof(uint32_t));
+    if (!pi->cps) return -1;
+    int nb = 0, has_opt = 0, nA = 0;
     for (int k = 0; k < m; k++) {
         if (k > 0 && pi->btype[k] == BP_B_SPACE) {
-            NChar *v = &pi->base[nb++];
-            v->cp = ' ';
-            v->seg = -1;
-            v->bstart = 0;
-            v->bend = 0;
-            v->flags = 0;
+            pi->cps[nb++] = ' ';
+            nA++;
         }
         Seg *sg = &pi->segs[k];
-        int opt_trail = trail_opt[k];
+        int opt_trail = sg->trail_opt;
         int lastj = sg->n - 1;
         for (int j = 0; j < sg->n; j++) {
             NormCh *c = &sg->ch[j];
-            NChar *v = &pi->base[nb++];
-            v->cp = c->cp;
-            v->seg = k;
-            v->bstart = c->bstart;
-            v->bend = c->bend;
-            v->flags = (uint8_t)((c->opt || (j == lastj && opt_trail)) ? BP_NC_OPT : 0);
+            int is_opt = c->opt || (j == lastj && opt_trail);
+            pi->cps[nb++] = c->cp;
+            if (is_opt) has_opt = 1;
+            else nA++;
         }
     }
     pi->nbase = nb;
-    free(trail_opt);
     if (pi->nbase <= 0) return 0;
-
-    pi->cps = (uint32_t *)malloc((size_t)pi->nbase * sizeof(uint32_t));
-    if (!pi->cps) return -1;
-    int has_opt = 0, nA = 0;
-    for (int i = 0; i < pi->nbase; i++) {
-        pi->cps[i] = pi->base[i].cp;
-        if (pi->base[i].flags & BP_NC_OPT) has_opt = 1;
-        else nA++;
-    }
     if (!has_opt) {
         /* No optional hyphens: the matcher reads cps[] directly, no view. */
         pi->vlenA = pi->nbase;
     } else {
         pi->viewA = (int32_t *)malloc((size_t)(nA > 0 ? nA : 1) * sizeof(int32_t));
         if (!pi->viewA) return -1;
-        int a = 0;
-        for (int i = 0; i < pi->nbase; i++)
-            if (!(pi->base[i].flags & BP_NC_OPT)) pi->viewA[a++] = i;
+        int a = 0, bi = 0;
+        for (int k = 0; k < m; k++) {
+            if (k > 0 && pi->btype[k] == BP_B_SPACE) pi->viewA[a++] = bi++;
+            Seg *sg = &pi->segs[k];
+            int opt_trail = sg->trail_opt;
+            int lastj = sg->n - 1;
+            for (int j = 0; j < sg->n; j++) {
+                NormCh *c = &sg->ch[j];
+                if (!(c->opt || (j == lastj && opt_trail))) pi->viewA[a++] = bi;
+                bi++;
+            }
+        }
         pi->vlenA = a;
         /* Literal view is the identity over base; represented by NULL view. */
         if (want_literal) pi->vlenB = pi->nbase;
@@ -3812,6 +3872,7 @@ static int bp_search_ordered(const bp_text_span *spans, int count,
         if (advB) haveB = bp_matcher_next(&mb, &bbs_, &bbe_);
         if (bs < last_end) continue; /* overlapping occurrence */
         last_end = be;
+        bp_pageidx_fill_base(&pi);
         bp_search_hit h;
         bp_fill_hit(&pi, bs, be, page_idx, &h);
         if (bp_hit_push(hits, hit_len, hit_cap, &h) != 0) { err = -1; break; }
