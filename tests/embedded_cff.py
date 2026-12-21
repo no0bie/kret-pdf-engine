@@ -782,6 +782,9 @@ class Surface(ctypes.Structure):
         ("all_opaque", ctypes.c_bool),
         ("sbatch", ctypes.c_void_p),
         ("sbatch_threads", ctypes.c_int),
+        ("pending_bg_px", ctypes.c_uint32),
+        ("pending_bg_threads", ctypes.c_int),
+        ("pending_bg", ctypes.c_bool),
     ]
 
 
@@ -814,6 +817,9 @@ class Canvas:
         self.surf.all_opaque = False
         self.surf.sbatch = None
         self.surf.sbatch_threads = 0
+        self.surf.pending_bg_px = 0
+        self.surf.pending_bg_threads = 0
+        self.surf.pending_bg = False
         self.clear(fill)
 
     def clear(self, value: int = 255) -> None:
