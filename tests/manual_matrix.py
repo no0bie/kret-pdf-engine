@@ -42,7 +42,12 @@ What it does, all from real sources in this checkout (never stubs or fakes):
      Every other tests/*.py or tests/*.sh discovered at run time (excluding
      manual_matrix.py, manual_fonts.py and underscore-prefixed helpers) is run
      as `python3 <test> <shared_lib>` or `bash <test> <shared_lib>` against every
-     shared library.  A Python test that declares a --stub option (tests/jpx.py)
+     shared library.  The two Arena unittest suites (tests/test_arena_local.py
+     and tests/test_arena_provision.py) are invoked as plain unittest suites
+     without a shared-library positional argument: they test tools/arena_local.py
+     and tools/arena_provision.py, not the shared library, and unittest would
+     otherwise treat the library path as a test name.  A Python test that
+     declares a --stub option (tests/jpx.py)
      also receives --stub on all-off libraries, so it checks the stub contract
      instead of a codec that was not compiled in.  For tests/jpx.py the matrix
      additionally calls bp_jpx_available() in the tested shared library itself:
@@ -63,9 +68,18 @@ What it does, all from real sources in this checkout (never stubs or fakes):
      that the case names in tests/manual_real.py CASES: failing cases on
      encrypted documents (the engine has no password support) are recorded as
      unsupported encrypted cases, separately from failing unencrypted cases.
-     This is reporting only: every failure stays a failure with its original
-     status, exit code, error lines and message, and is never hidden,
-     downgraded or rewritten.  Other script/C tests get a light output scan
+     Every failure keeps its original status, exit code, error lines and
+     message in the report; nothing is hidden, downgraded or rewritten.
+     A manual_real.py run is accepted by the gate only when every one of its
+     failures is a case explicitly listed in KNOWN_ENCRYPTED_ONLY_EXCLUSIONS
+     (the two encrypted CropBox cases accepted by the user), pdfinfo confirms
+     that case is Encrypted: yes, the run exited 1 after reporting every CASES
+     entry, there is no duplicate case or traceback, and there are no failing
+     unencrypted, unknown-encryption or unlisted cases.  Such a run is recorded
+     as EXCLUDED (raw status FAIL and raw failures kept) and counted separately
+     from passes.  Any other failure (unencrypted, unknown encryption, an
+     unlisted encrypted case, preflight rc=2, truncation or a traceback) stays
+     a required matrix failure.  Other script/C tests get a light output scan
      that only notes encryption mentions.
      The top-level summary also carries a separate honest unencrypted
      breakdown: only cases whose pdfinfo says Encrypted: no are counted as
@@ -848,6 +862,23 @@ def dlopen_checks(shared_configs) -> list[dict]:
 # encryption classification: pdfinfo metadata for tests/manual_real.py cases
 # --------------------------------------------------------------------------- #
 
+# Explicit user-approved known encrypted-only exclusions for tests/manual_real.py.
+# These corpus PDFs are encrypted (pdfinfo Encrypted: yes) and the engine has no
+# password/decryption support.  A manual_real failure is accepted by the matrix
+# gate only when it is one of these exact case names AND pdfinfo confirms that
+# case is encrypted; see known_encrypted_only_exclusion_accounting().  Nothing
+# else is excluded and the raw test status/failures stay in the report.
+KNOWN_ENCRYPTED_ONLY_EXCLUSIONS = {
+    "cropbox_lumix_cautions_p10": (
+        "known encrypted-only exclusion accepted by user: pdfinfo reports Encrypted: yes "
+        "(RC4, copy:no); the engine has no password/decryption support"
+    ),
+    "cropbox_hioki_options_p10": (
+        "known encrypted-only exclusion accepted by user: pdfinfo reports Encrypted: yes "
+        "(AES); the engine has no password/decryption support"
+    ),
+}
+
 PDFINFO_TIMEOUT = 30
 PDFINFO_CACHE: dict[str, dict] = {}
 MANUAL_REAL_CASE_RE = re.compile(r"^\[(PASS|FAIL)\]\s+(\S+)\b(.*)$")
@@ -993,7 +1024,7 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path,
             if name in seen:
                 seen[name]["duplicate"] = True
                 continue
-            current = {"status": m.group(1), "errors": []}
+            current = {"status": m.group(1), "errors": [], "duplicate": False}
             seen[name] = current
             order.append(name)
         elif current is not None and line.strip().startswith("error:"):
@@ -1051,17 +1082,21 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path,
                 failed_unenc.append(name)
             else:
                 failed_unknown.append(name)
+    duplicate_cases = [name for name in order if seen[name].get("duplicate")]
     summary["failed_unsupported_encrypted_cases"] = failed_enc
     summary["failed_unencrypted_cases"] = failed_unenc
     summary["failed_unknown_cases"] = failed_unknown
+    summary["duplicate_cases"] = duplicate_cases
     if table_error:
         summary["cases_table_error"] = table_error
     out: dict = {
         "source": "pdfinfo-metadata+manual_real-cases",
         "note": (
             "Encrypted corpus cases are classified as unsupported (the engine has no "
-            "password support). Classifications are annotations only: they never change a "
-            "case status, the run exit code, its error lines or any reported failure."
+            "password support). Classifications never change a case status, the run exit "
+            "code, its error lines or any reported failure; the matrix gate may separately "
+            "accept a run only for the user-approved KNOWN_ENCRYPTED_ONLY_EXCLUSIONS cases "
+            "confirmed Encrypted: yes here (raw status remains FAIL)."
         ),
         "cases": cases,
         "summary": summary,
@@ -1078,6 +1113,137 @@ def classify_run_encryption(script: Path, stdout: str, stderr: str,
             stdout, stderr, script.parent, corpus_version
         )
     return scan_output_encryption(stdout, stderr)
+
+
+def known_encrypted_only_exclusion_accounting(tr: dict) -> dict:
+    """Explicitly account for user-approved known encrypted-only manual_real failures.
+
+    Pure reporting/accounting over a finished run record.  It never changes the
+    raw test status, returncode, error lines or per-case results.  Acceptance is
+    deliberately narrow: returncode must be 1 (a normal failure-only run, not a
+    preflight rc=2 or a crash), there must be no traceback, duplicate or missing
+    case lines, no failing unencrypted or unknown-encryption case, and every
+    failed case must be named in KNOWN_ENCRYPTED_ONLY_EXCLUSIONS and confirmed
+    Encrypted: yes by pdfinfo (with the PDF present and no probe error).
+    Anything else stays a failure.
+    """
+    out: dict = {
+        "source": "tests/manual_matrix.py KNOWN_ENCRYPTED_ONLY_EXCLUSIONS",
+        "applied": False,
+        "accepted_cases": [],
+        "unexpected_failed_cases": [],
+        "reason": None,
+    }
+    if tr.get("test") != "manual_real.py":
+        out["reason"] = "not manual_real.py"
+        return out
+    enc = tr.get("encryption") or {}
+    if enc.get("source") != "pdfinfo-metadata+manual_real-cases":
+        out["reason"] = "no pdfinfo/manual_real classification available"
+        return out
+    summary = enc.get("summary") or {}
+    cases = enc.get("cases") or []
+    if summary.get("cases_table_error") or enc.get("cases_table_error"):
+        out["reason"] = "manual_real CASES table could not be loaded"
+        return out
+    if tr.get("timed_out"):
+        out["reason"] = "manual_real timed out"
+        return out
+    rc = tr.get("returncode")
+    if rc != 1:
+        out["reason"] = f"manual_real returncode {rc}, expected 1 for a failure-only run"
+        return out
+    if tr.get("traceback"):
+        out["reason"] = "manual_real output contains a traceback"
+        return out
+    if summary.get("duplicate_cases"):
+        out["unexpected_failed_cases"] = list(summary["duplicate_cases"])
+        out["reason"] = "duplicate manual_real case result lines"
+        return out
+    total = summary.get("cases_total_in_manual_real")
+    seen = summary.get("cases_seen")
+    if not isinstance(total, int) or total <= 0 or seen != total:
+        out["reason"] = f"manual_real reported {seen} of {total} CASES entries"
+        return out
+    failed_unenc = list(summary.get("failed_unencrypted_cases") or [])
+    failed_unknown = list(summary.get("failed_unknown_cases") or [])
+    failed_enc = list(summary.get("failed_unsupported_encrypted_cases") or [])
+    if failed_unenc or failed_unknown:
+        out["unexpected_failed_cases"] = failed_unenc + failed_unknown
+        out["reason"] = "failing unencrypted or unknown-encryption cases are never excluded"
+        return out
+    failed_entries = [
+        c for c in cases
+        if isinstance(c, dict) and c.get("status") != "PASS"
+    ]
+    by_name = {
+        str(c.get("name")): c for c in cases if isinstance(c, dict)
+    }
+    failed_names = sorted(str(c.get("name")) for c in failed_entries)
+    if failed_names != sorted(failed_enc):
+        out["unexpected_failed_cases"] = sorted(set(failed_names) ^ set(failed_enc))
+        out["reason"] = "failed case lines and classification summary disagree"
+        return out
+    if len(failed_names) != len(set(failed_names)):
+        out["unexpected_failed_cases"] = sorted(
+            {n for n in failed_names if failed_names.count(n) > 1}
+        )
+        out["reason"] = "duplicate failed case names"
+        return out
+    accepted: list[dict] = []
+    rejected: list[dict] = []
+    for name in failed_names:
+        entry = by_name.get(name) or {}
+        why = KNOWN_ENCRYPTED_ONLY_EXCLUSIONS.get(name)
+        if why is None:
+            rejected.append({"name": name, "reason": "not in KNOWN_ENCRYPTED_ONLY_EXCLUSIONS"})
+            continue
+        if entry.get("classification") != "unsupported-encrypted" or entry.get("encrypted") is not True:
+            rejected.append({"name": name, "reason": "pdfinfo did not confirm Encrypted: yes"})
+            continue
+        if entry.get("found_in_manual_real_cases") is not True:
+            rejected.append({"name": name, "reason": "case is not listed in tests/manual_real.py CASES"})
+            continue
+        if entry.get("pdf_exists") is not True:
+            rejected.append({"name": name, "reason": "corpus PDF missing"})
+            continue
+        if entry.get("probe_error"):
+            rejected.append({"name": name, "reason": f"pdfinfo probe error: {entry['probe_error']}"})
+            continue
+        accepted.append({
+            "name": name,
+            "pdf": entry.get("pdf"),
+            "encryption": entry.get("encryption"),
+            "reason": why,
+            "raw_status": entry.get("status"),
+            "errors": list(entry.get("errors") or []),
+        })
+    if rejected:
+        out["unexpected_failed_cases"] = [r["name"] for r in rejected]
+        out["rejected_cases"] = rejected
+        out["reason"] = "failure outside the confirmed known encrypted-only exclusions"
+        return out
+    if not accepted:
+        out["reason"] = "no failing cases"
+        return out
+    out["applied"] = True
+    out["accepted_cases"] = accepted
+    out["raw_returncode"] = rc
+    out["raw_status"] = tr.get("status")
+    out["reason"] = (
+        "all manual_real failures are user-approved known encrypted-only cases "
+        "confirmed Encrypted: yes by pdfinfo"
+    )
+    return out
+
+
+def feature_run_accepted(tr: dict) -> bool:
+    """Gate outcome: raw pass, or a manual_real failure fully accounted for by
+    the explicit known encrypted-only exclusions.  Raw ok/status never change."""
+    if tr.get("ok"):
+        return True
+    acct = tr.get("known_encrypted_only_exclusions") or {}
+    return bool(acct.get("applied"))
 
 
 def build_unencrypted_breakdown(feature_runs: list[dict]) -> dict:
@@ -1272,6 +1438,17 @@ def encryption_failure_note(tr: dict) -> str:
 # tests: manual_fonts.py and dynamically discovered feature tests
 # --------------------------------------------------------------------------- #
 
+# Arena unittest suites test tools/arena_local.py and tools/arena_provision.py.
+# They do not consume the built shared library: unittest treats a positional
+# shared-library path as a test name and aborts with AttributeError, so the
+# matrix invokes them without that argument (KRET_PDF_LIB is still exported).
+ARENA_UNITTEST_SUITES = frozenset({"test_arena_local.py", "test_arena_provision.py"})
+
+
+def is_arena_unittest_suite(script: Path) -> bool:
+    return script.name in ARENA_UNITTEST_SUITES
+
+
 def discover_feature_tests(tests_dir: Path) -> tuple[list[Path], list[Path], list[str]]:
     """Discover feature tests at run time.
 
@@ -1382,7 +1559,8 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
     out_dir = scratch / "runs" / shared_cfg["config"] / name
     reset_dir(out_dir, scratch)
     log_path = scratch / "logs" / f"test-{tag}.log"
-    pass_lib_arg = script_accepts_lib_arg(script)
+    unittest_suite = is_arena_unittest_suite(script)
+    pass_lib_arg = script_accepts_lib_arg(script) and not unittest_suite
     pass_stub_arg = script_accepts_stub(script) and shared_cfg["mode"] == "off"
     if script.suffix == ".sh":
         cmd = ["bash", str(script), str(shared_path)]
@@ -1427,11 +1605,15 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
     summary_err = tail_lines(stderr, 5) if not ok else []
     if stage == "jpx-availability":
         summary_err = [jpx_availability["error"]] + summary_err
-    return {
+    record = {
         "test": name,
         "config": shared_cfg["config"],
         "shared_lib": str(shared_path),
         "command": cmd,
+        "invocation": (
+            "arena-unittest-suite-no-lib-arg" if unittest_suite
+            else ("shared-library-script" if pass_lib_arg else "script-no-lib-arg")
+        ),
         "lib_arg_passed": pass_lib_arg,
         "stub_arg_passed": pass_stub_arg,
         "jpx_availability": jpx_availability,
@@ -1441,6 +1623,7 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
         "status": "PASS" if ok else "FAIL",
         "timed_out": res["timed_out"],
         "returncode": res["rc"],
+        "traceback": bool(re.search(r"Traceback \(most recent call last\):", stdout + "\n" + stderr)),
         "duration_s": dur,
         "measured": measured,
         "encryption": classify_run_encryption(script, stdout, stderr, corpus_version),
@@ -1450,6 +1633,9 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
         "log": str(log_path),
         "run_dir": str(out_dir),
     }
+    if stem == "manual_real":
+        record["known_encrypted_only_exclusions"] = known_encrypted_only_exclusion_accounting(record)
+    return record
 
 
 def run_off_fallback_probe(cfg, shared_path: Path, *, tests_dir: Path, scratch: Path,
@@ -2735,7 +2921,8 @@ def main(argv=None) -> int:
         "builds": [],
         "link_probes": [],
         "dlopen_checks": [],
-        "tests": {"manual_fonts": [], "fallback_checks": [], "feature_discovered": [], "feature_runs": []},
+        "tests": {"manual_fonts": [], "fallback_checks": [], "feature_discovered": [], "feature_runs": [],
+                  "known_encrypted_only_exclusions": []},
         "sanitizers": {
             "configs": [], "fixtures": [], "fixture_info": {}, "harness": {},
             "image_fixtures": [], "image_runs": [], "image_fixture_info": {}, "image_harness": {},
@@ -2994,9 +3181,31 @@ def main(argv=None) -> int:
     def record_feature_run(test_name: str, cfg_name: str, required: bool, tr: dict) -> None:
         report["tests"]["feature_runs"].append(tr)
         detail = feature_detail(tr)
+        acct = tr.get("known_encrypted_only_exclusions") or {}
+        accepted_exclusions = bool(acct.get("applied")) and not tr["ok"]
+        tr["gate_accepted"] = feature_run_accepted(tr)
         if tr["ok"]:
+            tr["gate_status"] = "PASS"
             print(f"[OK] {test_name} on {cfg_name} ({tr['duration_s']}s){detail}{' [required]' if required else ' [info]'}")
+        elif accepted_exclusions:
+            # Raw status stays FAIL and every raw failure remains in the report;
+            # only the matrix gate accounts for these explicit exclusions.
+            tr["gate_status"] = "EXCLUDED_KNOWN_ENCRYPTED_ONLY"
+            names = ", ".join(c["name"] for c in acct.get("accepted_cases", []))
+            report["tests"]["known_encrypted_only_exclusions"].append({
+                "test": test_name,
+                "config": cfg_name,
+                "required": required,
+                "raw_status": tr.get("status"),
+                "raw_returncode": tr.get("returncode"),
+                "accepted_cases": acct.get("accepted_cases", []),
+                "reason": acct.get("reason"),
+            })
+            print(f"[EXCLUDED] {test_name} on {cfg_name} rc={tr['returncode']} ({tr['duration_s']}s) "
+                  f"{'[required]' if required else '[info]'}: raw FAIL kept; known encrypted-only "
+                  f"exclusions accepted per user (pdfinfo Encrypted: yes): {names}")
         elif required:
+            tr["gate_status"] = "FAIL"
             stage = f" stage={tr['stage']}" if tr.get("stage") else ""
             print(f"[FAIL] {test_name} on {cfg_name} rc={tr['returncode']}{stage} ({tr['duration_s']}s) [required]"
                   + detail + encryption_failure_note(tr))
@@ -3005,6 +3214,7 @@ def main(argv=None) -> int:
             failures.append(f"{test_name} on {cfg_name}: rc={tr['returncode']}{stage}{detail}")
         else:
             tr["status"] = "WARN"
+            tr["gate_status"] = "WARN"
             stage = f" stage={tr['stage']}" if tr.get("stage") else ""
             print(f"[WARN] {test_name} on {cfg_name} rc={tr['returncode']}{stage} ({tr['duration_s']}s) [info; off config]"
                   + detail + encryption_failure_note(tr))
@@ -3041,7 +3251,8 @@ def main(argv=None) -> int:
             record_feature_run(test_src.name, cfg["config"], required, tr)
 
     enc_cls = {
-        "source": "pdfinfo Encrypted: metadata for tests/manual_real.py corpus cases (annotations only; failures are kept)",
+        "source": ("pdfinfo Encrypted: metadata for tests/manual_real.py corpus cases "
+                   "(raw failures kept; gate accepts only confirmed known encrypted-only exclusions)"),
         "runs": 0,
         "counted_as_successes": 0,
         "cases": {
@@ -3165,6 +3376,8 @@ def main(argv=None) -> int:
     feat_runs = report["tests"]["feature_runs"]
     req_feat = [r for r in feat_runs if r["required"]]
     info_feat = [r for r in feat_runs if not r["required"]]
+    req_feat_excluded = [r for r in req_feat if not r["ok"] and feature_run_accepted(r)]
+    known_excl = report["tests"]["known_encrypted_only_exclusions"]
     san_runs = [r for c in san["configs"] for r in c.get("fixture_runs", [])]
     san_image_runs = [r for c in san["configs"] for r in c.get("image_fixture_runs", [])]
     summary = {
@@ -3182,8 +3395,21 @@ def main(argv=None) -> int:
             "total": len(fb_runs),
         },
         "feature_tests_discovered": [p.name for p in feature_tests],
-        "feature_runs_required": {"passed": sum(1 for r in req_feat if r["ok"]), "total": len(req_feat)},
+        "feature_runs_required": {
+            "passed": sum(1 for r in req_feat if r["ok"]),
+            "accepted_with_known_encrypted_only_exclusions": len(req_feat_excluded),
+            "gate_passed": sum(1 for r in req_feat if feature_run_accepted(r)),
+            "total": len(req_feat),
+        },
         "feature_runs_informational_off": {"passed": sum(1 for r in info_feat if r["ok"]), "total": len(info_feat)},
+        "known_encrypted_only_exclusions": {
+            "configured_cases": sorted(KNOWN_ENCRYPTED_ONLY_EXCLUSIONS),
+            "accepted_runs": len(known_excl),
+            "accepted_case_names": sorted({
+                c["name"] for run in known_excl for c in run.get("accepted_cases", [])
+            }) if known_excl else [],
+            "raw_failures_kept": True,
+        },
         "manual_real_encryption_classification": enc_cls,
         "manual_real_unencrypted_breakdown": unenc_breakdown,
         "manual_real_case_summary": case_summary,
