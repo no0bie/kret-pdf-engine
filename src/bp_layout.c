@@ -2551,9 +2551,36 @@ static int bp_dh_order(const bp_text_span *spans, int n, int *ord) {
     for (int i = 0; i < n; i++) ord[i] = i;
     if (n <= 1) return 0;
     DhSpan *d = (DhSpan *)malloc((size_t)n * sizeof(DhSpan));
-    DhJoin *joins = (DhJoin *)malloc((size_t)n * sizeof(DhJoin));
-    if (!d || !joins) { free(d); free(joins); return -1; }
+    if (!d) return -1;
     for (int i = 0; i < n; i++) bp_dh_load(&spans[i], &d[i]);
+
+    /* Most pages have no hyphen-bearing span at all.  They need neither the
+     * join array nor the all-pairs scan below: the identity order is already
+     * the result.  Large tables (thousands of spans) otherwise make every
+     * search pay for an O(n^2) scan that can never add a join. */
+    int n_only = 0, have_ends = 0;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].text) continue;
+        if (d[i].only_hyph) n_only++;
+        else if (d[i].ends_hyph) have_ends = 1;
+    }
+    if (n_only == 0 && !have_ends) { free(d); return 0; }
+
+    /* Index the standalone "-" spans once instead of rescanning every span
+     * for each word.  Their right-neighbour test is independent of the word
+     * being paired, so evaluate it once as well.  Both preserve the original
+     * ascending-index visit order and return exactly the same joins. */
+    int *only = NULL, *only_right = NULL;
+    if (n_only > 0) {
+        only = (int *)malloc((size_t)n_only * sizeof(int));
+        only_right = (int *)malloc((size_t)n_only * sizeof(int));
+        if (!only || !only_right) { free(d); free(only); free(only_right); return -1; }
+        int k = 0;
+        for (int i = 0; i < n; i++) if (d[i].text && d[i].only_hyph) only[k++] = i;
+        for (k = 0; k < n_only; k++) only_right[k] = bp_dh_has_right_neighbour(d, n, only[k]);
+    }
+    DhJoin *joins = (DhJoin *)malloc((size_t)n * sizeof(DhJoin));
+    if (!joins) { free(d); free(only); free(only_right); return -1; }
     int nj = 0;
     for (int i = 0; i < n; i++) {
         if (!d[i].text || d[i].only_hyph) continue;
@@ -2565,12 +2592,12 @@ static int bp_dh_order(const bp_text_span *spans, int n, int *ord) {
             /* A hyphen drawn as its own span right after the word (e.g.
              * "Schmitt" + "-" at the line end).  It must be the last piece on
              * the line and touch the word it ends. */
-            for (int j = 0; j < n; j++) {
-                if (j == i || !d[j].only_hyph) continue;
+            for (int k = 0; k < n_only; k++) {
+                int j = only[k];
                 if (!bp_dh_same_line(&d[i], &d[j])) continue;
                 if (d[j].x1 <= d[i].x1 + BP_LG_GAP_EPS) continue;
                 if (d[j].x0 - d[i].x1 > bp_dh_gap_thr(&d[i], &d[j]) + BP_LG_GAP_EPS) continue;
-                if (bp_dh_has_right_neighbour(d, n, j)) continue;
+                if (only_right[k]) continue;
                 carrier = j; hyph_span = j;
                 break;
             }
@@ -2585,6 +2612,8 @@ static int bp_dh_order(const bp_text_span *spans, int n, int *ord) {
         nj++;
     }
     free(d);
+    free(only);
+    free(only_right);
     for (int k = 0; k < nj; k++) {
         int seq[2], ns = 0;
         if (joins[k].hyph_span >= 0) seq[ns++] = joins[k].hyph_span;
@@ -2612,15 +2641,39 @@ static int bp_dh_order(const bp_text_span *spans, int n, int *ord) {
     return 0;
 }
 
+/* Put one page's spans into the dehyphenation segment order in place.  The
+ * order depends only on the page, so the search loop applies it once before
+ * offering the page to the cache; cached hits then skip the scan entirely.
+ * Returns 0 (including when no joins exist) or -1 on allocation failure. */
+static int bp_dehyphenate_spans(bp_text_span *spans, int count) {
+    if (!spans || count <= 1) return 0;
+    int *ord = (int *)malloc((size_t)count * sizeof(int));
+    if (!ord) return -1;
+    if (bp_dh_order(spans, count, ord) != 0) { free(ord); return -1; }
+    int changed = 0;
+    for (int i = 0; i < count; i++) if (ord[i] != i) { changed = 1; break; }
+    if (!changed) { free(ord); return 0; }
+    bp_text_span *tmp = (bp_text_span *)malloc((size_t)count * sizeof(bp_text_span));
+    if (!tmp) { free(ord); return -1; }
+    for (int i = 0; i < count; i++) tmp[i] = spans[ord[i]];
+    memcpy(spans, tmp, (size_t)count * sizeof(bp_text_span));
+    free(tmp);
+    free(ord);
+    return 0;
+}
+
 /* Build the normalized base stream and the two optional-hyphen views for one
- * page's already ordered spans.  Returns 0 or -1 on allocation failure. */
-static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count, int want_literal) {
+ * page's already ordered spans.  want_dehyphen is 0 when the caller already
+ * applied bp_dehyphenate_spans() to the spans (fresh pages and cache hits).
+ * Returns 0 or -1 on allocation failure. */
+static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
+                            int want_literal, int want_dehyphen) {
     memset(pi, 0, sizeof(*pi));
     pi->spans = spans;
     pi->segs = (Seg *)calloc((size_t)(count > 0 ? count : 1), sizeof(Seg));
     if (!pi->segs) return -1;
     int *ord = NULL;
-    if (count > 1) {
+    if (want_dehyphen && count > 1) {
         ord = (int *)malloc((size_t)count * sizeof(int));
         if (!ord) return -1;
         if (bp_dh_order(spans, count, ord) != 0) { free(ord); return -1; }
@@ -2912,10 +2965,10 @@ static int bp_search_ordered(const bp_text_span *spans, int count,
                              const uint32_t *q, int qlen, int q_has_dash,
                              const int *pi_kmp, int page_idx, int max_hits,
                              bp_search_hit **hits, int *hit_len, int *hit_cap,
-                             int *hit_limit) {
+                             int *hit_limit, int want_dehyphen) {
     if (count <= 0 || !spans || qlen <= 0) return 0;
     PageIdx pi;
-    if (bp_pageidx_build(&pi, spans, count, q_has_dash) != 0) {
+    if (bp_pageidx_build(&pi, spans, count, q_has_dash, want_dehyphen) != 0) {
         bp_pageidx_free(&pi);
         return -1;
     }
@@ -2993,7 +3046,7 @@ int bp_layout_search_spans(const bp_text_span *spans, int count, const char *que
     bp_search_hit *hits = NULL;
     int hit_len = 0, hit_cap = 0, hit_limit = 0;
     int rc = bp_search_ordered(copy, count, q, qlen, q_has_dash, pi_kmp, 0, max_hits,
-                               &hits, &hit_len, &hit_cap, &hit_limit);
+                               &hits, &hit_len, &hit_cap, &hit_limit, 1);
     free(copy);
     free(pi_kmp);
     free(q);
@@ -3698,6 +3751,7 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
                 nspans = 0;
             }
         }
+        int want_dehyphen = 0;
         if (!cached) {
             bp_extract_report xr;
             memset(&xr, 0, sizeof(xr));
@@ -3717,12 +3771,21 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
                 continue;
             }
             if (nspans > 0) bp_layout_order(spans, nspans);
-            /* The cache keeps its own compact copy; the caller still owns
-             * these extracted spans and matches them directly. */
-            held = bp_sc_offer(sc, p, spans, nspans);
+            /* Dehyphenation is page-static: apply it once, before the page is
+             * packed.  Both this match and every later cache hit then index
+             * the spans without rescanning them.  If the one-time application
+             * cannot allocate, leave the page uncached and let the matcher do
+             * it as before. */
+            if (bp_dehyphenate_spans(spans, nspans) != 0) {
+                want_dehyphen = 1;
+            } else {
+                /* The cache keeps its own compact copy; the caller still owns
+                 * these extracted spans and matches them directly. */
+                held = bp_sc_offer(sc, p, spans, nspans);
+            }
         }
         int src = bp_search_ordered(spans, nspans, q, qlen, q_has_dash, pi_kmp, p, max_hits,
-                                    &hits, &hit_len, &hit_cap, &hit_limit);
+                                    &hits, &hit_len, &hit_cap, &hit_limit, want_dehyphen);
         if (held) bp_sc_release(sc, held);
         if (cached) {
             if (packed) free(spans); /* direct hits point into the retained blob */
