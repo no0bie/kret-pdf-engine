@@ -52,6 +52,16 @@
 #define BP_PC_MAX_COLORS 256u
 #define BP_PC_HASH_SLOTS 512u
 
+/* Keeps the partial-width scalar palette scan out of line on AVX2 builds so it
+ * keeps its own small frame and does not disturb the vector path's codegen. */
+#if defined(_MSC_VER)
+#define BP_PC_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define BP_PC_NOINLINE __attribute__((noinline))
+#else
+#define BP_PC_NOINLINE
+#endif
+
 /* Cost gate.  Images smaller than this get the original lazy admission
  * (fingerprint on first sight, retain on the second) because their store and
  * re-render costs are both too small to measure reliably.  Larger images are
@@ -318,15 +328,62 @@ static bool pc_tile_high_color(const uint8_t *p0, size_t row_bytes, int cw, int 
     return false;
 }
 
-/* Exact palette scan: true when the tile has at most 256 distinct colours,
- * filling colours[0..ncol) and one byte index per pixel in idx (tile-local
- * row-major order with stride cw). */
-static bool pc_tile_palette(const uint8_t *p0, size_t row_bytes, int cw, int ch,
-                            uint32_t *colors, uint8_t *idx, unsigned *ncol_out) {
+#if defined(__AVX2__)
+/* Plain scalar palette scan for partial-width tiles (cw < BP_PC_TILE).  Those
+ * rows hold fewer vector groups and often end in a scalar tail, and on
+ * rendered pages the seed and vector compares cost them 8-29% more than this
+ * loop, so they skip the vector path entirely.  Output order and index bytes
+ * are identical to the vector path, and generic builds run the same loop. */
+static BP_PC_NOINLINE bool pc_tile_palette_scalar(const uint8_t *p0, size_t row_bytes, int cw, int ch,
+                                                  uint32_t *colors, uint8_t *idx, unsigned *ncol_out) {
     uint32_t keys[BP_PC_HASH_SLOTS];
     uint16_t vals[BP_PC_HASH_SLOTS];
     memset(vals, 0xFF, sizeof(vals));
     unsigned ncol = 0;
+    for (int y = 0; y < ch; y++) {
+        const uint8_t *row = p0 + (size_t)y * row_bytes;
+        uint8_t *irow = idx + (size_t)y * (size_t)cw;
+        for (int x = 0; x < cw; x++) {
+            uint32_t c = pc_ld32(row + (size_t)x * 4u);
+            uint32_t slot = (c * 2654435761u) >> 23;
+            int found = -1;
+            while (vals[slot] != 0xFFFFu) {
+                if (keys[slot] == c) {
+                    found = (int)vals[slot];
+                    break;
+                }
+                slot = (slot + 1u) & (BP_PC_HASH_SLOTS - 1u);
+            }
+            if (found < 0) {
+                if (ncol >= BP_PC_MAX_COLORS) return false;
+                found = (int)ncol;
+                keys[slot] = c;
+                vals[slot] = (uint16_t)ncol;
+                colors[ncol++] = c;
+            }
+            irow[x] = (uint8_t)found;
+        }
+    }
+    *ncol_out = ncol;
+    return true;
+}
+#endif
+
+/* Exact palette scan: true when the tile has at most 256 distinct colours,
+ * filling colours[0..ncol) and one byte index per pixel in idx (tile-local
+ * row-major order with stride cw).  The vector run test only serves full
+ * BP_PC_TILE-wide tiles; every partial-width tile takes the scalar scan. */
+static bool pc_tile_palette(const uint8_t *p0, size_t row_bytes, int cw, int ch,
+                            uint32_t *colors, uint8_t *idx, unsigned *ncol_out) {
+#if defined(__AVX2__)
+    if (cw < BP_PC_TILE)
+        return pc_tile_palette_scalar(p0, row_bytes, cw, ch, colors, idx, ncol_out);
+#endif
+    uint32_t keys[BP_PC_HASH_SLOTS];
+    uint16_t vals[BP_PC_HASH_SLOTS];
+    memset(vals, 0xFF, sizeof(vals));
+    unsigned ncol = 0;
+#if defined(__AVX2__)
     /* Seed the first colour so the vector run test can use it before the
      * scalar scan reaches it.  Palette order is unchanged. */
     const uint32_t first_c = pc_ld32(p0);
@@ -335,6 +392,7 @@ static bool pc_tile_palette(const uint8_t *p0, size_t row_bytes, int cw, int ch,
     vals[first_slot] = 0;
     colors[0] = first_c;
     ncol = 1;
+#endif
     for (int y = 0; y < ch; y++) {
         const uint8_t *row = p0 + (size_t)y * row_bytes;
         uint8_t *irow = idx + (size_t)y * (size_t)cw;
