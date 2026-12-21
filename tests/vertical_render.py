@@ -618,6 +618,7 @@ def main():
         if keep:
             (keep / f"{name}.pdf").write_bytes(pdf)
             (keep / f"{name}.ours.pgm").write_bytes(b"P5\n%d %d\n255\n" % (w, h) + ours)
+        info["ours"] = ours
         gs = gs_render(pdf, keep, name, w, h)
         if gs is not None:
             gb, ob = ink_bbox(gs, w, h), ink_bbox(ours, w, h)
@@ -627,7 +628,7 @@ def main():
                 assert abs(a - b) <= bbox_tol, f"{name}: ink bbox ours={ob} gs={gb} ({k})"
             iou = mask_iou(gs, ours)
             assert iou >= min_iou, f"{name}: ink mask IoU vs Ghostscript {iou:.3f} < {min_iou}"
-            info["gs"], info["ours"] = gs, ours
+            info["gs"] = gs
             info["iou"] = iou
         return info
 
