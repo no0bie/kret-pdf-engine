@@ -327,10 +327,64 @@ static bool pc_tile_palette(const uint8_t *p0, size_t row_bytes, int cw, int ch,
     uint16_t vals[BP_PC_HASH_SLOTS];
     memset(vals, 0xFF, sizeof(vals));
     unsigned ncol = 0;
+    /* Seed the first colour so the vector run test can use it before the
+     * scalar scan reaches it.  Palette order is unchanged. */
+    const uint32_t first_c = pc_ld32(p0);
+    uint32_t first_slot = (first_c * 2654435761u) >> 23;
+    keys[first_slot] = first_c;
+    vals[first_slot] = 0;
+    colors[0] = first_c;
+    ncol = 1;
     for (int y = 0; y < ch; y++) {
         const uint8_t *row = p0 + (size_t)y * row_bytes;
         uint8_t *irow = idx + (size_t)y * (size_t)cw;
-        for (int x = 0; x < cw; x++) {
+        int x = 0;
+#if defined(__AVX2__)
+        const __m256i vfirst = _mm256_set1_epi32((int)first_c);
+        uint32_t prev_c = first_c;
+        uint16_t prev_idx = 0;
+        for (; x + 8 <= cw; x += 8) {
+            __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(row + (size_t)x * 4u));
+            int mf = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, vfirst)));
+            if (mf == 0xFF) {
+                uint64_t z = 0;
+                memcpy(irow + x, &z, 8u);
+                prev_c = first_c;
+                prev_idx = 0;
+                continue;
+            }
+            __m256i vprev = _mm256_set1_epi32((int)prev_c);
+            if (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, vprev))) == 0xFF) {
+                uint64_t rep = 0x0101010101010101ULL * (uint64_t)prev_idx;
+                memcpy(irow + x, &rep, 8u);
+                continue;
+            }
+            /* Mixed eight-pixel group: exact scalar hash for each pixel. */
+            for (int k = 0; k < 8; k++) {
+                uint32_t c = pc_ld32(row + (size_t)(x + k) * 4u);
+                uint32_t slot = (c * 2654435761u) >> 23;
+                int found = -1;
+                while (vals[slot] != 0xFFFFu) {
+                    if (keys[slot] == c) {
+                        found = (int)vals[slot];
+                        break;
+                    }
+                    slot = (slot + 1u) & (BP_PC_HASH_SLOTS - 1u);
+                }
+                if (found < 0) {
+                    if (ncol >= BP_PC_MAX_COLORS) return false;
+                    found = (int)ncol;
+                    keys[slot] = c;
+                    vals[slot] = (uint16_t)ncol;
+                    colors[ncol++] = c;
+                }
+                irow[x + k] = (uint8_t)found;
+            }
+            prev_c = pc_ld32(row + (size_t)(x + 7) * 4u);
+            prev_idx = irow[x + 7];
+        }
+#endif
+        for (; x < cw; x++) {
             uint32_t c = pc_ld32(row + (size_t)x * 4u);
             uint32_t slot = (c * 2654435761u) >> 23;
             int found = -1;
