@@ -1,0 +1,1681 @@
+{
+ "schema": "bestpdf.arena-5173c6d/v1",
+ "generated_at": "2026-12-21T02:12:25Z",
+ "anonymized": true,
+ "anonymized_scope": "commit ids, public pdf-arena reader/test/session ids and sha256 hashes only; no paths, relpaths, hostnames, usernames, argv/cwd or private document names",
+ "omitted": [
+  "absolute and scratch paths",
+  "host kernel version",
+  "hostname and username",
+  "argv and cwd",
+  "raw machine strings and raw result lines",
+  "scratch helper scripts"
+ ],
+ "arena": {
+  "repo": "https://github.com/devruso-php-caca/pdf-arena",
+  "commit": "a667c1006ad224b25ea861259175b6e4922a9024",
+  "commit_subject": "Mediciones de goPDF 0.1.2 (PR #33): el mismo dibujo, interactividad 0,75",
+  "seed": 836952754,
+  "harness_sources_sha256": {
+   "arena.py": "ae3498ae8f943243687324a758bc7b7805d4a616fd6d5e2ce1797b8c5a21b6c1",
+   "interactividad.py": "ec7357de2b7e2015a56c866d08ec6d694713d83023fc640e995254ceb9709b4e",
+   "estabilidad.py": "e050baf471a20ec993f0527849edf01675a012625aa40bad9af0c5b63347512f",
+   "conformidad.py": "e39ef34e454748497e580e1dec7f47e783260dba50813aa5bccec35aadebf447",
+   "kret_pdf_engine.c": "345197253d9527ba14a5338dfdf9c107bc1fa984a0396270f589704c790081ac",
+   "CMakeLists.txt": "5efb306d4d4aec4ccb4ae14b74a7dec257a47868f468400e1649d37728ad6bee"
+  },
+  "adapter_modified": false,
+  "corpora": {
+   "monsters": "official generar.py todos, seed 836952754, 13 PDFs (reused read-only from the local latest-arena inputs)",
+   "hostil": "official hostil.py todos, default seed 20261220, 24 structural + 150 fuzz PDFs generated in scratch",
+   "conforme": "official conforme.py todos, 33 fixture PDFs generated in scratch"
+  }
+ },
+ "candidate": {
+  "kind": "git-archive",
+  "requested": "5173c6d",
+  "resolved_commit": "5173c6d9082b1147df576b76bdf17ebe93ffda62",
+  "subject": "Integrate standalone CFF, Type 1 and stb_truetype embedded outlines",
+  "commit_date": "2026-12-21T03:02:59+01:00",
+  "archive_sha256": "74d46df4a38a5fe21fe8996e3d65d490fad89b55e26942535651c353da422619",
+  "archive_file_count": 163,
+  "snapshot_digest_sha256": "23b709d15dfa8681aa925c1641a9c567207f7ad1f2459e7a40fc06c62938d8b7",
+  "snapshot_digest_method": "sha256 over sorted lines '<file sha256>  ./relative/path' of all archive files",
+  "engine_version_string": "0.1.0 (5173c6d)"
+ },
+ "build": {
+  "role": "official-comparable stock Arena build",
+  "via": "unmodified medir/adaptadores/kret-pdf-engine CMakeLists (FetchContent local source, no network)",
+  "build_type": "Release",
+  "compiler": "GCC 16.2.1",
+  "optional_libs": {
+   "freetype": false,
+   "openjpeg": false,
+   "jbig2dec": false,
+   "lcms2": false
+  },
+  "binary_sha256": "10fea79e47872831cfd6775f30831331822275b304a10cab496297e5a3b2e58a",
+  "linked_libs": [
+   "libm.so.6",
+   "libz.so.1",
+   "libc.so.6"
+  ],
+  "asan_ubsan_binary_sha256": "44edd05ebbb56fa54c6c9dd9cb62a5bd3290eb73f779ed17f8693b917bd45bdf",
+  "asan_ubsan_flags": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+  "supplementary_full_optional_libs_build": {
+   "official_comparable": false,
+   "role": "limitation check only; engine defaults (freetype, openjpeg, jbig2dec, lcms2 ON) + unmodified adapter compiled against static library",
+   "binary_sha256": "80d4f92200054336feddd0c3becd2398a191e0a92be0d0f2ee1c18601af144d1",
+   "linked_optional_libs": [
+    "libfreetype.so.6",
+    "libopenjp2.so.7",
+    "libjbig2dec.so.0",
+    "liblcms2.so.2"
+   ],
+   "conformance": "33/33",
+   "credited_in_score": false
+  }
+ },
+ "environment": {
+  "system": "Linux",
+  "machine": "x86_64",
+  "cpu_model": "AMD Ryzen 9 5950X 16-Core Processor",
+  "logical_cpus": 32,
+  "memory_gib": 125,
+  "python": "3.14.10",
+  "official_limits": {
+   "performance_timeout_s": 300,
+   "memory_cap_gib": 24,
+   "interactivity_timeout_s": 120,
+   "stability_timeout_s": 45,
+   "stability_fuzz_cases": 150
+  }
+ },
+ "formulas": {
+  "rendimiento": "R/15: R = sessions with official arena.py class ok, over the 15 official sessions (12 monsters at 1000 px: 12 portada + infinito aleatoria 982335 + infinito honda 999999 + babel zoom p2); one process per session; 300 s timeout and 24 GiB memory cap.",
+  "interactividad": "I = mean(nota_scroll, nota_salto, nota_zoom, nota_gigante); nota(ms, good, bad) = 1 if ms <= good, 0 if ms >= bad, else (ln(bad)-ln(ms))/(ln(bad)-ln(good)); budgets good/bad in ms: scroll 2/50, salto 10/300, zoom 15/500, gigante 300/15000. scroll = median of pages 2..12 of a 12-page pergamino run at 1000 px, salto = first cold page of that run, zoom = pergamino p1 at 4000 px, gigante = abismo p1 at 1000 px. 3 independent official runs; axis value = median of the 3 official run scores.",
+  "fidelidad": "F = mean over the 8 reference sessions with dif != null of max(0, 1 - dif/16); dif = round(mean(abs(render - reference)), 3) over all RGB channel samples 0..255; reference sessions = babel:portada, babel:zoom, oraculo:portada, firmamento:portada, enigma:portada, guiones:portada, ovillo:portada, cebolla:portada. Sessions without a reference (dif null) are excluded, not scored as zero.",
+  "estabilidad": "E/24: official visor.js estEfectivo per structural case over normal and ASan/UBSan cells: worst state by aguanta(0) < memoria(1) < cuelgue(2) < cierre(3); if any sanitizer report exists, effective state at least cierre; stable iff effective state aguanta and no sanitizer report. Fuzz (150 cases normal + 150 ASan) is reported but not part of the axis numerator.",
+  "conformidad": "C/33: count of official conformidad tests with clase == bien (measured centre RGB close to target with dif <= 16, official conformidad.py); failures class mal, sin_salida, cierre, cuelgue or memoria do not count.",
+  "media": "mean of the five axis fractions R/15, I, F, E/24, C/33; all five are measured for this candidate (no axis omitted or weighted differently)."
+ },
+ "score": {
+  "components": {
+   "rendimiento": {
+    "numerator": 15,
+    "denominator": 15,
+    "fraction": 1.0,
+    "percent": 100.0
+   },
+   "interactividad": {
+    "fraction": 0.956237560624,
+    "percent": 95.623756,
+    "runs": 3
+   },
+   "fidelidad": {
+    "numerator": 7.524375,
+    "denominator": 8,
+    "fraction": 0.940546875,
+    "percent": 94.054688
+   },
+   "estabilidad": {
+    "numerator": 24,
+    "denominator": 24,
+    "fraction": 1.0,
+    "percent": 100.0
+   },
+   "conformidad": {
+    "numerator": 33,
+    "denominator": 33,
+    "fraction": 1.0,
+    "percent": 100.0
+   }
+  },
+  "media_fraction": 0.979356887125,
+  "media_percent": 97.935689,
+  "rank_if_inserted_public": 1,
+  "published_kret_media_percent": 89.565119,
+  "delta_vs_published_kret_points": 8.370569
+ },
+ "performance": {
+  "cases_ok": 15,
+  "cases_total": 15,
+  "axis_fraction": 1.0,
+  "sum_real_s": 18.518,
+  "sum_page_s": 18.4,
+  "sum_cpu_s": 234.806,
+  "max_rss_mb": 209.7,
+  "sessions": [
+   {
+    "id": "fractal:portada",
+    "pdf": "fractal",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 7.2e-05,
+    "page_s": 0.022091,
+    "real_s": 0.025,
+    "cpu_s": 0.08,
+    "rss_mb": 38.0,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "543c95bf843c7880f9c5fcd6b3eb0d5efec40633da0797aaf0a244ca9d69e6af",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "gigapixel:portada",
+    "pdf": "gigapixel",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 0.004053,
+    "page_s": 1.425348,
+    "real_s": 1.433,
+    "cpu_s": 15.138,
+    "rss_mb": 123.4,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "86c0f56b50e71b580fd63084cefab6dedef1d55e382194846e5bdd07b7d9a33f",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "abismo:portada",
+    "pdf": "abismo",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 0.000105,
+    "page_s": 0.430993,
+    "real_s": 0.436,
+    "cpu_s": 3.131,
+    "rss_mb": 209.7,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "32f1b0cdabdf1319e634bd2aa999c51caf0987aae645d1821fe6f83bcc461ed6",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "malla:portada",
+    "pdf": "malla",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 8.6e-05,
+    "page_s": 0.145132,
+    "real_s": 0.15,
+    "cpu_s": 1.506,
+    "rss_mb": 71.4,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "ded05e8c0df65344f39cf44d8e107567791831f94e025ddfa13635ba944444cb",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "infinito:portada",
+    "pdf": "infinito",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 0.021639,
+    "page_s": 0.01778,
+    "real_s": 0.042,
+    "cpu_s": 0.247,
+    "rss_mb": 79.7,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "987e92105970afa2ebd57bc7972480841ca371bec84865ca75cbccff7d793b90",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "babel:portada",
+    "pdf": "babel",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9e-05,
+    "page_s": 0.005745,
+    "real_s": 0.008,
+    "cpu_s": 0.01,
+    "rss_mb": 43.8,
+    "limit_s": 300.0,
+    "dif": 0.0,
+    "exact_pixel_fraction": 1.0,
+    "ppm_sha256": "d38aa3fb7d5c9057a83826320c482ccebe2c52675bf95d5af434da9d97db0fd2",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "oraculo:portada",
+    "pdf": "oraculo",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9e-05,
+    "page_s": 0.02376,
+    "real_s": 0.026,
+    "cpu_s": 0.236,
+    "rss_mb": 43.8,
+    "limit_s": 300.0,
+    "dif": 0.037,
+    "exact_pixel_fraction": 0.999393,
+    "ppm_sha256": "9b18720cab2597bf7657321bd6f8ebf88514a99dd9cfbe958d7d492c80bf705c",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "firmamento:portada",
+    "pdf": "firmamento",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 8.4e-05,
+    "page_s": 0.078009,
+    "real_s": 0.08,
+    "cpu_s": 1.011,
+    "rss_mb": 43.8,
+    "limit_s": 300.0,
+    "dif": 0.012,
+    "exact_pixel_fraction": 0.999402,
+    "ppm_sha256": "43a06d527a20dff9bfd3f1d2e82a858597a46c4e92eadf1f0975426cc8537800",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "enigma:portada",
+    "pdf": "enigma",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9.2e-05,
+    "page_s": 9.327647,
+    "real_s": 9.33,
+    "cpu_s": 147.21,
+    "rss_mb": 66.3,
+    "limit_s": 300.0,
+    "dif": 0.0,
+    "exact_pixel_fraction": 0.999752,
+    "ppm_sha256": "edb2a2f420947e892875e925a3bfcd645cd2146712725a1630869b12059e390d",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "guiones:portada",
+    "pdf": "guiones",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9.4e-05,
+    "page_s": 0.006039,
+    "real_s": 0.008,
+    "cpu_s": 0.028,
+    "rss_mb": 43.8,
+    "limit_s": 300.0,
+    "dif": 0.0,
+    "exact_pixel_fraction": 0.999936,
+    "ppm_sha256": "1523843938bde5dd270cef67e93e54f097b67d61162b11f9bad31c51b155d934",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "ovillo:portada",
+    "pdf": "ovillo",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 0.0001,
+    "page_s": 5.157078,
+    "real_s": 5.166,
+    "cpu_s": 62.606,
+    "rss_mb": 186.5,
+    "limit_s": 300.0,
+    "dif": 6.399,
+    "exact_pixel_fraction": 0.330919,
+    "ppm_sha256": "e557cbaa4b13a4227feddd2e69be324c159a63c0b2ad7ff553daea337362d083",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "cebolla:portada",
+    "pdf": "cebolla",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 0.000101,
+    "page_s": 1.610107,
+    "real_s": 1.613,
+    "cpu_s": 1.769,
+    "rss_mb": 55.8,
+    "limit_s": 300.0,
+    "dif": 1.162,
+    "exact_pixel_fraction": 0.568337,
+    "ppm_sha256": "15457d74eb33f75c98ea38006843bdac63f7a2ea6385a64d09713a428c5a7d99",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "infinito:aleatoria",
+    "pdf": "infinito",
+    "session": "aleatoria",
+    "page": 982335,
+    "state": "ok",
+    "open_s": 0.021392,
+    "page_s": 0.068709,
+    "real_s": 0.093,
+    "cpu_s": 0.848,
+    "rss_mb": 79.1,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "7a1a29fe8d6c6cd45d8c7d468504f3dd946055422cf9a4e52e4267cc82cbc320",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "infinito:honda",
+    "pdf": "infinito",
+    "session": "honda",
+    "page": 999999,
+    "state": "ok",
+    "open_s": 0.021702,
+    "page_s": 0.065963,
+    "real_s": 0.09,
+    "cpu_s": 0.861,
+    "rss_mb": 80.8,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "589f33b3059911f57634805a457e57722e37a933f4c30db24071901258399223",
+    "engine": "0.1.0 (5173c6d)"
+   },
+   {
+    "id": "babel:zoom",
+    "pdf": "babel",
+    "session": "zoom",
+    "page": 2,
+    "state": "ok",
+    "open_s": 9.4e-05,
+    "page_s": 0.015659,
+    "real_s": 0.018,
+    "cpu_s": 0.125,
+    "rss_mb": 43.8,
+    "limit_s": 300.0,
+    "dif": 0.0,
+    "exact_pixel_fraction": 1.0,
+    "ppm_sha256": "e448da6f9e2b22409b71021d5e1e8ab2dde56fcd1f321016522dffc139bc47aa",
+    "engine": "0.1.0 (5173c6d)"
+   }
+  ]
+ },
+ "fidelity": {
+  "reference_sessions_attempted": 8,
+  "reference_sessions_total": 8,
+  "FID_D": 16,
+  "sum_closeness": 7.524375,
+  "axis_fraction": 0.940546875,
+  "axis_percent": 94.054688,
+  "sessions": [
+   {
+    "id": "babel:portada",
+    "dif": 0.0,
+    "score": 1.0,
+    "exact_pixel_fraction": 1.0
+   },
+   {
+    "id": "oraculo:portada",
+    "dif": 0.037,
+    "score": 0.9976875,
+    "exact_pixel_fraction": 0.999393
+   },
+   {
+    "id": "firmamento:portada",
+    "dif": 0.012,
+    "score": 0.99925,
+    "exact_pixel_fraction": 0.999402
+   },
+   {
+    "id": "enigma:portada",
+    "dif": 0.0,
+    "score": 1.0,
+    "exact_pixel_fraction": 0.999752
+   },
+   {
+    "id": "guiones:portada",
+    "dif": 0.0,
+    "score": 1.0,
+    "exact_pixel_fraction": 0.999936
+   },
+   {
+    "id": "ovillo:portada",
+    "dif": 6.399,
+    "score": 0.6000625,
+    "exact_pixel_fraction": 0.330919
+   },
+   {
+    "id": "cebolla:portada",
+    "dif": 1.162,
+    "score": 0.927375,
+    "exact_pixel_fraction": 0.568337
+   },
+   {
+    "id": "babel:zoom",
+    "dif": 0.0,
+    "score": 1.0,
+    "exact_pixel_fraction": 1.0
+   }
+  ]
+ },
+ "interactivity": {
+  "runs": [
+   {
+    "run": 1,
+    "fecha": "2026-12-21T03:07:08",
+    "inter": 0.956406171131,
+    "inter_pct": 95.640617,
+    "notas": {
+     "scroll": 0.959293782,
+     "salto": 1.0,
+     "zoom": 0.950072654,
+     "gigante": 0.916258249
+    },
+    "ms": {
+     "scroll": 2.28,
+     "salto": 6.49,
+     "zoom": 17.87,
+     "gigante": 416.29
+    },
+    "estados": [
+     "ok",
+     "ok",
+     "ok"
+    ],
+    "abrir_ms": 0.2,
+    "zoom1000_ms": 6.26
+   },
+   {
+    "run": 2,
+    "fecha": "2026-12-21T03:07:09",
+    "inter": 0.94439109063,
+    "inter_pct": 94.439109,
+    "notas": {
+     "scroll": 0.924524526,
+     "salto": 1.0,
+     "zoom": 0.938501267,
+     "gigante": 0.91453857
+    },
+    "ms": {
+     "scroll": 2.55,
+     "salto": 7.88,
+     "zoom": 18.61,
+     "gigante": 419.1
+    },
+    "estados": [
+     "ok",
+     "ok",
+     "ok"
+    ],
+    "abrir_ms": 0.21,
+    "zoom1000_ms": 6.59
+   },
+   {
+    "run": 3,
+    "fecha": "2026-12-21T03:07:09",
+    "inter": 0.956237560624,
+    "inter_pct": 95.623756,
+    "notas": {
+     "scroll": 0.963408643,
+     "salto": 1.0,
+     "zoom": 0.953928667,
+     "gigante": 0.907612933
+    },
+    "ms": {
+     "scroll": 2.25,
+     "salto": 6.52,
+     "zoom": 17.63,
+     "gigante": 430.61
+    },
+    "estados": [
+     "ok",
+     "ok",
+     "ok"
+    ],
+    "abrir_ms": 0.2,
+    "zoom1000_ms": 6.76
+   }
+  ],
+  "run_scores": [
+   0.956406171131,
+   0.94439109063,
+   0.956237560624
+  ],
+  "median_run_score": 0.956237560624,
+  "median_run_score_percent": 95.623756,
+  "mean_run_score": 0.952344940795,
+  "mean_run_score_percent": 95.234494,
+  "score_from_median_latencies": 0.955976251487,
+  "score_from_median_latencies_percent": 95.597625,
+  "median_latencies_ms": {
+   "scroll": 2.28,
+   "salto": 6.52,
+   "zoom": 17.87,
+   "gigante": 419.1
+  },
+  "median_latency_notas": {
+   "scroll": 0.959293782,
+   "salto": 1.0,
+   "zoom": 0.950072654,
+   "gigante": 0.91453857
+  },
+  "aggregation": "axis value = median of the 3 independent official run scores (sorted 0.944391090630, 0.956237560624, 0.956406171131 -> 0.956237560624); all 3 runs kept, each scored by official interactividad.py puntuar()",
+  "axis_fraction": 0.956237560624,
+  "axis_percent": 95.623756
+ },
+ "stability": {
+  "cases_total": 24,
+  "cases_stable": 24,
+  "axis_fraction": 1.0,
+  "axis_percent": 100.0,
+  "normal": {
+   "aguanta": 24,
+   "nonpass": [],
+   "sanitizer_reports": 0
+  },
+  "asan": {
+   "aguanta": 24,
+   "nonpass": [],
+   "sanitizer_reports": 0
+  },
+  "fuzz": {
+   "n": 150,
+   "normal": {
+    "aguanta": 150,
+    "cierre": 0,
+    "cuelgue": 0,
+    "memoria": 0,
+    "sanitizer": 0
+   },
+   "asan": {
+    "aguanta": 150,
+    "cierre": 0,
+    "cuelgue": 0,
+    "memoria": 0,
+    "sanitizer": 0
+   },
+   "normal_worst": [],
+   "asan_worst": []
+  },
+  "cases": [
+   {
+    "id": "arbol_ciclo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.004,
+    "normal_rss_mb": 31.5,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.011,
+    "asan_rss_mb": 40.9,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "arbol_hondo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.054,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.267,
+    "asan_rss_mb": 323.8,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "prev_bucle",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.004,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.02,
+    "asan_rss_mb": 44.5,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "xrefstm_bucle",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.023,
+    "asan_rss_mb": 43.9,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "indice_desborde",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.005,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.022,
+    "asan_rss_mb": 44.6,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "longitud_enorme",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.004,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.021,
+    "asan_rss_mb": 45.1,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "objeto_circular",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.022,
+    "asan_rss_mb": 44.2,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "ancho_gigante",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.074,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.49,
+    "asan_rss_mb": 82.6,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "bomba_flate",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 5.003,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 5.519,
+    "asan_rss_mb": 46.7,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "flate_roto",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.004,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.022,
+    "asan_rss_mb": 44.2,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "ps4_pila",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.005,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.062,
+    "asan_rss_mb": 135.0,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "clip_hondo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 2.63,
+    "normal_rss_mb": 71.0,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 4.646,
+    "asan_rss_mb": 434.8,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "contenidos_pegados",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.006,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.024,
+    "asan_rss_mb": 46.7,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "nombre_largo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.004,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.021,
+    "asan_rss_mb": 44.4,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "xobject_recursivo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.075,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.137,
+    "asan_rss_mb": 286.1,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "indice_signo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.001,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.012,
+    "asan_rss_mb": 38.1,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "cmap_enorme",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.055,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.194,
+    "asan_rss_mb": 59.8,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "funcion_enorme",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.013,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.055,
+    "asan_rss_mb": 150.9,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "ccitt_gigante",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.029,
+    "asan_rss_mb": 46.3,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "jpeg_sin_huffman",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.011,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.058,
+    "asan_rss_mb": 95.5,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "guion_q",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.006,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.039,
+    "asan_rss_mb": 100.2,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "longitud_propia",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.005,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.026,
+    "asan_rss_mb": 46.3,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "xref_negativa",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.0,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.01,
+    "asan_rss_mb": 38.3,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "type3_anidado",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.029,
+    "normal_rss_mb": 32.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.067,
+    "asan_rss_mb": 133.6,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   }
+  ]
+ },
+ "conformance": {
+  "tests_total": 33,
+  "tests_bien": 33,
+  "axis_fraction": 1.0,
+  "axis_percent": 100.0,
+  "threshold_dif": 16,
+  "failing": [],
+  "tests": [
+   {
+    "id": "base_devicergb",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "capa_oculta",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "color_devicen",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "color_indexed",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "color_lab",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "color_separation",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_ascii85",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_asciihex",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_ccitt",
+    "clase": "bien",
+    "dif": 0.3
+   },
+   {
+    "id": "filtro_dct",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_flate_pred",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_lzw",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_rle",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "form_xobject",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_cff",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_truetype",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_type0",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_type1",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_type3",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "imagen_inline",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "patron_sombreado",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "patron_teselado",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_axial",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_radial",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type1",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type4",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type5",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type6",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type7",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "trans_alpha",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "trans_grupo",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "trans_multiply",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "trans_softmask",
+    "clase": "bien",
+    "dif": 0.3
+   }
+  ],
+  "supplementary_full_optional_libs": {
+   "official_comparable": false,
+   "binary_sha256": "80d4f92200054336feddd0c3becd2398a191e0a92be0d0f2ee1c18601af144d1",
+   "tests_bien": 33,
+   "tests_total": 33,
+   "axis_percent_if_used": 100.0,
+   "note": "not credited in score; independent cross-check with optional libraries ON gives the same 33/33 as the official-comparable stock build"
+  }
+ },
+ "public_score_comparator": {
+  "purpose": "Reproduce the public pdf-arena score at pinned commit a667c10 from its checked-in public datasets with the exact docs/visor.js formulas, then compare clean-archive 5173c6d local measurements against the published kret row and the published board. Insertion into the board is hypothetical, not a published rank.",
+  "source": {
+   "dataset_commit": "a667c1006ad224b25ea861259175b6e4922a9024",
+   "datasets": [
+    "docs/datos.js",
+    "docs/interactividad.js",
+    "docs/estabilidad.js",
+    "docs/conformidad.js"
+   ],
+   "formulas_source": "docs/visor.js (rendBien, estBien/estEfectivo, confBien, fidBien, interBien, seccionResumen media)",
+   "published_round": {
+    "seed": 836952754,
+    "updated": "2026-12-20",
+    "machine": "Apple M1 Pro, 32 GB",
+    "listings": 26,
+    "scored_readers": 25,
+    "excluded_listing": "vibepdf (emoji/sin medir, not scored)"
+   },
+   "validation": "Ported formulas reproduce published kret media 0.895651193182 (6th), leader boquitapdf 0.955997916667 (1st), and all 25 published rows; visor.js re-read: media = mean over non-null axes of rend/RTOT, est/ETOT, conf/CTOT, fid.media, inter; fid = per-session max(0, 1 - dif/FID_D) averaged over attempted reference sessions; estEfectivo = worst of estado/asan.estado by EST_PESO with sanitizer forcing cierre; conf = count clase bien."
+  },
+  "formula": "media = mean(rend/15, inter, fid, est/24, conf/33); fid = mean over attempted reference sessions of max(0, 1 - dif/16); inter = published 4-dp mean of the 4 log-latency notes; est = count of cases with estEfectivo stable (worst normal/ASan state aguanta and no sanitizer, sanitizer forces cierre); conf = count clase == bien (dif <= 16).",
+  "kret_published": {
+   "id": "kret-pdf-engine",
+   "name": "kret-pdf-engine 0.1.0 (arena-5f0974a)",
+   "rank": 6,
+   "board_size": 25,
+   "rend": 15,
+   "rend_den": 15,
+   "inter": 0.8218,
+   "fid": 0.940546875,
+   "fid_percent": 94.054687,
+   "est": 23,
+   "est_den": 24,
+   "conf": 25,
+   "conf_den": 33,
+   "media": 0.895651193182,
+   "media_percent": 89.565119
+  },
+  "candidate_5173c6d_local": {
+   "rend": 15,
+   "rend_den": 15,
+   "inter": 0.956237560624,
+   "inter_percent": 95.623756,
+   "fid": 0.940546875,
+   "fid_percent": 94.054688,
+   "est": 24,
+   "est_den": 24,
+   "conf": 33,
+   "conf_den": 33,
+   "media": 0.979356887125,
+   "media_percent": 97.935689,
+   "hypothetical_rank_if_inserted": 1,
+   "board_size_after_insertion": 26
+  },
+  "delta_candidate_minus_published_kret": {
+   "rend": 0,
+   "inter_fraction": 0.134437560624,
+   "inter_points": 13.443756,
+   "fid_fraction": 0.0,
+   "fid_points": 0.0,
+   "est_fraction": 0.041666666667,
+   "est_cases": 1,
+   "conf_fraction": 0.242424242424,
+   "conf_cases": 8,
+   "media_fraction": 0.083705693943,
+   "media_points": 8.370569
+  },
+  "hypothetical_insertion": {
+   "media_rank": 1,
+   "readers_above_on_media": [],
+   "gap_to_leader_points": 2.335897,
+   "rend_rank_note": "tied top with 15/15; 6 scored readers have 15/15 (+candidate = 7 of 26)",
+   "inter_rank": 2,
+   "readers_above_on_inter": [
+    "galgo"
+   ],
+   "fid_rank_note": "tied top with published kret at 94.054688%; 1 scored reader(s) at this value, none above",
+   "est_rank_note": "tied top with 24/24; 14 scored readers have 24/24 (+candidate = 15 of 26)",
+   "conf_rank": 1,
+   "conf_tied": 16,
+   "readers_above_on_conf": 0
+  },
+  "leaders": {
+   "media": {
+    "id": "boquitapdf",
+    "value": 0.955997916667,
+    "percent": 95.599792
+   },
+   "rendimiento": {
+    "value": 15,
+    "numerator": 15,
+    "denominator": 15,
+    "readers": [
+     "centollo",
+     "gopdf",
+     "kret-pdf-engine",
+     "laminapdf",
+     "pdfinitivo",
+     "teseo"
+    ]
+   },
+   "interactividad": {
+    "id": "galgo",
+    "value": 0.9622
+   },
+   "fidelidad": {
+    "value": 0.940546875,
+    "percent": 94.054688,
+    "readers": [
+     "kret-pdf-engine"
+    ]
+   },
+   "estabilidad": {
+    "value": 24,
+    "numerator": 24,
+    "denominator": 24,
+    "readers": [
+     "asscii",
+     "boquitapdf",
+     "darkline",
+     "galgo",
+     "ghostscript",
+     "gopdf",
+     "mupdf",
+     "pdfium",
+     "pdfkit",
+     "puntillista",
+     "quijote",
+     "sioyek",
+     "sumatrapdf",
+     "tinta"
+    ]
+   },
+   "conformidad": {
+    "value": 33,
+    "numerator": 33,
+    "denominator": 33,
+    "readers": [
+     "boquitapdf",
+     "centollo",
+     "darkline",
+     "ghostscript",
+     "mupdf",
+     "onlyoffice",
+     "pdfinitivo",
+     "pdfium",
+     "pdfkit",
+     "poppler",
+     "puntillista",
+     "sioyek",
+     "sumatrapdf",
+     "teseo",
+     "tinta",
+     "xpdf"
+    ]
+   }
+  },
+  "board": [
+   {
+    "rank": 1,
+    "id": "boquitapdf",
+    "media": 0.955997916667,
+    "media_percent": 95.599792,
+    "rend": 14,
+    "rend_den": 15,
+    "inter": 0.9205,
+    "fid": 0.92615625,
+    "fid_att": 8,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 2,
+    "id": "teseo",
+    "media": 0.947831354167,
+    "media_percent": 94.783135,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.8483,
+    "fid": 0.9325234375,
+    "fid_att": 8,
+    "est": 23,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 3,
+    "id": "pdfinitivo",
+    "media": 0.931853229167,
+    "media_percent": 93.185323,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.8593,
+    "fid": 0.8416328125,
+    "fid_att": 8,
+    "est": 23,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 4,
+    "id": "gopdf",
+    "media": 0.927228456439,
+    "media_percent": 92.722846,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.752,
+    "fid": 0.9144453125,
+    "fid_att": 8,
+    "est": 24,
+    "est_den": 24,
+    "conf": 32,
+    "conf_den": 33
+   },
+   {
+    "rank": 5,
+    "id": "laminapdf",
+    "media": 0.896240331439,
+    "media_percent": 89.624033,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.8377,
+    "fid": 0.7988046875,
+    "fid_att": 8,
+    "est": 21,
+    "est_den": 24,
+    "conf": 32,
+    "conf_den": 33
+   },
+   {
+    "rank": 6,
+    "id": "kret-pdf-engine",
+    "media": 0.895651193182,
+    "media_percent": 89.565119,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.8218,
+    "fid": 0.940546875,
+    "fid_att": 8,
+    "est": 23,
+    "est_den": 24,
+    "conf": 25,
+    "conf_den": 33
+   },
+   {
+    "rank": 7,
+    "id": "centollo",
+    "media": 0.877368020833,
+    "media_percent": 87.736802,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.7104,
+    "fid": 0.7597734375,
+    "fid_att": 8,
+    "est": 22,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 8,
+    "id": "quijote",
+    "media": 0.833747965368,
+    "media_percent": 83.374797,
+    "rend": 12,
+    "rend_den": 15,
+    "inter": 0.7254,
+    "fid": 0.673642857143,
+    "fid_att": 7,
+    "est": 24,
+    "est_den": 24,
+    "conf": 32,
+    "conf_den": 33
+   },
+   {
+    "rank": 9,
+    "id": "galgo",
+    "media": 0.825087294372,
+    "media_percent": 82.508729,
+    "rend": 14,
+    "rend_den": 15,
+    "inter": 0.9622,
+    "fid": 0.805660714286,
+    "fid_att": 7,
+    "est": 24,
+    "est_den": 24,
+    "conf": 14,
+    "conf_den": 33
+   },
+   {
+    "rank": 10,
+    "id": "anacleto",
+    "media": 0.726549971591,
+    "media_percent": 72.654997,
+    "rend": 13,
+    "rend_den": 15,
+    "inter": 0.6046,
+    "fid": 0.6576953125,
+    "fid_att": 8,
+    "est": 23,
+    "est_den": 24,
+    "conf": 18,
+    "conf_den": 33
+   },
+   {
+    "rank": 11,
+    "id": "darkline",
+    "media": 0.6986875,
+    "media_percent": 69.86875,
+    "rend": 6,
+    "rend_den": 15,
+    "inter": 0.9072,
+    "fid": 0.1862375,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 12,
+    "id": "mupdf",
+    "media": 0.653431666667,
+    "media_percent": 65.343167,
+    "rend": 8,
+    "rend_den": 15,
+    "inter": 0.4526,
+    "fid": 0.281225,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 13,
+    "id": "puntillista",
+    "media": 0.653191666667,
+    "media_percent": 65.319167,
+    "rend": 8,
+    "rend_den": 15,
+    "inter": 0.4514,
+    "fid": 0.281225,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 14,
+    "id": "pdfkit",
+    "media": 0.65143,
+    "media_percent": 65.143,
+    "rend": 5,
+    "rend_den": 15,
+    "inter": 0.6484,
+    "fid": 0.275416666667,
+    "fid_att": 3,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 15,
+    "id": "sumatrapdf",
+    "media": 0.627791666667,
+    "media_percent": 62.779167,
+    "rend": 5,
+    "rend_den": 15,
+    "inter": 0.5244,
+    "fid": 0.281225,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 16,
+    "id": "sioyek",
+    "media": 0.608253333333,
+    "media_percent": 60.825333,
+    "rend": 4,
+    "rend_den": 15,
+    "inter": 0.5392,
+    "fid": 0.2354,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 17,
+    "id": "tinta",
+    "media": 0.592278333333,
+    "media_percent": 59.227833,
+    "rend": 4,
+    "rend_den": 15,
+    "inter": 0.5283,
+    "fid": 0.166425,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 18,
+    "id": "ghostscript",
+    "media": 0.5905475,
+    "media_percent": 59.05475,
+    "rend": 6,
+    "rend_den": 15,
+    "inter": 0.3921,
+    "fid": 0.1606375,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 19,
+    "id": "churro",
+    "media": 0.587780378788,
+    "media_percent": 58.778038,
+    "rend": 11,
+    "rend_den": 15,
+    "inter": 0.1712,
+    "fid": 0.7237625,
+    "fid_att": 5,
+    "est": 22,
+    "est_den": 24,
+    "conf": 13,
+    "conf_den": 33
+   },
+   {
+    "rank": 20,
+    "id": "onlyoffice",
+    "media": 0.536848333333,
+    "media_percent": 53.684833,
+    "rend": 1,
+    "rend_den": 15,
+    "inter": 0.6022,
+    "fid": 0.140375,
+    "fid_att": 6,
+    "est": 21,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 21,
+    "id": "pdfium",
+    "media": 0.520266666667,
+    "media_percent": 52.026667,
+    "rend": 2,
+    "rend_den": 15,
+    "inter": 0.468,
+    "fid": 0.0,
+    "fid_att": 3,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 22,
+    "id": "poppler",
+    "media": 0.495206666667,
+    "media_percent": 49.520667,
+    "rend": 3,
+    "rend_den": 15,
+    "inter": 0.3177,
+    "fid": 0.0,
+    "fid_att": 2,
+    "est": 23,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 23,
+    "id": "xpdf",
+    "media": 0.481446666667,
+    "media_percent": 48.144667,
+    "rend": 3,
+    "rend_den": 15,
+    "inter": 0.2489,
+    "fid": 0.0,
+    "fid_att": 3,
+    "est": 23,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 24,
+    "id": "asscii",
+    "media": 0.466792121212,
+    "media_percent": 46.679212,
+    "rend": 0,
+    "rend_den": 15,
+    "inter": 0.7279,
+    "fid": 0.0,
+    "fid_att": 7,
+    "est": 24,
+    "est_den": 24,
+    "conf": 20,
+    "conf_den": 33
+   },
+   {
+    "rank": 25,
+    "id": "pdfjs",
+    "media": 0.455126060606,
+    "media_percent": 45.512606,
+    "rend": 2,
+    "rend_den": 15,
+    "inter": 0.2976,
+    "fid": 0.0,
+    "fid_att": 2,
+    "est": 21,
+    "est_den": 24,
+    "conf": 32,
+    "conf_den": 33
+   }
+  ]
+ },
+ "limitations": [
+  "Not the same engine build as the published round: published kret is 0.1.0 (arena-5f0974a) built by the official adapter from its tag; candidate is 0.1.0 (5173c6d) built by the same unmodified official adapter CMake path from clean git archive 5173c6d with KRET_PDF_ENGINE_REF=5173c6d and FetchContent disconnected. Hardware and OS differ too: published Apple M1 Pro / 32 GB (macOS), local Linux x86_64 on AMD Ryzen 9 5950X, 125 GiB, 32 logical CPUs. Absolute timings and interactivity are not hardware-normalised; deltas against the published kret row are indicative, not a same-machine A/B.",
+  "Performance is one official run of 15 sessions (12 monsters, 1000 px, one process per session), no repeated timing statistics or confidence intervals; interactivity is 3 independent official runs and the axis value is the median of the 3 official run scores. All measurement runs were executed sequentially, one at a time, with no other measurement job running; the host is a desktop with ordinary background daemons, so wall-clock interactivity latencies are not isolated from unrelated system load. Fidelity dif is time-independent.",
+  "Interactivity aggregation: 3 official run scores 0.944391090630, 0.956237560624, 0.956406171131; axis = median 0.956237560624 (95.623756%). Sensitivity: mean of run scores 0.952344941, score recomputed from per-subtest median latencies 0.955976251 (median ms scroll 2.28, salto 6.52, zoom 17.87, gigante 419.1). These alternatives change media by at most 0.0003 (0.03 percentage points). Local interactivity is much higher than published M1 Pro kret (82.18%), so the interactivity delta is machine- and build-dependent, not engine-only.",
+  "Conformance uses the stock official adapter build, whose CMakeLists forces KRET_PDF_FREETYPE, KRET_PDF_OPENJPEG, KRET_PDF_JBIG2DEC and KRET_PDF_LCMS2 OFF so the binary depends only on libm/libz/libc. With that official-comparable build 5173c6d scores 33/33: all tests clase bien, including the embedded-font tests (fuente_cff, fuente_truetype, fuente_type0, fuente_type1) that failed on the earlier aa8f0e0 archive with 29/33.",
+  "Supplementary, not part of the official-comparable score: the same clean 5173c6d archive built with the engine defaults (Freetype, OpenJPEG, jbig2dec, lcms2 all ON) and the unmodified adapter compiled against that static library (sha256 80d4f92200054336feddd0c3becd2398a191e0a92be0d0f2ee1c18601af144d1) also passes 33/33 conformance tests. That build is not the official adapter configuration and is intentionally not credited in the reported score.",
+  "Stability: official axis uses 24 structural hostile cases and the official estEfectivo rule across normal and ASan/UBSan binaries (worst of aguanta < memoria < cuelgue < cierre; any sanitizer report forces effective cierre). Normal and ASan builds both ended 24/24 aguanta with zero sanitizer reports, so 24/24. The 150-case fuzz batch is informational only (not part of the axis numerator): normal 150/150 aguanta, ASan 150/150 aguanta, zero sanitizer reports. The official repository does not build kret ASan; the ASan/UBSan binary here is a local build of the same archive via the official adapter CMake with -fsanitize=address,undefined and GCC 16.2.1, so sanitizer findings can differ with compiler/runtime versions.",
+  "Linux portability: official harness files are unmodified from a667c10 (hashes in arena.harness_sources_sha256). The runner only supplies Linux equivalents of pieces the official code implements for macOS: process-group RSS from /proc for the 24 GiB memory cut (official huella_grupo returns 0 on Linux), ru_maxrss KiB-to-bytes conversion (official expects macOS bytes), and a /proc CPU/memory string for maquina(). The performance run uses the existing read-only local_run.py driver verbatim, pointed at the local eval copy; its out/ directory symlinks the read-only generated seed-836952754 PDFs and reference PPMs and writes new outputs only in scratch. The latest-arena inputs were read-only and were not modified.",
+  "Public score comparator is reconstructed from the public docs/*.js datasets checked in at a667c10 (25 scored readers; 26 listings, vibepdf excluded as sin medir/emoji), not from a server API. Interactivity in that dataset is rounded to 4 decimals, has a single run per reader, and is from the published macOS round; the hypothetical insertion of 5173c6d into that board mixes machines and runs and is not a published rank.",
+  "Fidelity: dif values match the published kret row (arena-5f0974a) on all 8 reference sessions (dif 0.0, 0.037, 0.012, 0.0, 0.0, 6.399, 1.162, 0.0). Rendered PPM SHA-256 cross-check against the read-only a6ccc51 local outputs in the latest-arena inputs: 14 of 15 session PPMs byte-identical; firmamento:portada differs and matches the official reference closely (dif 0.012 vs 1.515 for a6ccc51), the same single differing hash as the aa8f0e0 run.",
+  "Where a number might be read two ways: reported media 97.935689% uses the median interactivity run score; published kret media 89.565119% is the official board value. Candidate would rank 1 of 26 if inserted (no published reader has media above it); it is 2.335897 points ahead of published leader boquitapdf (95.599792%) and 8.370569 points ahead of published kret. The board's own interactivity leader (galgo 96.22%) remains above the candidate's 95.62%.",
+  "Scratch only: all builds, corpora, logs and helpers live in the chat scratch area (path omitted); none of that path is stored in this JSON. Project working-tree inputs were read-only except writing this JSON; no commits were made."
+ ],
+ "notes": [
+  "Candidate computed from clean git archive 5173c6d (163 files, archive sha256 74d46df4a38a5fe21fe8996e3d65d490fad89b55e26942535651c353da422619, sorted content digest 23b709d15dfa8681aa925c1641a9c567207f7ad1f2459e7a40fc06c62938d8b7). Requested and resolved commit 5173c6d9082b1147df576b76bdf17ebe93ffda62.",
+  "Build: unmodified official adapter CMakeLists, cmake -S medir/adaptadores/kret-pdf-engine -B build -DCMAKE_BUILD_TYPE=Release -DKRET_PDF_ENGINE_FUENTE=<scratch>/src-5173c6d -DKRET_PDF_ENGINE_REF=5173c6d -DFETCHCONTENT_FULLY_DISCONNECTED=ON; binary sha256 10fea79e47872831cfd6775f30831331822275b304a10cab496297e5a3b2e58a; links only libm/libz/libc (optional libs OFF).",
+  "Official limits used: performance 300 s/case and 24 GiB memory cap; interactivity 120 s/process; stability 45 s/case, 24 GiB, 24 structural + 150 fuzz; conformance 33 fixtures. All official limits enforced.",
+  "Score summary: R 15/15, I 0.95623756 (median of 3 runs), F 0.940546875, E 24/24, C 33/33 -> media (mean of five normalised axes) 0.9793568871 = 97.935689%. Published kret (arena-5f0974a) 89.565119%, 6th of 25 scored -> candidate +8.370569 points, would be 1st.",
+  "No commits were made; this JSON is written as an ignored report file only."
+ ]
+}
