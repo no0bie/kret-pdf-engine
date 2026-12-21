@@ -124,15 +124,21 @@ documents are capped at `min(target_docs, usable_docs, target_pages)`.
   count using largest remainders with ties going to the earlier document, then
   capped at page count and redistributed the same way.
 
-**Which pages** (`stratified_pages(page_count, k)`): for `j = 0 .. k-1`
-ascending,
+**Which pages** (`stratified_pages(page_count, k)`): with `N = page_count`,
+the pages are split into `k` contiguous strata. For `j = 0 .. k-1`, the
+0-based half-open stratum is `[s_j, e_j)`, of size `m_j`, and the selected
+1-based page is its lower median:
 
-$$ p_j = 1 + \left\lfloor \frac{(j+1)\,N}{k} \right\rfloor - \left\lfloor \frac{N}{2k} \right\rfloor $$
+$$ s_j = \left\lfloor \frac{j\,N}{k} \right\rfloor, \qquad e_j = \left\lfloor \frac{(j+1)\,N}{k} \right\rfloor, \qquad m_j = e_j - s_j $$
 
-clamped to `[1, N]`, where `N` is the page count. This puts one sample in each
-equal stratum of the document, centred, with the first and last pages of a
-document included only when `k` is large relative to `N`. Pages are unique by
-construction and checked (in range, unique by `(sha256, page)`).
+$$ p_j = 1 + s_j + \left\lfloor \frac{m_j - 1}{2} \right\rfloor $$
+
+Stratum sizes are equal or differ by one, so `p_j` is the lower middle page of
+each stratum (for a one-page stratum, `1 + s_j`). This is exactly the formula
+in `run.py`'s `stratified_pages`. With `k = N` every page is selected,
+including the first and last; smaller `k` samples the lower median of each
+stratum. Pages are unique, strictly increasing and checked (in range, unique
+by `(sha256, page)`).
 
 The plan also records doc ids (`d000`, `d001`, ... in plan order), each
 document's chosen pages, and `plan.pages_per_doc` (`min`, `max`, `even`).
