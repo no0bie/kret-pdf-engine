@@ -11,6 +11,9 @@
 #include "bp_internal.h"
 #include "bp_pool.h"
 #include <ctype.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -556,7 +559,7 @@ static inline void composite_straight_px_u16(uint16_t *dst, float sr, float sg, 
     dst[3] = (uint16_t)(bp_clampf(tmp[3], 0.0f, 1.0f) * 32640.0f + 0.5f);
 }
 
-static inline void composite_straight_px_u8(uint8_t *dst, float sr, float sg, float sb,
+BP_ALWAYS_INLINE void composite_straight_px_u8(uint8_t *dst, float sr, float sg, float sb,
                                             float sa, bp_blend_mode bm) {
     if (sa <= 1e-7f) return;
     if (sa > 1.0f) sa = 1.0f;
@@ -2836,34 +2839,93 @@ static void *scanline_fill_worker(void *arg) {
                 }
             }
         } else if (max_tx >= min_tx) {
-            for (int px = min_tx; px <= max_tx; px++) {
-                float cov = row_cov[px] * 0.25f;
-                row_cov[px] = 0.0f;
-                if (cov <= 1e-6f) continue;
-                if (cov > 1.0f) cov = 1.0f;
-                size_t idx = row_off + (size_t)px;
-                if (t->clip_mask && !t->clip_mask[idx]) continue;
-                if (plain_u8) {
-                    float sa = t->a * cov;
-                    if (sa > 1.0f) sa = 1.0f;
-                    if (sa >= 0.9999f) {
-                        uint8_t *dst = &t->surf->rgba8_direct[idx * 4];
+            if (plain_u8 && !t->clip_mask && t->a == 1.0f) {
+                /* Opaque normal fill into straight RGBA8: full-coverage pixels
+                 * are four constant bytes.  Convert and clear the row coverage
+                 * eight pixels at a time and store a vector of those bytes when
+                 * the whole group is full; boundary and partial pixels keep the
+                 * exact scalar composite path. */
+                uint8_t *dst_row = t->surf->rgba8_direct + row_off * 4u;
+                uint32_t full_px = (uint32_t)full_r | ((uint32_t)full_g << 8) |
+                                   ((uint32_t)full_b << 16) | 0xFF000000u;
+                int px = min_tx;
+#if defined(__AVX2__)
+                const __m256 quarter = _mm256_set1_ps(0.25f);
+                const __m256 one = _mm256_set1_ps(1.0f);
+                const __m256 full_thresh = _mm256_set1_ps(0.9999f);
+                const __m256i fill_px = _mm256_set1_epi32((int)full_px);
+                const int end = max_tx + 1;
+                for (; px + 8 <= end; px += 8) {
+                    __m256 raw = _mm256_loadu_ps(&row_cov[px]);
+                    _mm256_storeu_ps(&row_cov[px], _mm256_setzero_ps());
+                    __m256 cov = _mm256_mul_ps(raw, quarter);
+                    if (_mm256_movemask_ps(_mm256_cmp_ps(_mm256_min_ps(cov, one),
+                                                         full_thresh, _CMP_GE_OQ)) == 0xFF) {
+                        _mm256_storeu_si256((__m256i *)(void *)(dst_row + (size_t)px * 4u), fill_px);
+                        continue;
+                    }
+                    float cv[8];
+                    _mm256_storeu_ps(cv, cov);
+                    for (int k = 0; k < 8; k++) {
+                        if (cv[k] <= 1e-6f) continue;
+                        float c = cv[k] > 1.0f ? 1.0f : cv[k];
+                        uint8_t *dst = dst_row + ((size_t)px + (size_t)k) * 4u;
+                        if (c >= 0.9999f) {
+                            dst[0] = full_r;
+                            dst[1] = full_g;
+                            dst[2] = full_b;
+                            dst[3] = 255u;
+                        } else {
+                            composite_straight_px_u8(dst, t->r, t->g, t->b, c, BP_BM_NORMAL);
+                        }
+                    }
+                }
+#endif
+                for (; px <= max_tx; px++) {
+                    float cov = row_cov[px] * 0.25f;
+                    row_cov[px] = 0.0f;
+                    if (cov <= 1e-6f) continue;
+                    if (cov > 1.0f) cov = 1.0f;
+                    uint8_t *dst = dst_row + (size_t)px * 4u;
+                    if (cov >= 0.9999f) {
                         dst[0] = full_r;
                         dst[1] = full_g;
                         dst[2] = full_b;
                         dst[3] = 255u;
-                        continue;
+                    } else {
+                        composite_straight_px_u8(dst, t->r, t->g, t->b, cov, BP_BM_NORMAL);
                     }
                 }
-                if (!t->surf->premul && t->surf->rgba) {
-                    composite_straight_px(&t->surf->rgba[idx * 4],
-                                          t->r, t->g, t->b, t->a * cov, t->bm);
-                } else if (!t->surf->premul && t->surf->rgba8_direct) {
-                    composite_straight_px_u8(&t->surf->rgba8_direct[idx * 4],
-                                             t->r, t->g, t->b, t->a * cov, t->bm);
-                } else {
-                    bp_composite_pixel(t->surf, (int)idx,
-                                       t->r, t->g, t->b, t->a * cov, t->bm);
+            } else {
+                for (int px = min_tx; px <= max_tx; px++) {
+                    float cov = row_cov[px] * 0.25f;
+                    row_cov[px] = 0.0f;
+                    if (cov <= 1e-6f) continue;
+                    if (cov > 1.0f) cov = 1.0f;
+                    size_t idx = row_off + (size_t)px;
+                    if (t->clip_mask && !t->clip_mask[idx]) continue;
+                    if (plain_u8) {
+                        float sa = t->a * cov;
+                        if (sa > 1.0f) sa = 1.0f;
+                        if (sa >= 0.9999f) {
+                            uint8_t *dst = &t->surf->rgba8_direct[idx * 4];
+                            dst[0] = full_r;
+                            dst[1] = full_g;
+                            dst[2] = full_b;
+                            dst[3] = 255u;
+                            continue;
+                        }
+                    }
+                    if (!t->surf->premul && t->surf->rgba) {
+                        composite_straight_px(&t->surf->rgba[idx * 4],
+                                              t->r, t->g, t->b, t->a * cov, t->bm);
+                    } else if (!t->surf->premul && t->surf->rgba8_direct) {
+                        composite_straight_px_u8(&t->surf->rgba8_direct[idx * 4],
+                                                 t->r, t->g, t->b, t->a * cov, t->bm);
+                    } else {
+                        bp_composite_pixel(t->surf, (int)idx,
+                                           t->r, t->g, t->b, t->a * cov, t->bm);
+                    }
                 }
             }
         }

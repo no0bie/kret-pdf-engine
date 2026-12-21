@@ -3882,6 +3882,18 @@ static inline float bp_smask_alpha(const bp_image_mask *mask,
     if (mask->info.img_h != main_h) {
         my = (int64_t)floor(((double)iy + 0.5) * (double)mask->info.img_h / (double)main_h);
     }
+    if (!mask->stencil && mask->info.bpc == 8 && mask->info.comps == 1 &&
+        mask->info.cs_type == BP_CS_GRAY && !mask->info.is_mask &&
+        mask->info.dmin[0] == 0.0 && mask->info.dmax[0] == 1.0) {
+        /* Direct 8-bit gray soft mask with identity /Decode: skip the generic
+         * sample decoder's range mapping and colour switch for every tap. */
+        size_t row_off = (size_t)my * mask->row_bytes;
+        if (row_off >= mask->raw_len) return 0.0f;
+        size_t p = (size_t)mx;
+        double v = (p < mask->raw_len - row_off) ? (double)mask->raw[row_off + p] : 0.0;
+        float r = bp_clampf((float)(v / 255.0), 0.0f, 1.0f);
+        return bp_clampf(r, 0.0f, 1.0f);
+    }
     float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
     bp_sample_decoded_pixel(mask->raw, mask->raw_len, mask->row_bytes, &mask->info,
                             mx, my, &r, &g, &b, &a);
@@ -4264,10 +4276,155 @@ static void bp_render_bilevel_rows(const bp_norm_worker_args *w) {
     }
 }
 
+/* ---- Fast path for direct 8-bit Gray/RGB scans with identity /Decode and no
+ * soft mask or colour key.  Manuals and datasheets are mostly such images.
+ * The generic sampler repeats bounds checks, double-precision range mapping
+ * and a colour-space switch for every tap; this path reads the decoded bytes
+ * directly while keeping the same interpolation and averaging expressions so
+ * output pixels stay identical. */
+static bool bp_direct8_fast_ok(const bp_norm_worker_args *w) {
+    const bp_image_info *info = w->info;
+    if (!info || !w->raw || w->smask || w->colorkey || info->is_mask) return false;
+    if (info->bpc != 8) return false;
+    if (!((info->cs_type == BP_CS_RGB && info->comps == 3) ||
+          (info->cs_type == BP_CS_GRAY && info->comps == 1))) return false;
+    for (int c = 0; c < info->comps; c++) {
+        if (info->dmin[c] != 0.0 || info->dmax[c] != 1.0) return false;
+    }
+    if (w->native_w != info->img_w || w->native_h != info->img_h) return false;
+    if (info->img_w <= 0 || info->img_h <= 0) return false;
+    size_t rb = (size_t)info->img_w * (size_t)info->comps;
+    if (w->row_bytes != rb || rb == 0) return false;
+    if ((size_t)info->img_h > w->raw_len / rb) return false;
+    return true;
+}
+
+static inline void bp_direct8_sample(const uint8_t *raw, size_t rb, int comps, bool gray,
+                                     int64_t iw, int64_t ih, int64_t ix, int64_t iy,
+                                     float *r, float *g, float *b, float *a) {
+    if (ix < 0) ix = 0;
+    else if (ix >= iw) ix = iw - 1;
+    if (iy < 0) iy = 0;
+    else if (iy >= ih) iy = ih - 1;
+    const uint8_t *p = raw + (size_t)iy * rb + (size_t)ix * (size_t)comps;
+    if (gray) {
+        float v = bp_clampf((float)((double)p[0] / 255.0), 0.0f, 1.0f);
+        *r = v; *g = v; *b = v;
+    } else {
+        *r = bp_clampf((float)((double)p[0] / 255.0), 0.0f, 1.0f);
+        *g = bp_clampf((float)((double)p[1] / 255.0), 0.0f, 1.0f);
+        *b = bp_clampf((float)((double)p[2] / 255.0), 0.0f, 1.0f);
+    }
+    *a = 1.0f;
+}
+
+static void bp_render_direct8_rows(const bp_norm_worker_args *w) {
+    const bp_image_info *info = w->info;
+    const uint8_t *raw = w->raw;
+    const size_t rb = w->row_bytes;
+    const int64_t nw = w->native_w, nh = w->native_h;
+    const bp_mat inv = w->inv_ctm;
+    const bool gray = (info->cs_type == BP_CS_GRAY);
+    const int comps = info->comps;
+    const bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    bp_surface *surf = w->surf;
+    const bool fast_u8 = surf->rgba8_direct && !surf->rgba && !surf->rgba16 &&
+                         !surf->premul && !surf->sbatch && w->bm == BP_BM_NORMAL;
+
+    for (int dy = w->y_start; dy < w->y_end; dy++) {
+        double py = (double)dy + 0.5;
+        for (int dx = w->dx0; dx < w->dx1; dx++) {
+            double px = (double)dx + 0.5;
+            double qx = px - w->ctm_e, qy = py - w->ctm_f;
+            double u = inv.a * qx + inv.c * qy;
+            double v = inv.b * qx + inv.d * qy;
+            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+
+            double sx = u * (double)nw;
+            double sy = (1.0 - v) * (double)nh;
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+
+            if (downsample) {
+                int64_t ix0 = (int64_t)floor(sx - 0.5 * w->step_x);
+                int64_t ix1 = (int64_t)ceil(sx + 0.5 * w->step_x);
+                int64_t iy0 = (int64_t)floor(sy - 0.5 * w->step_y);
+                int64_t iy1 = (int64_t)ceil(sy + 0.5 * w->step_y);
+                if (ix0 < 0) ix0 = 0;
+                if (iy0 < 0) iy0 = 0;
+                if (ix1 > nw) ix1 = nw;
+                if (iy1 > nh) iy1 = nh;
+                if (ix0 >= ix1) ix1 = ix0 + 1 <= nw ? ix0 + 1 : ix0;
+                if (iy0 >= iy1) iy1 = iy0 + 1 <= nh ? iy0 + 1 : iy0;
+
+                int64_t stepx = (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1;
+                int64_t stepy = (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1;
+                float sr = 0, sg = 0, sb = 0, sa = 0;
+                int cnt = 0;
+                for (int64_t iy = iy0; iy < iy1; iy += stepy) {
+                    for (int64_t ix = ix0; ix < ix1; ix += stepx) {
+                        float pr, pg, pb, pa;
+                        bp_direct8_sample(raw, rb, comps, gray, nw, nh, ix, iy,
+                                          &pr, &pg, &pb, &pa);
+                        sr += pr * pa;
+                        sg += pg * pa;
+                        sb += pb * pa;
+                        sa += pa;
+                        cnt++;
+                    }
+                }
+                if (cnt > 0 && sa > 0.0f) {
+                    float inv_c = 1.0f / (float)cnt;
+                    a = sa * inv_c;
+                    r = sr / sa;
+                    g = sg / sa;
+                    b = sb / sa;
+                }
+            } else {
+                double fx = sx - 0.5;
+                double fy = sy - 0.5;
+                int64_t x0 = (int64_t)floor(fx);
+                int64_t y0 = (int64_t)floor(fy);
+                float tx = (float)(fx - (double)x0);
+                float ty = (float)(fy - (double)y0);
+
+                float r00, g00, b00, a00, r10, g10, b10, a10;
+                float r01, g01, b01, a01, r11, g11, b11, a11;
+                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0,     y0,     &r00, &g00, &b00, &a00);
+                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0 + 1, y0,     &r10, &g10, &b10, &a10);
+                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0,     y0 + 1, &r01, &g01, &b01, &a01);
+                bp_direct8_sample(raw, rb, comps, gray, nw, nh, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
+
+                float w00 = (1.0f - tx) * (1.0f - ty);
+                float w10 = tx * (1.0f - ty);
+                float w01 = (1.0f - tx) * ty;
+                float w11 = tx * ty;
+                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+            }
+
+            float sa = a * w->alpha;
+            if (sa > 0.0f) {
+                size_t idx = (size_t)dy * (size_t)surf->w + (size_t)dx;
+                if (fast_u8 && bp_bilevel_comp_u8_fast(surf->rgba8_direct + idx * 4u, r, g, b, sa)) {
+                    /* composited inline */
+                } else {
+                    bp_composite_pixel(surf, dy * surf->w + dx, r, g, b, sa, w->bm);
+                }
+            }
+        }
+    }
+}
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     if (bp_bilevel_fast_ok(w)) {
         bp_render_bilevel_rows(w);
+        return NULL;
+    }
+    if (bp_direct8_fast_ok(w)) {
+        bp_render_direct8_rows(w);
         return NULL;
     }
     const bp_image_info *info = w->info;

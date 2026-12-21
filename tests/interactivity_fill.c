@@ -217,6 +217,52 @@ static void test_scanline_matches_generic(void) {
     free(ref);
 }
 
+/* Partially covered, non-rectangular fills must stay byte-identical between
+ * the opaque vectorized path and the generic compositor.  Passing an all-ones
+ * clip mask disables the opaque shortcut, so the same coverage buffer is then
+ * composited through the generic branch. */
+static void test_scanline_partial_matches_clipped(void) {
+    static const int sizes[][2] = {{7, 5}, {8, 6}, {9, 7}, {15, 11}, {17, 13}, {37, 29}, {130, 60}};
+    const float r = 0.2f, g = 0.5f, b = 0.8f;
+    for (size_t si = 0; si < sizeof sizes / sizeof sizes[0]; si++) {
+        int w = sizes[si][0], h = sizes[si][1];
+        if (w > 80) { w = 80; h = 60; }
+        size_t npx = (size_t)w * (size_t)h, nbytes = npx * 4u;
+        uint8_t *fast = (uint8_t *)malloc(nbytes);
+        uint8_t *ref = (uint8_t *)malloc(nbytes);
+        uint8_t *clip = (uint8_t *)malloc(npx);
+        if (!fast || !ref || !clip) { FAILF("out of memory"); free(fast); free(ref); free(clip); return; }
+        memset(clip, 1, npx);
+        bp_path path;
+        bp_path_init(&path);
+        double cx = w * 0.5, cy = h * 0.5, rx = w * 0.37, ry = h * 0.41;
+        bp_path_move(&path, cx - rx, cy);
+        bp_path_line(&path, cx, cy + ry);
+        bp_path_line(&path, cx + rx, cy);
+        bp_path_line(&path, cx, cy - ry);
+        bp_path_close(&path);
+        for (int shift = 0; shift < 4; shift++) {
+            float ox = (float)(shift * 0.25), oy = (float)((shift * 3 & 3) * 0.25);
+            bp_mat m = bp_mat_identity();
+            m.e = (double)ox;
+            m.f = (double)oy;
+            fill_pattern(fast, nbytes, 23u + (unsigned)shift);
+            memcpy(ref, fast, nbytes);
+            bp_surface sf = direct_surface(w, h, fast);
+            bp_surface sr = direct_surface(w, h, ref);
+            bp_rast_fill_path(&path, m, false, r, g, b, 1.0f, BP_BM_NORMAL, NULL, &sf, 1);
+            bp_rast_fill_path(&path, m, false, r, g, b, 1.0f, BP_BM_NORMAL, clip, &sr, 1);
+            char what[96];
+            snprintf(what, sizeof what, "scanline partial opaque vs clipped %dx%d shift%d", w, h, shift);
+            check_buf_equal(what, fast, ref, nbytes);
+        }
+        bp_path_free(&path);
+        free(fast);
+        free(ref);
+        free(clip);
+    }
+}
+
 static void test_scanline_clip_mask(void) {
     const int w = 64, h = 48;
     size_t npx = (size_t)w * (size_t)h;
@@ -584,6 +630,7 @@ int main(void) {
     /* Scanline rasterizer shortcuts and their fallbacks (internal API). */
     test_scanline_opaque_overwrites();
     test_scanline_matches_generic();
+    test_scanline_partial_matches_clipped();
     test_scanline_clip_mask();
     test_scanline_float_surface();
     /* Public renderer: rectangle batch shortcut and its fallbacks. */

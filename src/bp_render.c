@@ -4180,18 +4180,7 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
         if (x0 <= 0.0f && y0 <= 0.0f && x1 >= (float)surf->w && y1 >= (float)surf->h) {
             uint8_t r8 = bp_f32_to_u8(r), g8 = bp_f32_to_u8(g), b8 = bp_f32_to_u8(b);
             uint32_t px = (uint32_t)r8 | ((uint32_t)g8 << 8) | ((uint32_t)b8 << 16) | 0xFF000000u;
-            uint8_t *dst = surf->rgba8_direct;
-            if (((uintptr_t)dst & 3u) == 0) {
-                uint32_t *dst32 = (uint32_t *)(void *)dst;
-                for (size_t i = 0; i < npx; i++) dst32[i] = px;
-            } else {
-                for (size_t i = 0; i < npx; i++) {
-                    dst[i * 4u + 0u] = r8;
-                    dst[i * 4u + 1u] = g8;
-                    dst[i * 4u + 2u] = b8;
-                    dst[i * 4u + 3u] = 255u;
-                }
-            }
+            bp_fill_pixels_parallel(surf->rgba8_direct, npx, px, num_threads);
             return true;
         }
     }
