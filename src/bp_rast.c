@@ -1495,7 +1495,17 @@ typedef struct thin_tri {
     float inv_ax, inv_ay;
     float s0, s1;
     float twice_area;
+    float sign; /* +1/-1: fan contribution relative to subpath winding */
+    float inradius; /* 2*area/perimeter, px: the thin rasterizer distributes
+                       one slice per column/row and only stays faithful for
+                       needle-like triangles, not for fat ones in a mixed path */
 } thin_tri;
+
+/* The path gate accepts an average thickness (2*area/perimeter) below 0.75 px.
+ * A single triangle from a mixed path must meet the same bound: otherwise its
+ * slice cannot be placed in one column/row and the standard rasterizer is
+ * needed for the whole path. */
+#define THIN_MAX_INRADIUS 0.75f
 
 typedef struct thin_extract_task {
     const bp_path *path;
@@ -1534,7 +1544,10 @@ static inline uint32_t thin_pack_ybounds(const thin_tri *t, int h) {
     return (uint32_t)(uint16_t)ilo | ((uint32_t)(uint16_t)ihi << 16);
 }
 
-static inline void build_thin_tri(bp_pt p0, bp_pt p1, bp_pt p2, int w, int h, thin_tri *out) {
+/* orient: 0 for independent thin shapes (use area magnitude), or the
+ * subpath winding sign for a fan triangle whose area must add signed. */
+static inline void build_thin_tri(bp_pt p0, bp_pt p1, bp_pt p2, int w, int h,
+                                  float orient, thin_tri *out) {
     double d01 = (p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y);
     double d12 = (p2.x - p1.x) * (p2.x - p1.x) + (p2.y - p1.y) * (p2.y - p1.y);
     double d20 = (p0.x - p2.x) * (p0.x - p2.x) + (p0.y - p2.y) * (p0.y - p2.y);
@@ -1548,11 +1561,16 @@ static inline void build_thin_tri(bp_pt p0, bp_pt p1, bp_pt p2, int w, int h, th
         b0 = p2; b1 = p0; tip = p1;
     }
 
-    double twice_area = fabs((b1.x - b0.x) * (tip.y - b0.y) - (b1.y - b0.y) * (tip.x - b0.x));
+    double cross = (b1.x - b0.x) * (tip.y - b0.y) - (b1.y - b0.y) * (tip.x - b0.x);
+    double twice_area = fabs(cross);
+    out->sign = 1.0f;
+    out->inradius = 0.0f;
     if (twice_area <= 1e-12) {
         out->twice_area = 0.0f;
         return;
     }
+    out->inradius = (float)(twice_area / (sqrt(d01) + sqrt(d12) + sqrt(d20)));
+    if (orient != 0.0f) out->sign = (cross < 0.0) ? -orient : orient;
 
     float mx = (float)(0.5 * (b0.x + b1.x));
     float my = (float)(0.5 * (b0.y + b1.y));
@@ -1613,7 +1631,7 @@ static void *thin_extract_worker(void *arg) {
         bp_pt p0 = {m.a * sp0.x + m.c * sp0.y + m.e, m.b * sp0.x + m.d * sp0.y + m.f};
         bp_pt p1 = {m.a * sp1.x + m.c * sp1.y + m.e, m.b * sp1.x + m.d * sp1.y + m.f};
         bp_pt p2 = {m.a * sp2.x + m.c * sp2.y + m.e, m.b * sp2.x + m.d * sp2.y + m.f};
-        build_thin_tri(p0, p1, p2, w, h, &tris[si]);
+        build_thin_tri(p0, p1, p2, w, h, 0.0f, &tris[si]);
         ypack[si] = thin_pack_ybounds(&tris[si], h);
     }
     return NULL;
@@ -1621,8 +1639,8 @@ static void *thin_extract_worker(void *arg) {
 
 static inline void thin_raster_tri(const thin_tri * restrict tri, float * restrict abuf,
                                    int w, int y0, int y1) {
-    float ta = tri->twice_area;
-    if (ta <= 0.0f) return;
+    if (tri->twice_area <= 0.0f) return;
+    float ta = tri->twice_area * tri->sign;
 
     float my = tri->my;
     float ay = tri->ay;
@@ -1988,6 +2006,127 @@ static void *thin_fill_worker(void *arg) {
     return NULL;
 }
 
+/* A closed subpath may revisit vertices (e.g. thin triangles joined by
+ * forward/backward bridges). A single fan from vertex 0 then contains large
+ * cancellation triangles that the thin rasterizer cannot distribute per
+ * pixel. Split such a subpath at repeated vertices into simple loops, which
+ * are then rasterized individually; backtracking bridges become zero-area
+ * two-vertex loops and disappear. */
+typedef struct thin_key {
+    double x, y;
+    int idx;
+} thin_key;
+
+static int thin_key_cmp(const void *a, const void *b) {
+    const thin_key *ka = (const thin_key *)a;
+    const thin_key *kb = (const thin_key *)b;
+    if (ka->x < kb->x) return -1;
+    if (ka->x > kb->x) return 1;
+    if (ka->y < kb->y) return -1;
+    if (ka->y > kb->y) return 1;
+    return ka->idx - kb->idx;
+}
+
+/* False when the triangle is a wide one the thin slices cannot distribute;
+ * the caller then drops area_buf/tris and lets the standard path render. */
+static inline bool thin_tri_accepted(const thin_tri *tr) {
+    return tr->twice_area <= 0.0f || tr->inradius <= THIN_MAX_INRADIUS;
+}
+
+typedef bool (*thin_emit_fn)(void *dst, const thin_tri *tr, int w, int h);
+
+static bool thin_emit_area(void *dst, const thin_tri *tr, int w, int h) {
+    if (!thin_tri_accepted(tr)) return false;
+    thin_raster_tri(tr, (float *)dst, w, 0, h);
+    return true;
+}
+
+typedef struct thin_arr_dst {
+    thin_tri *tris;
+    uint32_t *ypack;
+    int idx;
+} thin_arr_dst;
+
+static bool thin_emit_arr(void *dst, const thin_tri *tr, int w, int h) {
+    thin_arr_dst *d = (thin_arr_dst *)dst;
+    (void)w;
+    if (!thin_tri_accepted(tr)) return false;
+    d->tris[d->idx] = *tr;
+    d->ypack[d->idx] = thin_pack_ybounds(tr, h);
+    d->idx++;
+    return true;
+}
+
+static bool thin_emit_loop(const bp_pt *pts, const int *stack, int p, int top,
+                           int w, int h, thin_emit_fn emit, void *dst) {
+    int L = top - p;
+    if (L < 3) return true;
+    if (L == 3) {
+        thin_tri tr;
+        build_thin_tri(pts[stack[p]], pts[stack[p + 1]], pts[stack[p + 2]],
+                       w, h, 0.0f, &tr);
+        return emit(dst, &tr, w, h);
+    }
+    double a2 = 0.0;
+    for (int k = 0; k < L; k++) {
+        int i = stack[p + k], j = stack[p + ((k + 1 == L) ? 0 : k + 1)];
+        a2 += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+    }
+    if (fabs(a2) <= 1e-12) return true;
+    float orient = (a2 < 0.0) ? -1.0f : 1.0f;
+    for (int k = 1; k + 1 < L; k++) {
+        thin_tri tr;
+        build_thin_tri(pts[stack[p]], pts[stack[p + k]], pts[stack[p + k + 1]],
+                       w, h, orient, &tr);
+        if (!emit(dst, &tr, w, h)) return false;
+    }
+    return true;
+}
+
+static bool thin_emit_subpath(const bp_pt *pts, int cnt, int w, int h,
+                              thin_emit_fn emit, void *dst) {
+    thin_key *keys = (thin_key *)malloc((size_t)cnt * sizeof(thin_key));
+    int *cls = (int *)malloc((size_t)cnt * sizeof(int));
+    int *stack = (int *)malloc((size_t)cnt * sizeof(int));
+    if (!keys || !cls || !stack) { free(keys); free(cls); free(stack); return false; }
+    for (int i = 0; i < cnt; i++) {
+        keys[i].x = pts[i].x; keys[i].y = pts[i].y; keys[i].idx = i;
+    }
+    qsort(keys, (size_t)cnt, sizeof(keys[0]), thin_key_cmp);
+    int ncls = 0;
+    for (int k = 0; k < cnt; k++) {
+        if (k == 0 || keys[k].x != keys[k - 1].x || keys[k].y != keys[k - 1].y) ncls++;
+        cls[keys[k].idx] = ncls - 1;
+    }
+    free(keys);
+    int *cpos = (int *)malloc((size_t)ncls * sizeof(int));
+    if (!cpos) { free(cls); free(stack); return false; }
+    for (int i = 0; i < ncls; i++) cpos[i] = -1;
+
+    stack[0] = 0;
+    cpos[cls[0]] = 0;
+    int top = 1;
+    bool accepted = true;
+    for (int i = 1; i < cnt && accepted; i++) {
+        int c = cls[i];
+        int p = cpos[c];
+        if (p >= 0) {
+            accepted = thin_emit_loop(pts, stack, p, top, w, h, emit, dst);
+            for (int k = top - 1; k > p; k--) cpos[cls[stack[k]]] = -1;
+            top = p + 1;
+        } else {
+            stack[top] = i;
+            cpos[c] = top;
+            top++;
+        }
+    }
+    if (accepted && top >= 3) accepted = thin_emit_loop(pts, stack, 0, top, w, h, emit, dst);
+    free(cpos);
+    free(cls);
+    free(stack);
+    return accepted;
+}
+
 static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                                float r, float g, float b, float a, bp_blend_mode bm,
                                const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
@@ -1996,21 +2135,29 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
     int sample_n = path->sub_len < 64 ? path->sub_len : 64;
     double sum_area = 0.0, sum_perim = 0.0;
     bp_pt stack_pts[64];
+    int64_t sample_budget = 1 << 20; /* bound sampling work on hostile subpaths */
 
+    /* Stream each sampled subpath so long subpaths (e.g. bridged thin shapes)
+     * are classified by the same area/perimeter test as short ones. */
     for (int si = 0; si < sample_n; si++) {
         const bp_subpath *sub = &path->subs[si];
         int cnt = BP_SUB_COUNT(sub);
-        if (cnt < 3 || cnt > 64) continue;
-        for (int i = 0; i < cnt; i++) {
-            bp_pt sp = path->pts[sub->start + i];
-            bp_mat_apply(ctm, sp.x, sp.y, &stack_pts[i].x, &stack_pts[i].y);
-        }
+        if (cnt < 3 || cnt > sample_budget) continue;
+        sample_budget -= cnt;
+        bp_pt first, prev, cur;
         double a2 = 0.0, perim = 0.0;
         for (int i = 0; i < cnt; i++) {
-            int j = (i + 1 == cnt) ? 0 : i + 1;
-            a2 += stack_pts[i].x * stack_pts[j].y - stack_pts[j].x * stack_pts[i].y;
-            perim += hypot(stack_pts[j].x - stack_pts[i].x, stack_pts[j].y - stack_pts[i].y);
+            bp_pt sp = path->pts[sub->start + i];
+            bp_mat_apply(ctm, sp.x, sp.y, &cur.x, &cur.y);
+            if (i == 0) first = cur;
+            else {
+                a2 += prev.x * cur.y - cur.x * prev.y;
+                perim += hypot(cur.x - prev.x, cur.y - prev.y);
+            }
+            prev = cur;
         }
+        a2 += prev.x * first.y - first.x * prev.y;
+        perim += hypot(first.x - prev.x, first.y - prev.y);
         sum_area += 0.5 * fabs(a2);
         sum_perim += perim;
     }
@@ -2066,7 +2213,12 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                 bp_pt p1 = {ctm.a * sp1.x + ctm.c * sp1.y + ctm.e, ctm.b * sp1.x + ctm.d * sp1.y + ctm.f};
                 bp_pt p2 = {ctm.a * sp2.x + ctm.c * sp2.y + ctm.e, ctm.b * sp2.x + ctm.d * sp2.y + ctm.f};
                 thin_tri tr;
-                build_thin_tri(p0, p1, p2, w, h, &tr);
+                build_thin_tri(p0, p1, p2, w, h, 0.0f, &tr);
+                if (!thin_tri_accepted(&tr)) {
+                    free(heap_pts);
+                    free(area_buf);
+                    return false;
+                }
                 thin_raster_tri(&tr, area_buf, w, 0, h);
             } else {
                 bp_pt *dpts = stack_pts;
@@ -2088,10 +2240,19 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                     fabs(dpts[3].y - dpts[0].y) < 1e-9) {
                     cnt = 3;
                 }
-                for (int i = 1; i + 1 < cnt; i++) {
+                if (cnt == 3) {
                     thin_tri tr;
-                    build_thin_tri(dpts[0], dpts[i], dpts[i + 1], w, h, &tr);
+                    build_thin_tri(dpts[0], dpts[1], dpts[2], w, h, 0.0f, &tr);
+                    if (!thin_tri_accepted(&tr)) {
+                        free(heap_pts);
+                        free(area_buf);
+                        return false;
+                    }
                     thin_raster_tri(&tr, area_buf, w, 0, h);
+                } else if (!thin_emit_subpath(dpts, cnt, w, h, thin_emit_area, area_buf)) {
+                    free(heap_pts);
+                    free(area_buf);
+                    return false;
                 }
             }
         }
@@ -2123,8 +2284,17 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
             }
             bp_pool_run_range(nt, thin_extract_worker, etasks, sizeof(etasks[0]));
         }
+        for (int ti = 0; ti < total_tris; ti++) {
+            if (!thin_tri_accepted(&tris[ti])) {
+                free(tris);
+                free(ypack);
+                free(area_buf);
+                return false;
+            }
+        }
     } else {
         int out_idx = 0;
+        thin_arr_dst adst = {tris, ypack, 0};
         bp_pt *heap_pts = NULL;
         int heap_cap = 0;
         for (int si = 0; si < path->sub_len; si++) {
@@ -2151,15 +2321,25 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                 cnt = 3;
             }
             if (cnt == 3) {
-                build_thin_tri(dpts[0], dpts[1], dpts[2], w, h, &tris[out_idx]);
+                build_thin_tri(dpts[0], dpts[1], dpts[2], w, h, 0.0f, &tris[out_idx]);
+                if (!thin_tri_accepted(&tris[out_idx])) {
+                    free(heap_pts);
+                    free(tris);
+                    free(ypack);
+                    free(area_buf);
+                    return false;
+                }
                 ypack[out_idx] = thin_pack_ybounds(&tris[out_idx], h);
                 out_idx++;
+                adst.idx = out_idx;
+            } else if (!thin_emit_subpath(dpts, cnt, w, h, thin_emit_arr, &adst)) {
+                free(heap_pts);
+                free(tris);
+                free(ypack);
+                free(area_buf);
+                return false;
             } else {
-                for (int k = 1; k + 1 < cnt; k++) {
-                    build_thin_tri(dpts[0], dpts[k], dpts[k + 1], w, h, &tris[out_idx]);
-                    ypack[out_idx] = thin_pack_ybounds(&tris[out_idx], h);
-                    out_idx++;
-                }
+                out_idx = adst.idx;
             }
         }
         free(heap_pts);
