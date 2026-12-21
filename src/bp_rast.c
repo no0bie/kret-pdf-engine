@@ -2423,6 +2423,13 @@ static void *scanline_fill_worker(void *arg) {
     int ne = t->num_edges;
     const int *left_w = t->left_w;
     int left_y0 = t->left_y0;
+    /* Fully covered pixels in an opaque, normal fill overwrite the four
+     * destination bytes directly: no alpha math, clamp or pixel call. */
+    const bool plain_u8 = t->clip_mask_out == NULL && t->surf->rgba8_direct != NULL &&
+                          !t->surf->premul && t->bm == BP_BM_NORMAL;
+    const uint8_t full_r = bp_f32_to_u8(t->r);
+    const uint8_t full_g = bp_f32_to_u8(t->g);
+    const uint8_t full_b = bp_f32_to_u8(t->b);
 
     float *row_cov = (float *)calloc((size_t)w, sizeof(float));
     if (!row_cov) return NULL;
@@ -2603,6 +2610,18 @@ static void *scanline_fill_worker(void *arg) {
                 if (cov > 1.0f) cov = 1.0f;
                 size_t idx = row_off + (size_t)px;
                 if (t->clip_mask && !t->clip_mask[idx]) continue;
+                if (plain_u8) {
+                    float sa = t->a * cov;
+                    if (sa > 1.0f) sa = 1.0f;
+                    if (sa >= 0.9999f) {
+                        uint8_t *dst = &t->surf->rgba8_direct[idx * 4];
+                        dst[0] = full_r;
+                        dst[1] = full_g;
+                        dst[2] = full_b;
+                        dst[3] = 255u;
+                        continue;
+                    }
+                }
                 if (!t->surf->premul && t->surf->rgba) {
                     composite_straight_px(&t->surf->rgba[idx * 4],
                                           t->r, t->g, t->b, t->a * cov, t->bm);

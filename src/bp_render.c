@@ -3815,6 +3815,32 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
                                    float half_w, bool is_stroke, int num_threads) {
     if (surf->rgba16 || surf->sbatch) bp_surface_flush_rgba16(surf);
     size_t npx = (size_t)surf->w * (size_t)surf->h;
+
+    /* An opaque, unclipped batch made of one rectangle that covers the whole
+     * destination is just a solid background: skip coverage and blending. */
+    if (!is_stroke && !clip_mask && alpha >= 0.9999f && rb->len == 1 &&
+        surf->rgba8_direct && !surf->premul) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, 0, &x0, &y0, &x1, &y1);
+        if (x0 <= 0.0f && y0 <= 0.0f && x1 >= (float)surf->w && y1 >= (float)surf->h) {
+            uint8_t r8 = bp_f32_to_u8(r), g8 = bp_f32_to_u8(g), b8 = bp_f32_to_u8(b);
+            uint32_t px = (uint32_t)r8 | ((uint32_t)g8 << 8) | ((uint32_t)b8 << 16) | 0xFF000000u;
+            uint8_t *dst = surf->rgba8_direct;
+            if (((uintptr_t)dst & 3u) == 0) {
+                uint32_t *dst32 = (uint32_t *)(void *)dst;
+                for (size_t i = 0; i < npx; i++) dst32[i] = px;
+            } else {
+                for (size_t i = 0; i < npx; i++) {
+                    dst[i * 4u + 0u] = r8;
+                    dst[i * 4u + 1u] = g8;
+                    dst[i * 4u + 2u] = b8;
+                    dst[i * 4u + 3u] = 255u;
+                }
+            }
+            return true;
+        }
+    }
+
     uint16_t *cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
     if (!cov) return false;
 
