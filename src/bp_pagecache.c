@@ -23,6 +23,15 @@
 #include <string.h>
 #include <time.h>
 
+/* Full 32x32 tiles dominate a page, so their solid fill, raw copy and
+ * palette expansion have straight-line SIMD paths.  Every path writes the
+ * same bytes as the portable scalar loops used for partial edge tiles. */
+#if defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #define BP_PAGECACHE_MAX_ENTRIES 64u
 #define BP_PAGECACHE_SEEN_SLOTS 16u
 
@@ -561,11 +570,184 @@ static inline void pc_fill_row(uint8_t *row, int cw, uint32_t c) {
     if (x < cw) memcpy(row + (size_t)x * 4u, &c, 4);
 }
 
+/* Solid 32x32 tile: broadcast the colour once, then store every row. */
+static inline void pc_fill_full_tile(uint8_t *o0, size_t stride, uint32_t c) {
+#if defined(__AVX2__)
+    const __m256i v = _mm256_set1_epi32((int)c);
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        _mm256_storeu_si256((__m256i *)(void *)row, v);
+        _mm256_storeu_si256((__m256i *)(void *)(row + 32), v);
+        _mm256_storeu_si256((__m256i *)(void *)(row + 64), v);
+        _mm256_storeu_si256((__m256i *)(void *)(row + 96), v);
+    }
+#elif defined(__SSE2__)
+    const __m128i v = _mm_set1_epi32((int)c);
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        _mm_storeu_si128((__m128i *)(void *)row, v);
+        _mm_storeu_si128((__m128i *)(void *)(row + 16), v);
+        _mm_storeu_si128((__m128i *)(void *)(row + 32), v);
+        _mm_storeu_si128((__m128i *)(void *)(row + 48), v);
+        _mm_storeu_si128((__m128i *)(void *)(row + 64), v);
+        _mm_storeu_si128((__m128i *)(void *)(row + 80), v);
+        _mm_storeu_si128((__m128i *)(void *)(row + 96), v);
+        _mm_storeu_si128((__m128i *)(void *)(row + 112), v);
+    }
+#else
+    const uint64_t pair = ((uint64_t)c << 32) | (uint64_t)c;
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        for (int x = 0; x < BP_PC_TILE; x += 2) {
+            memcpy(row + (size_t)x * 4u, &pair, 8);
+        }
+    }
+#endif
+}
+
+/* Raw 32x32 tile: 128 bytes per row copied without a per-row libc call. */
+static inline void pc_copy_raw_full(uint8_t *o0, size_t stride, const uint8_t *src) {
+#if defined(__AVX2__)
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        const uint8_t *s = src + (size_t)y * 128u;
+        uint8_t *d = o0 + (size_t)y * stride;
+        __m256i a = _mm256_loadu_si256((const __m256i *)(const void *)s);
+        __m256i b = _mm256_loadu_si256((const __m256i *)(const void *)(s + 32));
+        __m256i c = _mm256_loadu_si256((const __m256i *)(const void *)(s + 64));
+        __m256i d4 = _mm256_loadu_si256((const __m256i *)(const void *)(s + 96));
+        _mm256_storeu_si256((__m256i *)(void *)d, a);
+        _mm256_storeu_si256((__m256i *)(void *)(d + 32), b);
+        _mm256_storeu_si256((__m256i *)(void *)(d + 64), c);
+        _mm256_storeu_si256((__m256i *)(void *)(d + 96), d4);
+    }
+#elif defined(__SSE2__)
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        const uint8_t *s = src + (size_t)y * 128u;
+        uint8_t *d = o0 + (size_t)y * stride;
+        for (int k = 0; k < 128; k += 16) {
+            __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(s + k));
+            _mm_storeu_si128((__m128i *)(void *)(d + k), v);
+        }
+    }
+#else
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        memcpy(o0 + (size_t)y * stride, src + (size_t)y * 128u, 128u);
+    }
+#endif
+}
+
+/* 4-bit palette tile.  A full 32-pixel row is 16 packed bytes because 32 is
+ * even, so rows never share a nibble byte.  With AVX2 the nibbles expand to
+ * 32 byte indices and are looked up in four 16-byte palette byte planes
+ * broadcast to both 128-bit lanes; the per-lane results are rejoined into
+ * four contiguous 32-byte row stores. */
+static inline void pc_decode_pal16_full(const uint8_t *palp, int nc, const uint8_t *ip,
+                                        uint8_t *o0, size_t stride) {
+#if defined(__AVX2__) && defined(__BYTE_ORDER__) && \
+    defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint8_t plane[4][16];
+    memset(plane, 0, sizeof(plane));
+    for (int i = 0; i < nc; i++) {
+        uint32_t c = pc_ld32(palp + (size_t)i * 4u);
+        plane[0][i] = (uint8_t)c;
+        plane[1][i] = (uint8_t)(c >> 8);
+        plane[2][i] = (uint8_t)(c >> 16);
+        plane[3][i] = (uint8_t)(c >> 24);
+    }
+    const __m256i p0 = _mm256_broadcastsi128_si256(
+        _mm_loadu_si128((const __m128i *)(const void *)plane[0]));
+    const __m256i p1 = _mm256_broadcastsi128_si256(
+        _mm_loadu_si128((const __m128i *)(const void *)plane[1]));
+    const __m256i p2 = _mm256_broadcastsi128_si256(
+        _mm_loadu_si128((const __m128i *)(const void *)plane[2]));
+    const __m256i p3 = _mm256_broadcastsi128_si256(
+        _mm_loadu_si128((const __m128i *)(const void *)plane[3]));
+    const __m128i mask = _mm_set1_epi8(0x0f);
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        const uint8_t *irow = ip + (size_t)y * (BP_PC_TILE / 2);
+        __m128i packed = _mm_loadu_si128((const __m128i *)(const void *)irow);
+        __m128i lo = _mm_and_si128(packed, mask);
+        __m128i hi = _mm_and_si128(_mm_srli_epi16(packed, 4), mask);
+        __m128i il = _mm_unpacklo_epi8(lo, hi);
+        __m128i ih = _mm_unpackhi_epi8(lo, hi);
+        __m256i idx = _mm256_inserti128_si256(_mm256_castsi128_si256(il), ih, 1);
+        __m256i r = _mm256_shuffle_epi8(p0, idx);
+        __m256i g = _mm256_shuffle_epi8(p1, idx);
+        __m256i b = _mm256_shuffle_epi8(p2, idx);
+        __m256i a = _mm256_shuffle_epi8(p3, idx);
+        __m256i rg0 = _mm256_unpacklo_epi8(r, g);
+        __m256i rg1 = _mm256_unpackhi_epi8(r, g);
+        __m256i ba0 = _mm256_unpacklo_epi8(b, a);
+        __m256i ba1 = _mm256_unpackhi_epi8(b, a);
+        __m256i out0 = _mm256_unpacklo_epi16(rg0, ba0);
+        __m256i out1 = _mm256_unpackhi_epi16(rg0, ba0);
+        __m256i out2 = _mm256_unpacklo_epi16(rg1, ba1);
+        __m256i out3 = _mm256_unpackhi_epi16(rg1, ba1);
+        _mm256_storeu_si256((__m256i *)(void *)(row + 0),
+                            _mm256_permute2x128_si256(out0, out1, 0x20));
+        _mm256_storeu_si256((__m256i *)(void *)(row + 32),
+                            _mm256_permute2x128_si256(out2, out3, 0x20));
+        _mm256_storeu_si256((__m256i *)(void *)(row + 64),
+                            _mm256_permute2x128_si256(out0, out1, 0x31));
+        _mm256_storeu_si256((__m256i *)(void *)(row + 96),
+                            _mm256_permute2x128_si256(out2, out3, 0x31));
+    }
+#else
+    (void)nc; /* every index is already bounded to 0..15 by the nibble */
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        const uint8_t *irow = ip + (size_t)y * (BP_PC_TILE / 2);
+        for (int x = 0; x < BP_PC_TILE; x += 2) {
+            uint8_t b = irow[x >> 1];
+            uint32_t c0 = pc_ld32(palp + (size_t)(b & 15u) * 4u);
+            uint32_t c1 = pc_ld32(palp + (size_t)(b >> 4) * 4u);
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            uint64_t pair = ((uint64_t)c1 << 32) | (uint64_t)c0;
+            memcpy(row + (size_t)x * 4u, &pair, 8);
+#else
+            pc_st32(row + (size_t)x * 4u, c0);
+            pc_st32(row + (size_t)(x + 1) * 4u, c1);
+#endif
+        }
+    }
+#endif
+}
+
+/* 8-bit palette tile: four lookups and two pair stores per iteration.  The
+ * palette stays in the compact stream, so no per-tile stack copy is made. */
+static inline void pc_decode_pal256_full(const uint8_t *palp, const uint8_t *ip,
+                                         uint8_t *o0, size_t stride) {
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        const uint8_t *irow = ip + (size_t)y * BP_PC_TILE;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        for (int x = 0; x < BP_PC_TILE; x += 4) {
+            uint32_t c0 = pc_ld32(palp + (size_t)irow[x] * 4u);
+            uint32_t c1 = pc_ld32(palp + (size_t)irow[x + 1] * 4u);
+            uint32_t c2 = pc_ld32(palp + (size_t)irow[x + 2] * 4u);
+            uint32_t c3 = pc_ld32(palp + (size_t)irow[x + 3] * 4u);
+            uint64_t p0 = (uint64_t)c0 | ((uint64_t)c1 << 32);
+            uint64_t p1 = (uint64_t)c2 | ((uint64_t)c3 << 32);
+            memcpy(row + (size_t)x * 4u, &p0, 8);
+            memcpy(row + (size_t)x * 4u + 8u, &p1, 8);
+        }
+#else
+        for (int x = 0; x < BP_PC_TILE; x++) {
+            pc_st32(row + (size_t)x * 4u, pc_ld32(palp + (size_t)irow[x] * 4u));
+        }
+#endif
+    }
+}
+
 /* Decode a compact entry into a wpx * hpx RGBA8888 caller buffer, byte-exact. */
 static void pc_tiles_decode(const bp_pagecache_entry *e, int wpx, int hpx, uint8_t *out) {
     const bp_pc_tile *tiles = (const bp_pc_tile *)e->storage;
     const uint8_t *stream = e->storage + (size_t)e->tw * (size_t)e->th * sizeof(bp_pc_tile);
     int tw = e->tw, th = e->th;
+    size_t stride = (size_t)wpx * 4u;
 
     for (int ty = 0; ty < th; ty++) {
         for (int tx = 0; tx < tw; tx++) {
@@ -574,60 +756,75 @@ static void pc_tiles_decode(const bp_pagecache_entry *e, int wpx, int hpx, uint8
             int ch = hpx - y0 < BP_PC_TILE ? hpx - y0 : BP_PC_TILE;
             const bp_pc_tile *t = &tiles[(size_t)ty * (size_t)tw + (size_t)tx];
             uint8_t *o0 = out + ((size_t)y0 * (size_t)wpx + (size_t)x0) * 4u;
+            bool full = cw == BP_PC_TILE && ch == BP_PC_TILE;
 
             if (t->off == BP_PC_TILE_NONE) {
-                for (int y = 0; y < ch; y++) {
-                    pc_fill_row(o0 + (size_t)y * (size_t)wpx * 4u, cw, t->a);
+                if (full) {
+                    pc_fill_full_tile(o0, stride, t->a);
+                } else {
+                    for (int y = 0; y < ch; y++) {
+                        pc_fill_row(o0 + (size_t)y * stride, cw, t->a);
+                    }
                 }
                 continue;
             }
             const uint8_t *p = stream + t->off;
             if (p[0] == BP_PC_KIND_RAW) {
                 const uint8_t *src = p + 1;
-                for (int y = 0; y < ch; y++) {
-                    memcpy(o0 + (size_t)y * (size_t)wpx * 4u,
-                           src + (size_t)y * (size_t)cw * 4u, (size_t)cw * 4u);
+                if (full) {
+                    pc_copy_raw_full(o0, stride, src);
+                } else {
+                    for (int y = 0; y < ch; y++) {
+                        memcpy(o0 + (size_t)y * stride,
+                               src + (size_t)y * (size_t)cw * 4u, (size_t)cw * 4u);
+                    }
                 }
                 continue;
             }
             uint16_t nc = 0;
             memcpy(&nc, p + 1, 2);
-            const uint8_t *palp = p + 3;
-            uint32_t pal[BP_PC_MAX_COLORS];
             if (nc == 0 || nc > BP_PC_MAX_COLORS) continue; /* corrupt entry guard */
-            memcpy(pal, palp, (size_t)nc * 4u);
+            const uint8_t *palp = p + 3;
             const uint8_t *ip = palp + (size_t)nc * 4u;
             if (p[0] == BP_PC_KIND_PAL16) {
-                for (int y = 0; y < ch; y++) {
-                    uint8_t *row = o0 + (size_t)y * (size_t)wpx * 4u;
-                    size_t base = (size_t)y * (size_t)cw;
-                    for (int x = 0; x < cw; x++) {
-                        size_t k = base + (size_t)x;
-                        uint8_t b = ip[k >> 1];
-                        unsigned ci = (k & 1u) ? (unsigned)(b >> 4) : (unsigned)(b & 15u);
-                        pc_st32(row + (size_t)x * 4u, pal[ci & 15u]);
+                if (full) {
+                    pc_decode_pal16_full(palp, nc, ip, o0, stride);
+                } else {
+                    for (int y = 0; y < ch; y++) {
+                        uint8_t *row = o0 + (size_t)y * stride;
+                        size_t base = (size_t)y * (size_t)cw;
+                        for (int x = 0; x < cw; x++) {
+                            size_t k = base + (size_t)x;
+                            uint8_t b = ip[k >> 1];
+                            unsigned ci = (k & 1u) ? (unsigned)(b >> 4) : (unsigned)(b & 15u);
+                            pc_st32(row + (size_t)x * 4u, pc_ld32(palp + (size_t)(ci & 15u) * 4u));
+                        }
                     }
                 }
             } else {
-                for (int y = 0; y < ch; y++) {
-                    uint8_t *row = o0 + (size_t)y * (size_t)wpx * 4u;
-                    const uint8_t *irow = ip + (size_t)y * (size_t)cw;
+                if (full) {
+                    pc_decode_pal256_full(palp, ip, o0, stride);
+                } else {
+                    for (int y = 0; y < ch; y++) {
+                        uint8_t *row = o0 + (size_t)y * stride;
+                        const uint8_t *irow = ip + (size_t)y * (size_t)cw;
 #if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
     __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-                    int x = 0;
-                    for (; x + 1 < cw; x += 2) {
-                        uint32_t c0 = pal[irow[x]];
-                        uint32_t c1 = pal[irow[x + 1]];
-                        uint64_t pair = ((uint64_t)c1 << 32) | (uint64_t)c0;
-                        memcpy(row + (size_t)x * 4u, &pair, 8);
-                    }
-                    if (x < cw) pc_st32(row + (size_t)x * 4u, pal[irow[x]]);
+                        int x = 0;
+                        for (; x + 1 < cw; x += 2) {
+                            uint32_t c0 = pc_ld32(palp + (size_t)irow[x] * 4u);
+                            uint32_t c1 = pc_ld32(palp + (size_t)irow[x + 1] * 4u);
+                            uint64_t pair = ((uint64_t)c1 << 32) | (uint64_t)c0;
+                            memcpy(row + (size_t)x * 4u, &pair, 8);
+                        }
+                        if (x < cw) pc_st32(row + (size_t)x * 4u, pc_ld32(palp + (size_t)irow[x] * 4u));
 #else
-                    /* The 64-bit pair store puts c1 first on big-endian hosts. */
-                    for (int x = 0; x < cw; x++) {
-                        pc_st32(row + (size_t)x * 4u, pal[irow[x]]);
-                    }
+                        /* The 64-bit pair store puts c1 first on big-endian hosts. */
+                        for (int x = 0; x < cw; x++) {
+                            pc_st32(row + (size_t)x * 4u, pc_ld32(palp + (size_t)irow[x] * 4u));
+                        }
 #endif
+                    }
                 }
             }
         }
