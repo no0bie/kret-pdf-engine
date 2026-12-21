@@ -1493,15 +1493,13 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
 
 /* Fast Path 2: Dense thin multi-subpath polygon fill (e.g. needle meshes) */
 typedef struct thin_tri {
-    float mx, my;
-    float ax, ay;
-    float inv_ax, inv_ay;
-    float s0, s1;
+    union {
+        struct { float mx, my, ax, ay, inv_ax, inv_ay, s0, s1; } c; /* centreline */
+        struct { float u0, u1, u2, v0, v1, ma, mb, mc; } q; /* cross-section */
+    } g;
     float twice_area;
-    float sign; /* +1/-1: fan contribution relative to subpath winding */
-    float inradius; /* 2*area/perimeter, px: the thin rasterizer distributes
-                       one slice per column/row and only stays faithful for
-                       needle-like triangles, not for fat ones in a mixed path */
+    float sign; /* centreline: +-1; cross-section: +-1 (scan y) or +-2 (scan x) */
+    float inradius; /* 2*area/perimeter, px */
 } thin_tri;
 
 /* The path gate accepts an average thickness (2*area/perimeter) below 0.75 px.
@@ -1509,6 +1507,10 @@ typedef struct thin_tri {
  * slice cannot be placed in one column/row and the standard rasterizer is
  * needed for the whole path. */
 #define THIN_MAX_INRADIUS 0.75f
+/* Below this half-width a centerline slice misplaces less than one 8-bit
+ * level even when it straddles a pixel edge; wider needles use the full
+ * cross-section scan below. */
+#define THIN_SPREAD_MIN 0.004f
 
 typedef struct thin_extract_task {
     const bp_path *path;
@@ -1535,10 +1537,22 @@ typedef struct thin_fill_shared {
 static inline uint32_t thin_pack_ybounds(const thin_tri *t, int h) {
     if (t->twice_area <= 0.0f) return 0x0000FFFFu;
     if (h > 65534) return ((uint32_t)65534u << 16);
-    float ya = t->my + t->s0 * t->ay;
-    float yb = t->my + t->s1 * t->ay;
-    float ylo = ya < yb ? ya : yb;
-    float yhi = ya > yb ? ya : yb;
+    float ylo, yhi;
+    if (t->inradius > THIN_SPREAD_MIN) {
+        if (fabsf(t->sign) < 1.5f) {
+            ylo = t->g.q.u0;
+            yhi = t->g.q.u2;
+        } else {
+            float v2 = t->g.q.v0 + t->g.q.ma * (t->g.q.u2 - t->g.q.u0);
+            ylo = fminf(t->g.q.v0, fminf(t->g.q.v1, v2));
+            yhi = fmaxf(t->g.q.v0, fmaxf(t->g.q.v1, v2));
+        }
+    } else {
+        float ya = t->g.c.my + t->g.c.s0 * t->g.c.ay;
+        float yb = t->g.c.my + t->g.c.s1 * t->g.c.ay;
+        ylo = ya < yb ? ya : yb;
+        yhi = ya > yb ? ya : yb;
+    }
     int ilo = (int)floorf(ylo);
     int ihi = (int)floorf(yhi);
     if (ilo < 0) ilo = 0;
@@ -1575,6 +1589,40 @@ static inline void build_thin_tri(bp_pt p0, bp_pt p1, bp_pt p2, int w, int h,
     out->inradius = (float)(twice_area / (sqrt(d01) + sqrt(d12) + sqrt(d20)));
     if (orient != 0.0f) out->sign = (cross < 0.0) ? -orient : orient;
 
+    if (out->inradius > THIN_SPREAD_MIN) {
+        double xmin = fmin(p0.x, fmin(p1.x, p2.x));
+        double xmax = fmax(p0.x, fmax(p1.x, p2.x));
+        double ymin = fmin(p0.y, fmin(p1.y, p2.y));
+        double ymax = fmax(p0.y, fmax(p1.y, p2.y));
+        if (xmax <= 0.0 || xmin >= (double)w || ymax <= 0.0 || ymin >= (double)h) {
+            out->twice_area = 0.0f;
+            return;
+        }
+        int xmaj = (xmax - xmin) > (ymax - ymin);
+        double U[3], V[3];
+        bp_pt pp[3] = {p0, p1, p2};
+        for (int i = 0; i < 3; i++) {
+            U[i] = xmaj ? pp[i].x : pp[i].y;
+            V[i] = xmaj ? pp[i].y : pp[i].x;
+        }
+        if (U[0] > U[1]) { double t = U[0]; U[0] = U[1]; U[1] = t; t = V[0]; V[0] = V[1]; V[1] = t; }
+        if (U[1] > U[2]) { double t = U[1]; U[1] = U[2]; U[2] = t; t = V[1]; V[1] = V[2]; V[2] = t; }
+        if (U[0] > U[1]) { double t = U[0]; U[0] = U[1]; U[1] = t; t = V[0]; V[0] = V[1]; V[1] = t; }
+        double du = U[2] - U[0];
+        if (du <= 1e-12) { out->twice_area = 0.0f; return; }
+        out->g.q.u0 = (float)U[0];
+        out->g.q.u1 = (float)U[1];
+        out->g.q.u2 = (float)U[2];
+        out->g.q.v0 = (float)V[0];
+        out->g.q.v1 = (float)V[1];
+        out->g.q.ma = (float)((V[2] - V[0]) / du);
+        out->g.q.mb = (U[1] > U[0]) ? (float)((V[1] - V[0]) / (U[1] - U[0])) : out->g.q.ma;
+        out->g.q.mc = (U[2] > U[1]) ? (float)((V[2] - V[1]) / (U[2] - U[1])) : out->g.q.ma;
+        out->sign *= xmaj ? 2.0f : 1.0f;
+        out->twice_area = (float)twice_area;
+        return;
+    }
+
     float mx = (float)(0.5 * (b0.x + b1.x));
     float my = (float)(0.5 * (b0.y + b1.y));
     float ax = (float)(tip.x - 0.5 * (b0.x + b1.x));
@@ -1608,14 +1656,14 @@ static inline void build_thin_tri(bp_pt p0, bp_pt p1, bp_pt p2, int w, int h,
         return;
     }
 
-    out->mx = mx;
-    out->my = my;
-    out->ax = ax;
-    out->ay = ay;
-    out->inv_ax = inv_ax;
-    out->inv_ay = inv_ay;
-    out->s0 = s0;
-    out->s1 = s1;
+    out->g.c.mx = mx;
+    out->g.c.my = my;
+    out->g.c.ax = ax;
+    out->g.c.ay = ay;
+    out->g.c.inv_ax = inv_ax;
+    out->g.c.inv_ay = inv_ay;
+    out->g.c.s0 = s0;
+    out->g.c.s1 = s1;
     out->twice_area = (float)twice_area;
 }
 
@@ -1640,16 +1688,181 @@ static void *thin_extract_worker(void *arg) {
     return NULL;
 }
 
-static inline void thin_raster_tri(const thin_tri * restrict tri, float * restrict abuf,
+/* Integral over u in [0,du] of max(f0 + (f1-f0)*u/du, 0). */
+static inline float thin_posint(float f0, float f1, float du) {
+    if (f0 <= 0.0f) {
+        if (f1 <= 0.0f) return 0.0f;
+        return 0.5f * f1 * f1 * du / (f1 - f0);
+    }
+    if (f1 <= 0.0f) return 0.5f * f0 * f0 * du / (f0 - f1);
+    return 0.5f * (f0 + f1) * du;
+}
+
+/* Cumulative area of the row/column trapezoid with left and right edges
+ * l(u), r(u) that lies at perpendicular coordinate <= X.  For linear edges
+ * the overlap is (X-l)+ - (X-r)+, and thin_posint integrates each term. */
+static inline float thin_cum_area(float X, float l0, float l1,
+                                  float r0, float r1, float du) {
+    return thin_posint(X - l0, X - l1, du) - thin_posint(X - r0, X - r1, du);
+}
+
+/* Add a horizontal (or vertical, when scanning x) slab of a thin triangle.
+ * The slab covers scan interval [pu0,pu1]; its two boundaries have
+ * perpendicular coordinates vA0..vB1.  Its exact trapezoid area is
+ * integrated across pixel columns, so a sub-pixel width straddling a pixel
+ * edge is split in the right proportion instead of all going to the column
+ * holding the centreline. */
+static inline void thin_add_slab(float * restrict dst, int sv,
+                                 int vlo_pix, int vhi_pix, float du,
+                                 float vA0, float vA1, float vB0, float vB1, float sgn) {
+    float lo0 = fminf(vA0, vB0), hi0 = fmaxf(vA0, vB0);
+    float lo1 = fminf(vA1, vB1), hi1 = fmaxf(vA1, vB1);
+    float area = 0.5f * ((hi0 - lo0) + (hi1 - lo1)) * du;
+    if (area <= 1e-12f) return;
+    float smin = fminf(lo0, lo1), smax = fmaxf(hi0, hi1);
+    if (smax <= smin) return;
+    if (smin >= (float)vlo_pix && smax <= (float)vhi_pix) {
+        int iv0 = (int)smin;
+        int iv1 = (int)smax;
+        if ((float)iv1 == smax) iv1--;
+        if (iv0 == iv1) {
+            dst[(ptrdiff_t)iv0 * sv] += area * sgn;
+            return;
+        }
+    }
+    float a = smin > (float)vlo_pix ? smin : (float)vlo_pix;
+    float b = smax < (float)vhi_pix ? smax : (float)vhi_pix;
+    if (b <= a) return;
+    int iv0 = (int)a;
+    int iv1 = (int)b;
+    if ((float)iv1 == b) iv1--;
+    if (iv0 < vlo_pix) iv0 = vlo_pix;
+    if (iv1 >= vhi_pix) iv1 = vhi_pix - 1;
+    float prev = thin_cum_area(a, lo0, lo1, hi0, hi1, du);
+    for (int iv = iv0; iv <= iv1; iv++) {
+        float x = (float)(iv + 1);
+        if (x > b) x = b;
+        float f = thin_cum_area(x, lo0, lo1, hi0, hi1, du);
+        dst[(ptrdiff_t)iv * sv] += (f - prev) * sgn;
+        prev = f;
+    }
+}
+
+/* Walk the rows/columns of one linear boundary segment [a,b] with boundary
+ * slopes ma (the full-length edge) and ms (the active short edge). */
+static inline void thin_scan_segment(float * restrict abuf, int su, int sv,
+                                     int vlo_pix, int vhi_pix, float a, float b,
+                                     float vA_a, float vB_a, float ma, float ms,
+                                     float sgn) {
+    if (b <= a) return;
+    int iu0 = (int)a;
+    int iu1 = (int)b;
+    if ((float)iu1 == b) iu1--;
+    if (iu1 < iu0) return;
+    float curU = a, curA = vA_a;
+    /* Advance the small edge separation rather than two large absolute
+     * coordinates: the latter loses sub-pixel width by accumulated rounding
+     * over long needles. */
+    float curW = vB_a - vA_a, dw = ms - ma;
+    for (int iu = iu0; iu <= iu1; iu++) {
+        float next = (float)(iu + 1);
+        float ub = next < b ? next : b;
+        float du = ub - curU;
+        float vA1 = curA + ma * du;
+        float w1 = curW + dw * du;
+        float vB1 = vA1 + w1;
+        float *dst = abuf + (ptrdiff_t)iu * su;
+        thin_add_slab(dst, sv, vlo_pix, vhi_pix, du, curA, vA1, curA + curW, vB1, sgn);
+        curU = ub;
+        curA = vA1;
+        curW = w1;
+    }
+}
+
+static inline void thin_raster_tri_accurate(const thin_tri * restrict tri, float * restrict abuf,
                                    int w, int y0, int y1) {
+    if (tri->twice_area <= 0.0f) return;
+    bool xmaj = fabsf(tri->sign) >= 1.5f;
+    float sgn = (tri->sign > 0.0f) ? 1.0f : -1.0f;
+    float U0 = tri->g.q.u0, U1 = tri->g.q.u1, U2 = tri->g.q.u2;
+    float V0 = tri->g.q.v0, V1 = tri->g.q.v1;
+    float ma = tri->g.q.ma, mb = tri->g.q.mb, mc = tri->g.q.mc;
+    float u_lo, u_hi;
+    int vlo_pix, vhi_pix, su, sv;
+    if (!xmaj) {
+        u_lo = fmaxf(U0, (float)y0);
+        u_hi = fminf(U2, (float)y1);
+        vlo_pix = 0; vhi_pix = w;
+        su = w; sv = 1;
+    } else {
+        u_lo = fmaxf(U0, 0.0f);
+        u_hi = fminf(U2, (float)w);
+        /* Clip the x scan range to the part of this thin triangle that can
+         * meet the current row band.  Otherwise every horizontal-ish needle
+         * would rescan its whole length once per band. */
+        float v2 = V0 + ma * (U2 - U0);
+        float uu[3] = {U0, U1, U2};
+        float vv[3] = {V0, V1, v2};
+        float blo = 1e30f, bhi = -1e30f;
+        for (int i = 0; i < 3; i++)
+            if (vv[i] >= (float)y0 && vv[i] <= (float)y1) {
+                if (uu[i] < blo) blo = uu[i];
+                if (uu[i] > bhi) bhi = uu[i];
+            }
+        for (int i = 0; i < 3; i++) {
+            int j = (i == 1) ? 2 : (i == 2 ? 0 : 1);
+            float va = vv[i], vb = vv[j];
+            for (int q = 0; q < 2; q++) {
+                float lev = (q == 0) ? (float)y0 : (float)y1;
+                if ((va < lev && vb > lev) || (vb < lev && va > lev)) {
+                    float uu_c = uu[i] + (uu[j] - uu[i]) * (lev - va) / (vb - va);
+                    if (uu_c < blo) blo = uu_c;
+                    if (uu_c > bhi) bhi = uu_c;
+                }
+            }
+        }
+        if (bhi > blo) {
+            if (blo > u_lo) u_lo = blo;
+            if (bhi < u_hi) u_hi = bhi;
+        } else {
+            return;
+        }
+        vlo_pix = y0; vhi_pix = y1;
+        su = 1; sv = w;
+    }
+    if (u_lo >= u_hi) return;
+    if (u_lo < U1 && u_hi > U1) {
+        float vA_a = V0 + ma * (u_lo - U0);
+        float vA_m = V0 + ma * (U1 - U0);
+        float vB_a = V0 + mb * (u_lo - U0);
+        thin_scan_segment(abuf, su, sv, vlo_pix, vhi_pix, u_lo, U1,
+                          vA_a, vB_a, ma, mb, sgn);
+        float vB_m = V1 + mc * (U1 - U1);
+        thin_scan_segment(abuf, su, sv, vlo_pix, vhi_pix, U1, u_hi,
+                          vA_m, vB_m, ma, mc, sgn);
+    } else if (u_hi <= U1) {
+        float vA_a = V0 + ma * (u_lo - U0);
+        float vB_a = V0 + mb * (u_lo - U0);
+        thin_scan_segment(abuf, su, sv, vlo_pix, vhi_pix, u_lo, u_hi,
+                          vA_a, vB_a, ma, mb, sgn);
+    } else {
+        float vA_a = V0 + ma * (u_lo - U0);
+        float vB_a = V1 + mc * (u_lo - U1);
+        thin_scan_segment(abuf, su, sv, vlo_pix, vhi_pix, u_lo, u_hi,
+                          vA_a, vB_a, ma, mc, sgn);
+    }
+}
+
+static inline void thin_raster_tri_center(const thin_tri * restrict tri, float * restrict abuf,
+                                          int w, int y0, int y1) {
     if (tri->twice_area <= 0.0f) return;
     float ta = tri->twice_area * tri->sign;
 
-    float my = tri->my;
-    float ay = tri->ay;
-    float inv_ay = tri->inv_ay;
-    float s0 = tri->s0;
-    float s1 = tri->s1;
+    float my = tri->g.c.my;
+    float ay = tri->g.c.ay;
+    float inv_ay = tri->g.c.inv_ay;
+    float s0 = tri->g.c.s0;
+    float s1 = tri->g.c.s1;
     const float fy0 = (float)y0, fy1 = (float)y1;
     const int band_h = y1 - y0;
 
@@ -1664,9 +1877,9 @@ static inline void thin_raster_tri(const thin_tri * restrict tri, float * restri
         return;
     }
 
-    float mx = tri->mx;
-    float ax = tri->ax;
-    float inv_ax = tri->inv_ax;
+    float mx = tri->g.c.mx;
+    float ax = tri->g.c.ax;
+    float inv_ax = tri->g.c.inv_ax;
 
     if (fabsf(ay) >= fabsf(ax)) {
         int step_y = (ay >= 0.0f) ? 1 : -1;
@@ -1918,6 +2131,14 @@ static inline void thin_raster_tri(const thin_tri * restrict tri, float * restri
     }
 }
 
+static inline void thin_raster_tri(const thin_tri * restrict tri, float * restrict abuf,
+                                   int w, int y0, int y1) {
+    if (tri->inradius > THIN_SPREAD_MIN)
+        thin_raster_tri_accurate(tri, abuf, w, y0, y1);
+    else
+        thin_raster_tri_center(tri, abuf, w, y0, y1);
+}
+
 static void thin_composite_band(const float * restrict abuf, bp_surface *surf,
                                 const uint8_t *clip_mask, float r, float g, float b, float a,
                                 bp_blend_mode bm, int y0, int y1) {
@@ -2130,6 +2351,61 @@ static bool thin_emit_subpath(const bp_pt *pts, int cnt, int w, int h,
     return accepted;
 }
 
+typedef struct thin_sub_task {
+    const bp_path *path;
+    bp_mat ctm;
+    thin_tri *tris;
+    uint32_t *ypack;
+    int *actual;
+    const int *offsets;
+    int w, h, s0, s1;
+    int failed;
+} thin_sub_task;
+
+static void *thin_sub_worker(void *arg) {
+    thin_sub_task *t = (thin_sub_task *)arg;
+    bp_pt stack_pts[64];
+    bp_pt *heap_pts = NULL;
+    int heap_cap = 0;
+    for (int si = t->s0; si < t->s1; si++) {
+        const bp_subpath *sub = &t->path->subs[si];
+        int cnt = BP_SUB_COUNT(sub);
+        if (cnt < 3) { t->actual[si] = 0; continue; }
+        bp_pt *dpts = stack_pts;
+        if (cnt > 64) {
+            if (cnt > heap_cap) {
+                free(heap_pts);
+                heap_pts = (bp_pt *)malloc((size_t)cnt * sizeof(bp_pt));
+                if (!heap_pts) { t->failed = 1; break; }
+                heap_cap = cnt;
+            }
+            dpts = heap_pts;
+        }
+        for (int i = 0; i < cnt; i++) {
+            bp_pt sp = t->path->pts[sub->start + i];
+            bp_mat_apply(t->ctm, sp.x, sp.y, &dpts[i].x, &dpts[i].y);
+        }
+        if (cnt == 4 && fabs(dpts[3].x - dpts[0].x) < 1e-9 &&
+            fabs(dpts[3].y - dpts[0].y) < 1e-9) cnt = 3;
+        int base = t->offsets[si];
+        if (cnt == 3) {
+            build_thin_tri(dpts[0], dpts[1], dpts[2], t->w, t->h, 0.0f, &t->tris[base]);
+            if (!thin_tri_accepted(&t->tris[base])) { t->failed = 1; break; }
+            t->ypack[base] = thin_pack_ybounds(&t->tris[base], t->h);
+            t->actual[si] = 1;
+        } else {
+            thin_arr_dst adst = {t->tris + base, t->ypack + base, 0};
+            if (!thin_emit_subpath(dpts, cnt, t->w, t->h, thin_emit_arr, &adst)) {
+                t->failed = 1;
+                break;
+            }
+            t->actual[si] = adst.idx;
+        }
+    }
+    free(heap_pts);
+    return NULL;
+}
+
 static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                                float r, float g, float b, float a, bp_blend_mode bm,
                                const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
@@ -2296,57 +2572,67 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
             }
         }
     } else {
-        int out_idx = 0;
-        thin_arr_dst adst = {tris, ypack, 0};
-        bp_pt *heap_pts = NULL;
-        int heap_cap = 0;
-        for (int si = 0; si < path->sub_len; si++) {
-            const bp_subpath *sub = &path->subs[si];
-            int cnt = BP_SUB_COUNT(sub);
-            if (cnt < 3) continue;
-            bp_pt *dpts = stack_pts;
-            if (cnt > 64) {
-                if (cnt > heap_cap) {
-                    free(heap_pts);
-                    heap_pts = (bp_pt *)malloc((size_t)cnt * sizeof(bp_pt));
-                    if (!heap_pts) continue;
-                    heap_cap = cnt;
-                }
-                dpts = heap_pts;
-            }
-            for (int i = 0; i < cnt; i++) {
-                bp_pt sp = path->pts[sub->start + i];
-                bp_mat_apply(ctm, sp.x, sp.y, &dpts[i].x, &dpts[i].y);
-            }
-            if (cnt == 4 &&
-                fabs(dpts[3].x - dpts[0].x) < 1e-9 &&
-                fabs(dpts[3].y - dpts[0].y) < 1e-9) {
-                cnt = 3;
-            }
-            if (cnt == 3) {
-                build_thin_tri(dpts[0], dpts[1], dpts[2], w, h, 0.0f, &tris[out_idx]);
-                if (!thin_tri_accepted(&tris[out_idx])) {
-                    free(heap_pts);
-                    free(tris);
-                    free(ypack);
-                    free(area_buf);
-                    return false;
-                }
-                ypack[out_idx] = thin_pack_ybounds(&tris[out_idx], h);
-                out_idx++;
-                adst.idx = out_idx;
-            } else if (!thin_emit_subpath(dpts, cnt, w, h, thin_emit_arr, &adst)) {
-                free(heap_pts);
-                free(tris);
-                free(ypack);
-                free(area_buf);
-                return false;
-            } else {
-                out_idx = adst.idx;
-            }
+        int *offsets = (int *)malloc((size_t)(path->sub_len + 1) * sizeof(int));
+        int *actual = (int *)calloc((size_t)path->sub_len, sizeof(int));
+        if (!offsets || !actual) {
+            free(offsets); free(actual);
+            free(tris); free(ypack); free(area_buf);
+            return false;
         }
-        free(heap_pts);
-        total_tris = out_idx;
+        offsets[0] = 0;
+        int cap_total = 0;
+        for (int si = 0; si < path->sub_len; si++) {
+            int cnt = BP_SUB_COUNT(&path->subs[si]);
+            int cap = 0;
+            if (cnt == 3) cap = 1;
+            else if (cnt == 4) {
+                const bp_pt *pts = &path->pts[path->subs[si].start];
+                cap = (fabs(pts[3].x - pts[0].x) < 1e-9 && fabs(pts[3].y - pts[0].y) < 1e-9) ? 1 : 2;
+            } else if (cnt > 4) cap = cnt - 2;
+            cap_total += cap;
+            offsets[si + 1] = cap_total;
+        }
+        int nsub = path->sub_len;
+        int ntask = nt < nsub ? nt : nsub;
+        if (ntask < 1) ntask = 1;
+        thin_sub_task *tasks = (thin_sub_task *)malloc((size_t)ntask * sizeof(thin_sub_task));
+        int *bounds = (int *)malloc((size_t)(ntask + 1) * sizeof(int));
+        int ok = tasks && bounds;
+        if (ok) {
+            bounds[0] = 0; bounds[ntask] = nsub;
+            int b = 0;
+            for (int i = 1; i < ntask; i++) {
+                int target = (int)((int64_t)cap_total * i / ntask);
+                while (b < nsub && offsets[b] < target) b++;
+                bounds[i] = b;
+            }
+            for (int i = 0; i < ntask; i++) {
+                tasks[i] = (thin_sub_task){path, ctm, tris, ypack, actual, offsets,
+                                           w, h, bounds[i], bounds[i + 1], 0};
+            }
+            if (ntask == 1) thin_sub_worker(&tasks[0]);
+            else bp_pool_run_range(ntask, thin_sub_worker, tasks, sizeof(tasks[0]));
+            for (int i = 0; i < ntask; i++) if (tasks[i].failed) ok = 0;
+        }
+        if (ok) {
+            int out_idx = 0;
+            for (int si = 0; si < nsub; si++) {
+                int c = actual[si];
+                if (c <= 0) continue;
+                int base = offsets[si];
+                if (out_idx != base) {
+                    memmove(&tris[out_idx], &tris[base], (size_t)c * sizeof(thin_tri));
+                    memmove(&ypack[out_idx], &ypack[base], (size_t)c * sizeof(uint32_t));
+                }
+                out_idx += c;
+            }
+            total_tris = out_idx;
+        }
+        free(tasks); free(bounds); free(offsets); free(actual);
+        if (!ok) {
+            free(tris); free(ypack); free(area_buf);
+            return false;
+        }
     }
 
     if (nt > h) nt = h;
