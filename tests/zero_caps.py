@@ -464,13 +464,12 @@ def test_nonuniform_transforms(engine, rep):
     W, H = 240, 164
     # (ctm a,b,c,d, lw): non-uniform scale, shear, anisotropic rotation, a
     # shrinking transform and a mirror-like scale.  Each (ctm, lw) pair paints
-    # two dots 10 device pixels apart.  Above the queue threshold (radius >=
-    # 0.5 px) the same dots are also painted as two subpaths of one stroke,
-    # which takes the generic stroker; both must agree pixel for pixel.
-    # Below the threshold the lone dot paints the true disc radius
-    # 0.5 * lw * 0.5 * (|a,b| + |c,d|) at stroke alpha (the generic sub-pixel
-    # thin-stroke rule is a separate long-standing approximation for strokes
-    # thinner than one device pixel) and is checked against the model.
+    # two dots 10 device pixels apart.  The same dots are also painted as two
+    # subpaths of one stroke.  Both pages must agree pixel for pixel and both
+    # must match the disc model with radius
+    # 0.5 * lw * 0.5 * (|a,b| + |c,d|), including radii below 0.5 px: a
+    # degenerate subpath is a disc at every width, whether it is alone or one
+    # of several subpaths of a stroke.
     combos = [
         ((3.0, 0.0, 0.0, 0.5), 0.8), ((3.0, 0.0, 0.0, 0.5), 0.4),
         ((0.5, 0.0, 0.0, 3.0), 0.8), ((0.5, 0.0, 0.0, 3.0), 0.4),
@@ -501,33 +500,23 @@ def test_nonuniform_transforms(engine, rep):
         pre = "q %.8g %.8g %.8g %.8g %.8g %.8g cm\n%g w 1 J 0 0 0 RG " % (a, b, c, d, e, f, lw)
         s_fast += pre + "%g %g m %g %g l S\nQ\n" % (ux, uy, ux, uy)
         s_fast += pre + "%g %g m %g %g l S\nQ\n" % (ux2, uy, ux2, uy)
-        if rad >= 0.5 - 1e-9:
-            s_gen += pre + "%g %g m %g %g l %g %g m %g %g l S\nQ\n" % (
-                ux, uy, ux, uy, ux2, uy, ux2, uy)
-    # The generic-stroker page contains only the above-threshold dots, all at
-    # the same device positions as in the fast page, so the two pages must
-    # match byte for byte (clear both to white first).
+        s_gen += pre + "%g %g m %g %g l %g %g m %g %g l S\nQ\n" % (
+            ux, uy, ux, uy, ux2, uy, ux2, uy)
+    # The multi-subpath page holds the same dots at the same device positions
+    # as the lone-stroke page, so the two pages must match pixel for pixel.
     r_fast = engine.render(make_pdf(s_fast, W, H), W, H, threads=1, replays=1)
     r_gen = engine.render(make_pdf(s_gen, W, H), W, H, threads=4, replays=1)
     rep.check(r_fast[0] == r_fast[1], "non-uniform dots interpreter == replay")
     rep.check(r_gen[0] == r_gen[1], "generic stroker interpreter == replay")
 
-    # Compare on the pixels of above-threshold dots only (page overlap is all
-    # white otherwise; below-threshold dots are only on the fast page).
+    # Every pixel of both pages, for radii above and below 0.5 px.
     worst = 0
     for y in range(H):
         for x in range(W):
-            if ink(r_fast[0], W, x, y) == 0 and ink(r_gen[0], W, x, y) == 0:
-                continue
-            # Inside a below-threshold dot's support the generic page is white.
-            near_fast_only = any(abs(x + 0.5 - cx) <= rad + 1.5 and abs(y + 0.5 - cy) <= rad + 1.5
-                                 and rad < 0.5 - 1e-9 for (cx, cy, rad) in dots)
-            if near_fast_only:
-                continue
             pa = px(r_fast[0], W, x, y)
             pb = px(r_gen[0], W, x, y)
             worst = max(worst, max(abs(u - v) for u, v in zip(pa, pb)))
-    rep.check(worst <= 1, "lone dot path == generic stroker above 0.5 px under non-uniform CTMs",
+    rep.check(worst <= 1, "lone dot == multi-subpath dots at every radius under non-uniform CTMs",
               "worst channel delta %d" % worst)
 
     for i, ((a, b, c, d), lw) in enumerate(combos):
@@ -545,14 +534,251 @@ def test_nonuniform_transforms(engine, rep):
                       "got %.3f, model %.3f" % (got, mass))
             rep.check(stray == 0, "non-uniform no stray ink (%s, %s)" % (label, which),
                       "%d pixels" % stray)
-            if rad >= 0.5 - 1e-9:
-                # Generic stroker page: same model at the same device spot.
-                wdelta_g, stray_g, _ = compare_dot(r_gen[0], W, H, cx, cy, rad)
-                rep.check(wdelta_g <= 2, "non-uniform pixel model (generic, %s, %s)" % (label, which),
-                          "worst delta %d" % wdelta_g)
-                rep.check(stray_g == 0, "non-uniform no stray ink (generic, %s, %s)" % (label, which),
-                          "%d pixels" % stray_g)
+            # Multi-subpath page: same model at the same device spot.
+            wdelta_g, stray_g, _ = compare_dot(r_gen[0], W, H, cx, cy, rad)
+            rep.check(wdelta_g <= 2, "non-uniform pixel model (multi-subpath, %s, %s)" % (label, which),
+                      "worst delta %d" % wdelta_g)
+            rep.check(stray_g == 0, "non-uniform no stray ink (multi-subpath, %s, %s)" % (label, which),
+                      "%d pixels" % stray_g)
 
+
+def test_multi_subpath_dots(engine, rep):
+    # A degenerate round-capped subpath is a disc of radius lw/2 at stroke
+    # alpha in every spelling and at every width, also when it shares one
+    # stroke with other degenerate subpaths.
+    W, H = 160, 132
+    widths = [0.05, 0.13, 0.25, 0.3, 0.49, 0.5, 0.6, 0.9, 1.0, 1.5, 6.0]
+    xs = [20.3, 60.7, 100.2]
+    s_lone = ""
+    s_multi = ""
+    dots = []
+    for i, lw in enumerate(widths):
+        cy = 11.0 + i * 10.5
+        forms = []
+        for j, x in enumerate(xs):
+            ux, uy = x, H - cy
+            if j == 0:      # zero-length open line
+                sub = "%g %g m %g %g l" % (ux, uy, ux, uy)
+            elif j == 1:    # closed single point
+                sub = "%g %g m h" % (ux, uy)
+            else:           # closed zero-length line
+                sub = "%g %g m %g %g l h" % (ux, uy, ux, uy)
+            forms.append(sub)
+            s_lone += "q %g w 1 J 0 0 0 RG %s S Q\n" % (lw, sub)
+            dots.append((x, cy, 0.5 * lw))
+        s_multi += "q %g w 1 J 0 0 0 RG %s S Q\n" % (lw, " ".join(forms))
+    r_lone = engine.render(make_pdf(s_lone, W, H), W, H, threads=1, replays=1)
+    r_multi = engine.render(make_pdf(s_multi, W, H), W, H, threads=4, replays=1)
+    rep.check(r_multi[0] == r_multi[1], "multi-subpath dots interpreter == replay")
+    rep.check(r_lone[0] == r_lone[1], "lone dots interpreter == replay")
+    rep.check(r_multi[0] == r_lone[0],
+              "multi-subpath dots == lone dots across widths and spellings",
+              "worst channel delta %d" % max(abs(u - v) for u, v in zip(r_multi[0], r_lone[0])))
+    worst = 0
+    stray = 0
+    for (cx, cy, rad) in dots:
+        wd, st, _ = compare_dot(r_multi[0], W, H, cx, cy, rad)
+        worst = max(worst, wd)
+        stray += st
+    rep.check(worst <= 2, "multi-subpath dots match analytic disc model", "worst delta %d" % worst)
+    rep.check(stray == 0, "multi-subpath dots leave no stray ink", "%d pixels" % stray)
+
+    # Several subpaths of one stroke composite once: coincident or overlapping
+    # dots must not darken (nor widen) the stroke as separate strokes would.
+    W = H = 96
+    for lw in (0.3, 0.8, 2.5):
+        ux, uy = 40.3, H - 45.2
+        seg = "%g %g m %g %g l" % (ux, uy, ux, uy)
+        lone = "q %g w 1 J 0 0 0 RG %s S Q\n" % (lw, seg)
+        dup = "q %g w 1 J 0 0 0 RG %s S Q\n" % (lw, " ".join([seg] * 5))
+        rl = engine.render(make_pdf(lone, W, H), W, H, replays=1)
+        rd = engine.render(make_pdf(dup, W, H), W, H, replays=1)
+        rep.check(rd[0] == rd[1], "coincident dot subpaths interpreter == replay (lw=%g)" % lw)
+        rep.check(rd[0] == rl[0], "coincident round dot subpaths in one stroke paint once (lw=%g)" % lw,
+                  "worst channel delta %d" % max(abs(u - v) for u, v in zip(rd[0], rl[0])))
+        wd, st, _ = compare_dot(rd[0], W, H, 40.3, 45.2, 0.5 * lw)
+        rep.check(wd <= 2 and st == 0, "coincident dot subpaths match one disc (lw=%g)" % lw,
+                  "worst %d, stray %d" % (wd, st))
+
+    # Two distinct overlapping dots: expected ink is the analytic union
+    # (max of the disc coverages), painted by one stroke.
+    ux, uy = 40.3, H - 45.2
+    vx, vy = 40.55, H - 45.35
+    seg1 = "%g %g m %g %g l" % (ux, uy, ux, uy)
+    seg2 = "%g %g m %g %g l" % (vx, vy, vx, vy)
+    multi = "q 0.3 w 1 J 0 0 0 RG %s %s %s S Q\n" % (seg1, seg1, seg2)
+    r = engine.render(make_pdf(multi, W, H), W, H, replays=1)
+    m1 = dot_model(W, H, 40.3, 45.2, 0.15)
+    m2 = dot_model(W, H, 40.55, 45.35, 0.15)
+    worst = 0
+    for y in range(H):
+        for x in range(W):
+            want = round(255.0 * max(m1.get((x, y), 0.0), m2.get((x, y), 0.0)))
+            worst = max(worst, abs(ink(r[0], W, x, y) - want))
+    rep.check(r[0] == r[1], "overlapping dot subpaths interpreter == replay")
+    rep.check(worst <= 2, "overlapping dot subpaths in one stroke match analytic union",
+              "worst delta %d" % worst)
+
+    # Butt and square caps still paint nothing for every spelling, even when
+    # several degenerate subpaths share the stroke.
+    W = H = 64
+    for cap in (0, 2):
+        for lw in (0.3, 2.0):
+            s = "q %g w %d J 0 0 0 RG " % (lw, cap)
+            for (x, y) in ((12.3, 14.2), (32.7, 30.4), (50.2, 48.6)):
+                ux, uy = x, H - y
+                s += "%g %g m %g %g l %g %g m h %g %g m %g %g l h " % (
+                    ux, uy, ux, uy, ux + 4, uy - 4, ux + 8, uy - 8, ux + 8, uy - 8)
+            s += "S Q\n"
+            r = engine.render(make_pdf(s, W, H), W, H, replays=1)
+            bad = [(x, y) for y in range(H) for x in range(W) if px(r[0], W, x, y) != WHITE]
+            rep.check(not bad, "multi-subpath dots with cap %d lw=%g paint nothing" % (cap, lw),
+                      "%d non-white pixels" % len(bad))
+            rep.check(r[0] == r[1], "multi-subpath butt/square interpreter == replay")
+
+    # Transform, clip and caps together: one clipped multi-dot stroke must
+    # equal the same dots drawn as lone strokes under that clip.
+    W, H = 128, 100
+    clip = "40 0 70 100 re W n\n"
+    p1 = [(60.3, 30.2), (20.3, 30.2), (90.7, 60.4), (110.3, 70.2)]
+    p2 = [(40.4, 10.3), (109.7, 80.4), (88.2, 22.6), (45.6, 71.8)]
+    for ctm, lw, plist in (((1, 0, 0, 1), 0.3, p1), ((2, 0, 0, 0.5), 0.3, p1),
+                           ((1, 0, 0, 1), 1.5, p1), ((1, 0, 0, 1), 2.0, p2)):
+        a, bb, c, d = ctm
+        lone = ""
+        multi = "q %.8g %.8g %.8g %.8g 0 0 cm %g w 1 J 0 0 0 RG " % (a, bb, c, d, lw)
+        for (x, y) in plist:
+            ux, uy = x / a, (H - y) / d
+            sub = "%g %g m %g %g l" % (ux, uy, ux, uy)
+            pre = "q %.8g %.8g %.8g %.8g 0 0 cm %g w 1 J 0 0 0 RG " % (a, bb, c, d, lw)
+            lone += pre + sub + " S Q\n"
+            multi += sub + " "
+        multi += "S Q\n"
+        rl = engine.render(make_pdf("q " + clip + lone + "Q\n", W, H), W, H, replays=1)
+        rm = engine.render(make_pdf("q " + clip + multi + "Q\n", W, H), W, H, threads=4, replays=1)
+        label = "ctm=(%g %g %g %g) lw=%g" % (a, bb, c, d, lw)
+        rep.check(rm[0] == rm[1], "clipped multi-subpath dots interpreter == replay (%s)" % label)
+        rep.check(rm[0] == rl[0], "clipped multi-subpath dots == clipped lone dots (%s)" % label,
+                  "worst channel delta %d" % max(abs(u - v) for u, v in zip(rm[0], rl[0])))
+        # Clip is device x in [40, 110): nothing may paint outside it.
+        outside = [(x, y) for y in range(H) for x in range(W)
+                   if (x < 40 or x >= 110) and px(rm[0], W, x, y) != WHITE]
+        rep.check(not outside, "clipped multi-subpath dots stay inside clip (%s)" % label,
+                  "%d pixels" % len(outside))
+        # Dots whose whole support lies inside the clip must match the disc
+        # model on the clipped page too.
+        rad = 0.5 * lw * mat_scale(a, bb, c, d)
+        inside = [plist[0], plist[2]] if plist is p1 else [plist[2], plist[3]]
+        for (cx, cy) in inside:
+            wd, st, _ = compare_dot(rm[0], W, H, cx, cy, rad)
+            rep.check(wd <= 2 and st == 0, "clipped multi-subpath dot matches model (%s, %.1f,%.1f)" % (label, cx, cy),
+                      "worst %d, stray %d" % (wd, st))
+
+    # One stroke with a real line plus a dot: repeating the dot subpath must
+    # not change the picture, and a butt-capped dot adds nothing to the line.
+    W, H = 100, 72
+    for lw in (0.3, 0.8, 2.0):
+        line = "%g %g m %g %g l" % (20.3, H - 50.2, 80.3, H - 50.2)
+        dot1 = "%g %g m %g %g l" % (48.3, H - 50.2, 48.3, H - 50.2)
+        dot2 = "%g %g m %g %g l" % (60.1, H - 40.7, 60.1, H - 40.7)
+        one = "q %g w 1 J 0 0 0 RG %s %s %s S Q\n" % (lw, line, dot1, dot2)
+        many = "q %g w 1 J 0 0 0 RG %s %s %s %s %s S Q\n" % (lw, line, dot1, dot1, dot1, dot2)
+        r1 = engine.render(make_pdf(one, W, H), W, H, replays=1)
+        r2 = engine.render(make_pdf(many, W, H), W, H, replays=1)
+        rep.check(r2[0] == r2[1], "line + repeated dot subpaths interpreter == replay (lw=%g)" % lw)
+        rep.check(r1[0] == r2[0], "repeated dot subpaths in a line stroke do not darken (lw=%g)" % lw)
+        butt = "q %g w 0 J 0 0 0 RG %s %s S Q\n" % (lw, line, dot1)
+        line_only = "q %g w 0 J 0 0 0 RG %s S Q\n" % (lw, line)
+        rb = engine.render(make_pdf(butt, W, H), W, H, replays=1)
+        rl = engine.render(make_pdf(line_only, W, H), W, H, replays=1)
+        rep.check(rb[0] == rl[0], "butt-capped dot adds nothing to a mixed stroke (lw=%g)" % lw)
+
+
+
+def test_sparse_large_dots(engine, rep):
+    # Strokes whose bounding box exceeds the 4M-pixel single-buffer budget
+    # must keep the same semantics: a bounded tile raster replaces the one
+    # full-bbox coverage buffer. Sparse dots on a large page are compared
+    # byte for byte with the lone-dot raster (and with a same-semantics
+    # single-buffer reference for mixed real strokes).
+    W, H = 2300, 2000  # 4.6M pixels
+
+    def sub(x, y):
+        return "%g %g m %g %g l" % (x, H - y, x, H - y)
+
+    # 4712 dots on a 30x31 px grid fill a device bbox above 4M pixels without
+    # any two dots touching, at thin, medium and heavy pen widths.
+    pts = [(10.3 + 30.0 * c, 10.6 + 31.0 * r) for r in range(62) for c in range(76)]
+    for lw in (0.3, 1.5, 6.0):
+        multi = "q %g w 1 J 0.1 0.2 0.6 RG " % lw + " ".join(sub(x, y) for x, y in pts) + " S Q\n"
+        lone = "".join("q %g w 1 J 0.1 0.2 0.6 RG %s S Q\n" % (lw, sub(x, y)) for x, y in pts)
+        rm = engine.render(make_pdf(multi, W, H), W, H, threads=4, replays=1)
+        rl = engine.render(make_pdf(lone, W, H), W, H, threads=4, replays=1)
+        rep.check(rm[0] == rm[1], "large sparse multi-dots interpreter == replay (lw=%g)" % lw)
+        rep.check(rm[0] == rl[0], "large sparse multi-dots == lone dots (lw=%g)" % lw,
+                  "worst channel delta %d" % max(abs(u - v) for u, v in zip(rm[0], rl[0])))
+    # Repeating some dots inside the same large stroke must not darken them.
+    base_pts = pts[::37] + [pts[-1]]
+    few = [pts[0], pts[37], pts[-1]]
+    base = "q 1.5 w 1 J 0 0 0 RG " + " ".join(sub(x, y) for x, y in base_pts) + " S Q\n"
+    more = "q 1.5 w 1 J 0 0 0 RG " + " ".join(sub(x, y) for x, y in base_pts + few * 3) + " S Q\n"
+    r1 = engine.render(make_pdf(base, W, H), W, H, replays=1)
+    r2 = engine.render(make_pdf(more, W, H), W, H, replays=1)
+    rep.check(r1[0] == r2[0], "repeated sparse dots in a large stroke do not darken")
+
+    # Alpha at thin width (true disc radius, stroke alpha) over a large bbox.
+    alpha_multi = "q 0.3 w 1 J 0 0 0 RG /GS0 gs " + " ".join(sub(x, y) for x, y in pts[::11]) + " S Q\n"
+    alpha_lone = "".join("q 0.3 w 1 J 0 0 0 RG /GS0 gs %s S Q\n" % sub(x, y) for x, y in pts[::11])
+    rm = engine.render(make_pdf(alpha_multi, W, H, extgstate=["<< /CA 0.5 >>"]), W, H, threads=4, replays=1)
+    rl = engine.render(make_pdf(alpha_lone, W, H, extgstate=["<< /CA 0.5 >>"]), W, H, threads=4, replays=1)
+    rep.check(rm[0] == rm[1], "large sparse alpha dots interpreter == replay")
+    rep.check(rm[0] == rl[0], "large sparse alpha dots == lone dots")
+
+    # Device clip mask with dots inside, straddling and outside the clip.
+    clip_pts = [(12.3, 15.2), (550.4, 480.8), (1098.7, 500.6), (1101.2, 501.3),
+                (2180.6, 1980.4), (1050.4, 40.7), (1500.2, 1200.8)]
+    clip = "q 0 0 1100 1000 re W n\n"
+    multi = clip + "q 0.8 w 1 J 0 0 0 RG " + " ".join(sub(x, y) for x, y in clip_pts) + " S Q\nQ\n"
+    lone = clip + "".join("q 0.8 w 1 J 0 0 0 RG %s S Q\n" % sub(x, y) for x, y in clip_pts) + "Q\n"
+    rm = engine.render(make_pdf(multi, W, H), W, H, threads=4, replays=1)
+    rl = engine.render(make_pdf(lone, W, H), W, H, threads=4, replays=1)
+    rep.check(rm[0] == rm[1], "large sparse clipped dots interpreter == replay")
+    rep.check(rm[0] == rl[0], "large sparse clipped dots == clipped lone dots")
+
+    # CTM scaled and sheared: dot support boxes are device-space transformed.
+    sub_pts = [(30.2, 25.4), (1600.4, 1400.6), (1750.2, 1500.3), (900.1, 900.9)]
+    cm = "1.3 0 0 1.3 10 20"
+    for lw in (0.3, 2.0):
+        multi = "q %s cm %g w 1 J 0.1 0.2 0.6 RG " % (cm, lw) + " ".join(
+            "%g %g m %g %g l" % (x, H - y, x, H - y) for x, y in sub_pts) + " S Q\n"
+        lone = "".join("q %s cm %g w 1 J 0.1 0.2 0.6 RG %g %g m %g %g l S Q\n" % (
+            cm, lw, x, H - y, x, H - y) for x, y in sub_pts)
+        rm = engine.render(make_pdf(multi, W, H), W, H, threads=4, replays=1)
+        rl = engine.render(make_pdf(lone, W, H), W, H, threads=4, replays=1)
+        rep.check(rm[0] == rl[0], "large sparse transformed dots == lone dots (lw=%g)" % lw)
+
+    # Mixed real line + dots: the same small-bbox stroke (line + near dot,
+    # which shares one single-buffer composite) plus a far dot makes the
+    # stroke exceed 4M pixels; the far dot is also drawn as its own stroke
+    # on the reference page.
+    W2, H2 = 2500, 2000
+
+    def sub2(x, y):
+        return "%g %g m %g %g l" % (x, H2 - y, x, H2 - y)
+
+    line = "%g %g m %g %g l %g %g l" % (120.3, H2 - 100.2, 1700.3, H2 - 900.8, 250.6, H2 - 1700.9)
+    near = (900.3, 900.4)
+    far = (2480.3, 1950.6)
+    for lw in (0.3, 2.0):
+        core = line + " " + sub2(*near)
+        one = "q %g w 1 J 1 j 0.2 0.2 0.6 RG %s %s S Q\n" % (lw, core, sub2(*far))
+        ref = ("q %g w 1 J 1 j 0.2 0.2 0.6 RG %s S Q\n" % (lw, core) +
+               "q %g w 1 J 1 j 0.2 0.2 0.6 RG %s S Q\n" % (lw, sub2(*far)))
+        rm = engine.render(make_pdf(one, W2, H2), W2, H2, threads=4, replays=1)
+        rl = engine.render(make_pdf(ref, W2, H2), W2, H2, threads=4, replays=1)
+        rep.check(rm[0] == rm[1], "large mixed line+dots interpreter == replay (lw=%g)" % lw)
+        rep.check(rm[0] == rl[0], "large mixed line+dots == single-buffer reference (lw=%g)" % lw,
+                  "worst channel delta %d" % max(abs(u - v) for u, v in zip(rm[0], rl[0])))
 
 def main(argv):
     lib = argv[1] if len(argv) > 1 else os.environ.get("KRET_PDF_LIB")
@@ -567,6 +793,8 @@ def main(argv):
     test_tiny_dot_batch(engine, rep)
     test_clip_flushing(engine, rep)
     test_nonuniform_transforms(engine, rep)
+    test_multi_subpath_dots(engine, rep)
+    test_sparse_large_dots(engine, rep)
     print("%d checks passed, %d failed" % (rep.passed, rep.failed))
     if rep.failed:
         for label, detail in rep.failures:

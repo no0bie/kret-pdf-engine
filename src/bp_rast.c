@@ -4703,6 +4703,7 @@ static inline void stroke_put_px(bp_surface *surf, const uint8_t *clip_mask,
     if (clip_mask && !clip_mask[idx]) return;
 
     if (cov_buf) {
+        if ((unsigned)(px - cov_x0) >= (unsigned)cov_w) return;
         size_t ci = (size_t)(py - cov_y0) * (size_t)cov_w + (size_t)(px - cov_x0);
         if (cov > cov_buf[ci]) cov_buf[ci] = cov;
         return;
@@ -4719,6 +4720,16 @@ static inline void stroke_put_px(bp_surface *surf, const uint8_t *clip_mask,
     }
 }
 
+/* A coverage-union buffer may cover only a window (tile) of the surface.
+ * Clamp each rasteriser's bounding box to that window so a tile costs only
+ * its own pixels; stroke_put_px also rejects out-of-window writes. */
+static inline void cov_clamp_x(const float *cov_buf, int cov_x0, int cov_w,
+                               int *bx0, int *bx1) {
+    if (!cov_buf) return;
+    if (*bx0 < cov_x0) *bx0 = cov_x0;
+    if (*bx1 > cov_x0 + cov_w) *bx1 = cov_x0 + cov_w;
+}
+
 static void raster_aa_disk(bp_surface *surf, const uint8_t *clip_mask,
                            float *cov_buf, int cov_x0, int cov_y0, int cov_w,
                            double cx, double cy, double rad,
@@ -4732,6 +4743,7 @@ static void raster_aa_disk(bp_surface *surf, const uint8_t *clip_mask,
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
     if (by1 > band_y1) by1 = band_y1;
+    cov_clamp_x(cov_buf, cov_x0, cov_w, &bx0, &bx1);
     for (int py = by0; py < by1; py++) {
         double dy = ((double)py + 0.5) - cy;
         for (int px = bx0; px < bx1; px++) {
@@ -4763,6 +4775,7 @@ static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
     if (by1 > band_y1) by1 = band_y1;
+    cov_clamp_x(cov_buf, cov_x0, cov_w, &bx0, &bx1);
     if (bx0 >= bx1 || by0 >= by1) return;
 
     /* Per-column x coverage is independent of the row: compute it once per
@@ -5001,6 +5014,7 @@ static void raster_solid_rect(bp_surface *surf, const uint8_t *clip_mask,
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
     if (by1 > band_y1) by1 = band_y1;
+    cov_clamp_x(cov_buf, cov_x0, cov_w, &bx0, &bx1);
     if (bx0 >= bx1 || by0 >= by1) return;
 
     for (int py = by0; py < by1; py++) {
@@ -5102,6 +5116,7 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
     if (by1 > band_y1) by1 = band_y1;
+    cov_clamp_x(cov_buf, cov_x0, cov_w, &bx0, &bx1);
     if (bx0 >= bx1 || by0 >= by1) return;
 
     double len = sqrt(len2);
@@ -5288,6 +5303,8 @@ static void raster_aa_convex_tri(bp_surface *surf, const uint8_t *clip_mask,
     int bx1 = (int)ceil(maxx); if (bx1 > surf->w) bx1 = surf->w;
     int by0 = (int)floor(miny); if (by0 < band_y0) by0 = band_y0;
     int by1 = (int)ceil(maxy); if (by1 > band_y1) by1 = band_y1;
+    cov_clamp_x(cov_buf, cov_x0, cov_w, &bx0, &bx1);
+    if (bx0 >= bx1 || by0 >= by1) return;
 
     for (int py = by0; py < by1; py++) {
         double cy = (double)py + 0.5;
@@ -6209,6 +6226,345 @@ void bp_rast_dot_stroke(double ux, double uy, bp_mat ctm,
     raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, dx, dy, rad, 0, surf->h, r, g, b, eff_a, bm);
 }
 
+/* A subpath with no extent: a closed move-to, or a line whose points all
+ * coincide in device space. Painted by its cap alone (ISO 32000-1 8.5.3.2).
+ * The comparison matches the stroker's zero-length threshold (squared
+ * device length below 1e-18, as in raster_aa_segment) and tolerates the few
+ * ULPs a parsed coordinate may pick up on its way into the path. */
+static bool bp_subpath_is_dot(const bp_path *path, const bp_subpath *sub, bp_mat ctm) {
+    int cnt = BP_SUB_COUNT(sub);
+    if (cnt <= 0) return false;
+    if (cnt == 1) return BP_SUB_CLOSED(sub) != 0;
+    const bp_pt *q = &path->pts[sub->start];
+    double x0, y0;
+    bp_mat_apply(ctm, q[0].x, q[0].y, &x0, &y0);
+    for (int i = 1; i < cnt; i++) {
+        double xi, yi;
+        bp_mat_apply(ctm, q[i].x, q[i].y, &xi, &yi);
+        double dx = xi - x0, dy = yi - y0;
+        if (dx * dx + dy * dy < 1e-18) continue;
+        double tol = 1e-12 * (fabs(x0) + fabs(xi) + fabs(y0) + fabs(yi) + 1.0);
+        if (fabs(dx) > tol || fabs(dy) > tol) return false;
+    }
+    return true;
+}
+
+/* Max-accumulate one dot into a coverage-union buffer. The analytic disc
+ * kernel is the same one raster_aa_disk uses; weight folds the dot into the
+ * buffer's alpha scale when it shares a stroke with thin approximated lines. */
+static void raster_cov_dot(float *cov_buf, int bx0, int by0, int bw, int bh,
+                           const uint8_t *clip_mask, int surf_w,
+                           double cx, double cy, double rad, float weight) {
+    int x0 = (int)floor(cx - rad - 1.0);
+    int x1 = (int)ceil(cx + rad + 1.0);
+    int y0 = (int)floor(cy - rad - 1.0);
+    int y1 = (int)ceil(cy + rad + 1.0);
+    if (x0 < bx0) x0 = bx0;
+    if (y0 < by0) y0 = by0;
+    if (x1 > bx0 + bw) x1 = bx0 + bw;
+    if (y1 > by0 + bh) y1 = by0 + bh;
+    for (int py = y0; py < y1; py++) {
+        double dy = ((double)py + 0.5) - cy;
+        for (int px = x0; px < x1; px++) {
+            double dx = ((double)px + 0.5) - cx;
+            float cov = (float)bp_clampd(0.5 - (hypot(dx, dy) - rad), 0.0, 1.0);
+            if (cov <= 1e-6f) continue;
+            if (clip_mask && !clip_mask[(size_t)py * (size_t)surf_w + (size_t)px]) continue;
+            float *ci = &cov_buf[(size_t)(py - by0) * (size_t)bw + (size_t)(px - bx0)];
+            float v = cov * weight;
+            if (v > *ci) *ci = v;
+        }
+    }
+}
+
+#define BP_UNION_TILE 64
+#define BP_UNION_MAX_PIXELS (4u * 1024u * 1024u)
+
+/* Rasterise one subpath of a coverage-union stroke into cov_buf. A dot uses
+ * the lone-dot disc kernel; any other subpath uses the stroker's segments,
+ * caps and joins at the buffer's shared alpha scale. */
+static void raster_union_subpath(const bp_path *path, const bp_subpath *sub, bp_mat ctm,
+                                 bool is_dot, double dot_rad, float dot_w,
+                                 bp_surface *surf, const uint8_t *clip_mask,
+                                 float *cov_buf, int cov_x0, int cov_y0, int cov_w, int cov_h,
+                                 double half_w, int line_cap, int line_join, double miter_limit,
+                                 float r, float g, float b, float eff_a, bp_blend_mode bm) {
+    int cnt = BP_SUB_COUNT(sub);
+    bool closed = BP_SUB_CLOSED(sub);
+    if (cnt <= 0) return;
+    int band_y0 = cov_y0, band_y1 = cov_y0 + cov_h;
+    if (is_dot) {
+        double dx, dy;
+        bp_mat_apply(ctm, path->pts[sub->start].x, path->pts[sub->start].y, &dx, &dy);
+        raster_cov_dot(cov_buf, cov_x0, cov_y0, cov_w, cov_h, clip_mask, surf->w,
+                       dx, dy, dot_rad, dot_w);
+        return;
+    }
+    bp_pt dpts[512];
+    for (int i = 0; i < cnt; i++) {
+        bp_mat_apply(ctm, path->pts[sub->start + i].x,
+                     path->pts[sub->start + i].y, &dpts[i].x, &dpts[i].y);
+    }
+    if (cnt == 1) {
+        if (closed && line_cap != 0) {
+            raster_aa_segment(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                              dpts[0], dpts[0], half_w, line_cap, band_y0, band_y1,
+                              r, g, b, eff_a, bm);
+        }
+        return;
+    }
+    int n_segs = closed ? cnt : (cnt - 1);
+    for (int i = 0; i < n_segs; i++) {
+        bp_pt p0 = dpts[i];
+        bp_pt p1 = dpts[(i + 1 == cnt) ? 0 : (i + 1)];
+        int sc = (!closed && n_segs == 1) ? line_cap : (line_join == 1 ? 1 : 0);
+        if (!closed && n_segs > 1 && i == 0 && line_cap != 0) {
+            double dx = p1.x - p0.x, dy = p1.y - p0.y, l = hypot(dx, dy);
+            if (l > 1e-9) {
+                if (line_cap == 1) {
+                    raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                                   p0.x, p0.y, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
+                } else {
+                    bp_pt ext = {p0.x - (dx / l) * half_w, p0.y - (dy / l) * half_w};
+                    raster_aa_segment(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                                      ext, p0, half_w, 0, band_y0, band_y1, r, g, b, eff_a, bm);
+                }
+            }
+        }
+        if (!closed && n_segs > 1 && i == n_segs - 1 && line_cap != 0) {
+            double dx = p1.x - p0.x, dy = p1.y - p0.y, l = hypot(dx, dy);
+            if (l > 1e-9) {
+                if (line_cap == 1) {
+                    raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                                   p1.x, p1.y, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
+                } else {
+                    bp_pt ext = {p1.x + (dx / l) * half_w, p1.y + (dy / l) * half_w};
+                    raster_aa_segment(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                                      p1, ext, half_w, 0, band_y0, band_y1, r, g, b, eff_a, bm);
+                }
+            }
+        }
+        raster_aa_segment(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                          p0, p1, half_w, sc, band_y0, band_y1, r, g, b, eff_a, bm);
+    }
+    if (half_w > 1.0 && cnt >= 3) {
+        int n_joins = closed ? cnt : (cnt - 2);
+        for (int i = 0; i < n_joins; i++) {
+            raster_line_join(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                             dpts[i], dpts[(i + 1) % cnt], dpts[(i + 2) % cnt],
+                             half_w, line_join, miter_limit, band_y0, band_y1,
+                             r, g, b, eff_a, bm);
+        }
+    }
+}
+
+/* Composite one window of a coverage-union buffer into the surface. */
+static void raster_union_composite(bp_surface *surf, const float *cov_buf,
+                                   int x0, int y0, int w, int h,
+                                   float r, float g, float b, float out_a, bp_blend_mode bm) {
+    int x1 = x0 + w, y1 = y0 + h;
+    if (!surf->premul && surf->rgba) {
+        for (int py = y0; py < y1; py++) {
+            size_t row_off = (size_t)(py - y0) * (size_t)w;
+            size_t dst_row = (size_t)py * (size_t)surf->w;
+            for (int px = x0; px < x1; px++) {
+                float cov = cov_buf[row_off + (size_t)(px - x0)];
+                if (cov > 1e-6f) {
+                    composite_straight_px(&surf->rgba[(dst_row + (size_t)px) * 4],
+                                          r, g, b, out_a * cov, bm);
+                }
+            }
+        }
+    } else if (!surf->premul && surf->rgba8_direct) {
+        for (int py = y0; py < y1; py++) {
+            size_t row_off = (size_t)(py - y0) * (size_t)w;
+            size_t dst_row = (size_t)py * (size_t)surf->w;
+            for (int px = x0; px < x1; px++) {
+                float cov = cov_buf[row_off + (size_t)(px - x0)];
+                if (cov > 1e-6f) {
+                    composite_straight_px_u8(&surf->rgba8_direct[(dst_row + (size_t)px) * 4],
+                                             r, g, b, out_a * cov, bm);
+                }
+            }
+        }
+    } else {
+        for (int py = y0; py < y1; py++) {
+            for (int px = x0; px < x1; px++) {
+                float cov = cov_buf[(size_t)(py - y0) * (size_t)w + (size_t)(px - x0)];
+                if (cov > 1e-6f) {
+                    bp_composite_pixel(surf, py * surf->w + px, r, g, b, out_a * cov, bm);
+                }
+            }
+        }
+    }
+}
+
+/* Device-space box a subpath can touch, clipped to the union bounds: the
+ * exact disc support for a dot, or path points plus the buffer padding for
+ * a stroked subpath. */
+static bool raster_union_box(const bp_path *path, const bp_subpath *sub, bp_mat ctm,
+                             bool is_dot, double pad, double dot_rad,
+                             int bx0, int by0, int bx1, int by1,
+                             int *sx0, int *sy0, int *sx1, int *sy1) {
+    double x0, y0, x1, y1;
+    if (is_dot) {
+        double cx, cy;
+        bp_mat_apply(ctm, path->pts[sub->start].x, path->pts[sub->start].y, &cx, &cy);
+        x0 = floor(cx - dot_rad - 1.0);
+        x1 = ceil(cx + dot_rad + 1.0);
+        y0 = floor(cy - dot_rad - 1.0);
+        y1 = ceil(cy + dot_rad + 1.0);
+    } else {
+        int cnt = BP_SUB_COUNT(sub);
+        if (cnt <= 0) return false;
+        double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+        for (int i = 0; i < cnt; i++) {
+            double dx, dy;
+            bp_mat_apply(ctm, path->pts[sub->start + i].x, path->pts[sub->start + i].y, &dx, &dy);
+            if (dx < minx) minx = dx;
+            if (dx > maxx) maxx = dx;
+            if (dy < miny) miny = dy;
+            if (dy > maxy) maxy = dy;
+        }
+        x0 = floor(minx - pad);
+        x1 = ceil(maxx + pad);
+        y0 = floor(miny - pad);
+        y1 = ceil(maxy + pad);
+    }
+    if (!(x1 > (double)bx0) || !(x0 < (double)bx1) ||
+        !(y1 > (double)by0) || !(y0 < (double)by1)) return false;
+    if (x0 < (double)bx0) x0 = (double)bx0;
+    if (y0 < (double)by0) y0 = (double)by0;
+    if (x1 > (double)bx1) x1 = (double)bx1;
+    if (y1 > (double)by1) y1 = (double)by1;
+    int ix0 = (int)x0, iy0 = (int)y0, ix1 = (int)x1, iy1 = (int)y1;
+    if (ix0 >= ix1 || iy0 >= iy1) return false;
+    *sx0 = ix0; *sy0 = iy0; *sx1 = ix1; *sy1 = iy1;
+    return true;
+}
+
+static bool raster_union_tile_range(const bp_path *path, const bp_subpath *sub, bp_mat ctm,
+                                    bool is_dot, double pad, double dot_rad,
+                                    int bx0, int by0, int bx1, int by1,
+                                    int *tx0, int *ty0, int *tx1, int *ty1) {
+    int sx0, sy0, sx1, sy1;
+    if (!raster_union_box(path, sub, ctm, is_dot, pad, dot_rad,
+                          bx0, by0, bx1, by1, &sx0, &sy0, &sx1, &sy1)) return false;
+    *tx0 = (sx0 - bx0) / BP_UNION_TILE;
+    *tx1 = (sx1 - 1 - bx0) / BP_UNION_TILE;
+    *ty0 = (sy0 - by0) / BP_UNION_TILE;
+    *ty1 = (sy1 - 1 - by0) / BP_UNION_TILE;
+    return true;
+}
+
+/* Coverage-union raster for a stroke whose bounding box exceeds the single
+ * buffer budget. Only tiles touched by some subpath's support are visited;
+ * each tile allocates a bounded BP_UNION_TILE^2 buffer over the tight union
+ * of its subpaths' supports, so sparse dots across a large page cost their
+ * own supports rather than the page area. Every pixel is still max-covered
+ * and composited exactly once, like the single buffer. */
+static bool raster_union_tiled(const bp_path *path, bp_mat ctm, bool dots_union,
+                               double dot_rad, float dot_w, float out_a,
+                               double half_w, int line_cap, int line_join, double miter_limit,
+                               float r, float g, float b, float eff_a, bp_blend_mode bm,
+                               const uint8_t *clip_mask, bp_surface *surf,
+                               int bx0, int by0, int bx1, int by1) {
+    int bw = bx1 - bx0, bh = by1 - by0;
+    int tw = (bw + BP_UNION_TILE - 1) / BP_UNION_TILE;
+    int th = (bh + BP_UNION_TILE - 1) / BP_UNION_TILE;
+    if (tw <= 0 || th <= 0) return true;
+    size_t nt = (size_t)tw * (size_t)th;
+    if (nt > (size_t)0x7fffffff / sizeof(int) - 1) return false;
+    double pad = half_w * 2.0 + 2.0;
+    int *offsets = (int *)calloc(nt + 1, sizeof(int));
+    if (!offsets) return false;
+
+    for (int si = 0; si < path->sub_len; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        bool is_dot = dots_union && bp_subpath_is_dot(path, sub, ctm);
+        if (!is_dot && BP_SUB_COUNT(sub) <= 1) continue;
+        int tx0, ty0, tx1, ty1;
+        if (!raster_union_tile_range(path, sub, ctm, is_dot, pad, dot_rad,
+                                     bx0, by0, bx1, by1, &tx0, &ty0, &tx1, &ty1)) continue;
+        for (int ty = ty0; ty <= ty1; ty++)
+            for (int tx = tx0; tx <= tx1; tx++)
+                offsets[(size_t)ty * (size_t)tw + (size_t)tx + 1]++;
+    }
+    size_t total = 0;
+    for (size_t t = 1; t <= nt; t++) {
+        total += (size_t)offsets[t];
+        if (total > (size_t)0x7fffffff) { free(offsets); return false; }
+        offsets[t] = (int)total;
+    }
+    if (total == 0) { free(offsets); return true; }
+
+    int *cursor = (int *)malloc(nt * sizeof(int));
+    int *entries = (int *)malloc(total * sizeof(int));
+    float *cov_buf = (float *)malloc((size_t)BP_UNION_TILE * (size_t)BP_UNION_TILE * sizeof(float));
+    if (!cursor || !entries || !cov_buf) {
+        free(offsets); free(cursor); free(entries); free(cov_buf);
+        return false;
+    }
+    memcpy(cursor, offsets, nt * sizeof(int));
+    for (int si = 0; si < path->sub_len; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        bool is_dot = dots_union && bp_subpath_is_dot(path, sub, ctm);
+        if (!is_dot && BP_SUB_COUNT(sub) <= 1) continue;
+        int tx0, ty0, tx1, ty1;
+        if (!raster_union_tile_range(path, sub, ctm, is_dot, pad, dot_rad,
+                                     bx0, by0, bx1, by1, &tx0, &ty0, &tx1, &ty1)) continue;
+        for (int ty = ty0; ty <= ty1; ty++)
+            for (int tx = tx0; tx <= tx1; tx++)
+                entries[cursor[(size_t)ty * (size_t)tw + (size_t)tx]++] = si;
+    }
+
+    for (int ty = 0; ty < th; ty++) {
+        for (int tx = 0; tx < tw; tx++) {
+            size_t ti = (size_t)ty * (size_t)tw + (size_t)tx;
+            int e0 = offsets[ti], e1 = offsets[ti + 1];
+            if (e0 >= e1) continue;
+            int tile_x0 = bx0 + tx * BP_UNION_TILE;
+            int tile_y0 = by0 + ty * BP_UNION_TILE;
+            int tile_x1 = tile_x0 + BP_UNION_TILE; if (tile_x1 > bx1) tile_x1 = bx1;
+            int tile_y1 = tile_y0 + BP_UNION_TILE; if (tile_y1 > by1) tile_y1 = by1;
+            /* Tight window: union of the supports these entries have in this tile. */
+            int rx0 = tile_x1, ry0 = tile_y1, rx1 = tile_x0, ry1 = tile_y0;
+            for (int ei = e0; ei < e1; ei++) {
+                const bp_subpath *sub = &path->subs[entries[ei]];
+                bool is_dot = dots_union && bp_subpath_is_dot(path, sub, ctm);
+                if (!is_dot && BP_SUB_COUNT(sub) <= 1) continue;
+                int sx0, sy0, sx1, sy1;
+                if (!raster_union_box(path, sub, ctm, is_dot, pad, dot_rad,
+                                      bx0, by0, bx1, by1, &sx0, &sy0, &sx1, &sy1)) continue;
+                if (sx0 < tile_x0) sx0 = tile_x0;
+                if (sy0 < tile_y0) sy0 = tile_y0;
+                if (sx1 > tile_x1) sx1 = tile_x1;
+                if (sy1 > tile_y1) sy1 = tile_y1;
+                if (sx0 >= sx1 || sy0 >= sy1) continue;
+                if (sx0 < rx0) rx0 = sx0;
+                if (sy0 < ry0) ry0 = sy0;
+                if (sx1 > rx1) rx1 = sx1;
+                if (sy1 > ry1) ry1 = sy1;
+            }
+            if (rx0 >= rx1 || ry0 >= ry1) continue;
+            int rw = rx1 - rx0, rh = ry1 - ry0;
+            memset(cov_buf, 0, (size_t)rw * (size_t)rh * sizeof(float));
+            for (int ei = e0; ei < e1; ei++) {
+                const bp_subpath *sub = &path->subs[entries[ei]];
+                bool is_dot = dots_union && bp_subpath_is_dot(path, sub, ctm);
+                if (!is_dot && BP_SUB_COUNT(sub) <= 1) continue;
+                raster_union_subpath(path, sub, ctm, is_dot, dot_rad, dot_w,
+                                     surf, clip_mask, cov_buf, rx0, ry0, rw, rh,
+                                     half_w, line_cap, line_join, miter_limit,
+                                     r, g, b, eff_a, bm);
+            }
+            raster_union_composite(surf, cov_buf, rx0, ry0, rw, rh, r, g, b, out_a, bm);
+        }
+    }
+    free(cov_buf); free(entries); free(cursor); free(offsets);
+    return true;
+}
+
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase,
@@ -6220,23 +6576,22 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     }
 
     /* A lone degenerate subpath (zero-length line or closed single point). */
-    if (path->sub_len == 1) {
-        const bp_subpath *sub0 = &path->subs[0];
-        int cnt0 = BP_SUB_COUNT(sub0);
-        if (cnt0 == 2) {
-            const bp_pt *q = &path->pts[sub0->start];
-            if (q[0].x == q[1].x && q[0].y == q[1].y) {
-                bp_rast_dot_stroke(q[0].x, q[0].y, ctm, line_width, line_cap, dash_arr, dash_len,
-                                   r, g, b, a, bm, clip_mask, surf, num_threads);
-                return;
-            }
-        } else if (cnt0 == 1 && BP_SUB_CLOSED(sub0)) {
-            const bp_pt *q = &path->pts[sub0->start];
-            bp_rast_dot_stroke(q[0].x, q[0].y, ctm, line_width, line_cap, dash_arr, dash_len,
-                               r, g, b, a, bm, clip_mask, surf, num_threads);
-            return;
-        }
+    if (path->sub_len == 1 && bp_subpath_is_dot(path, &path->subs[0], ctm)) {
+        const bp_pt *q = &path->pts[path->subs[0].start];
+        bp_rast_dot_stroke(q[0].x, q[0].y, ctm, line_width, line_cap, dash_arr, dash_len,
+                           r, g, b, a, bm, clip_mask, surf, num_threads);
+        return;
     }
+
+    int n_dots = 0, n_real = 0;
+    for (int si = 0; si < path->sub_len; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        if (BP_SUB_COUNT(sub) <= 0) continue;
+        if (bp_subpath_is_dot(path, sub, ctm)) n_dots++;
+        else n_real++;
+    }
+    const bool all_dots = (n_dots > 0 && n_real == 0);
+    if (all_dots && line_cap != 1) return;
 
     double scale = bp_mat_scale(ctm);
     if (scale < 1e-12) scale = 1e-12;
@@ -6244,8 +6599,10 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
 
     double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
     double eff_w = (lw_px < 1.0) ? 1.0 : lw_px;
-    float eff_a = (lw_px < 1.0) ? (a * (float)bp_clampd(lw_px, 0.0, 1.0)) : a;
-    if (eff_a <= 1e-6f) return;
+    float geom_w = (lw_px < 1.0) ? (float)bp_clampd(lw_px, 0.0, 1.0) : 1.0f;
+    float eff_a = a * geom_w;
+    float dot_a = a;
+    if (eff_a <= 1e-6f && !(all_dots && dot_a > 1e-6f && eff_a > 0.0f)) return;
 
     double half_w = 0.5 * eff_w;
 
@@ -6271,8 +6628,10 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                     }
                     duty = on_sum / P;
                 }
-                eff_a *= (float)bp_clampd(duty, 0.0, 1.0);
-                if (eff_a <= 1e-6f) return;
+                float duty_scale = (float)bp_clampd(duty, 0.0, 1.0);
+                eff_a *= duty_scale;
+                dot_a *= duty_scale;
+                if (eff_a <= 1e-6f && !(all_dots && dot_a > 1e-6f)) return;
                 eff_dash_len = 0;
             }
         }
@@ -6314,8 +6673,19 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
 
     bool single_pt = (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) <= 1);
 
-    /* Coverage-union buffer when translucent multi-segment stroke has joins/caps that would double-blend */
-    if (!dash_segs && !single_pt && eff_a < 0.999f && path->sub_len < 64 && path->pt_len < 512 && half_w > 0.75) {
+    /* Coverage-union buffer when translucent multi-segment stroke has joins/caps that would double-blend.
+     * A path holding degenerate subpaths always takes it:
+     * every subpath of the stroke then shares one composite, so overlapping
+     * dots paint once, and each dot is drawn with the lone-dot geometry
+     * (true radius lw_px / 2 at stroke alpha) instead of the one-pixel
+     * thin-stroke approximation used for ordinary sub-pixel lines.
+     * Past BP_UNION_MAX_PIXELS the bounded tile raster keeps the same
+     * semantics, so sparse strokes across a large page stay correct. */
+    bool dots_union = (n_dots > 0 && line_cap == 1);
+    bool use_union = !dash_segs && !single_pt &&
+                     ((eff_a < 0.999f && path->sub_len < 64 && path->pt_len < 512 && half_w > 0.75) ||
+                      (dots_union && (all_dots || (path->sub_len < 64 && path->pt_len < 512))));
+    if (use_union) {
         double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
         for (int i = 0; i < path->pt_len; i++) {
             double dx, dy;
@@ -6331,107 +6701,32 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         int bx1 = (int)ceil(maxx + pad); if (bx1 > surf->w) bx1 = surf->w;
         int by1 = (int)ceil(maxy + pad); if (by1 > surf->h) by1 = surf->h;
         int bw = bx1 - bx0, bh = by1 - by0;
-        if (bw > 0 && bh > 0 && (size_t)bw * (size_t)bh <= 4 * 1024 * 1024) {
-            float *cov_buf = (float *)calloc((size_t)bw * (size_t)bh, sizeof(float));
-            if (cov_buf) {
-                for (int si = 0; si < path->sub_len; si++) {
-                    const bp_subpath *sub = &path->subs[si];
-                    int cnt = BP_SUB_COUNT(sub);
-                    bool closed = BP_SUB_CLOSED(sub);
-                    if (cnt <= 0) continue;
-                    bp_pt dpts[512];
-                    for (int i = 0; i < cnt; i++) {
-                        bp_mat_apply(ctm, path->pts[sub->start + i].x,
-                                     path->pts[sub->start + i].y, &dpts[i].x, &dpts[i].y);
-                    }
-                    if (cnt == 1) {
-                        if (closed && line_cap != 0) {
-                            raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                              dpts[0], dpts[0], half_w, line_cap, by0, by1,
-                                              r, g, b, eff_a, bm);
-                        }
-                        continue;
-                    }
-                    int n_segs = closed ? cnt : (cnt - 1);
-                    for (int i = 0; i < n_segs; i++) {
-                        bp_pt p0 = dpts[i];
-                        bp_pt p1 = dpts[(i + 1 == cnt) ? 0 : (i + 1)];
-                        int sc = (!closed && n_segs == 1) ? line_cap : (line_join == 1 ? 1 : 0);
-                        if (!closed && n_segs > 1 && i == 0 && line_cap != 0) {
-                            double dx = p1.x - p0.x, dy = p1.y - p0.y, l = hypot(dx, dy);
-                            if (l > 1e-9) {
-                                if (line_cap == 1) {
-                                    raster_aa_disk(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                   p0.x, p0.y, half_w, by0, by1, r, g, b, eff_a, bm);
-                                } else {
-                                    bp_pt ext = {p0.x - (dx / l) * half_w, p0.y - (dy / l) * half_w};
-                                    raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                      ext, p0, half_w, 0, by0, by1, r, g, b, eff_a, bm);
-                                }
-                            }
-                        }
-                        if (!closed && n_segs > 1 && i == n_segs - 1 && line_cap != 0) {
-                            double dx = p1.x - p0.x, dy = p1.y - p0.y, l = hypot(dx, dy);
-                            if (l > 1e-9) {
-                                if (line_cap == 1) {
-                                    raster_aa_disk(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                   p1.x, p1.y, half_w, by0, by1, r, g, b, eff_a, bm);
-                                } else {
-                                    bp_pt ext = {p1.x + (dx / l) * half_w, p1.y + (dy / l) * half_w};
-                                    raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                      p1, ext, half_w, 0, by0, by1, r, g, b, eff_a, bm);
-                                }
-                            }
-                        }
-                        raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                          p0, p1, half_w, sc, by0, by1, r, g, b, eff_a, bm);
-                    }
-                    if (half_w > 1.0 && cnt >= 3) {
-                        int n_joins = closed ? cnt : (cnt - 2);
-                        for (int i = 0; i < n_joins; i++) {
-                            raster_line_join(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                             dpts[i], dpts[(i + 1) % cnt], dpts[(i + 2) % cnt],
-                                             half_w, line_join, miter_limit, by0, by1,
+        if (bw > 0 && bh > 0) {
+            /* All-dot strokes composite at the dot's own alpha, identical
+             * to a lone dot. In a mixed stroke the buffer keeps eff_a as
+             * its scale, so dots carry the reciprocal thin-stroke weight. */
+            double dot_rad = 0.5 * lw_px;
+            float dot_w = (all_dots || lw_px >= 1.0) ? 1.0f : (float)(1.0 / lw_px);
+            float out_a = all_dots ? dot_a : eff_a;
+            if ((size_t)bw * (size_t)bh <= BP_UNION_MAX_PIXELS) {
+                float *cov_buf = (float *)calloc((size_t)bw * (size_t)bh, sizeof(float));
+                if (cov_buf) {
+                    for (int si = 0; si < path->sub_len; si++) {
+                        const bp_subpath *sub = &path->subs[si];
+                        bool is_dot = dots_union && bp_subpath_is_dot(path, sub, ctm);
+                        raster_union_subpath(path, sub, ctm, is_dot, dot_rad, dot_w,
+                                             surf, clip_mask, cov_buf, bx0, by0, bw, bh,
+                                             half_w, line_cap, line_join, miter_limit,
                                              r, g, b, eff_a, bm);
-                        }
                     }
+                    raster_union_composite(surf, cov_buf, bx0, by0, bw, bh, r, g, b, out_a, bm);
+                    free(cov_buf);
+                    return;
                 }
-
-                if (!surf->premul && surf->rgba) {
-                    for (int py = by0; py < by1; py++) {
-                        size_t row_off = (size_t)(py - by0) * (size_t)bw;
-                        size_t dst_row = (size_t)py * (size_t)surf->w;
-                        for (int px = bx0; px < bx1; px++) {
-                            float cov = cov_buf[row_off + (size_t)(px - bx0)];
-                            if (cov > 1e-6f) {
-                                composite_straight_px(&surf->rgba[(dst_row + (size_t)px) * 4],
-                                                      r, g, b, eff_a * cov, bm);
-                            }
-                        }
-                    }
-                } else if (!surf->premul && surf->rgba8_direct) {
-                    for (int py = by0; py < by1; py++) {
-                        size_t row_off = (size_t)(py - by0) * (size_t)bw;
-                        size_t dst_row = (size_t)py * (size_t)surf->w;
-                        for (int px = bx0; px < bx1; px++) {
-                            float cov = cov_buf[row_off + (size_t)(px - bx0)];
-                            if (cov > 1e-6f) {
-                                composite_straight_px_u8(&surf->rgba8_direct[(dst_row + (size_t)px) * 4],
-                                                         r, g, b, eff_a * cov, bm);
-                            }
-                        }
-                    }
-                } else {
-                    for (int py = by0; py < by1; py++) {
-                        for (int px = bx0; px < bx1; px++) {
-                            float cov = cov_buf[(size_t)(py - by0) * (size_t)bw + (size_t)(px - bx0)];
-                            if (cov > 1e-6f) {
-                                bp_composite_pixel(surf, py * surf->w + px, r, g, b, eff_a * cov, bm);
-                            }
-                        }
-                    }
-                }
-                free(cov_buf);
+            } else if (raster_union_tiled(path, ctm, dots_union, dot_rad, dot_w, out_a,
+                                          half_w, line_cap, line_join, miter_limit,
+                                          r, g, b, eff_a, bm, clip_mask, surf,
+                                          bx0, by0, bx1, by1)) {
                 return;
             }
         }
