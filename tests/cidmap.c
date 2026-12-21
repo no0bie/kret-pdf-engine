@@ -714,6 +714,30 @@ static void test_predefined_system(void) {
     }
 }
 
+/* Standard CID-collection Unicode maps, selected by /CIDSystemInfo, are an
+ * independent mapping (Adobe-GB1 CID 0x26B6 is U+2013 EN DASH in the
+ * installed Adobe-GB1-UCS2). Identity has none, bad names never become paths,
+ * and an unknown or absent collection returns NULL so the caller refuses. */
+static void test_collection_unicode(void) {
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "Identity", 8) == NULL);
+    CHECK(bp_cidmap_collection_unicode("", 0, "GB1", 3) == NULL);
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "", 0) == NULL);
+    CHECK(bp_cidmap_collection_unicode("../etc", 6, "GB1", 3) == NULL);
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "GB1/../x", 8) == NULL);
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "NoSuchCollection", 16) == NULL);
+    bp_cmap *gb1 = bp_cidmap_collection_unicode("Adobe", 5, "GB1", 3);
+    if (!gb1) {
+        printf("SKIP Adobe-GB1-UCS2 collection map not installed\n");
+        return;
+    }
+    uint32_t out[4] = {0};
+    CHECK(bp_cmap_sequence(gb1, 0x26B6, 2, out, 4) == 1);
+    CHECK(out[0] == 0x2013);
+    out[0] = 0;
+    CHECK(bp_cmap_sequence(gb1, 0xFFFF, 2, out, 4) == 0);
+    bp_cmap_free(gb1);
+}
+
 int main(void) {
     printf("bp_cidmap tests\n");
     test_api_edges();
@@ -727,6 +751,7 @@ int main(void) {
     test_usecmap_stream();
     test_size_bounds();
     test_predefined_system();
+    test_collection_unicode();
     printf("all bp_cidmap tests passed\n");
     return 0;
 }

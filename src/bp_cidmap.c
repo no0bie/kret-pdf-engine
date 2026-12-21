@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "bp_cidmap.h"
+#include "bp_cmap.h"
 
 /* Bounded CID encoding CMap reader.
  *
@@ -534,21 +535,24 @@ static int cm_read_file(const char *path, uint8_t **out, size_t *out_len) {
 static bool cm_parse_program(cm_build *b, const uint8_t *data, size_t len, const char *dir,
                              int depth);
 
+static const char *const cm_roots[] = {
+    "/usr/share/poppler/cMap",
+    "/usr/local/share/poppler/cMap",
+    "/opt/homebrew/share/poppler/cMap",
+    "/usr/share/fonts/cmap",
+    "/usr/local/share/fonts/cmap",
+    "/usr/share/ghostscript/Resource/CMap",
+    "/usr/share/ghostscript/shared/ghostscript/Resource/CMap",
+    NULL
+};
+static const char *const cm_subs[] = {
+    "", "Adobe-Japan1", "Adobe-Japan2", "Adobe-GB1", "Adobe-CNS1", "Adobe-Korea1", "Adobe-KR",
+    NULL
+};
+
 static bool cm_load_file(cm_build *b, const char *name, const char *rel_dir, int depth) {
-    static const char *const roots[] = {
-        "/usr/share/poppler/cMap",
-        "/usr/local/share/poppler/cMap",
-        "/opt/homebrew/share/poppler/cMap",
-        "/usr/share/fonts/cmap",
-        "/usr/local/share/fonts/cmap",
-        "/usr/share/ghostscript/Resource/CMap",
-        "/usr/share/ghostscript/shared/ghostscript/Resource/CMap",
-        NULL
-    };
-    static const char *const subs[] = {
-        "", "Adobe-Japan1", "Adobe-Japan2", "Adobe-GB1", "Adobe-CNS1", "Adobe-Korea1", "Adobe-KR",
-        NULL
-    };
+    const char *const *roots = cm_roots;
+    const char *const *subs = cm_subs;
     char path[1024];
     uint8_t *buf = NULL;
     size_t len = 0;
@@ -957,4 +961,29 @@ void bp_cidmap_free(bp_cidmap *map) {
     free(map->maps);
     free(map->notdefs);
     free(map);
+}
+
+bp_cmap *bp_cidmap_collection_unicode(const char *registry, size_t registry_len,
+                                      const char *ordering, size_t ordering_len) {
+    if (!cm_name_valid(registry, registry_len) || !cm_name_valid(ordering, ordering_len))
+        return NULL;
+    if (cm_name_is(ordering, ordering_len, "Identity")) return NULL;
+    char name[CM_NAME_MAX + 1];
+    int n = snprintf(name, sizeof(name), "%.*s-%.*s-UCS2", (int)registry_len, registry,
+                     (int)ordering_len, ordering);
+    if (n <= 0 || (size_t)n > CM_NAME_MAX) return NULL;
+
+    char path[1024];
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    for (size_t ri = 0; cm_roots[ri] && !buf; ri++) {
+        for (size_t si = 0; cm_subs[si] && !buf; si++) {
+            if (!cm_path_join(path, sizeof(path), cm_roots[ri], cm_subs[si], name)) continue;
+            if (cm_read_file(path, &buf, &len) > 0) break;
+        }
+    }
+    if (!buf) return NULL;
+    bp_cmap *map = bp_cmap_parse(buf, len);
+    free(buf);
+    return map;
 }

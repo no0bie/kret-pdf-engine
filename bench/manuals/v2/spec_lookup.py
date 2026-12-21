@@ -29,10 +29,17 @@ Lookup rules
   same kind of column labels, or the next occurrence of the requested header),
   so a row in a lower table cannot fall through to an upper table's header.
   The first candidate with a row anchor below it before that boundary wins.
-* A row anchor normally occupies one line.  A label wrapped over two adjacent
-  lines is matched when the first part of the anchor is printed on one line
-  and the continuation starts on the next line at the same left x; the first
-  line is the value line (the sub-row printed beside the start of the label).
+* A row anchor normally occupies one line.  A label wrapped over two or more
+  adjacent lines is matched when the first part of the anchor is printed on
+  one line and the continuation starts on the next line at the same left x.
+  The value line is the first line in the wrapped label's span that carries
+  content in the requested column: normally the start line (the sub-row
+  printed beside the start of the label), or a continuation line when the
+  label parts surround the printed values.
+* Prose and footnote lines below a table never act as row candidates or as
+  merged-unit sources: a prose line that has at most two gap-separated word
+  groups, or one that starts with a footnote marker, is a running text line,
+  not a table row.
 * A row match is *complete* when the anchor covers the whole printed label:
   on each side of the matched token run the gap to the neighbouring word is a
   column gap (at least ``LABEL_INLINE_GAP`` times the line's median word
@@ -60,11 +67,26 @@ Lookup rules
   still finding a merged ``°C``/``MHz`` cell printed on a populated row.
   ``unit_from_merged_cell`` is set when a unit is borrowed.
 * Numbers are parsed from the cell text (leading ``±``, Unicode minus/en dash
-  signs, a stray space before a decimal point as printed in Tektronix
-  "2 .0 GS/s"); a unit token attached to the number (``0.02%``) or following it
-  (``200 MHz``) binds to that number.  When the cell's numbers carry no unit of
-  their own, the unit column's canonical unit binds to them; a range that
-  prints its unit on the upper bound keeps it.
+  and the mapped Symbol-font glyphs, a stray space before a decimal point as
+  printed in Tektronix "2 .0 GS/s"); a unit token attached to the number
+  (``0.02%``) or following it (``200 MHz``) binds to that number.  When the
+  cell's numbers carry no unit of their own, the unit column's canonical unit
+  binds to them; a range that prints its unit on the upper bound keeps it.
+  A glyph that is not a standard sign is never guessed into one here: these
+  word boxes carry text and geometry, not font provenance.  The engine
+  resolves non-Unicode CIDs at the font layer from the font's own metadata
+  (Adobe-GB1 CID 0x26B6 in FandolSong-Regular arrives as U+2013 EN DASH via
+  the standard Adobe-GB1-UCS2 CMap), so that cell reaches the lookup as an
+  ordinary dash.  A punctuation, symbol, private-use or unidentified glyph
+  glued before digits (including U+26B6 with no font provenance, or a real
+  U+26B6 printed by an unrelated font) is not a sign: the token is left
+  unparsed (abstain) instead of being guessed negative.
+* A single trailing digit 1-9 glued to a label word ("pins1" for "pins") is a
+  footnote marker only with actual footnote evidence: the word box is taller
+  than its line and rises above the line's normal word top (the superscript
+  digit merged into the box) and the same digit leads a raised footnote line
+  on the page.  Without both the digit belongs to the printed name: APB1,
+  BOOT0 and VDD3P3 are never read as APB, BOOT or VDD3P.
 
 The lookup never sees an expected value, expected unit or tolerance, and it
 does not read ground-truth files.  Matching answers against expectations is the
@@ -102,6 +124,20 @@ _NOT_UNITS = {
 }
 _UNIT_RE = re.compile(r"^[A-Za-zµΩ°%][A-Za-z0-9µΩ°%/]*$")
 
+# There is deliberately no table of non-standard minus glyphs here.  Cell
+# text alone cannot prove which font or CID produced a glyph, so a glyph that
+# is not a standard sign (_CHAR_MAP) is never read as a minus; the font-layer
+# CID resolution in src/bp_font.c supplies the real dash before lookup.
+
+# Evidence needed to read a trailing digit glued to a label word ("pins1")
+# as a footnote marker rather than as part of the name (APB1, BOOT0).
+# FOOTNOTE_RAISE: how far, in line median word heights, the word box (or the
+# footnote marker) must rise above the line's normal word top.
+# FOOTNOTE_GROWTH: how much taller than the line's median word box the word
+# with the merged superscript digit must be.
+FOOTNOTE_RAISE = 0.15
+FOOTNOTE_GROWTH = 1.12
+
 # A unit cell merged over several rows is printed at most this far from the
 # requested row (fraction of page height); the benchmark documents this
 # distance heuristic.  A unit printed on another populated row is penalised by
@@ -110,9 +146,18 @@ _UNIT_RE = re.compile(r"^[A-Za-zµΩ°%][A-Za-z0-9µΩ°%/]*$")
 MERGED_UNIT_WINDOW = 0.06
 ROW_OWNERSHIP_PENALTY = 0.02
 
+# Printed lines in the lookup are split more tightly than glyph clusters in
+# words_from_quads: a tall glyph in a tightly leaded table must not make the
+# line tolerance swallow the adjacent printed line (a two-line row label and
+# its value line sit less than one word height apart).
+LOOKUP_LINE_TOL = 0.55
+
 # A wrapped row label continues on the next line in the same left column; the
 # start x of the continuation must be within this fraction of the page width.
+# A centered unit glyph or value printed between the label parts has no word
+# at that left column and is skipped (at most this many lines).
 WRAPPED_LABEL_X_TOL = 0.02
+WRAPPED_LABEL_SKIP_LINES = 2
 
 # A word directly beside an anchor match belongs to the same printed label
 # when the gap between the two word boxes is below this fraction of the line's
@@ -344,20 +389,29 @@ def words_to_recorded(words: list[dict]) -> list:
 
 
 def lines_from_words(words: list[dict]) -> list[dict]:
-    """Group word boxes into lines (same vertical tolerance as glyph lines)."""
+    """Group word boxes into lines by their box vertical centre.
+
+    The centre is taken from the word box (y0, y1) rather than any engine
+    per-character average so live glyph extraction and the recorded word-box
+    round trip put the same word on the same printed line.
+    """
+    def centre(word: dict) -> float:
+        return 0.5 * (float(word["y0"]) + float(word["y1"]))
+
     lines: list[dict] = []
-    for word in sorted(words, key=lambda w: w["yc"]):
-        height = max(word["y1"] - word["y0"], 1e-6)
+    for word in sorted(words, key=lambda w: (centre(w), w["x0"], w.get("t", ""))):
+        yc = centre(word)
+        height = max(float(word["y1"]) - float(word["y0"]), 1e-6)
         best = None
         for line in lines:
-            if abs(word["yc"] - line["yc"]) <= 0.72 * max(line["h"], height):
-                if best is None or abs(word["yc"] - line["yc"]) < abs(word["yc"] - best["yc"]):
+            if abs(yc - line["yc"]) <= LOOKUP_LINE_TOL * max(line["h"], height):
+                if best is None or abs(yc - line["yc"]) < abs(yc - best["yc"]):
                     best = line
         if best is None:
-            lines.append({"yc": word["yc"], "h": height, "words": [word]})
+            lines.append({"yc": yc, "h": height, "words": [word]})
         else:
             best["words"].append(word)
-            best["yc"] = sum(w["yc"] for w in best["words"]) / len(best["words"])
+            best["yc"] = sum(centre(w) for w in best["words"]) / len(best["words"])
             best["h"] = max(best["h"], height)
     out = []
     for line in sorted(lines, key=lambda ln: ln["yc"]):
@@ -383,19 +437,98 @@ def _anchor_wanted(anchor: str) -> list[str]:
     return [t for t in (fold_token(part) for part in anchor.split()) if t]
 
 
-def _sequence_positions(tokens: list[tuple[int, str, dict]], wanted: list[str]) -> list[int]:
+def _token_matches(printed: str, wanted: str, word: dict | None = None,
+                   line: dict | None = None,
+                   footnote_digits: set[str] | frozenset = frozenset()) -> bool:
+    """True when a printed token is the wanted label token.
+
+    A single trailing digit 1-9 glued to a word that itself does not end in a
+    digit is accepted as a superscript footnote marker ("pins1" for "pins")
+    only with actual footnote evidence: the digit leads a raised footnote
+    line on the page, and the word box showing the word is taller than its
+    line and rises above the line's normal word top (the merged superscript
+    digit).  Without both, the digit is part of the printed name: APB1 does
+    not match APB, BOOT0 and VDD3P3 keep their digits, and a call without
+    word, line or footnote evidence abstains.
+    """
+    if printed == wanted:
+        return True
+    if word is None or line is None or not wanted or wanted[-1].isdigit():
+        return False
+    if not printed.startswith(wanted):
+        return False
+    suffix = printed[len(wanted):]
+    if not re.fullmatch(r"[1-9]", suffix) or suffix not in footnote_digits:
+        return False
+    return _has_raised_footnote_suffix(word, line)
+
+
+def _footnote_marker_digits(lines: list[dict]) -> set[str]:
+    """Digits 1-9 printed as a raised footnote marker leading a page line.
+
+    A footnote line starts with a single-digit marker word at the left of the
+    line, raised above the line's other words, followed by the footnote text
+    ("1 For more information on input power pins, ...").  Only these digits
+    can have been printed as a superscript footnote reference on the page.
+    """
+    digits: set[str] = set()
+    for line in lines:
+        words = [w for w in sorted(line["words"], key=lambda w: w["x0"])
+                 if clean_text(w["t"]).strip()]
+        if len(words) < 4:
+            continue
+        marker = re.fullmatch(r"[\[\(]?([1-9])[\]\).:]?", clean_text(words[0]["t"]).strip())
+        if not marker:
+            continue
+        rest = words[1:]
+        rest_heights = [max(w["y1"] - w["y0"], 1e-6) for w in rest]
+        rest_top = statistics.median(w["y0"] for w in rest)
+        if words[0]["y0"] <= rest_top - FOOTNOTE_RAISE * statistics.median(rest_heights):
+            digits.add(marker.group(1))
+    return digits
+
+
+def _has_raised_footnote_suffix(word: dict, line: dict) -> bool:
+    """True when a word box shows a superscript digit merged into the word.
+
+    A footnote reference glued to a label makes the word box taller than the
+    line's median word box and lifts its top above the line's normal word
+    top, while its bottom stays on the line's common bottom: the printed
+    shape of "pins" followed by a raised "1".  A plain trailing digit of a
+    name keeps the line's own word box and fails this test.
+    """
+    words = [w for w in line["words"] if clean_text(w["t"]).strip()]
+    if len(words) < 2:
+        return False
+    heights = [max(w["y1"] - w["y0"], 1e-6) for w in words]
+    h_med = statistics.median(heights)
+    top_med = statistics.median(w["y0"] for w in words)
+    bottom_med = statistics.median(w["y1"] for w in words)
+    height = max(word["y1"] - word["y0"], 1e-6)
+    return (height >= FOOTNOTE_GROWTH * h_med
+            and word["y0"] <= top_med - FOOTNOTE_RAISE * h_med
+            and abs(word["y1"] - bottom_med) <= FOOTNOTE_RAISE * h_med)
+
+
+def _sequence_positions(tokens: list[tuple[int, str, dict]], wanted: list[str],
+                        line: dict | None = None,
+                        footnote_digits: set[str] | frozenset = frozenset()) -> list[int]:
     """Start indices of contiguous wanted folded tokens in one line's tokens."""
     if not wanted:
         return []
     return [start for start in range(len(tokens) - len(wanted) + 1)
-            if all(tokens[start + j][1] == wanted[j] for j in range(len(wanted)))]
+            if all(_token_matches(tokens[start + j][1], wanted[j],
+                                  tokens[start + j][2], line, footnote_digits)
+                   for j in range(len(wanted)))]
 
 
-def _anchor_positions(tokens: list[tuple[int, str, dict]], anchor: str) -> list[tuple[int, int]]:
+def _anchor_positions(tokens: list[tuple[int, str, dict]], anchor: str,
+                      line: dict | None = None,
+                      footnote_digits: set[str] | frozenset = frozenset()) -> list[tuple[int, int]]:
     """Contiguous subsequence matches of the anchor's folded tokens."""
     wanted = _anchor_wanted(anchor)
     return [(start, start + len(wanted) - 1)
-            for start in _sequence_positions(tokens, wanted)]
+            for start in _sequence_positions(tokens, wanted, line, footnote_digits)]
 
 
 def _band(tokens: list[tuple[int, str, dict]], first: int, last: int) -> tuple[float, float]:
@@ -495,6 +628,44 @@ def _looks_like_prose(line: dict) -> bool:
                for word in line["words"])
 
 
+_FOOTNOTE_MARKER_RE = re.compile(r"^(?:[\[\(]?\d+[\]\)\.:]?|[*†‡§¶])$")
+
+
+def _word_groups(words: list[dict]) -> list[list[dict]]:
+    """Split one printed line into column-like groups at column gaps."""
+    ordered = sorted(words, key=lambda w: w["x0"])
+    if not ordered:
+        return []
+    heights = [max(w["y1"] - w["y0"], 1e-6) for w in ordered]
+    gap_limit = LABEL_INLINE_GAP * statistics.median(heights)
+    groups: list[list[dict]] = [[ordered[0]]]
+    for previous, word in zip(ordered, ordered[1:]):
+        if word["x0"] - previous["x1"] >= gap_limit:
+            groups.append([word])
+        else:
+            groups[-1].append(word)
+    return groups
+
+
+def _looks_like_footnote(line: dict) -> bool:
+    """True for a footnote/running-prose line, never a table row.
+
+    A prose line whose words run together as one group (or start with a
+    footnote marker at the left of a two-group line) is a sentence spanning
+    the table, not a row with separated column cells.  Data rows keep at least
+    three column groups or sit outside prose vocabulary.
+    """
+    if not _looks_like_prose(line):
+        return False
+    groups = _word_groups(line["words"])
+    if len(groups) >= 3:
+        return False
+    if len(groups) <= 1:
+        return True
+    first = min(line["words"], key=lambda w: w["x0"])
+    return bool(_FOOTNOTE_MARKER_RE.match(clean_text(first["t"]).strip()))
+
+
 def _empty_evidence() -> dict:
     """No-geometry evidence block for a failed lookup (stable JSON shape)."""
     return {"header": None, "row": None, "cell": None, "unit": None}
@@ -577,7 +748,8 @@ def _match_is_complete(tokens: list[tuple[int, str, dict]], first: int, last: in
 
 
 def _wrapped_anchor_hits(lines: list[dict], start: int, end: int,
-                         wanted: list[str]) -> list[dict]:
+                         wanted: list[str],
+                         footnote_digits: set[str] | frozenset = frozenset()) -> list[dict]:
     """Match an anchor label wrapped over two or more adjacent lines.
 
     Each line carries a non-empty contiguous part of the anchor.  Continuation
@@ -593,7 +765,9 @@ def _wrapped_anchor_hits(lines: list[dict], start: int, end: int,
                segments: list[tuple[int, int, int]]) -> None:
         tokens = _tokens(lines[line_idx])
         j = token_idx
-        while j < len(tokens) and want_idx < len(wanted) and tokens[j][1] == wanted[want_idx]:
+        while (j < len(tokens) and want_idx < len(wanted)
+               and _token_matches(tokens[j][1], wanted[want_idx], tokens[j][2],
+                                  lines[line_idx], footnote_digits)):
             want_idx += 1
             j += 1
             parts = segments + [(line_idx, token_idx, j - 1)]
@@ -601,25 +775,49 @@ def _wrapped_anchor_hits(lines: list[dict], start: int, end: int,
                 if len(parts) >= 2:
                     hits.append({"start_line": start, "end_line": line_idx, "segments": parts})
                 continue
-            if line_idx + 1 >= end:
+            next_idx = line_idx + 1
+            skipped = 0
+            while next_idx < end and skipped <= WRAPPED_LABEL_SKIP_LINES:
+                if any(abs(w["x0"] - label_x) <= WRAPPED_LABEL_X_TOL
+                       for w in lines[next_idx]["words"]):
+                    break
+                next_idx += 1
+                skipped += 1
+            if next_idx >= end or skipped > WRAPPED_LABEL_SKIP_LINES:
                 continue
-            for b, (_, token, word) in enumerate(_tokens(lines[line_idx + 1])):
-                if token == wanted[want_idx] and abs(word["x0"] - label_x) <= WRAPPED_LABEL_X_TOL:
-                    extend(line_idx + 1, b, want_idx, label_x, parts)
+            for b, (_, token, word) in enumerate(_tokens(lines[next_idx])):
+                if (_token_matches(token, wanted[want_idx], word, lines[next_idx], footnote_digits)
+                        and abs(word["x0"] - label_x) <= WRAPPED_LABEL_X_TOL):
+                    extend(next_idx, b, want_idx, label_x, parts)
 
     for a, (_, token, word) in enumerate(_tokens(lines[start])):
-        if token == wanted[0]:
+        if _token_matches(token, wanted[0], word, lines[start], footnote_digits):
             extend(start, a, 0, word["x0"], [])
     return hits
 
 
-def _section_end(lines: list[dict], li: int, row_anchor: str, wanted_header: list[str]) -> int:
+def _wrapped_value_line(lines: list[dict], hit: dict, lo: float, hi: float) -> int | None:
+    """First line inside a wrapped label's span with content in the column."""
+    for line_idx in range(hit["start_line"], hit["end_line"] + 1):
+        line = lines[line_idx]
+        if _looks_like_footnote(line):
+            continue
+        kind = _cell_kind(_words_in_band(line["words"], lo, hi))
+        if kind in ("value", "dash"):
+            return line_idx
+    return None
+
+
+def _section_end(lines: list[dict], li: int, row_anchor: str, wanted_header: list[str],
+                 footnote_digits: set[str] | frozenset = frozenset()) -> int:
     """Index of the next table header (or line repeating the column) below li."""
     for lj in range(li + 1, len(lines)):
         boundary = _looks_like_header(lines[lj])
         if (not boundary and not _looks_like_prose(lines[lj])
-                and not _anchor_positions(_tokens(lines[lj]), row_anchor)):
-            boundary = bool(_sequence_positions(_tokens(lines[lj]), wanted_header))
+                and not _anchor_positions(_tokens(lines[lj]), row_anchor,
+                                          lines[lj], footnote_digits)):
+            boundary = bool(_sequence_positions(_tokens(lines[lj]), wanted_header,
+                                                lines[lj], footnote_digits))
         if boundary:
             return lj
     return len(lines)
@@ -628,16 +826,31 @@ def _section_end(lines: list[dict], li: int, row_anchor: str, wanted_header: lis
 def _candidate_info(lines: list[dict], li: int, first: int, last: int,
                     tokens: list[tuple[int, str, dict]], hits: list[tuple[int, int]],
                     section_end: int, row_anchor: str, wanted_row: list[str],
-                    header_anchor: str, require_complete: bool) -> tuple[dict, str | None]:
+                    header_anchor: str, require_complete: bool,
+                    footnote_digits: set[str] | frozenset = frozenset()) -> tuple[dict, str | None]:
     """Rows of the requested anchor under one header hit, with cell geometry."""
     lo, hi = _band(tokens, first, last)
     rows = []
+    wrapped_cache: dict[int, list[dict]] = {}
     for rj in range(li + 1, section_end):
         row_line = lines[rj]
+        if _looks_like_footnote(row_line):
+            continue
         row_tokens = _tokens(row_line)
-        single_hits = _anchor_positions(row_tokens, row_anchor)
-        wrapped_hits = [] if single_hits else _wrapped_anchor_hits(
-            lines, rj, section_end, wanted_row)
+        single_hits = _anchor_positions(row_tokens, row_anchor, row_line, footnote_digits)
+        wrapped_hits = []
+        if not single_hits:
+            # The wrapped label may have started on an earlier line; attach it
+            # to the first line in its span with content in this column
+            # (normally the start line).
+            for start_li in range(li + 1, rj + 1):
+                if start_li not in wrapped_cache:
+                    wrapped_cache[start_li] = _wrapped_anchor_hits(
+                        lines, start_li, section_end, wanted_row, footnote_digits)
+                for hit in wrapped_cache[start_li]:
+                    if (hit["start_line"] <= rj <= hit["end_line"]
+                            and _wrapped_value_line(lines, hit, lo, hi) == rj):
+                        wrapped_hits.append(hit)
         if not single_hits and not wrapped_hits:
             continue
         row_height = _line_word_height(row_line)
@@ -696,12 +909,16 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
     page where the same question has more than one plausible table section.
     """
     lines = lines_from_words(words)
+    # Digits printed as raised footnote markers on this page; a trailing
+    # digit glued to a label word is only a footnote reference when its digit
+    # is one of these and its own word box shows the raised superscript.
+    footnote_digits = _footnote_marker_digits(lines)
     header_candidates = []
     for li, line in enumerate(lines):
         if _looks_like_prose(line):
             continue
         tokens = _tokens(line)
-        hits = _anchor_positions(tokens, header_anchor)
+        hits = _anchor_positions(tokens, header_anchor, line, footnote_digits)
         if hits:
             header_candidates.append((li, hits, tokens))
     if not header_candidates:
@@ -721,12 +938,12 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
             # The table section ends at the next printed header row.  This keeps
             # a row from a lower table from falling through to an upper table
             # whose column has the same name (PCA9685 Tables 13/14).
-            section_end = _section_end(lines, li, row_anchor, wanted_header)
+            section_end = _section_end(lines, li, row_anchor, wanted_header, footnote_digits)
             empty_complete_reason = None
             for first, last in hits:
                 info, empty_here = _candidate_info(
                     lines, li, first, last, tokens, hits, section_end,
-                    row_anchor, wanted_row, header_anchor, require_complete)
+                    row_anchor, wanted_row, header_anchor, require_complete, footnote_digits)
                 if info["content_rows"]:
                     best_header = info
                     chosen_require_complete = require_complete
@@ -749,11 +966,11 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
     # answer can refuse when this is greater than one.
     header_candidates_with_content = 0
     for li, hits, tokens in header_candidates:
-        section_end = _section_end(lines, li, row_anchor, wanted_header)
+        section_end = _section_end(lines, li, row_anchor, wanted_header, footnote_digits)
         for first, last in hits:
             info, _ = _candidate_info(
                 lines, li, first, last, tokens, hits, section_end,
-                row_anchor, wanted_row, header_anchor, chosen_require_complete)
+                row_anchor, wanted_row, header_anchor, chosen_require_complete, footnote_digits)
             if info["content_rows"]:
                 header_candidates_with_content += 1
 
@@ -792,6 +1009,8 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
                 if lj == chosen_row["li"]:
                     continue
                 other = lines[lj]
+                if _looks_like_footnote(other):
+                    continue
                 dy = abs(other["y"] - row_line["y"])
                 if dy > MERGED_UNIT_WINDOW:
                     continue

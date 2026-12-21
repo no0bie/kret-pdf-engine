@@ -3,6 +3,7 @@
 #define BP_CIDMAP_H
 
 #include "bp_internal.h"
+#include "bp_cmap.h"
 
 typedef struct bp_cidmap bp_cidmap;
 
@@ -57,5 +58,24 @@ bool bp_cidmap_vertical(const bp_cidmap *map);
 
 /* Release a map. NULL is a no-op. */
 void bp_cidmap_free(bp_cidmap *map);
+
+/* Standard Unicode map for a registered CID character collection.
+ *
+ * Loads the Adobe collection CMap "<Registry>-<Ordering>-UCS2" (for example
+ * Adobe-GB1-UCS2 for Registry (Adobe), Ordering (GB1)) from the same system
+ * CMap directories as predefined encoding CMaps, and parses its bfchar /
+ * bfrange mappings into a ToUnicode-style bp_cmap keyed by the 2-byte CID.
+ * This is an independent, standard mapping selected by the font's own
+ * /CIDSystemInfo, not a table of particular glyphs: it tells the engine what
+ * a CID means for that collection (Adobe-GB1 CID 0x26B6 is U+2013 EN DASH).
+ *
+ * Returns NULL when either name is empty or not a safe CMap file name, when
+ * Ordering is (Identity) (CIDs of that ordering are chosen by the producer,
+ * so no collection map exists), when the CMap file is not installed or
+ * unreadable, or when it has no usable mapping. `registry` and `ordering`
+ * point to `registry_len` / `ordering_len` bytes and need not be NUL
+ * terminated. The caller releases the map with bp_cmap_free. */
+bp_cmap *bp_cidmap_collection_unicode(const char *registry, size_t registry_len,
+                                      const char *ordering, size_t ordering_len);
 
 #endif /* BP_CIDMAP_H */

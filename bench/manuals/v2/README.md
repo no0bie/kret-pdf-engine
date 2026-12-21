@@ -149,7 +149,11 @@ association, not per-document tuning:
    otherwise swallow the next column. Words are split at whitespace clusters and at
    horizontal gaps wider than 0.30 of the line's median glyph height; vertical
    writing (`wm != 0`) is ignored.
-2. Words are grouped into lines by vertical centre (0.72 of the line height).
+2. Words are grouped into lines by the vertical centre of their word box (0.55
+   of the word height for lookup lines, so tightly leaded rows and a row label
+   split around its value stay as distinct printed lines; using the box centre
+   also keeps live glyph extraction and the recorded words-v1 round trip on the
+   same lines).
 3. Header candidates are lines containing the header anchor as a contiguous
    run of folded tokens. They are tried from the bottom of the page upwards.
    A header owns only its table section: the section ends at the next printed
@@ -164,12 +168,28 @@ association, not per-document tuning:
    requested model column is empty there. A dash-only cell is returned as
    `cell_kind == "dash"` with no pairs instead of falling through to an upper
    table with the same column name.
-4. A row anchor normally occupies one line. A label wrapped over two adjacent
+4. A row anchor normally occupies one line. A label wrapped over two or more
    printed lines is matched when a prefix of the anchor is on the first line
-   and the continuation starts on the next line at the same left x; the first
-   line is the value line (the sub-row printed beside the start of the label).
-   For example STM32 "Ambient temperature for 6" / "suffix version" takes the
-   Max value 85 from the "Maximum power dissipation" sub-row on the first line.
+   and the continuation starts on the next line at the same left x (a centered
+   unit or value line with no word in that left column may sit between the
+   parts, at most two lines). The value line is the first line in the wrapped
+   label's span that carries content in the requested column: normally the
+   start line, as in STM32 "Ambient temperature for 6" / "suffix version" where
+   Max 85 is on the sub-row beside the label start; when the label parts
+   surround the printed values, as in MAX30102 "LED Supply Voltage" /
+   "VLED+ to PGND" / values, the continuation line is the value line.
+   A prose or footnote line below a table (a prose line with at most two
+   gap-separated word groups, or one beginning with a footnote marker) is
+   never a row candidate or a merged-unit source. A single trailing digit 1-9
+   glued to a word that does not itself end in a digit ("pins1") is read as a
+   footnote marker, never as a name suffix, and only with actual footnote
+   evidence: the same digit leads a raised footnote line on the page, and the
+   word box is taller than its line's median word box and rises above the
+   line's normal word top while its bottom stays on the line's common bottom
+   (the superscript digit merged into the box). Without both, the digit
+   belongs to the printed name: APB1 does not match APB, BOOT0 and VDD3P3
+   keep their digits, and a call without word, line or footnote evidence
+   abstains.
    A row match is *complete* when no neighbouring word sits closer than 0.6
    of the line's median word height on either side (a column gap or the line
    end). Among rows with content in the requested column, complete labels win
@@ -187,13 +207,35 @@ association, not per-document tuning:
    numeric content in the requested column pays a 0.02 distance penalty,
    because it is likely that row's own unit: NCP1117 "(Iout = 800 mA)" Max
    therefore reads `1.20 V` from the merged dropout-group unit instead of
-   borrowing `mA` from the next "Output Current Limit" row.
+   borrowing `mA` from the next "Output Current Limit" row. Prose and footnote
+   lines are not searched for merged units.
 6. Numbers are parsed from the cell text (leading `±`, Unicode minus/en dash
-   signs, a stray space before a decimal point as printed in Tektronix
-   "2 .0 GS/s"); a unit token directly attached to the number (`0.02%`) or
-   following it (`200 MHz`) binds to that number. When the cell's numbers carry
-   no unit of their own, the unit column's canonical unit binds to them; a
-   range that prints its unit on the upper bound keeps it.
+   signs, the mapped Symbol-font glyphs, a stray space before a decimal point
+   as printed in Tektronix "2 .0 GS/s"). The lookup never guesses a sign from
+   a glyph's Unicode category or look, and has no table of non-standard minus
+   glyphs: word boxes are text and geometry only and carry no font identity.
+   Any punctuation, symbol, private-use or unidentified glyph glued before
+   digits (≤, #, ~, >, †, ☃, U+E000, U+FFFD, unassigned codes, and U+26B6 in
+   text alone) is not a minus: the token yields no number (abstain) instead
+   of a guessed sign, and the returned cell text is never rewritten. U+26B6
+   is a real Unicode symbol (⚶), so an unrelated font that prints it before
+   numeric data must abstain, not turn negative.
+   The Espressif minus is fixed at the font layer instead. `/F9` (ESP32-C3
+   page 55) and `/F11` (ESP32-S3 page 64) are Identity-H without ToUnicode
+   and declare `/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >>`.
+   The engine resolves CID 0x26B6 with the font's declared collection map
+   `Adobe-GB1-UCS2`, where `<26b6>` is `<2013>` EN DASH (the same text
+   poppler's `pdftotext` extracts), so the cell arrives as an ordinary "–".
+   The map is loaded from the system Adobe CMap directories by fonts whose
+   own metadata names a non-Identity collection; it is not a global glyph
+   table. If the collection map is not installed, the engine refuses the CID
+   as U+FFFD instead of emitting the CID number as text, and the lookup
+   abstains; fonts with Ordering (Identity) keep the raw-CID fallback, and
+   unrelated fonts keep their real U+26B6. A unit token directly attached to
+   the number (`0.02%`) or following it (`200 MHz`) binds to that number.
+   When the cell's numbers carry no unit of their own, the unit column's
+   canonical unit binds to them; a range that prints its unit on the upper
+   bound keeps it.
 7. A case passes only if a bound pair holds the ground-truth value within
    `abs_tol` or `rel_tol * |value|` **and** the canonical unit equals the
    ground-truth unit, with a unique row and header match and no control false

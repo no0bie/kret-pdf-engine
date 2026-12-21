@@ -7,19 +7,39 @@ the original 49-cell ``spec-ground-truth.json`` nor ``hold15``.  The ground
 truth, the recorded word boxes and every provenance file are byte-frozen here
 and the other suites are never read or modified by this runner.
 
-IMPORTANT: the frozen result of this cohort on baseline c4a1efa is a FAILING
-baseline, not a green one.  It is the ORIGINAL evaluation, frozen before the
-first scoring run and left untouched afterwards: 22/30 values, 21/30
-value+unit, 19/30 row/header association, 11 uncovered failures, with both
-control kinds 30/30 rejected and zero false accepts.  The runner exits 0 when
-the current lookup reproduces that frozen table (metrics, per-document table
-and the exact uncovered-failure list).  Any change, including an improvement,
-is a deliberate event: update EXPECTED_* here with the reason, never silently.
+The ORIGINAL result of this cohort on baseline c4a1efa is a FAILING baseline
+and its report is frozen byte-for-byte in results/original-run.json and
+results/original-run.txt (sha256 pinned below): 22/30 values, 21/30 value+unit,
+19/30 row/header association, 11 uncovered failures, with both control kinds
+30/30 rejected and zero false accepts.  Those report files are never rewritten.
+
+The EXPECTED_* tables below are the current parser expectations, kept apart
+for the two evidence sources.  They were updated deliberately for safer21:
+footnote-evidence digit suffixes (never equating APB1 with APB), footnote/prose
+line exclusion, wrapped-row value-line attachment and wrapped-label skip of
+intervening centered cells remain; the unsafe global U+26B6 -> minus table of
+safe20 is gone, and CID 0x26B6 is now resolved only at the font layer from the
+font's own /CIDSystemInfo (Adobe-GB1 -> Adobe-GB1-UCS2 -> U+2013 EN DASH).
 
 Offline (default) scores the frozen word boxes with the lookup in the parent
-directory.  With ``--lib`` (and optionally ``--corpus``) it extracts the same
-pages live through ``bp_extract_char_quads`` and requires the same frozen
-result.
+directory.  Those words were recorded from the c4a1efa engine as text and
+carry no font identity, so the four cells whose text is U+26B6 glued to digits
+are refused (abstain): EXPECTED_OFFLINE_* is 26/30 value+unit and association,
+30/30 rows and headers located, all controls held, these four uncovered
+failures.  Offline provenance cannot prove the font, and the lookup never
+guesses it; the original frozen c4a1efa report in results/ stays untouched.
+
+With ``--lib`` (and ``--corpus``) the runner extracts the same pages live
+through ``bp_extract_char_quads``.  On an engine with the font-layer CID
+resolution and the system Adobe-GB1-UCS2 CMap installed, the cells arrive as
+"-40"/"-0.3" with U+2013 and EXPECTED_LIVE_* is 30/30 with no uncovered
+failure.  If that standard CMap is not installed the engine refuses the
+undecodable CID (U+FFFD), the lookup abstains, and the live result equals the
+offline 26/30; it never falls back to reading a CID number as text.  The
+runner exits 0 when the report reproduces the expected table for its own
+source (metrics, per-document table and exact uncovered-failure list).  Any
+change is a deliberate event: update the expectations here with the reason,
+never silently.
 
 Commands
 --------
@@ -66,52 +86,52 @@ FROZEN_SHA256 = {
     "results/offline-confirm.txt": "59e0909d20242d64ddb267ddb75bb4bddb64afaa100434a1a5fb7ce8ee00a40c",
 }
 
-# Frozen ORIGINAL result of the blind18 cohort on clean c4a1efa.  This is a
-# failing baseline: 11 of 30 cells fail.  It is pinned as-is; see README.md
-# "Frozen result" for the failure breakdown.
-EXPECTED_METRICS = {
+# Expectations for the frozen recorded words (offline, no font provenance).
+# 26/30: the four U+26B6 cells below abstain because text alone cannot say
+# which font or glyph produced U+26B6 (safe20's global table was unsound).
+EXPECTED_OFFLINE_METRICS = {
     "cases": 30,
     "documents": 5,
     "pages": 5,
-    "row_located": 26,
-    "header_located": 26,
-    "value_correct": 22,
-    "unit_correct": 21,
-    "value_unit_correct": 21,
-    "association_correct": 19,
-    "value_accuracy": 0.733333,
-    "unit_accuracy": 0.7,
-    "value_unit_accuracy": 0.7,
-    "association_accuracy": 0.633333,
+    "row_located": 30,
+    "header_located": 30,
+    "value_correct": 26,
+    "unit_correct": 26,
+    "value_unit_correct": 26,
+    "association_correct": 26,
+    "value_accuracy": 0.866667,
+    "unit_accuracy": 0.866667,
+    "value_unit_accuracy": 0.866667,
+    "association_accuracy": 0.866667,
     "wrong_row_controls": 30,
     "wrong_row_rejected": 30,
     "wrong_row_false_accepts": 0,
-    "wrong_row_probe_recovered": 15,
+    "wrong_row_probe_recovered": 20,
     "wrong_header_controls": 30,
     "wrong_header_rejected": 30,
     "wrong_header_false_accepts": 0,
-    "wrong_header_probe_recovered": 21,
+    "wrong_header_probe_recovered": 26,
     "controls_ok": True,
 }
 
-EXPECTED_BY_DOC = {
+EXPECTED_OFFLINE_BY_DOC = {
     "electronics/analog-devices_max30102_datasheet.pdf": {
-        "cases": 8, "association_correct": 5, "value_unit_correct": 5,
+        "cases": 8, "association_correct": 8, "value_unit_correct": 8,
         "wrong_row_controls": 8, "wrong_row_false_accepts": 0,
         "wrong_header_controls": 8, "wrong_header_false_accepts": 0, "pages": [2],
     },
     "electronics/espressif_esp32-c3_series_datasheet.pdf": {
-        "cases": 7, "association_correct": 4, "value_unit_correct": 5,
+        "cases": 7, "association_correct": 5, "value_unit_correct": 5,
         "wrong_row_controls": 7, "wrong_row_false_accepts": 0,
         "wrong_header_controls": 7, "wrong_header_false_accepts": 0, "pages": [55],
     },
     "electronics/espressif_esp32-s3_series_datasheet.pdf": {
-        "cases": 8, "association_correct": 4, "value_unit_correct": 5,
+        "cases": 8, "association_correct": 6, "value_unit_correct": 6,
         "wrong_row_controls": 8, "wrong_row_false_accepts": 0,
         "wrong_header_controls": 8, "wrong_header_false_accepts": 0, "pages": [64],
     },
     "electronics/stmicroelectronics_vl53l0x_datasheet.pdf": {
-        "cases": 5, "association_correct": 4, "value_unit_correct": 4,
+        "cases": 5, "association_correct": 5, "value_unit_correct": 5,
         "wrong_row_controls": 5, "wrong_row_false_accepts": 0,
         "wrong_header_controls": 5, "wrong_header_false_accepts": 0, "pages": [17],
     },
@@ -122,79 +142,85 @@ EXPECTED_BY_DOC = {
     },
 }
 
-# The exact uncovered-failure list of the frozen original run, reasons
-# included: the failure MODE is part of the frozen result, not just the count.
-EXPECTED_FAILURES = [
-    {
-        "id": "esp32c3_input_power_pins_min",
-        "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
-        "page": 55,
-        "reasons": [
-            "row anchor 'Input power pins' matches 2 rows with content in that column",
-            "no number parsed from cell '\u26b60.3'",
-        ],
-    },
-    {
-        "id": "esp32c3_tstore_min",
-        "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
-        "page": 55,
-        "reasons": ["no number parsed from cell '\u26b640'"],
-    },
-    {
-        "id": "esp32c3_vdd3p3_cpu_min",
-        "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
-        "page": 55,
-        "reasons": ["row anchor 'VDD3P3_CPU' matches 2 rows with content in that column"],
-    },
-    {
-        "id": "vl53l0x_cl_maximum",
-        "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
-        "page": 17,
-        "reasons": ["cell '400': pairs [[400.0, 'Refer']] do not hold 400.0 pF (abs_tol 0.5, rel_tol 0.0)"],
-    },
-    {
-        "id": "max30102_led_supply_voltage_vled_to_pgnd_min",
-        "doc": "electronics/analog-devices_max30102_datasheet.pdf",
-        "page": 2,
-        "reasons": ["row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MIN' with numeric or dash content in that column"],
-    },
-    {
-        "id": "max30102_led_supply_voltage_vled_to_pgnd_typ",
-        "doc": "electronics/analog-devices_max30102_datasheet.pdf",
-        "page": 2,
-        "reasons": ["row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'TYP' with numeric or dash content in that column"],
-    },
-    {
-        "id": "max30102_led_supply_voltage_vled_to_pgnd_max",
-        "doc": "electronics/analog-devices_max30102_datasheet.pdf",
-        "page": 2,
-        "reasons": ["row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MAX' with numeric or dash content in that column"],
-    },
-    {
-        "id": "esp32s3_input_power_pins_min",
-        "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
-        "page": 64,
-        "reasons": ["cell 'pins, see Section 2.5.1': pairs [[2.5, None]] do not hold -0.3 V (abs_tol 0.05, rel_tol 0.0)"],
-    },
-    {
-        "id": "esp32s3_input_power_pins_max",
-        "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
-        "page": 64,
-        "reasons": ["row anchor 'Input power pins' not found below header 'Max' with numeric or dash content in that column"],
-    },
-    {
-        "id": "esp32s3_tstore_min",
-        "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
-        "page": 64,
-        "reasons": ["no number parsed from cell '\u26b640'"],
-    },
-    {
-        "id": "esp32s3_vdd3p3_cpu_min",
-        "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
-        "page": 64,
-        "reasons": ["row anchor 'VDD3P3_CPU' matches 2 rows with content in that column"],
-    },
+# Exact uncovered-failure list of the frozen offline words: no number can be
+# parsed from a cell that is only the unexplained symbol U+26B6 plus digits.
+EXPECTED_OFFLINE_FAILURES = [
+    {"id": "esp32c3_input_power_pins_min",
+     "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf", "page": 55,
+     "reasons": ["no number parsed from cell '\u26b60.3'"]},
+    {"id": "esp32c3_tstore_min",
+     "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf", "page": 55,
+     "reasons": ["no number parsed from cell '\u26b640'"]},
+    {"id": "esp32s3_input_power_pins_min",
+     "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf", "page": 64,
+     "reasons": ["no number parsed from cell '\u26b60.3'"]},
+    {"id": "esp32s3_tstore_min",
+     "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf", "page": 64,
+     "reasons": ["no number parsed from cell '\u26b640'"]},
 ]
+
+# Expectations for live extraction through the engine: the font declares
+# /CIDSystemInfo (Adobe, GB1) and no ToUnicode, so the font layer maps CID
+# 0x26B6 to U+2013 via the installed Adobe-GB1-UCS2.  All 30 cases pass.
+EXPECTED_LIVE_METRICS = {
+    "cases": 30,
+    "documents": 5,
+    "pages": 5,
+    "row_located": 30,
+    "header_located": 30,
+    "value_correct": 30,
+    "unit_correct": 30,
+    "value_unit_correct": 30,
+    "association_correct": 30,
+    "value_accuracy": 1.0,
+    "unit_accuracy": 1.0,
+    "value_unit_accuracy": 1.0,
+    "association_accuracy": 1.0,
+    "wrong_row_controls": 30,
+    "wrong_row_rejected": 30,
+    "wrong_row_false_accepts": 0,
+    "wrong_row_probe_recovered": 24,
+    "wrong_header_controls": 30,
+    "wrong_header_rejected": 30,
+    "wrong_header_false_accepts": 0,
+    "wrong_header_probe_recovered": 30,
+    "controls_ok": True,
+}
+
+EXPECTED_LIVE_BY_DOC = {
+    "electronics/analog-devices_max30102_datasheet.pdf": {
+        "cases": 8, "association_correct": 8, "value_unit_correct": 8,
+        "wrong_row_controls": 8, "wrong_row_false_accepts": 0,
+        "wrong_header_controls": 8, "wrong_header_false_accepts": 0, "pages": [2],
+    },
+    "electronics/espressif_esp32-c3_series_datasheet.pdf": {
+        "cases": 7, "association_correct": 7, "value_unit_correct": 7,
+        "wrong_row_controls": 7, "wrong_row_false_accepts": 0,
+        "wrong_header_controls": 7, "wrong_header_false_accepts": 0, "pages": [55],
+    },
+    "electronics/espressif_esp32-s3_series_datasheet.pdf": {
+        "cases": 8, "association_correct": 8, "value_unit_correct": 8,
+        "wrong_row_controls": 8, "wrong_row_false_accepts": 0,
+        "wrong_header_controls": 8, "wrong_header_false_accepts": 0, "pages": [64],
+    },
+    "electronics/stmicroelectronics_vl53l0x_datasheet.pdf": {
+        "cases": 5, "association_correct": 5, "value_unit_correct": 5,
+        "wrong_row_controls": 5, "wrong_row_false_accepts": 0,
+        "wrong_header_controls": 5, "wrong_header_false_accepts": 0, "pages": [17],
+    },
+    "electronics/texas-instruments_lm358_datasheet.pdf": {
+        "cases": 2, "association_correct": 2, "value_unit_correct": 2,
+        "wrong_row_controls": 2, "wrong_row_false_accepts": 0,
+        "wrong_header_controls": 2, "wrong_header_false_accepts": 0, "pages": [4],
+    },
+}
+
+EXPECTED_LIVE_FAILURES = []
+
+# Compatibility aliases: the live expectations are the current engine result.
+EXPECTED_METRICS = EXPECTED_LIVE_METRICS
+EXPECTED_BY_DOC = EXPECTED_LIVE_BY_DOC
+EXPECTED_FAILURES = EXPECTED_LIVE_FAILURES
 
 
 def _load_benchmark():
@@ -270,31 +296,40 @@ def load_live_report(lib_path: Path, corpus: Path):
     return sb, report
 
 
+def expectations_for(report: dict) -> tuple[dict, dict, list]:
+    """Pick the expectation table matching the report's evidence source."""
+    source = str(report.get("source", ""))
+    if source.startswith("live "):
+        return EXPECTED_LIVE_METRICS, EXPECTED_LIVE_BY_DOC, EXPECTED_LIVE_FAILURES
+    return EXPECTED_OFFLINE_METRICS, EXPECTED_OFFLINE_BY_DOC, EXPECTED_OFFLINE_FAILURES
+
+
 def check_frozen_report(report: dict) -> list[str]:
     mismatches: list[str] = []
+    exp_metrics, exp_by_doc, exp_failures = expectations_for(report)
     metrics = report.get("metrics", {})
-    for key, expected in EXPECTED_METRICS.items():
+    for key, expected in exp_metrics.items():
         if metrics.get(key) != expected:
-            mismatches.append(f"metric {key}: {metrics.get(key)!r} != frozen {expected!r}")
+            mismatches.append(f"metric {key}: {metrics.get(key)!r} != expected {expected!r}")
     by_doc = report.get("by_doc", {})
-    if set(by_doc) != set(EXPECTED_BY_DOC):
-        mismatches.append(f"by_doc keys {sorted(by_doc)} != frozen {sorted(EXPECTED_BY_DOC)}")
-    for doc, frozen in EXPECTED_BY_DOC.items():
+    if set(by_doc) != set(exp_by_doc):
+        mismatches.append(f"by_doc keys {sorted(by_doc)} != expected {sorted(exp_by_doc)}")
+    for doc, expected_doc in exp_by_doc.items():
         got = by_doc.get(doc, {})
-        for key, expected in frozen.items():
+        for key, expected in expected_doc.items():
             if got.get(key) != expected:
-                mismatches.append(f"by_doc {doc} {key}: {got.get(key)!r} != frozen {expected!r}")
+                mismatches.append(f"by_doc {doc} {key}: {got.get(key)!r} != expected {expected!r}")
     failures = report.get("failures", [])
-    if failures != EXPECTED_FAILURES:
+    if failures != exp_failures:
         mismatches.append(
-            f"uncovered failures differ from frozen: got {[f.get('id') for f in failures]} "
-            f"expected {[f['id'] for f in EXPECTED_FAILURES]}")
+            f"uncovered failures differ from expected: got {[f.get('id') for f in failures]} "
+            f"expected {[f['id'] for f in exp_failures]}")
     return mismatches
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Frozen blinded (blind18) specification association cohort; the frozen result is a failing baseline.")
+        description="Blinded (blind18) specification association cohort with frozen original report and current expectations.")
     parser.add_argument("--lib", default=None,
                         help="libkret_pdf_engine.so for live extraction (default: frozen offline words)")
     parser.add_argument("--corpus", default=str(DEFAULT_CORPUS),
@@ -355,10 +390,11 @@ def main(argv: list[str] | None = None) -> int:
         if mismatches:
             for mismatch in mismatches:
                 print(f"FROZEN MISMATCH: {mismatch}")
-            print("blind18 frozen baseline: MISMATCH")
+            print("blind18 expected result: MISMATCH")
         else:
-            print("blind18 frozen baseline: MATCH (identical to the frozen c4a1efa original run; "
-                  "this baseline has 11 uncovered failures and is pinned as-is)")
+            print("blind18 expected result: MATCH (safer21 expectations for this evidence "
+                  "source; the frozen c4a1efa original report remains byte-pinned in "
+                  "results/original-run.*)")
     if args.json:
         out_path = Path(args.json)
         out_path.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")

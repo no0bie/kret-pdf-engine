@@ -218,6 +218,31 @@ static void cid_pdf(pdf_t *p, const char *subtype, const char *enc_entry, const 
     put_stream(p, cont, content, clen);
 }
 
+/* Type0 CIDFontType0 PDF with the given /CIDSystemInfo Registry and
+ * Ordering, Identity-H, no embedded program and optional ToUnicode. */
+static void cid_collection_pdf(pdf_t *p, const char *registry, const char *ordering,
+                               const char *bf, const uint8_t *content, size_t clen) {
+    obj(p); obj(p); obj(p); obj(p); obj(p); obj(p); int tu = obj(p); int cont = obj(p);
+    bstr(objp(p, 1), "<< /Type /Catalog /Pages 2 0 R >>");
+    bstr(objp(p, 2), "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    bstr(objp(p, 3), "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+                     "/Resources << /Font << /F1 4 0 R >> >> /Contents 9 0 R >>");
+    bfmt(objp(p, 4), "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H "
+                     "/DescendantFonts [5 0 R]%s >>", bf ? " /ToUnicode 8 0 R" : "");
+    bfmt(objp(p, 5),
+         "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Test "
+         "/CIDSystemInfo << /Registry (%s) /Ordering (%s) /Supplement 5 >> "
+         "/FontDescriptor 6 0 R /DW 1000 >>",
+         registry, ordering);
+    bstr(objp(p, 6), "<< /Type /FontDescriptor /FontName /Test /Flags 32 "
+                     "/FontBBox [-500 -500 1500 1500] /ItalicAngle 0 /Ascent 900 "
+                     "/Descent -300 /CapHeight 700 /StemV 80 >>");
+    bstr(objp(p, 7), "null");
+    if (bf) put_stream(p, tu, bf, strlen(bf));
+    else bstr(objp(p, tu), "null");
+    put_stream(p, cont, content, clen);
+}
+
 /* ==================== document / font / canvas helpers ==================== */
 
 typedef struct {
@@ -1028,6 +1053,92 @@ static void test_identity_fallback(void) {
     pdf_free(&p);
 }
 
+/* Font-layer CID collection resolution and the unrelated-font negative case.
+ *
+ * FandolSong in the Espressif datasheets is Identity-H, has no ToUnicode and
+ * declares /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >>.  Its CID
+ * 0x26B6 is U+2013 EN DASH in Adobe-GB1-UCS2; the engine resolves it from
+ * that standard collection map, so extraction yields a normal en dash.
+ * An unrelated font (here a simple Type1 with its own ToUnicode) that maps a
+ * glyph to the real symbol U+26B6 keeps U+26B6 byte for byte.  A declared
+ * collection with no installed map abstains with U+FFFD, never the raw CID. */
+static void test_cid_collection_and_real_u26b6(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    /* Identity-H code 0x26B6 = Adobe-GB1 CID 0x26B6, no ToUnicode. */
+    static const uint8_t gb1_bytes[] = {0x26, 0xB6};
+    bp_cmap *probe = bp_cidmap_collection_unicode("Adobe", 5, "GB1", 3);
+    if (!probe) {
+        printf("SKIP Adobe-GB1-UCS2 collection map not installed\n");
+    } else {
+        bp_cmap_free(probe);
+        pdf_t p = {0};
+        cid_collection_pdf(&p, "Adobe", "GB1", NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            size_t n = extract(&o, gb1_bytes, sizeof gb1_bytes, 12.0, 0.0, 0.0,
+                               out, sizeof out - 1, &adv);
+            CHECK(n == 3); /* U+2013 EN DASH, not CID 0x26B6 as text */
+            CHECK_STR(out, "\xE2\x80\x93");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    /* Declared collection with no matching CMap file: refuse, never raw CID. */
+    {
+        static const uint8_t one_cid[] = {0x26, 0xB6};
+        pdf_t p = {0};
+        cid_collection_pdf(&p, "Adobe", "NoSuchCollection", NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            size_t n = extract(&o, one_cid, sizeof one_cid, 12.0, 0.0, 0.0,
+                               out, sizeof out - 1, &adv);
+            CHECK(n == 3);
+            CHECK_STR(out, "\xEF\xBF\xBD");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    /* Unrelated font with a real U+26B6 glyph: code 01 -> U+26B6, 02 -> '0',
+     * 03 -> '.', 04 -> '3', 05 -> ' ', 06 -> 'V', 07..10 -> "12.5". */
+    {
+        static const char bf[] =
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+            "/CMapName /Unrelated-UCS def\n/CMapType 2 def\n"
+            "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+            "10 beginbfchar\n<01> <26B6>\n<02> <0030>\n<03> <002E>\n<04> <0033>\n"
+            "<05> <0020>\n<06> <0056>\n<07> <0031>\n<08> <0032>\n<09> <002E>\n"
+            "<0A> <0035>\nendbfchar\nendcmap\n"
+            "CMapName currentdict /CMap defineresource pop\nend\nend\n";
+        static const uint8_t sym_and_number[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x07,
+                                                 0x08, 0x09, 0x0A, 0x05, 0x06};
+        pdf_t p = {0};
+        simple_pdf(&p, "", bf, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[96] = {0};
+            double adv = 0;
+            size_t n = extract(&o, sym_and_number, sizeof sym_and_number, 12.0, 0.0, 0.0,
+                               out, sizeof out - 1, &adv);
+            CHECK(n == 13); /* U+26B6 (3 bytes) + "0.3 12.5 V" (10 bytes) */
+            /* U+26B6 stays U+26B6 (E2 9A B6), then "0.3 12.5 V" unchanged. */
+            CHECK_STR(out, "\xE2\x9A\xB6" "0.3 12.5 V");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+}
+
 static const char VERTICAL_CMAP[] =
     "/CIDInit /ProcSet findresource begin\n"
     "12 dict begin\n"
@@ -1601,6 +1712,7 @@ int main(int argc, char **argv) {
     test_cid_widths_not_conflated();
     test_ligature_paint();
     test_identity_fallback();
+    test_cid_collection_and_real_u26b6();
     test_vertical_extract();
     test_vertical_paint(argc, argv);
     test_named_glyphs();

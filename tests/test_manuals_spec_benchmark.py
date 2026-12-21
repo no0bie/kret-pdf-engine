@@ -511,6 +511,66 @@ class SpecBenchmarkToleranceAndUnits(unittest.TestCase):
         self.assertEqual(pq("no digits here"), [])
         self.assertEqual(SB.normalize_numeric_text("\uf02d65 \uf0b0C"), "-65 °C")
 
+    def test_nonstandard_minus_is_never_read_from_text_alone(self):
+        pq = lambda text: SB.parse_quantity_pairs(text)  # noqa: E731
+        # Cell text has no font provenance, so U+26B6 is never a minus here.
+        # (The engine resolves Adobe-GB1 CID 0x26B6 at the font layer to the
+        # standard U+2013 EN DASH, which arrives as an ordinary dash.)
+        self.assertFalse(hasattr(LOOKUP, "FONT_EVIDENCE_MINUS_GLYPHS"))
+        for text in ("\u26b60.3", "\u26b640", "\u26b60.3 V"):
+            self.assertEqual(pq(text), [], text)
+        # The standard en dash the font layer now emits is still a sign.
+        self.assertEqual(pq("\u20130.3 V"), [[-0.3, "V"]])
+        self.assertEqual(pq("\u201340"), [[-40.0, None]])
+        # separated from the digits it is no sign at all: 40 stays positive.
+        self.assertEqual(pq("\u26b6 40"), [[40.0, None]])
+        self.assertEqual(SB.normalize_numeric_text("\u26b640"), "\u26b640")
+
+    def test_unrelated_font_real_u26b6_with_numeric_data_is_not_minus(self):
+        # Negative test: an unrelated font (its own ToUnicode maps a glyph to
+        # the real symbol U+26B6, not FandolSong CID 0x26B6) prints "⚶0.3"
+        # in the Max column beside ordinary numeric data "12.5" in Min of the
+        # same row and "7.5" below.  The symbol cell must abstain, and the
+        # real numeric cells must stay positive.
+        header = [_word("Parameter", 0.10, 0.18, 0.30), _word("Min", 0.60, 0.63, 0.30),
+                  _word("Max", 0.80, 0.83, 0.30), _word("Unit", 0.90, 0.925, 0.30)]
+        page = header + [
+            _word("Telemetry", 0.10, 0.17, 0.40), _word("12.5", 0.61, 0.64, 0.40),
+            _word("\u26b60.3", 0.80, 0.835, 0.40), _word("V", 0.90, 0.91, 0.40),
+            _word("Fallback", 0.10, 0.17, 0.45), _word("3", 0.61, 0.62, 0.45),
+            _word("7.5", 0.80, 0.82, 0.45), _word("V", 0.90, 0.91, 0.45),
+        ]
+        bad = LOOKUP.extract_quantity(page, "Telemetry", "Max")
+        self.assertTrue(bad["row_located"] and bad["header_located"])
+        self.assertEqual(bad["cell"], "\u26b60.3")
+        self.assertEqual(bad["pairs"], [])  # abstains: never [[-0.3, "V"]]
+        self.assertEqual(SB.parse_quantity_pairs(bad["cell"]), [])
+        self.assertEqual(SB.parse_quantity_pairs("\u26b60.3 V"), [])
+        self.assertEqual(SB.parse_quantity_pairs("\u26b6 0.3 V"), [[0.3, "V"]])
+        good = LOOKUP.extract_quantity(page, "Telemetry", "Min")
+        self.assertEqual(good["pairs"], [[12.5, "V"]])
+        other = LOOKUP.extract_quantity(page, "Fallback", "Max")
+        self.assertEqual(other["pairs"], [[7.5, "V"]])
+
+    def test_arbitrary_punctuation_symbol_and_unknown_glyphs_are_not_minus(self):
+        pq = lambda text: SB.parse_quantity_pairs(text)  # noqa: E731
+        glyphs = ["≤", "≥", "≦", "≧", "⩽", "≈", "≃", "≅", "≠", "#", "~", ">",
+                  "<", "=", "!", "?", "†", "‡", "§", "¶", "•", "*", "×", "÷",
+                  "/", "\\", "|", "_", "^", "$", "€", "£", "¥", "%", "°", "µ",
+                  "μ", "Ω", "&", "@", "©", "®", "™", "…", "'", '"', "→", "√",
+                  "∞", "☃", "\ue000", "\ue123", "\U000f0001", "\ufffd",
+                  "\u0378", "\u2fff"]
+        for glyph in glyphs:
+            self.assertEqual(pq(glyph + "5"), [], glyph)  # abstains, never -5
+            self.assertEqual(pq(glyph + "0.3 V"), [], glyph)
+        # ± is its own printed positive case, never a minus sign
+        self.assertEqual(pq("±5"), [[5.0, None]])
+        self.assertEqual(pq("±4000 mA"), [[4000.0, "mA"]])
+        # digit suffixes stay attached to the number or unit
+        self.assertEqual(pq("5.5V"), [[5.5, "V"]])
+        self.assertEqual(pq("400pF"), [[400.0, "pF"]])
+        self.assertEqual(pq("2.5.1"), [[2.5, None]])
+
 
 class SpecBenchmarkLayout(unittest.TestCase):
     def test_words_from_quads_splits_on_whitespace_and_gaps(self):
@@ -971,6 +1031,53 @@ class SpecLookupModule(unittest.TestCase):
         self.assertEqual(dup["cell_kind"], "dash")
         self.assertEqual(dup["pairs"], [])
         self.assertAlmostEqual(dup["row_y"], 0.306, places=3)
+
+
+    def test_footnote_digit_suffix_needs_raised_box_and_footnote_line(self):
+        header = [_word("Parameter", 0.10, 0.16, 0.30), _word("Max", 0.80, 0.83, 0.30),
+                  _word("Unit", 0.90, 0.925, 0.30)]
+        footnote = [
+            _word("1", 0.10, 0.106, 0.4957, h=0.0125),
+            _word("For", 0.115, 0.13, 0.50), _word("more", 0.132, 0.152, 0.50),
+            _word("information", 0.154, 0.20, 0.50), _word("see", 0.202, 0.218, 0.50),
+            _word("Section", 0.22, 0.25, 0.50), _word("2.5", 0.252, 0.268, 0.50),
+        ]
+
+        def page(suffix_word: dict, with_footnote: bool) -> list[dict]:
+            row = [_word("Supply", 0.10, 0.15, 0.40), suffix_word,
+                   _word("3.6", 0.805, 0.825, 0.40), _word("V", 0.905, 0.913, 0.40)]
+            return header + row + (footnote if with_footnote else [])
+
+        merged = _word("pins1", 0.155, 0.19, 0.3957, h=0.0167)  # raised superscript 1 glued to "pins"
+        plain = _word("pins1", 0.155, 0.19, 0.40)               # ordinary line word box
+        apb = _word("APB1", 0.155, 0.19, 0.40)
+        # Raised merged superscript + footnote line "1 ...": pins1 is pins.
+        hit = LOOKUP.extract_quantity(page(merged, True), "Supply pins", "Max")
+        self.assertTrue(hit["row_located"] and hit["row_unique"])
+        self.assertEqual(hit["pairs"], [[3.6, "V"]])
+        # No footnote line: the digit belongs to the name, pins1 is not pins.
+        self.assertFalse(LOOKUP.extract_quantity(
+            page(merged, False), "Supply pins", "Max")["row_located"])
+        # Footnote line exists but the word box is ordinary height (no raised
+        # superscript in the word): still not pins.
+        self.assertFalse(LOOKUP.extract_quantity(
+            page(plain, True), "Supply pins", "Max")["row_located"])
+        # APB1 is never APB, footnote line or not; the exact name still matches.
+        self.assertFalse(LOOKUP.extract_quantity(page(apb, True), "APB", "Max")["row_located"])
+        self.assertFalse(LOOKUP.extract_quantity(page(apb, False), "APB", "Max")["row_located"])
+        self.assertTrue(LOOKUP.extract_quantity(page(apb, True), "APB1", "Max")["row_located"])
+        # Direct contract: evidence is required and suffixes stay single 1-9.
+        lines = LOOKUP.lines_from_words(page(merged, True))
+        row_line = next(ln for ln in lines if any(w["t"] == "pins1" for w in ln["words"]))
+        pins_word = next(w for w in row_line["words"] if w["t"] == "pins1")
+        digits = LOOKUP._footnote_marker_digits(lines)
+        self.assertEqual(digits, {"1"})
+        self.assertTrue(LOOKUP._token_matches("pins1", "pins", pins_word, row_line, digits))
+        self.assertFalse(LOOKUP._token_matches("pins1", "pins"))
+        self.assertFalse(LOOKUP._token_matches("pins1", "pins", pins_word, row_line))
+        self.assertFalse(LOOKUP._token_matches("pins12", "pins", pins_word, row_line, digits))
+        self.assertFalse(LOOKUP._token_matches("pins0", "pins", pins_word, row_line, digits))
+        self.assertFalse(LOOKUP._token_matches("apb1", "apb", apb, row_line, digits))
 
 
 class SpecBenchmarkCLI(unittest.TestCase):

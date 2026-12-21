@@ -144,6 +144,32 @@ per-document table and this exact failure list (ids and reasons) come back.
 A different result, even a better one, is a `FROZEN MISMATCH` until the
 expectations in `run_blind18.py` are deliberately updated.
 
+## Current expectations after safer21 (deliberate update)
+
+The original failing report above stays frozen and byte-pinned.  The current
+parser keeps the footnote, wrapped-row and wrapped-label fixes and removes
+safe20's unsafe global `U+26B6 -> minus` table.  Because the recorded word
+boxes are text and geometry only, they carry no font identity: the four
+Espressif cells whose frozen text is `⚶0.3` or `⚶40` are refused (abstain).
+So the **offline** expectations are 26/30 value+unit and association, 30/30
+rows and headers located, both controls 30/30 rejected with zero false
+accepts, and exactly four uncovered failures (`esp32c3_input_power_pins_min`,
+`esp32c3_tstore_min`, `esp32s3_input_power_pins_min`, `esp32s3_tstore_min`).
+Offline provenance cannot establish the font, and the lookup never guesses
+it.  This is the deliberate limit of offline evidence, not a missing rewrite.
+
+With `--lib`, **live** extraction reads the PDF fonts.  `/F9` and `/F11` are
+Identity-H, no ToUnicode, `/CIDSystemInfo (Adobe, GB1)`; the engine resolves
+CID 0x26B6 through the system `Adobe-GB1-UCS2` CMap to U+2013 EN DASH, so the
+cells arrive as "–0.3" and "–40" and the **live** expectations are 30/30 with
+no uncovered failure.  If that standard CMap is not installed, the engine
+refuses the CID as U+FFFD, the lookup abstains, and live equals offline
+26/30; the live unittest skips in that case and the runner reports the
+mismatch rather than inventing a sign.  An unrelated font that prints the
+real U+26B6 keeps it: the negative test in `tests/font.c` extracts a ToUnicode
+mapping to U+26B6 unchanged, and the lookup tests pin that `⚶0.3` beside
+numeric data `12.5`/`7.5` in the same table abstains while the numbers parse.
+
 ## Commands
 
 ```
