@@ -315,8 +315,8 @@ static void test_scanline_float_surface(void) {
     }
     bp_path path;
     build_covering_diamond(&path, w, h);
-    bp_surface sf = {w, h, fast, false, NULL, NULL, 0, false, NULL, 1, false, 0, 1};
-    bp_surface sr = {w, h, ref, false, NULL, NULL, 0, false, NULL, 1, false, 0, 1};
+    bp_surface sf = {w, h, fast, false, NULL, NULL, 0, false, NULL, 1, 0u, 0, false};
+    bp_surface sr = {w, h, ref, false, NULL, NULL, 0, false, NULL, 1, 0u, 0, false};
     bp_rast_fill_path(&path, bp_mat_identity(), false, 0.2f, 0.5f, 0.8f, 1.0f, BP_BM_NORMAL, NULL, &sf, 1);
     for (size_t i = 0; i < npx; i++) bp_composite_pixel(&sr, (int)i, 0.2f, 0.5f, 0.8f, 1.0f, BP_BM_NORMAL);
     g_checks++;

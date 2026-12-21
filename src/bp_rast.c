@@ -5719,7 +5719,7 @@ static void bp_sbatch_raster_item_tile(float * restrict tile, int w, int ty0, in
     const bool hard_butt = (line_cap == 0 && half_w >= 1.0 && len2 >= 1e-18);
 
     if (!hard_butt) {
-        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, false, 0, 1};
+        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, 0u, 0, false};
         bp_pt s0 = {p0.x, p0.y - (double)ty0};
         bp_pt s1 = {p1.x, p1.y - (double)ty0};
         raster_aa_segment(&tsurf, NULL, NULL, 0, 0, 0, s0, s1, half_w, line_cap,
@@ -5853,7 +5853,7 @@ static void bp_sbatch_raster_item_tile(float * restrict tile, int w, int ty0, in
             }
         }
     } else {
-        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, false, 0, 1};
+        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, 0u, 0, false};
         bp_pt s0 = {p0.x, p0.y - (double)ty0};
         bp_pt s1 = {p1.x, p1.y - (double)ty0};
         raster_aa_segment(&tsurf, NULL, NULL, 0, 0, 0, s0, s1, half_w, line_cap,

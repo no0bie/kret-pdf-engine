@@ -1019,7 +1019,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             size_t sz = (size_t)tw * (size_t)th * 4u;
             uint8_t *tmp_rgba = (uint8_t *)calloc(sz, 1u);
             if (tmp_rgba) {
-                bp_surface tmp = {tw, th, NULL, false, tmp_rgba, NULL, 0, false, NULL, 1, false, 0, 1};
+                bp_surface tmp = {tw, th, NULL, false, tmp_rgba, NULL, 0, false, NULL, 1, 0u, 0, false};
                 bp_mat sub_ctm = form_ctm;
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
@@ -1089,7 +1089,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             free(combined_lum);
             return;
         }
-        bp_surface fsurf = {cw, ch, NULL, false, frgba, NULL, 0, false, NULL, 1, false, 0, 1};
+        bp_surface fsurf = {cw, ch, NULL, false, frgba, NULL, 0, false, NULL, 1, 0u, 0, false};
         bp_mat f_base = {
             (double)cw / bw, 0.0,
             0.0, -(double)ch / bh,
@@ -1119,7 +1119,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         }
     }
 
-    bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, NULL, 0, false, NULL, 1, false, 0, 1};
+    bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, NULL, 0, false, NULL, 1, 0u, 0, false};
     if (is_identity) {
         bp_composite_surface(surf, &cached_surf, eff_lum, alpha, bm, num_threads);
     } else {
@@ -1333,7 +1333,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                     if (!lum) {
                         uint8_t *mrgba = (uint8_t *)calloc(npx * 4u, 1u);
                         if (!mrgba) { free(fdata); return NULL; }
-                        bp_surface msurf = {w, h, NULL, false, mrgba, NULL, 0, false, NULL, 1, false, 0, 1};
+                        bp_surface msurf = {w, h, NULL, false, mrgba, NULL, 0, false, NULL, 1, 0u, 0, false};
                         if (fdata && flen > 0) {
                             bp_exec_content_stream(doc, arena, fdata, flen, fres,
                                                    form_ctm, &msurf, num_threads, depth + 2);
@@ -1388,7 +1388,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             }
             bp_mat bctm = smask_ctm;
             bctm.f -= (double)by0;
-            bp_surface msurf = {w, bh, NULL, false, mrgba, NULL, 0, false, NULL, 1, false, 0, 1};
+            bp_surface msurf = {w, bh, NULL, false, mrgba, NULL, 0, false, NULL, 1, 0u, 0, false};
             bp_render_form_xobject_ex(doc, arena, g_stm, parent_res, bctm,
                                       NULL, NULL, 1.0f, BP_BM_NORMAL, &msurf, num_threads, depth + 1,
                                       bpx <= 256u * 256u);
@@ -1477,7 +1477,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                 owns = true;
             }
         }
-        bp_surface ts = {surf->w, surf->h, NULL, false, cached, NULL, 0, false, NULL, 1, false, 0, 1};
+        bp_surface ts = {surf->w, surf->h, NULL, false, cached, NULL, 0, false, NULL, 1, 0u, 0, false};
         bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
         free(lum);
         if (owns) free(cached);
@@ -1488,7 +1488,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, false, 0, 1};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false};
         if (sh_type == 1) {
             bp_render_shading_type1(doc, arena, sh_dict, ctm, NULL, surf->w, surf->h,
                                     1.0f, BP_BM_NORMAL, &ts, num_threads);
@@ -2624,7 +2624,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, false, 0, 1};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false};
         bp_rast_fill_path(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
                           BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
@@ -2649,7 +2649,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, false, 0, 1};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false};
         bp_rast_stroke_path(path, gs->ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
                             gs->dash_arr, gs->dash_len, gs->dash_phase,
@@ -3261,7 +3261,7 @@ static void bp_paint_inline_stream(bp_doc *doc, bp_arena *arena, bp_func_cache *
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!irgba) return;
-        bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, false, 0, 1};
+        bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, 0u, 0, false};
         bp_render_image_xobject_fill(doc, arena, stm, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                      gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
         float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
@@ -3964,7 +3964,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                         size_t npx = (size_t)surf->w * (size_t)surf->h;
                         uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
                         if (irgba) {
-                            bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, false, 0, 1};
+                            bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, 0u, 0, false};
                             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                                          gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
                             float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
@@ -8045,7 +8045,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
             if (bh <= 0) continue;
             bp_mat band_ctm = base_ctm;
             band_ctm.f -= (double)y0;
-            bp_surface bsurf = {wpx, bh, NULL, false, rgba_out + (size_t)y0 * (size_t)wpx * 4u, NULL, 0, bg8[3] == 255u, NULL, num_threads, false, 0, 1};
+            bp_surface bsurf = {wpx, bh, NULL, false, rgba_out + (size_t)y0 * (size_t)wpx * 4u, NULL, 0, bg8[3] == 255u, NULL, num_threads, 0u, 0, false};
             bp_arena band_arena;
             bp_arena_init(&band_arena, 16 * 1024);
             if (use_stream_cr) {
