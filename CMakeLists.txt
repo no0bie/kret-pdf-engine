@@ -25,6 +25,7 @@ add_library(kret_pdf_engine
     src/bp_layout.c
     src/bp_mesh_pat.c
     src/bp_par_flate.c
+    src/bp_pool.c
     src/bp_pdf.c
     src/bp_ps.c
     src/bp_rast.c

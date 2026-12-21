@@ -9,6 +9,7 @@
 #include <unistd.h>
 #endif
 #include "bp_internal.h"
+#include "bp_pool.h"
 #include <ctype.h>
 
 #if defined(__clang__)
@@ -140,6 +141,36 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2,
         bp_path_move(p, p->cur_x, p->cur_y);
     }
     if (flatness <= 0.0) flatness = 0.25;
+
+    /* Straight-sided "curves": when both control points sit on the end points
+     * of the chord (any of the four combinations: the "c" form with controls
+     * at the ends, or the "v"/"y" shorthands whose implicit control is an end
+     * point), both control distances are 0, so the subdivide loop below would
+     * accept the first frame as flat and emit one line.  Decide that here,
+     * before the square root, projections and stack traffic.  The tolerance
+     * only absorbs last-bit rounding of coordinates written in two forms
+     * ("4123.74" vs "4123.7400") and never exceeds half the flatness, so the
+     * frame is still flat by the loop's own test and yields the same single
+     * line to the end point. */
+    {
+        double cx = p->cur_x, cy = p->cur_y;
+        double m = fabs(cx);
+        if (fabs(cy) > m) m = fabs(cy);
+        if (fabs(x3) > m) m = fabs(x3);
+        if (fabs(y3) > m) m = fabs(y3);
+        double eps = 4e-15 * m;
+        if (eps < 1e-9) eps = 1e-9;
+        double lim = flatness * 0.5;
+        if (eps > lim) eps = lim;
+        bool c1s = fabs(x1 - cx) <= eps && fabs(y1 - cy) <= eps;
+        bool c1e = fabs(x1 - x3) <= eps && fabs(y1 - y3) <= eps;
+        bool c2s = fabs(x2 - cx) <= eps && fabs(y2 - cy) <= eps;
+        bool c2e = fabs(x2 - x3) <= eps && fabs(y2 - y3) <= eps;
+        if ((c1s || c1e) && (c2s || c2e)) {
+            bp_path_line(p, x3, y3);
+            return;
+        }
+    }
 
     bp_cubic_frame stack[64];
     int sp = 0;
@@ -854,25 +885,13 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
     }
 
     if (nt > 64) nt = 64;
-    pthread_t threads[64];
-    bool thread_ok[64] = {0};
     comp_surf_task tasks[64];
     for (int i = 0; i < nt; i++) {
         int y0 = (int)((int64_t)h * i / nt);
         int y1 = (int)((int64_t)h * (i + 1) / nt);
         tasks[i] = (comp_surf_task){dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, y0, y1};
     }
-    for (int i = 1; i < nt; i++) {
-        if (bp_pthread_create_small(&threads[i], comp_surf_worker, &tasks[i]) == 0) {
-            thread_ok[i] = true;
-        } else {
-            comp_surf_worker(&tasks[i]);
-        }
-    }
-    comp_surf_worker(&tasks[0]);
-    for (int i = 1; i < nt; i++) {
-        if (thread_ok[i]) pthread_join(threads[i], NULL);
-    }
+    bp_pool_run_range(nt, comp_surf_worker, tasks, sizeof(tasks[0]));
 }
 
 void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *smask_lum,
@@ -1456,25 +1475,13 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
     }
 
     if (nt > 64) nt = 64;
-    pthread_t threads[64];
-    bool thread_ok[64] = {0};
     comp_affine_task tasks[64];
     for (int i = 0; i < nt; i++) {
         int ty0 = y0 + (int)((int64_t)bh * i / nt);
         int ty1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
         tasks[i] = (comp_affine_task){dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, ty0, ty1};
     }
-    for (int i = 1; i < nt; i++) {
-        if (bp_pthread_create_small(&threads[i], comp_affine_worker, &tasks[i]) == 0) {
-            thread_ok[i] = true;
-        } else {
-            comp_affine_worker(&tasks[i]);
-        }
-    }
-    comp_affine_worker(&tasks[0]);
-    for (int i = 1; i < nt; i++) {
-        if (thread_ok[i]) pthread_join(threads[i], NULL);
-    }
+    bp_pool_run_range(nt, comp_affine_worker, tasks, sizeof(tasks[0]));
 }
 
 /* ============================================================================
@@ -2108,25 +2115,13 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
             thin_extract_task et = {path, ctm, tris, ypack, w, h, 0, path->sub_len};
             thin_extract_worker(&et);
         } else {
-            pthread_t ethreads[64];
-            bool ethread_ok[64] = {0};
             thin_extract_task etasks[64];
             for (int i = 0; i < nt; i++) {
                 int s0 = (int)((int64_t)path->sub_len * i / nt);
                 int s1 = (int)((int64_t)path->sub_len * (i + 1) / nt);
                 etasks[i] = (thin_extract_task){path, ctm, tris, ypack, w, h, s0, s1};
             }
-            for (int i = 1; i < nt; i++) {
-                if (bp_pthread_create_small(&ethreads[i], thin_extract_worker, &etasks[i]) == 0) {
-                    ethread_ok[i] = true;
-                } else {
-                    thin_extract_worker(&etasks[i]);
-                }
-            }
-            thin_extract_worker(&etasks[0]);
-            for (int i = 1; i < nt; i++) {
-                if (ethread_ok[i]) pthread_join(ethreads[i], NULL);
-            }
+            bp_pool_run_range(nt, thin_extract_worker, etasks, sizeof(etasks[0]));
         }
     } else {
         int out_idx = 0;
@@ -2179,17 +2174,7 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
     if (nt == 1) {
         thin_fill_band(&sh, 0, h);
     } else {
-        pthread_t threads[64];
-        bool thread_ok[64] = {0};
-        for (int i = 1; i < nt; i++) {
-            if (bp_pthread_create_small(&threads[i], thin_fill_worker, &sh) == 0) {
-                thread_ok[i] = true;
-            }
-        }
-        thin_fill_worker(&sh);
-        for (int i = 1; i < nt; i++) {
-            if (thread_ok[i]) pthread_join(threads[i], NULL);
-        }
+        bp_pool_run_same(nt, thin_fill_worker, &sh);
     }
     free(area_buf);
     free(ypack);
@@ -2798,8 +2783,6 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
             };
             scanline_fill_worker(&t);
         } else {
-            pthread_t threads[64];
-            bool thread_ok[64] = {0};
             scanline_fill_task tasks[64];
             for (int i = 0; i < nt; i++) {
                 int ty0 = y0 + (int)((int64_t)bh * i / nt);
@@ -2809,17 +2792,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                     surf, clip_mask, NULL, r, g, b, a, bm
                 };
             }
-            for (int i = 1; i < nt; i++) {
-                if (bp_pthread_create_small(&threads[i], scanline_fill_worker, &tasks[i]) == 0) {
-                    thread_ok[i] = true;
-                } else {
-                    scanline_fill_worker(&tasks[i]);
-                }
-            }
-            scanline_fill_worker(&tasks[0]);
-            for (int i = 1; i < nt; i++) {
-                if (thread_ok[i]) pthread_join(threads[i], NULL);
-            }
+            bp_pool_run_range(nt, scanline_fill_worker, tasks, sizeof(tasks[0]));
         }
 
         free(edges);
@@ -4580,25 +4553,13 @@ void bp_surface_flush_sbatch(bp_surface *surf, int num_threads) {
         return;
     }
 
-    pthread_t th[32];
-    bool ok[32] = {0};
     bp_sbatch_job jobs[32];
     for (int t = 0; t < nt; t++) {
         int y0 = min_y + (span_h * t) / nt;
         int y1 = min_y + (span_h * (t + 1)) / nt;
         jobs[t] = (bp_sbatch_job){surf, sb->items, n, y0, y1};
     }
-    for (int t = 1; t < nt; t++) {
-        if (bp_pthread_create_small(&th[t], bp_sbatch_worker, &jobs[t]) == 0) {
-            ok[t] = true;
-        } else {
-            bp_sbatch_worker(&jobs[t]);
-        }
-    }
-    bp_sbatch_worker(&jobs[0]);
-    for (int t = 1; t < nt; t++) {
-        if (ok[t]) pthread_join(th[t], NULL);
-    }
+    bp_pool_run_range(nt, bp_sbatch_worker, jobs, sizeof(jobs[0]));
 }
 
 void bp_surface_free_sbatch(bp_surface *surf) {
@@ -4835,8 +4796,6 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         };
         stroke_path_worker(&t);
     } else {
-        pthread_t threads[64];
-        bool thread_ok[64] = {0};
         stroke_path_task tasks[64];
         for (int i = 0; i < nt; i++) {
             int y0 = (int)((int64_t)h * i / nt);
@@ -4847,17 +4806,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                 surf, clip_mask, r, g, b, eff_a, bm, y0, y1
             };
         }
-        for (int i = 1; i < nt; i++) {
-            if (bp_pthread_create_small(&threads[i], stroke_path_worker, &tasks[i]) == 0) {
-                thread_ok[i] = true;
-            } else {
-                stroke_path_worker(&tasks[i]);
-            }
-        }
-        stroke_path_worker(&tasks[0]);
-        for (int i = 1; i < nt; i++) {
-            if (thread_ok[i]) pthread_join(threads[i], NULL);
-        }
+        bp_pool_run_range(nt, stroke_path_worker, tasks, sizeof(tasks[0]));
     }
 
     free(dash_segs);

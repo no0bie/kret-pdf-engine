@@ -71,7 +71,7 @@ ifeq ($(LCMS2),1)
   OPT_LIBS += $(LCMS2_LIBS)
 endif
 
-SRCS := src/bp_stream.c src/bp_par_flate.c src/bp_pdf.c src/bp_ps.c src/bp_mesh_pat.c src/bp_rast.c src/bp_render.c
+SRCS := src/bp_stream.c src/bp_par_flate.c src/bp_pool.c src/bp_pdf.c src/bp_ps.c src/bp_mesh_pat.c src/bp_rast.c src/bp_render.c
 SRCS += src/bp_font.c src/bp_cmap.c src/bp_widths.c src/bp_encoding.c src/bp_embedded.c
 SRCS += src/bp_cidmap.c src/bp_jpx.c src/bp_fax.c src/bp_jbig2.c src/bp_layout.c
 SRCS += src/bp_docfonts.c src/bp_pagecache.c src/bp_prefetch.c src/bp_icc.c

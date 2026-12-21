@@ -669,13 +669,17 @@ class IsolatedBuild:
             )
         else:
             # Candidate and local reference only call bp_path_* and
-            # bp_rast_fill_path from bp_rast.c. Building just that archive source
-            # keeps a gitless run independent of unrelated modules in the same
-            # archive (whose files may be work in progress).
+            # bp_rast_fill_path from bp_rast.c, which dispatches its raster
+            # tasks through the worker pool in bp_pool.c. Building just those
+            # archive sources keeps a gitless run independent of unrelated
+            # modules in the same archive (whose files may be work in progress).
             raster = self.tree / "src" / "bp_rast.c"
             if not raster.is_file():
                 raise RuntimeError("gitless archive is missing src/bp_rast.c; cannot build the local reference")
             common_srcs = [raster]
+            pool = self.tree / "src" / "bp_pool.c"
+            if pool.is_file():
+                common_srcs.append(pool)
         for src in common_srcs:
             out = self.obj / "common" / (src.stem + ".o")
             tasks.append((src.stem, self._compile_cmd(src, out, ["-DBP_HAVE_FREETYPE"])))

@@ -5,6 +5,10 @@
 #include "bp_layout.h"
 #include "bp_par_flate.h"
 #include "bp_dlist.h"
+#include "bp_pool.h"
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #include <ctype.h>
 #include <limits.h>
 
@@ -794,6 +798,98 @@ static bool bp_form_bbox_screen_bounds(bp_doc *doc, bp_arena *arena, const bp_va
              sy1 < -1.0 || sy0 > (double)surf_h + 1.0);
 }
 
+
+/* ==================== Pixel Fill / Premultiply Helpers ==================== */
+
+/* Fill npx RGBA8888 pixels with the 32-bit colour c.  Wide stores handle the
+ * common page-sized clear at memory bandwidth instead of 4 bytes per pixel. */
+static void bp_fill_pixels(uint8_t *dst, size_t npx, uint32_t c) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    const __m256i v = _mm256_set1_epi32((int)c);
+    for (; i + 8u <= npx; i += 8u) {
+        _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u), v);
+    }
+#else
+    uint64_t pair = ((uint64_t)c << 32) | (uint64_t)c;
+    for (; i + 2u <= npx; i += 2u) memcpy(dst + i * 4u, &pair, 8u);
+#endif
+    for (; i < npx; i++) memcpy(dst + i * 4u, &c, 4u);
+}
+
+typedef struct {
+    uint8_t *dst;
+    size_t npx;
+    uint32_t color;
+} bp_fill_task;
+
+static void *bp_fill_worker(void *arg) {
+    const bp_fill_task *t = (const bp_fill_task *)arg;
+    bp_fill_pixels(t->dst, t->npx, t->color);
+    return NULL;
+}
+
+/* Fill npx pixels, splitting buffers of 16 MiB and more across the worker
+ * pool so a 4000 px zoom clears in parallel.  Smaller pages stay on the
+ * calling thread: waking workers costs more than filling 2-4 MiB, and on
+ * large buffers a handful of writers already saturates memory bandwidth
+ * (16 writers measure slower than 8).  Chunk edges are multiples of 8 px. */
+static void bp_fill_pixels_parallel(uint8_t *dst, size_t npx, uint32_t c, int num_threads) {
+    int nt = num_threads > 1 ? num_threads : 1;
+    if (nt > 8) nt = 8;
+    if (nt <= 1 || npx < (size_t)4u * 1024u * 1024u) {
+        bp_fill_pixels(dst, npx, c);
+        return;
+    }
+    bp_fill_task tasks[8];
+    size_t done = 0;
+    for (int i = 0; i < nt; i++) {
+        size_t end = (i == nt - 1) ? npx : (npx * (size_t)(i + 1) / (size_t)nt) & ~(size_t)7u;
+        if (end < done) end = done;
+        tasks[i].dst = dst + done * 4u;
+        tasks[i].npx = end - done;
+        tasks[i].color = c;
+        done = end;
+    }
+    bp_pool_run_range(nt, bp_fill_worker, tasks, sizeof(tasks[0]));
+}
+
+/* Premultiply cw*ch RGBA8888 pixels by alpha in place, rounding exactly like
+ * (v * a + 127) / 255.  Fully opaque vectors are skipped a chunk of eight at
+ * a time and fully transparent vectors are written as zero bytes, so RGB left
+ * under a zero alpha byte never survives into the premultiplied surface. */
+static void bp_premul_rgba8_inplace(uint8_t *px, size_t npx) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    const __m256i amask = _mm256_set1_epi32((int)0xFF000000u);
+    for (; i + 8u <= npx; i += 8u) {
+        __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(px + i * 4u));
+        __m256i va = _mm256_and_si256(v, amask);
+        if (_mm256_testc_si256(va, amask)) continue; /* all opaque: nothing to do */
+        if (_mm256_testz_si256(va, amask)) { /* all transparent: premultiplied pixels are zero */
+            _mm256_storeu_si256((__m256i *)(void *)(px + i * 4u), _mm256_setzero_si256());
+            continue;
+        }
+        for (size_t k = i; k < i + 8u; k++) {
+            uint32_t a = px[k * 4u + 3u];
+            if (a < 255u) {
+                px[k * 4u + 0u] = (uint8_t)((px[k * 4u + 0u] * a + 127u) / 255u);
+                px[k * 4u + 1u] = (uint8_t)((px[k * 4u + 1u] * a + 127u) / 255u);
+                px[k * 4u + 2u] = (uint8_t)((px[k * 4u + 2u] * a + 127u) / 255u);
+            }
+        }
+    }
+#endif
+    for (; i < npx; i++) {
+        uint32_t a = px[i * 4u + 3u];
+        if (a < 255u) {
+            px[i * 4u + 0u] = (uint8_t)((px[i * 4u + 0u] * a + 127u) / 255u);
+            px[i * 4u + 1u] = (uint8_t)((px[i * 4u + 1u] * a + 127u) / 255u);
+            px[i * 4u + 2u] = (uint8_t)((px[i * 4u + 2u] * a + 127u) / 255u);
+        }
+    }
+}
+
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
                                       const float *smask_lum, const uint8_t *clip_mask,
@@ -989,24 +1085,10 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         double bbox_arr[4] = {bx0, by0, bx1, by1};
         bool will_try_cache = (allow_cache && obj_num > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
         if (will_try_cache) {
-            for (size_t i = 0; i < fpx; i++) {
-                uint32_t a = frgba[i * 4u + 3u];
-                if (a < 255u) {
-                    frgba[i * 4u + 0u] = (uint8_t)((frgba[i * 4u + 0u] * a + 127u) / 255u);
-                    frgba[i * 4u + 1u] = (uint8_t)((frgba[i * 4u + 1u] * a + 127u) / 255u);
-                    frgba[i * 4u + 2u] = (uint8_t)((frgba[i * 4u + 2u] * a + 127u) / 255u);
-                }
-            }
+            bp_premul_rgba8_inplace(frgba, fpx);
             cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, bbox_arr, frgba, &owns_u8);
         } else if (!is_identity) {
-            for (size_t i = 0; i < fpx; i++) {
-                uint32_t a = frgba[i * 4u + 3u];
-                if (a < 255u) {
-                    frgba[i * 4u + 0u] = (uint8_t)((frgba[i * 4u + 0u] * a + 127u) / 255u);
-                    frgba[i * 4u + 1u] = (uint8_t)((frgba[i * 4u + 1u] * a + 127u) / 255u);
-                    frgba[i * 4u + 2u] = (uint8_t)((frgba[i * 4u + 2u] * a + 127u) / 255u);
-                }
-            }
+            bp_premul_rgba8_inplace(frgba, fpx);
             cached_u8 = frgba;
             owns_u8 = true;
         } else {
@@ -4123,8 +4205,6 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
         bp_rb_band_task task = { rb, surf, clip_mask, cov, 0, surf->h, r, g, b, alpha, half_w, is_stroke };
         bp_rb_band_worker(&task);
     } else {
-        pthread_t ths[16];
-        bool ok[16] = {0};
         bp_rb_band_task tasks[16];
         for (int t = 0; t < nt; t++) {
             tasks[t] = (bp_rb_band_task){
@@ -4133,17 +4213,7 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
                 r, g, b, alpha, half_w, is_stroke
             };
         }
-        for (int t = 1; t < nt; t++) {
-            if (bp_pthread_create_small(&ths[t], bp_rb_band_worker, &tasks[t]) == 0) {
-                ok[t] = true;
-            } else {
-                bp_rb_band_worker(&tasks[t]);
-            }
-        }
-        bp_rb_band_worker(&tasks[0]);
-        for (int t = 1; t < nt; t++) {
-            if (ok[t]) pthread_join(ths[t], NULL);
-        }
+        bp_pool_run_range(nt, bp_rb_band_worker, tasks, sizeof(tasks[0]));
     }
     free(cov);
     return true;
@@ -6033,13 +6103,147 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     }
                 }
                 /* Coalesce small polygon fill (m + 2..15x l + [h] + f/F) -> BP_PBIN_POLY_FILL.
-                 * Per ISO 32000-1 §8.5.3.3.1, f/F implicitly closes open subpaths, so h is optional. */
+                 * Per ISO 32000-1 §8.5.3.3.1, f/F implicitly closes open subpaths, so h is optional.
+                 * Segments may also be cubic "c" whose two control points sit exactly on the
+                 * end points of the chord: such a curve flattens to the straight segment
+                 * between its end points (distance 0 from the chord), so the polygon is the
+                 * same one a chain of "l" would describe.  Generators that emit every
+                 * polygon edge through one shared Bezier template produce millions of these;
+                 * folding them here lets the replay path handle each polygon as one command
+                 * instead of a move, 7-8 curve calls and a close. */
                 if ((op_code == BP_OP1('f') || op_code == BP_OP1('F')) &&
                     tmp_n == 0 && tmp_kind == BP_PBIN_NUMS && s->cmds_len >= 3) {
                     size_t idx = s->cmds_len;
                     if (s->cmds[idx - 1].op_code == BP_OP1('h') &&
                         s->cmds[idx - 1].kind == BP_PBIN_NUMS) {
                         idx--;
+                    }
+                    /* Polygon with "faithful straight" curve sides: a cubic whose two
+                     * control points both sit on the end points of its chord has both
+                     * control distances 0, so the flattening test accepts it as flat
+                     * on the first frame and it contributes exactly the straight
+                     * segment between its end points.  That covers every side written
+                     * through a shared edge template ("c" with all four control
+                     * coordinates equal to the endpoints, "v" whose implicit first
+                     * control is the current point, "y" whose implicit second control
+                     * is the target).  Generators emit millions of 8-gon fills this
+                     * way; folding them into the polygon command replays each as one
+                     * command instead of move + 7-8 curve calls + close.  Pure-l
+                     * polygons never reach this branch (see below). */
+                    if (idx > 0 && s->cmds[idx - 1].kind == BP_PBIN_NUMS &&
+                        (s->cmds[idx - 1].op_code == BP_OP1('c') ||
+                         s->cmds[idx - 1].op_code == BP_OP1('v') ||
+                         s->cmds[idx - 1].op_code == BP_OP1('y'))) {
+                        size_t scan = idx;
+                        int nseg = 0;
+                        while (scan > 0 && nseg < 15) {
+                            const bp_pbin_cmd *sc = &s->cmds[scan - 1];
+                            if (sc->kind != BP_PBIN_NUMS) break;
+                            if (sc->op_code == BP_OP1('l') && sc->n_args == 2) { scan--; nseg++; }
+                            else if (sc->op_code == BP_OP1('c') && sc->n_args == 6) { scan--; nseg++; }
+                            else if ((sc->op_code == BP_OP1('v') || sc->op_code == BP_OP1('y')) &&
+                                     sc->n_args == 4) { scan--; nseg++; }
+                            else break;
+                        }
+                        if (nseg >= 2 && nseg <= 15 && scan > 0 &&
+                            s->cmds[scan - 1].op_code == BP_OP1('m') &&
+                            s->cmds[scan - 1].kind == BP_PBIN_NUMS &&
+                            s->cmds[scan - 1].n_args == 2) {
+                            size_t m_idx = scan - 1;
+                            /* The argument block must be contiguous and end at nums_len. */
+                            bool contiguous = (s->cmds[m_idx].arg_off + 2u <= (uint32_t)s->nums_len);
+                            uint32_t pos = s->cmds[m_idx].arg_off + 2u;
+                            for (size_t k = m_idx + 1; contiguous && k < idx; k++) {
+                                if (s->cmds[k].arg_off != pos) contiguous = false;
+                                else pos += s->cmds[k].n_args;
+                            }
+                            if (contiguous && pos == (uint32_t)s->nums_len) {
+                                /* Pass 1: verify every curve side is degenerate to its chord. */
+                                double sx = s->nums[s->cmds[m_idx].arg_off];
+                                double sy = s->nums[s->cmds[m_idx].arg_off + 1u];
+                                bool straight = true;
+                                for (size_t k = m_idx + 1; k < idx && straight; k++) {
+                                    const bp_pbin_cmd *kc = &s->cmds[k];
+                                    const double *v = s->nums + kc->arg_off;
+                                    if (kc->op_code == BP_OP1('l')) {
+                                        sx = v[0]; sy = v[1];
+                                        continue;
+                                    }
+                                    double ex, ey, c1x, c1y, c2x, c2y;
+                                    if (kc->op_code == BP_OP1('c')) {
+                                        c1x = v[0]; c1y = v[1]; c2x = v[2]; c2y = v[3];
+                                        ex = v[4]; ey = v[5];
+                                    } else if (kc->op_code == BP_OP1('v')) {
+                                        c1x = sx; c1y = sy; c2x = v[0]; c2y = v[1];
+                                        ex = v[2]; ey = v[3];
+                                    } else {
+                                        c1x = v[0]; c1y = v[1]; c2x = ex = v[2]; c2y = ey = v[3];
+                                    }
+                                    /* "On the end point" allows for the last-bit rounding of the
+                                     * fast decimal reader: equal coordinates written differently
+                                     * ("4123.74" vs "4123.7400") differ by 1-2 ulp.  The budget
+                                     * stays far below the smallest cubic flatness the raster
+                                     * code uses (1e-6 user units), so a side passing this test
+                                     * is still accepted as flat on the first frame, which emits
+                                     * exactly one line to its end point. */
+                                    double m = fabs(sx);
+                                    if (fabs(sy) > m) m = fabs(sy);
+                                    if (fabs(ex) > m) m = fabs(ex);
+                                    if (fabs(ey) > m) m = fabs(ey);
+                                    double eps = 4e-15 * m;
+                                    if (eps < 1e-9) eps = 1e-9;
+                                    if (eps > 5e-7) eps = 5e-7;
+                                    bool at_start1 = fabs(c1x - sx) <= eps && fabs(c1y - sy) <= eps;
+                                    bool at_end1 = fabs(c1x - ex) <= eps && fabs(c1y - ey) <= eps;
+                                    bool at_start2 = fabs(c2x - sx) <= eps && fabs(c2y - sy) <= eps;
+                                    bool at_end2 = fabs(c2x - ex) <= eps && fabs(c2y - ey) <= eps;
+                                    if (!((at_start1 || at_end1) && (at_start2 || at_end2))) straight = false;
+                                    sx = ex; sy = ey;
+                                }
+                                if (straight) {
+                                    bool prev_clean = (m_idx > 0) &&
+                                        (s->cmds[m_idx - 1].kind == BP_PBIN_POLY_FILL ||
+                                         s->cmds[m_idx - 1].kind == BP_PBIN_TEXT_BLOCK ||
+                                         s->cmds[m_idx - 1].op_code == BP_OP2('r', 'g') ||
+                                         s->cmds[m_idx - 1].op_code == BP_OP1('g') ||
+                                         s->cmds[m_idx - 1].op_code == BP_OP2('s', 'c') ||
+                                         s->cmds[m_idx - 1].op_code == BP_OP3('s', 'c', 'n') ||
+                                         s->cmds[m_idx - 1].op_code == BP_OP1('f') ||
+                                         s->cmds[m_idx - 1].op_code == BP_OP1('F') ||
+                                         s->cmds[m_idx - 1].op_code == BP_OP1('S') ||
+                                         s->cmds[m_idx - 1].op_code == BP_OP2('E', 'T'));
+                                    if (prev_clean) {
+                                        /* Pass 2: compact vertices in place (dest <= source). */
+                                        size_t wr = s->cmds[m_idx].arg_off + 2u;
+                                        int nv = 1;
+                                        for (size_t k = m_idx + 1; k < idx; k++) {
+                                            const bp_pbin_cmd *kc = &s->cmds[k];
+                                            const double *v = s->nums + kc->arg_off;
+                                            if (kc->op_code == BP_OP1('l')) {
+                                                s->nums[wr++] = v[0];
+                                                s->nums[wr++] = v[1];
+                                            } else if (kc->op_code == BP_OP1('c')) {
+                                                s->nums[wr++] = v[4];
+                                                s->nums[wr++] = v[5];
+                                            } else {
+                                                s->nums[wr++] = v[2];
+                                                s->nums[wr++] = v[3];
+                                            }
+                                            nv++;
+                                        }
+                                        bp_pbin_cmd *mc = &s->cmds[m_idx];
+                                        mc->op_code = op_code;
+                                        mc->kind = BP_PBIN_POLY_FILL;
+                                        mc->n_args = (uint8_t)nv;
+                                        mc->str_off = 0;
+                                        mc->str_len = 0;
+                                        s->cmds_len = m_idx + 1;
+                                        s->nums_len = wr;
+                                        goto cmd_emitted;
+                                    }
+                                }
+                            }
+                        }
                     }
                     int nv = 0;
                     while (idx > 0 && nv < 15 &&
@@ -7402,9 +7606,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
     uint32_t bg32;
     memcpy(&bg32, bg8, 4);
     size_t npx = (size_t)wpx * (size_t)hpx;
-    for (size_t i = 0; i < npx; i++) {
-        memcpy(rgba_out + i * 4u, &bg32, 4);
-    }
+    bp_fill_pixels_parallel(rgba_out, npx, bg32, doc->num_threads);
 
     /* Banded low-RAM rendering for extreme tight memory budgets (<= 40 MiB):
      * keeps nested group/SMask/clip buffers small while writing directly into rgba_out slices. */
