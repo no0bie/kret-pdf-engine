@@ -2,9 +2,9 @@
 """Generate and verify local arena inputs (Python 3.10+, NumPy, git, 4 GB free).
 
 Use --from-clone PATH offline or explicitly allow an upstream download with --fetch.
-The historical 56-file manifest includes machine-specific logs, results and a binary.
-Instead, pin exactly its 13 PDF and 8 reference rows. Use the printed commands
-for this input set; the original evaluator defaults are unchanged.
+Pin exactly the 14 PDFs (13 arena monsters plus pergamino) and 9 reference PPMs
+written by the official generators at the Dec 21 round commit, as a 23-file manifest.
+The evaluator's MANIFEST_SHA256 is the digest of this same manifest.
 """
 import argparse
 import os
@@ -17,8 +17,8 @@ import tempfile
 import arena_local as arena
 
 
-# SHA-256 of the historical manifest's singularidad and referencia lines, in order.
-INPUT_SHA256 = "b559f2344431d9feadeccb7d381fe3ce0f179f88fd3687610d293b0f79bbf0d1"
+# SHA-256 of the pinned 23-line manifest (14 singularidad PDFs + 9 referencia PPMs, path order).
+INPUT_SHA256 = "e1ec5f34d66be5609684aec90f0b37c382fa06da2870838dd0d742bcea69e564"
 
 
 def generate(root, source):

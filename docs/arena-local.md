@@ -36,15 +36,15 @@ Nothing is published. The upstream clone and its generated inputs are only read;
 
 ## Five axes
 
-The definitions mirror `docs/visor.js` of the pinned harness (`a667c10`).
+The definitions mirror `docs/visor.js` of the pinned harness (`6787ccb`).
 
 | axis | official rule | local measurement |
 |---|---|---|
-| performance | a session counts when the page step is `ok` (`valor_paso`, including `veredictos.json`) | `arena.medir` on the 15 sessions, 300 s and 24 GB caps |
-| fidelity | mean of `max(0, 1 - dif/16)` over sessions with a calculable reference | mean absolute RGB difference against `referencia_*.ppm`, 8 sessions |
+| performance | a session counts when the page step is `ok` (`valor_paso`, including `veredictos.json`) | `arena.medir` on the 16 sessions, 300 s and 24 GB caps |
+| fidelity | mean of `max(0, 1 - dif/16)` over sessions with a calculable reference | mean absolute RGB difference against `referencia_*.ppm`, 9 sessions |
 | conformance | features whose solid page colour matches the known target (`clase == bien`) | `conformidad.medir` on the 33 generated tests |
 | interactivity | mean of four notes: scroll, jump, zoom, giant | `interactividad.medir` on `pergamino` + `abismo`; one official run by default, or `--interactivity-runs 3` for the median of three official run scores |
-| stability | cases where the normal run and the ASan run both end in `aguanta` with no sanitizer report | `estabilidad.medir` on the 24 hostile cases, normal + ASan, plus 150 fuzz files per pass |
+| stability | cases where the normal run and the ASan run both end in `aguanta` with no sanitizer report | `estabilidad.medir` on the 26 hostile cases, normal + ASan, plus 150 fuzz files per pass |
 
 The overall figure (official "media") is the mean of the five normalised axes and is reported only when
 every axis ran in full. Any subset run is marked `partial` and has no overall figure.
@@ -56,12 +56,12 @@ libasan, and the pinned materials in `.tmp/latest-arena` (override with `--input
 
 | path | what |
 |---|---|
-| `.tmp/latest-arena/pdf-arena/` | read-only clone of `https://github.com/devruso-php-caca/pdf-arena` at `a667c10` (tree `ebbe4ec...`), tracked files clean, origin set to upstream |
-| `.tmp/latest-arena/MANIFEST.sha256` | sha256 of every generated input, reference, PPM and result (56 entries) |
-| `.tmp/latest-arena/pdf-arena/out/` | generated `singularidad_*.pdf` for seed 836952754 and `medidas/referencia_*.ppm` |
+| `.tmp/latest-arena/pdf-arena/` | read-only clone of `https://github.com/devruso-php-caca/pdf-arena` at `6787ccb` (tree `f35b767...`), tracked files clean, origin set to upstream |
+| `.tmp/latest-arena/MANIFEST.sha256` | sha256 of the generated inputs and reference answers (23 entries) |
+| `.tmp/latest-arena/pdf-arena/out/` | generated `singularidad_*.pdf` for seed 186718383 and `medidas/referencia_*.ppm` |
 
 Those inputs come from the official generator at the round seed
-(`python3 generar.py todos --semilla 836952754`, `medir/referencia.py`), are several GB and are not in
+(`python3 generar.py todos --semilla 186718383`, `medir/referencia.py`), are several GB and are not in
 git. The arguments that can point elsewhere are `--repo`, `--inputs`, `--harness` and `--source-ref`.
 `verify` checks them without building anything and exits non-zero on any mismatch.
 
@@ -70,14 +70,14 @@ git. The arguments that can point elsewhere are `--repo`, `--inputs`, `--harness
 With Git, Python 3.10+, NumPy and 4 GB free, choose **one** source:
 
 ```sh
-python3 tools/arena_provision.py --from-clone /path/to/pdf-arena  # offline, must contain a667c10
+python3 tools/arena_provision.py --from-clone /path/to/pdf-arena  # offline, must contain 6787ccb
 python3 tools/arena_provision.py --fetch                          # explicitly allow GitHub access
 ```
 
 The helper creates `.tmp/arena-inputs` (override with `--inputs DIR`; must not exist).
-It checks the 13 PDFs and 8 reference PPMs against a pinned 21-file manifest, excluding
-machine-specific artifacts. Use the printed `verify` and `run` commands: they set `--inputs`
-and `--expected-manifest-sha` without changing the evaluator's 56-file default.
+It checks the 14 PDFs (13 arena monsters plus pergamino) and 9 reference PPMs against the pinned
+23-file manifest. Its digest is also the evaluator default (`MANIFEST_SHA256`); the printed
+`verify` and `run` commands pass it explicitly so the same files verify from anywhere.
 
 ## Options
 
@@ -152,7 +152,7 @@ those are results), `2` build or harness error, `3` integrity check failed.
 
 ## Integrity
 
-- **Harness pin**: `HEAD` equals `a667c10...`, `HEAD^{tree}` equals `ebbe4ec...`, tracked files clean,
+- **Harness pin**: `HEAD` equals `6787ccb...`, `HEAD^{tree}` equals `f35b767...`, tracked files clean,
   origin equals upstream, `docs/datos.js` digest equals the pinned one. On any mismatch the run stops.
 - **Inputs**: the MANIFEST's own sha256 must match the selected pin, then all listed files are hashed.
   Verified before the run and again after it.

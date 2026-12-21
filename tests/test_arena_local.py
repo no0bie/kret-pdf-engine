@@ -288,7 +288,7 @@ class TestManifest(unittest.TestCase):
     def test_pinned_inputs_verify(self):
         info = al.verify_inputs(INPUTS)
         self.assertEqual(info["manifest_sha256"], al.MANIFEST_SHA256)
-        self.assertEqual(info["files"], 56)
+        self.assertEqual(info["files"], 23)
 
     @needs_inputs
     def test_harness_pin_and_cleanliness(self):
@@ -438,21 +438,21 @@ class TestScoring(unittest.TestCase):
     def test_build_axes_full_five_axis_math(self):
         args = types.SimpleNamespace(pruebas=None, casos=None, no_fuzz=False)
         sessions = {}
-        for i in range(15):
+        for i in range(16):
             sessions[f"s{i}"] = {"class": "ok", "state": "ok", "real_s": 1.0, "page_s": 0.5, "open_s": 0.0,
-                                 "cpu_s": 1.0, "rss_mb": 10.0, "dif": 0.0 if i < 8 else None,
-                                 "exact_pixel_fraction": 1.0 if i < 8 else None, "has_reference": i < 8,
+                                 "cpu_s": 1.0, "rss_mb": 10.0, "dif": 0.0 if i < 9 else None,
+                                 "exact_pixel_fraction": 1.0 if i < 9 else None, "has_reference": i < 9,
                                  "ppm_sha256": None, "uniform": False}
         conformance = {f"t{i}": {"class": "bien"} for i in range(33)}
         interactivity = {"score": 0.5, "notes": {}, "ms": {}, "states": {}}
-        stability = {f"c{i}": {"effective": {"stable": True}} for i in range(24)}
+        stability = {f"c{i}": {"effective": {"stable": True}} for i in range(26)}
         axes, overall = al.build_axes(args, sessions, conformance, interactivity, stability, {}, True, True)
-        self.assertEqual((axes["performance"]["ok"], axes["performance"]["total"]), (15, 15))
+        self.assertEqual((axes["performance"]["ok"], axes["performance"]["total"]), (16, 16))
         self.assertEqual(axes["performance"]["ratio"], 1.0)
         self.assertEqual(axes["fidelity"]["ratio"], 1.0)
         self.assertEqual((axes["conformance"]["passed"], axes["conformance"]["total"]), (33, 33))
         self.assertEqual(axes["interactivity"]["ratio"], 0.5)
-        self.assertEqual((axes["stability"]["stable"], axes["stability"]["total"]), (24, 24))
+        self.assertEqual((axes["stability"]["stable"], axes["stability"]["total"]), (26, 26))
         self.assertTrue(overall["official"])
         self.assertAlmostEqual(overall["ratio"], (1 + 1 + 1 + 0.5 + 1) / 5)
         self.assertEqual(overall["pct"], 90.0)
@@ -464,7 +464,7 @@ class TestScoring(unittest.TestCase):
         partial_sessions = {k: v for k, v in sessions.items() if k != "s0"}
         axes3, _ = al.build_axes(args2, partial_sessions, conformance, interactivity, stability, {}, True, True)
         self.assertTrue(axes3["performance"]["partial"])
-        self.assertEqual(axes3["performance"]["total"], 14)
+        self.assertEqual(axes3["performance"]["total"], 15)
         axes4, _ = al.build_axes(args2, sessions, conformance, None, stability, {}, True, True)
         self.assertIsNone(axes4["interactivity"])
         axes5, _ = al.build_axes(args2, sessions, conformance, interactivity, stability, {}, False, True)
@@ -476,17 +476,17 @@ class TestScoring(unittest.TestCase):
         off = al.load_official(HARNESS)
         self.assertIsNotNone(off)
         self.assertIn("kret-pdf-engine", off["engine"])
-        self.assertEqual(len(off["sessions"]), 15)
+        self.assertEqual(len(off["sessions"]), 16)
         refs = [s for s in off["sessions"].values() if s["dif"] is not None]
-        self.assertEqual(len(refs), 8)
+        self.assertEqual(len(refs), 9)
         self.assertAlmostEqual(off["axes"]["fidelity"]["ratio"], al.fidelity_score([s["dif"] for s in refs]))
         self.assertEqual(off["axes"]["conformance"]["total"], 33)
-        self.assertEqual(off["axes"]["stability"]["total"], 24)
+        self.assertEqual(off["axes"]["stability"]["total"], 26)
         self.assertGreater(off["axes"]["interactivity"]["score"], 0.0)
         self.assertGreater(off["axes"]["performance"]["ok"], 0)
         perf = off["axes"]["performance"]
         self.assertAlmostEqual(perf["ratio"], perf["ok"] / perf["total"])
-        self.assertEqual(perf["total"], 15)
+        self.assertEqual(perf["total"], 16)
 
 
 # --------------------------------------------------------------------------------------------- interactivity runs
@@ -769,7 +769,7 @@ class TestEndToEnd(unittest.TestCase):
     def test_report_content(self):
         r = self.report
         self.assertEqual(r["reader"], "kret-pdf-engine")
-        self.assertEqual(r["seed"], 836952754)
+        self.assertEqual(r["seed"], 186718383)
         self.assertEqual(r["harness"]["commit"], al.PIN_COMMIT)
         head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True,
                               check=True).stdout.strip()
@@ -843,7 +843,7 @@ class TestEndToEnd(unittest.TestCase):
                                 stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
         self.assertEqual(status, "")
         # inputs are still verified against the pinned manifest after the run
-        self.assertEqual(al.verify_inputs(INPUTS)["files"], 56)
+        self.assertEqual(al.verify_inputs(INPUTS)["files"], 23)
 
     def test_verify_subcommand(self):
         proc = subprocess.run([sys.executable, TOOL, "verify"], cwd=ROOT, stdout=subprocess.PIPE,
@@ -853,7 +853,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(data["harness"]["commit"], al.PIN_COMMIT)
         self.assertEqual(data["harness"]["tree"], al.PIN_TREE)
         self.assertEqual(data["inputs"]["manifest_sha256"], al.MANIFEST_SHA256)
-        self.assertEqual(data["inputs"]["files"], 56)
+        self.assertEqual(data["inputs"]["files"], 23)
 
     def test_unknown_axis_is_rejected(self):
         proc = subprocess.run([sys.executable, TOOL, "--axes", "nope", "--out", os.path.join(self.tmp, "bad")],

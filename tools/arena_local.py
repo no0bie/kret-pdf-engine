@@ -33,13 +33,17 @@ import time
 
 # --------------------------------------------------------------------------------------------- pin
 
-TOOL_VERSION = "1.1"
+TOOL_VERSION = "1.2"
 UPSTREAM = "https://github.com/devruso-php-caca/pdf-arena"
-PIN_COMMIT = "a667c1006ad224b25ea861259175b6e4922a9024"
-PIN_TREE = "ebbe4ec4506ed3f5c2ba8a0ecf5770c560a9eb88"
-MANIFEST_SHA256 = "6564c308810bd33c53bb05e3809573edc6e2efe85e4d1a6d946b30b786597594"
-DATOS_JS_SHA256 = "daa6cd07612960d7bd4d4de8ea502ad4d8fe33527d944564f6439e2619cd8ce2"
-SEED = 836952754
+PIN_COMMIT = "6787ccb8e485e0222e1bfbe7d3852544a40e1867"
+PIN_TREE = "f35b7676635511359b46e3eb12c37ece1d4d6272"
+MANIFEST_SHA256 = "e1ec5f34d66be5609684aec90f0b37c382fa06da2870838dd0d742bcea69e564"
+DATOS_JS_SHA256 = "98fd8dd96eb0280b060ea028c6523c3378ee558fab15b6534d1596e8730cfa79"
+SEED = 186718383
+PERF_TOTAL = 16  # official sessions: 13 PDFS + infinito aleatoria/honda + babel zoom
+FID_TOTAL = 9  # sessions with a reference PPM (8 + helipuerto)
+CONF_TOTAL = 33
+STAB_TOTAL = 26  # hostile cases (normal + ASan each)
 READER = "kret-pdf-engine"
 OFFICIAL_REF = "arena-5f0974a"  # published kret build the official round measured
 GITIGNORED_DIRS = ("__pycache__",)
@@ -616,7 +620,7 @@ def load_official(harness, seed=SEED):
                                 "ratio": (ok_count / n_sessions) if n_sessions else None,
                                 "pct": round(100 * ok_count / n_sessions, 1) if n_sessions else None}}
         difs = [v["dif"] for v in sessions.values() if v.get("dif") is not None]
-        axes["fidelity"] = {"ratio": fidelity_score(difs), "attempted": len(difs)}
+        axes["fidelity"] = {"ratio": fidelity_score(difs), "attempted": len(difs), "of": FID_TOTAL}
         axes["fidelity"]["pct"] = None if axes["fidelity"]["ratio"] is None else round(100 * axes["fidelity"]["ratio"], 1)
         conf_path = os.path.join(docs, "conformidad.js")
         if os.path.isfile(conf_path):
@@ -926,7 +930,7 @@ def build_axes(args, sessions, conformance, interactivity, stability_cases, fuzz
         perf = list(sessions.values())
         p_ok = sum(1 for s in perf if s["class"] == "ok")
         p_total = len(perf)
-        p_full = p_total == 15
+        p_full = p_total == PERF_TOTAL
         axes["performance"] = {"ok": p_ok, "total": p_total, "ratio": (p_ok / p_total) if p_total else None,
                                "pct": round(100 * p_ok / p_total, 1) if p_total else None,
                                "rule": "valor_paso(pagina) == ok", "partial": not p_full,
@@ -937,11 +941,11 @@ def build_axes(args, sessions, conformance, interactivity, stability_cases, fuzz
         difs = [sessions[k]["dif"] for k in ref_sessions]
         fid_ratio = fidelity_score(difs)
         axes["fidelity"] = {"ratio": fid_ratio, "pct": None if fid_ratio is None else round(100 * fid_ratio, 1),
-                            "attempted": len(difs), "of": 8,
+                            "attempted": len(difs), "of": FID_TOTAL,
                             "dif_by_session": {k: sessions[k]["dif"] for k in ref_sessions},
                             "exact_fraction_by_session": {k: sessions[k]["exact_pixel_fraction"] for k in ref_sessions},
-                            "partial": len(difs) != 8}
-        if len(difs) != 8:
+                            "partial": len(difs) != FID_TOTAL}
+        if len(difs) != FID_TOTAL:
             partial_notes.append("fidelity")
     else:
         axes["performance"] = None
@@ -953,8 +957,8 @@ def build_axes(args, sessions, conformance, interactivity, stability_cases, fuzz
         total = len(conformance)
         axes["conformance"] = {"passed": passed, "total": total, "ratio": passed / total if total else None,
                                "pct": round(100 * passed / total, 1) if total else None,
-                               "tests": conformance, "partial": total != 33 or bool(args.pruebas)}
-        if total != 33 or args.pruebas:
+                               "tests": conformance, "partial": total != CONF_TOTAL or bool(args.pruebas)}
+        if total != CONF_TOTAL or args.pruebas:
             partial_notes.append("conformance")
     else:
         axes["conformance"] = None
@@ -973,7 +977,7 @@ def build_axes(args, sessions, conformance, interactivity, stability_cases, fuzz
         axes["stability"] = {"stable": stable, "total": total, "ratio": stable / total if total else None,
                              "pct": round(100 * stable / total, 1) if total else None,
                              "sanitizer": sanitizer, "cases": stability_cases, "fuzz": fuzz or {},
-                             "partial": total != 24 or bool(args.casos) or args.no_fuzz or not sanitizer}
+                             "partial": total != STAB_TOTAL or bool(args.casos) or args.no_fuzz or not sanitizer}
         if axes["stability"]["partial"]:
             partial_notes.append("stability")
     else:
