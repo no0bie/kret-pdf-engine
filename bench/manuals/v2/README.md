@@ -153,7 +153,10 @@ association, not per-document tuning:
 3. Header candidates are lines containing the header anchor as a contiguous
    run of folded tokens. They are tried from the bottom of the page upwards.
    A header owns only its table section: the section ends at the next printed
-   header row (several column labels, or the same anchor printed again).
+   header row (several vocabulary column labels, the same anchor printed again,
+   or an unfamiliar header row recognised from geometry: at least three column
+   groups of short isolated label words, with no number, dash placeholder,
+   prose word or sentence punctuation).
    Within that section the lowest header with a row anchor and content in the
    column band wins. Content is a cell with a digit or a dash-only placeholder;
    an empty cell is not content, which keeps a two-column list entry such as

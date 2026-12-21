@@ -85,7 +85,7 @@ LAYOUT = "words-v1"
 # bp_extract_char_quads) plus their standard Unicode equivalents.
 _CHAR_MAP = {
     "\uf02d": "-", "\u2212": "-", "\u2013": "-", "\u2014": "-", "\u2010": "-", "\u2011": "-",
-    "\u2012": "-", "\u2015": "-",
+    "\u2012": "-", "\u2015": "-", "\u2043": "-", "\ufe58": "-", "\ufe63": "-", "\uff0d": "-",
     "\uf0b0": "°", "\u00ba": "°", "\u00b0": "°",
     "\uf06d": "µ", "\u00b5": "µ", "\u03bc": "µ",
     "\u2126": "Ω",
@@ -175,7 +175,8 @@ def canonical_unit(raw: str) -> str:
 def is_unit_token(token: str) -> bool:
     """True when a token can be a unit symbol (not a stop word or a number)."""
     token = clean_text(token).strip(",;:()")
-    if not token or token.lower() in _NOT_UNITS:
+    # "A" is ampere; only the lower-case article "a" is a stop word.
+    if not token or (token.lower() in _NOT_UNITS and not (len(token) == 1 and token.isupper())):
         return False
     if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", token):
         return False
@@ -415,6 +416,8 @@ def _has_number(words: list[dict]) -> bool:
 
 def _cell_kind(words: list[dict]) -> str:
     """Classify a cell as ``value`` (has a digit), ``dash`` (placeholder) or ``none``."""
+    # A footnote marker printed beside a dash ("- (1)") is not a value.
+    words = [word for word in words if fold_token(word["t"])]
     if _has_number(words):
         return "value"
     text = clean_text(" ".join(w["t"] for w in words)).strip()
@@ -423,13 +426,71 @@ def _cell_kind(words: list[dict]) -> str:
     return "none"
 
 
+def _looks_like_geometry_header(line: dict) -> bool:
+    """True for a row of isolated column-label words, regardless of vocabulary.
+
+    An unfamiliar lower table prints a header such as "Part Rating Limit Note"
+    whose words are not in the generic column vocabulary.  Geometrically it is
+    still a header row: at least three column groups (gaps of at least
+    ``LABEL_INLINE_GAP`` times the line's median word height), each group a
+    short label of at most two adjacent words, no numeric cell, no prose stop
+    word and no sentence punctuation.  Data rows, wrapped label fragments and
+    prose sentences either carry a number, have a long phrase group, or run
+    their words together without column gaps.
+    """
+    words = line["words"]
+    tokens = _tokens(line)
+    if len(words) < 3 or len(tokens) != len(words):
+        return False
+    if any(token in _HEADER_PROSE_WORDS for _, token, _ in tokens):
+        return False
+    if any(re.search(r"\d", clean_text(word["t"])) for word in words):
+        return False
+    # A dash placeholder cell ("- - -" or "– V") belongs to a data row.
+    if any(clean_text(fold_token(word["t"])).strip() and
+           all(ch == "-" for ch in clean_text(fold_token(word["t"])).strip())
+           for word in words):
+        return False
+    if any(any(ch in clean_text(word["t"]) for ch in ".,;:?!()[]{}")
+           for word in words):
+        return False
+    height = _line_word_height(line)
+    groups: list[list[dict]] = [[words[0]]]
+    for previous, word in zip(words, words[1:]):
+        if word["x0"] - previous["x1"] >= LABEL_INLINE_GAP * height:
+            groups.append([word])
+        else:
+            groups[-1].append(word)
+    return len(groups) >= 3 and all(len(group) <= 2 for group in groups)
+
+
 def _looks_like_header(line: dict) -> bool:
-    """True for a printed table-header row (several column labels, no prose)."""
+    """True for a printed table-header row (column labels, no prose).
+
+    Vocabulary-known labels (Min/Max/Parameter/...) are recognised directly;
+    an unfamiliar header row is recognised from its geometry alone.
+    """
     folded = [folded for _, folded, _ in _tokens(line)]
     if not folded or any(token in _HEADER_PROSE_WORDS for token in folded):
         return False
+    # A data row can contain two header words ("Resolution accuracy 12 bits");
+    # printed header labels do not carry numeric cells.
+    if any(re.search(r"\d", fold_token(word["t"])) for word in line["words"]):
+        return False
     labels = sum(1 for token in folded if token in _COLUMN_HEADER_WORDS)
-    return labels >= 2
+    if labels >= 2:
+        return True
+    return _looks_like_geometry_header(line)
+
+
+def _looks_like_prose(line: dict) -> bool:
+    """True for a sentence line that must not act as a table header."""
+    if _looks_like_header(line):
+        return False
+    if any(token in _HEADER_PROSE_WORDS for _, token, _ in _tokens(line)):
+        return True
+    return any(clean_text(word["t"]).rstrip().endswith((".", ",", ";", ":", "?", "!"))
+               for word in line["words"])
 
 
 def _empty_extraction(reason: str) -> dict:
@@ -465,29 +526,38 @@ def _match_is_complete(tokens: list[tuple[int, str, dict]], first: int, last: in
 
 def _wrapped_anchor_hits(lines: list[dict], start: int, end: int,
                          wanted: list[str]) -> list[dict]:
-    """Match an anchor label wrapped over two adjacent lines.
+    """Match an anchor label wrapped over two or more adjacent lines.
 
-    The first part is a contiguous prefix of the anchor on ``lines[start]``;
-    the remaining suffix starts on ``lines[start + 1]`` at the same left x
-    (the label's own column).  Returns matches anchored at the first line,
-    which is also the value line for that label.
+    Each line carries a non-empty contiguous part of the anchor.  Continuation
+    lines start at the same left x as the first part (the label's own column).
+    Returns matches anchored at ``start``, which is also the value line for
+    that label.
     """
     if len(wanted) < 2 or start + 1 >= end:
         return []
-    first = _tokens(lines[start])
-    second = _tokens(lines[start + 1])
-    hits = []
-    for split in range(1, len(wanted)):
-        prefix, suffix = wanted[:split], wanted[split:]
-        for a in _sequence_positions(first, prefix):
-            label_x = first[a][2]["x0"]
-            for b in _sequence_positions(second, suffix):
-                if abs(second[b][2]["x0"] - label_x) <= WRAPPED_LABEL_X_TOL:
-                    hits.append({
-                        "start_line": start, "end_line": start + 1,
-                        "prefix": (a, a + len(prefix) - 1),
-                        "suffix": (b, b + len(suffix) - 1),
-                    })
+    hits: list[dict] = []
+
+    def extend(line_idx: int, token_idx: int, want_idx: int, label_x: float,
+               segments: list[tuple[int, int, int]]) -> None:
+        tokens = _tokens(lines[line_idx])
+        j = token_idx
+        while j < len(tokens) and want_idx < len(wanted) and tokens[j][1] == wanted[want_idx]:
+            want_idx += 1
+            j += 1
+            parts = segments + [(line_idx, token_idx, j - 1)]
+            if want_idx == len(wanted):
+                if len(parts) >= 2:
+                    hits.append({"start_line": start, "end_line": line_idx, "segments": parts})
+                continue
+            if line_idx + 1 >= end:
+                continue
+            for b, (_, token, word) in enumerate(_tokens(lines[line_idx + 1])):
+                if token == wanted[want_idx] and abs(word["x0"] - label_x) <= WRAPPED_LABEL_X_TOL:
+                    extend(line_idx + 1, b, want_idx, label_x, parts)
+
+    for a, (_, token, word) in enumerate(_tokens(lines[start])):
+        if token == wanted[0]:
+            extend(start, a, 0, word["x0"], [])
     return hits
 
 
@@ -506,6 +576,8 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
     lines = lines_from_words(words)
     header_candidates = []
     for li, line in enumerate(lines):
+        if _looks_like_prose(line):
+            continue
         tokens = _tokens(line)
         hits = _anchor_positions(tokens, header_anchor)
         if hits:
@@ -527,9 +599,14 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
             # whose column has the same name (PCA9685 Tables 13/14).
             section_end = len(lines)
             for lj in range(li + 1, len(lines)):
-                if _looks_like_header(lines[lj]) or _sequence_positions(_tokens(lines[lj]), wanted_header):
+                boundary = _looks_like_header(lines[lj])
+                if (not boundary and not _looks_like_prose(lines[lj])
+                        and not _anchor_positions(_tokens(lines[lj]), row_anchor)):
+                    boundary = bool(_sequence_positions(_tokens(lines[lj]), wanted_header))
+                if boundary:
                     section_end = lj
                     break
+            empty_complete_reason = None
             for first, last in hits:
                 lo, hi = _band(tokens, first, last)
                 rows = []
@@ -548,11 +625,9 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
                     ]
                     complete_wrapped = []
                     for hit in wrapped_hits:
-                        if (_match_is_complete(_tokens(lines[rj]), hit["prefix"][0], hit["prefix"][1],
-                                               _line_word_height(lines[rj]))
-                                and _match_is_complete(_tokens(lines[rj + 1]), hit["suffix"][0],
-                                                       hit["suffix"][1],
-                                                       _line_word_height(lines[rj + 1]))):
+                        if all(_match_is_complete(_tokens(lines[seg_li]), s, e,
+                                                  _line_word_height(lines[seg_li]))
+                               for seg_li, s, e in hit["segments"]):
                             complete_wrapped.append(hit)
                     complete = bool(complete_single or complete_wrapped)
                     if complete:
@@ -574,8 +649,14 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
                 if content_rows:
                     best_header = info
                     break
+                if require_complete and empty_complete_reason is None:
+                    if any(r["complete"] and r["cell_kind"] == "none" for r in rows):
+                        empty_complete_reason = (f"row anchor {row_anchor!r} matches an empty cell "
+                                                 f"below header {header_anchor!r}")
             if best_header is not None:
                 break
+            if empty_complete_reason is not None:
+                return _empty_extraction(empty_complete_reason)
         if best_header is not None:
             break
     if best_header is None:
@@ -618,7 +699,8 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
                 dy = abs(other["y"] - row_line["y"])
                 if dy > MERGED_UNIT_WINDOW:
                     continue
-                other_populated = _has_number(_words_in_band(other["words"], header["lo"], header["hi"]))
+                other_kind = _cell_kind(_words_in_band(other["words"], header["lo"], header["hi"]))
+                other_populated = other_kind in ("value", "dash")
                 score = dy + (ROW_OWNERSHIP_PENALTY if other_populated else 0.0)
                 for word in _words_in_band(other["words"], unit_band[0], unit_band[1]):
                     if is_unit_token(word["t"]) and (best is None or score < best[0]):
@@ -627,7 +709,7 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
                 unit_cell = best[1]
                 unit_from_merged = True
 
-    pairs = parse_quantity_pairs(cell_text)
+    pairs = [] if cell_kind == "dash" else parse_quantity_pairs(cell_text)
     # A unit kept in the row's unit column binds to the cell's numbers only
     # when the cell itself carries no unit (a range that prints its unit on
     # the upper bound already has one and is left as printed).

@@ -96,6 +96,10 @@ def _word(text: str, x0: float, x1: float, y: float, h: float = 0.012) -> dict:
     return {"t": text, "x0": x0, "y0": y, "x1": x1, "y1": y + h, "yc": y + 0.5 * h}
 
 
+def _row(y: float, cells: list[tuple[str, float, float]]) -> list[dict]:
+    return [_word(text, x0, x1, y) for text, x0, x1 in cells]
+
+
 def _synthetic_page() -> list[dict]:
     """A small table with the header shapes of the real pages.
 
@@ -769,6 +773,204 @@ class SpecLookupModule(unittest.TestCase):
         # column gaps (sanity: no expected value or answer is consulted)
         self.assertGreater(LOOKUP.LABEL_INLINE_GAP, 0.0)
         self.assertLess(LOOKUP.LABEL_INLINE_GAP, 0.9)
+
+    def test_fresh_cross_table_rows_do_not_leak_upper_answers(self):
+        # The lower table repeats the row and header, but its label wraps over
+        # three lines: the planted upper-table 9.9 V must not be returned.
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15),
+            _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+            *_row(0.30, [("Peak", 0.18, 0.20), ("output", 0.205, 0.24),
+                         ("current", 0.245, 0.29), ("in", 0.295, 0.31),
+                         ("high", 0.315, 0.34), ("power", 0.345, 0.38),
+                         ("mode", 0.385, 0.415), ("9.9", 0.805, 0.825),
+                         ("V", 0.905, 0.913)]),
+            _word("Parameter", 0.18, 0.24, 0.55),
+            _word("Max", 0.80, 0.83, 0.55), _word("Unit", 0.90, 0.925, 0.55),
+            *_row(0.70, [("Peak", 0.18, 0.20), ("output", 0.205, 0.24),
+                         ("current", 0.245, 0.29), ("1200", 0.805, 0.825),
+                         ("mV", 0.90, 0.916)]),
+            *_row(0.72, [("in", 0.18, 0.195), ("high", 0.20, 0.225),
+                         ("power", 0.23, 0.265)]),
+            *_row(0.74, [("mode", 0.18, 0.21)]),
+        ]
+        ex = LOOKUP.extract_quantity(page, "Peak output current in high power mode", "Max")
+        self.assertEqual(ex["pairs"], [[1200.0, "mV"]])
+        self.assertAlmostEqual(ex["row_y"], 0.706, places=3)
+        self.assertAlmostEqual(ex["header_y"], 0.556, places=3)
+
+        # A complete lower row whose requested cell is empty must stop the
+        # lookup instead of returning the upper table's 5.5 V.
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15),
+            _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+            *_row(0.30, [("Standby", 0.16, 0.205), ("current", 0.21, 0.25),
+                         ("5.5", 0.805, 0.825), ("V", 0.905, 0.913)]),
+            _word("Parameter", 0.18, 0.24, 0.55),
+            _word("Max", 0.80, 0.83, 0.55), _word("Unit", 0.90, 0.925, 0.55),
+            *_row(0.70, [("Standby", 0.16, 0.205), ("current", 0.21, 0.25),
+                         ("1.2", 0.30, 0.32), ("A", 0.905, 0.913)]),
+        ]
+        ex = LOOKUP.extract_quantity(page, "Standby current", "Max")
+        self.assertEqual(ex["pairs"], [])
+        self.assertTrue(ex["row_y"] is None or ex["row_y"] > 0.55)
+
+        # Dash + footnote and a fullwidth dash in the lower table stay dash
+        # placeholders: neither the upper 1.2 uA / 3.4 uA nor the footnote 1.
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15),
+            _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+            *_row(0.30, [("Leakage", 0.16, 0.205), ("current", 0.21, 0.25),
+                         ("1.2", 0.805, 0.825), ("uA", 0.905, 0.918)]),
+            *_row(0.36, [("Quiescent", 0.16, 0.215), ("current", 0.22, 0.26),
+                         ("3.4", 0.805, 0.825), ("uA", 0.905, 0.918)]),
+            _word("Parameter", 0.18, 0.24, 0.55), _word("Max", 0.80, 0.83, 0.55),
+            _word("Unit", 0.90, 0.925, 0.55),
+            *_row(0.70, [("Leakage", 0.16, 0.205), ("current", 0.21, 0.25),
+                         ("—", 0.803, 0.812), ("(1)", 0.815, 0.83),
+                         ("uA", 0.905, 0.918)]),
+            *_row(0.76, [("Quiescent", 0.16, 0.215), ("current", 0.22, 0.26),
+                         ("－", 0.803, 0.812), ("uA", 0.905, 0.918)]),
+        ]
+        leakage = LOOKUP.extract_quantity(page, "Leakage current", "Max")
+        self.assertEqual(leakage["cell_kind"], "dash")
+        self.assertEqual(leakage["pairs"], [])
+        self.assertAlmostEqual(leakage["row_y"], 0.706, places=3)
+        quiescent = LOOKUP.extract_quantity(page, "Quiescent current", "Max")
+        self.assertEqual(quiescent["cell_kind"], "dash")
+        self.assertEqual(quiescent["pairs"], [])
+        self.assertAlmostEqual(quiescent["row_y"], 0.766, places=3)
+
+    def test_fresh_sections_ignore_data_rows_and_prose_header_words(self):
+        # A data row using two header words, a row label starting with "Max",
+        # and header labels shuffled out of Min/Typ/Max order.
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15),
+            _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+            *_row(0.30, [("Resolution", 0.16, 0.22), ("accuracy", 0.225, 0.27),
+                         ("12", 0.805, 0.825), ("bits", 0.90, 0.918)]),
+            *_row(0.36, [("Supply", 0.16, 0.21), ("voltage", 0.215, 0.26),
+                         ("5.5", 0.805, 0.825), ("V", 0.905, 0.913)]),
+            *_row(0.42, [("Max", 0.16, 0.19), ("output", 0.195, 0.24),
+                         ("current", 0.245, 0.29), ("350", 0.805, 0.825),
+                         ("mA", 0.90, 0.916)]),
+        ]
+        supply = LOOKUP.extract_quantity(page, "Supply voltage", "Max")
+        self.assertEqual(supply["pairs"], [[5.5, "V"]])
+        self.assertAlmostEqual(supply["row_y"], 0.366, places=3)
+        max_row = LOOKUP.extract_quantity(page, "Max output current", "Max")
+        self.assertEqual(max_row["pairs"], [[350.0, "mA"]])
+        self.assertAlmostEqual(max_row["row_y"], 0.426, places=3)
+
+        # Prose mentioning "max" below the table is not a header and does not
+        # capture a later duplicate row (6.6 mV) while the table row has 5.5 V.
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15),
+            _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+            *_row(0.30, [("Output", 0.16, 0.21), ("voltage", 0.215, 0.26),
+                         ("5.5", 0.805, 0.825), ("V", 0.905, 0.913)]),
+            *_row(0.50, [("The", 0.10, 0.13), ("max", 0.78, 0.81),
+                         ("rating", 0.86, 0.90), ("applies.", 0.905, 0.95)]),
+            *_row(0.70, [("Output", 0.16, 0.21), ("voltage", 0.215, 0.26),
+                         ("6.6", 0.805, 0.825), ("mV", 0.90, 0.916)]),
+        ]
+        ex = LOOKUP.extract_quantity(page, "Output voltage", "Max")
+        self.assertEqual(ex["pairs"], [[5.5, "V"]])
+        self.assertAlmostEqual(ex["row_y"], 0.306, places=3)
+        self.assertFalse(ex["row_unique"])
+
+    def test_fresh_geometry_header_bounds_unfamiliar_lower_table(self):
+        # The lower table's header uses only unfamiliar labels (none in the
+        # generic column vocabulary).  It is still a printed header row from
+        # its geometry: three or more isolated short column labels, no number,
+        # dash placeholder, prose word or sentence punctuation.  Its matching
+        # row must not leak into the upper "Low" column, even though the two
+        # column positions nearly coincide.
+        page = [
+            *_row(0.15, [("Symbol", 0.10, 0.15), ("Parameter", 0.18, 0.24),
+                         ("Low", 0.60, 0.63), ("High", 0.70, 0.73),
+                         ("Unit", 0.90, 0.925)]),
+            *_row(0.30, [("Standby", 0.16, 0.205), ("current", 0.21, 0.25),
+                         ("4.0", 0.705, 0.725), ("uA", 0.90, 0.918)]),
+            *_row(0.55, [("Part", 0.10, 0.13), ("Rating", 0.18, 0.22),
+                         ("Limit", 0.60, 0.63), ("Note", 0.90, 0.925)]),
+            *_row(0.70, [("Standby", 0.16, 0.205), ("current", 0.21, 0.25),
+                         ("9.9", 0.605, 0.625)]),
+        ]
+        ex = LOOKUP.extract_quantity(page, "Standby current", "Low")
+        self.assertEqual(ex["pairs"], [])
+        self.assertEqual(ex["cell"], "")
+        self.assertTrue(ex["row_y"] is None or ex["row_y"] < 0.55)
+        # The same unfamiliar header row is a real header for its own table.
+        lower = LOOKUP.extract_quantity(page, "Standby current", "Limit")
+        self.assertEqual(lower["pairs"], [[9.9, None]])
+        self.assertAlmostEqual(lower["header_y"], 0.556, places=3)
+        self.assertAlmostEqual(lower["row_y"], 0.706, places=3)
+
+        # Geometry must not turn numeric-free data rows into boundaries:
+        # a row whose value is a multi-word phrase and a dash-placeholder row
+        # both stay inside the table under the printed header.
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15),
+            _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+            *_row(0.30, [("TODR", 0.12, 0.16), ("Temperature", 0.183, 0.268),
+                         ("refresh", 0.272, 0.319), ("rate", 0.323, 0.349),
+                         ("ODR", 0.677, 0.711), ("Hz", 0.842, 0.86)]),
+            *_row(0.36, [("Quiescent", 0.16, 0.215), ("current", 0.22, 0.26),
+                         ("–", 0.803, 0.807), ("V", 0.905, 0.913)]),
+            *_row(0.42, [("Supply", 0.16, 0.21), ("voltage", 0.215, 0.26),
+                         ("5.5", 0.805, 0.825), ("V", 0.905, 0.913)]),
+        ]
+        supply = LOOKUP.extract_quantity(page, "Supply voltage", "Max")
+        self.assertEqual(supply["pairs"], [[5.5, "V"]])
+        self.assertAlmostEqual(supply["header_y"], 0.156, places=3)
+        self.assertAlmostEqual(supply["row_y"], 0.426, places=3)
+        self.assertEqual(LOOKUP.extract_quantity(page, "Quiescent current", "Max")["cell_kind"],
+                         "dash")
+
+    def test_fresh_units_dashes_duplicates_and_merged_units(self):
+        # "A" is ampere, not the article stop word "a".
+        self.assertTrue(LOOKUP.is_unit_token("A"))
+        self.assertEqual(LOOKUP.parse_quantity_pairs("5.5 A"), [[5.5, "A"]])
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15), _word("Max", 0.80, 0.83, 0.15),
+            *_row(0.30, [("Output", 0.16, 0.21), ("current", 0.215, 0.26),
+                         ("5.5", 0.805, 0.825), ("A", 0.85, 0.858)]),
+        ]
+        self.assertEqual(LOOKUP.extract_quantity(page, "Output current", "Max")["pairs"],
+                         [[5.5, "A"]])
+
+        # A dash row still owns its A unit cell; do not borrow it over the
+        # closer-looking V unit printed for the merged group above.
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15), _word("Max", 0.80, 0.83, 0.15),
+            _word("Unit", 0.90, 0.925, 0.15),
+            *_row(0.278, [("Dropout", 0.10, 0.16), ("voltage", 0.165, 0.21),
+                          ("V", 0.905, 0.913)]),
+            *_row(0.30, [("Short", 0.16, 0.19), ("circuit", 0.195, 0.24),
+                         ("1.5", 0.805, 0.825)]),
+            *_row(0.31, [("Output", 0.16, 0.21), ("limit", 0.215, 0.24),
+                         ("–", 0.803, 0.807), ("K", 0.90, 0.907)]),
+        ]
+        ex = LOOKUP.extract_quantity(page, "Short circuit", "Max")
+        self.assertEqual(ex["pairs"], [[1.5, "V"]])
+        self.assertTrue(ex["unit_from_merged_cell"])
+
+        # Duplicate row anchors: a dash row wins as the nearest content row and
+        # the duplicate is reported rather than silently reading a lower unit.
+        page = [
+            _word("Parameter", 0.18, 0.24, 0.15),
+            _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+            *_row(0.30, [("Supply", 0.16, 0.21), ("voltage", 0.215, 0.26),
+                         ("–", 0.803, 0.807), ("V", 0.905, 0.913)]),
+            *_row(0.36, [("Supply", 0.16, 0.21), ("voltage", 0.215, 0.26),
+                         ("5.5", 0.805, 0.825), ("mV", 0.90, 0.916)]),
+        ]
+        dup = LOOKUP.extract_quantity(page, "Supply voltage", "Max")
+        self.assertFalse(dup["row_unique"])
+        self.assertEqual(dup["cell_kind"], "dash")
+        self.assertEqual(dup["pairs"], [])
+        self.assertAlmostEqual(dup["row_y"], 0.306, places=3)
 
 
 class SpecBenchmarkCLI(unittest.TestCase):
