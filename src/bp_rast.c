@@ -868,6 +868,7 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
                                  const float *smask_lum, float group_alpha,
                                  bp_blend_mode bm, int num_threads) {
     if (!dst || !src || (!dst->rgba && !dst->rgba8_direct) || (!src->rgba && !src->rgba8_direct) || group_alpha <= 1e-7f) return;
+    bp_surface_ensure_bg(dst);
     if (dst->sbatch) bp_surface_flush_sbatch(dst, num_threads);
     if (src->sbatch) bp_surface_flush_sbatch((bp_surface *)(uintptr_t)src, num_threads);
     if (dx0 < 0 || dy0 < 0 || dx0 >= dst->w || dy0 >= dst->h) return;
@@ -1434,6 +1435,7 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
         src->w <= 0 || src->h <= 0 || dst->w <= 0 || dst->h <= 0 || alpha <= 1e-7f) {
         return;
     }
+    bp_surface_ensure_bg(dst);
     if (dst->sbatch) bp_surface_flush_sbatch(dst, num_threads);
     if (src->sbatch) bp_surface_flush_sbatch((bp_surface *)(uintptr_t)src, num_threads);
     bp_mat dst_to_src;
@@ -3230,6 +3232,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
         return;
     }
+    bp_surface_ensure_bg(surf);
     if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
 
     /* Fast Path 1: single small/sub-pixel polygon */
@@ -3300,7 +3303,12 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
 
         int bh = y1 - y0;
         int nt = num_threads > 1 ? num_threads : 1;
-        if (ne <= 256 || bh < 32) nt = 1;
+        if (bh < 32) nt = 1;
+        else if (ne <= 256) {
+            /* Medium paths gain from one helper, but waking the whole pool
+             * costs more than their raster work. */
+            if (nt > 2) nt = 2;
+        }
         if (nt > bh) nt = bh;
         if (nt > 64) nt = 64;
 
@@ -5705,7 +5713,7 @@ static void bp_sbatch_raster_item_tile(float * restrict tile, int w, int ty0, in
     const bool hard_butt = (line_cap == 0 && half_w >= 1.0 && len2 >= 1e-18);
 
     if (!hard_butt) {
-        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1};
+        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, false, 0, 1};
         bp_pt s0 = {p0.x, p0.y - (double)ty0};
         bp_pt s1 = {p1.x, p1.y - (double)ty0};
         raster_aa_segment(&tsurf, NULL, NULL, 0, 0, 0, s0, s1, half_w, line_cap,
@@ -5839,7 +5847,7 @@ static void bp_sbatch_raster_item_tile(float * restrict tile, int w, int ty0, in
             }
         }
     } else {
-        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1};
+        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, false, 0, 1};
         bp_pt s0 = {p0.x, p0.y - (double)ty0};
         bp_pt s1 = {p1.x, p1.y - (double)ty0};
         raster_aa_segment(&tsurf, NULL, NULL, 0, 0, 0, s0, s1, half_w, line_cap,
@@ -6178,6 +6186,7 @@ void bp_rast_dot_stroke(double ux, double uy, bp_mat ctm,
         a <= 1e-7f || line_cap != 1) {
         return;
     }
+    bp_surface_ensure_bg(surf);
     double scale = bp_mat_scale(ctm);
     if (scale < 1e-12) scale = 1e-12;
     double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
@@ -6574,6 +6583,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
         return;
     }
+    bp_surface_ensure_bg(surf);
 
     /* A lone degenerate subpath (zero-length line or closed single point). */
     if (path->sub_len == 1 && bp_subpath_is_dot(path, &path->subs[0], ctm)) {
@@ -7159,6 +7169,7 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
                        double *advance_out) {
     if (advance_out) *advance_out = 0.0;
     if (!fc || !bytes || len == 0 || font_size <= 0.0) return;
+    bp_surface_ensure_bg(surf);
 
     int font_id = select_font_id(fc, base_font);
     if (font_id < 0) return;

@@ -4942,6 +4942,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int num_threads,
                                  float fill_r, float fill_g, float fill_b) {
+    bp_surface_ensure_bg(surf);
     return bp_render_image_xobject_impl(doc, arena, img_stm, ctm, alpha, bm, surf,
                                          num_threads, fill_r, fill_g, fill_b);
 }

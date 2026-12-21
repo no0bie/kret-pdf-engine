@@ -382,8 +382,12 @@ typedef struct bp_surface {
     bool all_opaque;           /* True when destination alpha is uniformly 255 across the surface */
     void *sbatch;              /* Optional deferred straight-stroke batch for L2-tiled parallel float32 blending */
     int sbatch_threads;        /* Thread hint for sbatch flush */
+    uint32_t pending_bg_px;    /* Deferred initial background still to materialize */
+    int pending_bg_threads;
+    bool pending_bg;
 } bp_surface;
 
+void bp_surface_ensure_bg(bp_surface *surf);
 void bp_surface_flush_sbatch(bp_surface *surf, int num_threads);
 void bp_surface_free_sbatch(bp_surface *surf);
 

@@ -4163,7 +4163,7 @@ int bp_render_shading_type5(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
 
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads) {
-    bp_surface dummy = {w, h, NULL, false, NULL, NULL, 0, true, NULL, 1};
+    bp_surface dummy = {w, h, NULL, false, NULL, NULL, 0, true, NULL, 1, false, 0, 1};
     return bp_render_shading_type5_impl(doc, arena, sh_stm, ctm, NULL, 1.0f, BP_BM_NORMAL, &dummy, out_rgba8, num_threads);
 }
 
