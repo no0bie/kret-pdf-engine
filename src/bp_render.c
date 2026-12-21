@@ -5243,7 +5243,8 @@ enum {
     BP_PBIN_STR_ARR    = 3,
     BP_PBIN_RAW_SEQ    = 4,
     BP_PBIN_POLY_FILL  = 5,
-    BP_PBIN_TEXT_BLOCK = 6
+    BP_PBIN_TEXT_BLOCK = 6,
+    BP_PBIN_POLY_STROKE = 7
 };
 
 typedef struct bp_pbin_cmd {
@@ -6091,6 +6092,29 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                         }
                     }
                 }
+                /* Fold a closed or stroked pure-line subpath (m + 2..14 l + h/S)
+                 * into one command. Replay appends the same points in the same
+                 * order to the current path, so strokes and clips are unchanged. */
+                if ((op_code == BP_OP1('h') || op_code == BP_OP1('S')) &&
+                    tmp_n == 0 && tmp_kind == BP_PBIN_NUMS && !tmp_complex && s->cmds_len >= 3) {
+                    size_t scan = s->cmds_len, nl = 0;
+                    while (scan > 0 && s->cmds[scan - 1].kind == BP_PBIN_NUMS &&
+                           s->cmds[scan - 1].op_code == BP_OP1('l')) {
+                        scan--;
+                        nl++;
+                    }
+                    if (nl >= 2 && nl <= 14 && scan > 0 && s->cmds[scan - 1].kind == BP_PBIN_NUMS &&
+                        s->cmds[scan - 1].op_code == BP_OP1('m') && s->cmds[scan - 1].n_args == 2) {
+                        bp_pbin_cmd *mc = &s->cmds[scan - 1];
+                        if (mc->arg_off + (uint32_t)((nl + 1) * 2) == (uint32_t)s->nums_len) {
+                            mc->kind = BP_PBIN_POLY_STROKE;
+                            mc->op_code = op_code;
+                            mc->n_args = (uint8_t)((nl + 1) | (op_code == BP_OP1('h') ? 0x80u : 0u));
+                            s->cmds_len = scan;
+                        }
+                    }
+                }
+
                 /* Coalesce small polygon fill (m + 2..15x l + [h] + f/F) -> BP_PBIN_POLY_FILL.
                  * Per ISO 32000-1 §8.5.3.3.1, f/F implicitly closes open subpaths, so h is optional.
                  * Segments may also be cubic "c" whose two control points sit exactly on the
@@ -6107,6 +6131,30 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                         s->cmds[idx - 1].kind == BP_PBIN_NUMS) {
                         idx--;
                     }
+                    /* A folded stroke subpath followed by f/F is a polygon fill;
+                     * its vertices are already compacted in nums. */
+                    if (idx > 0 && s->cmds[idx - 1].kind == BP_PBIN_POLY_STROKE) {
+                        size_t m_idx = idx - 1;
+                        uint8_t op_s = op_code;
+                        bool prev_clean = (m_idx > 0) &&
+                            (s->cmds[m_idx - 1].kind == BP_PBIN_POLY_FILL ||
+                             s->cmds[m_idx - 1].kind == BP_PBIN_TEXT_BLOCK ||
+                             s->cmds[m_idx - 1].op_code == BP_OP2('r', 'g') ||
+                             s->cmds[m_idx - 1].op_code == BP_OP1('g') ||
+                             s->cmds[m_idx - 1].op_code == BP_OP2('s', 'c') ||
+                             s->cmds[m_idx - 1].op_code == BP_OP3('s', 'c', 'n') ||
+                             s->cmds[m_idx - 1].op_code == BP_OP1('f') ||
+                             s->cmds[m_idx - 1].op_code == BP_OP1('F') ||
+                             s->cmds[m_idx - 1].op_code == BP_OP1('S') ||
+                             s->cmds[m_idx - 1].op_code == BP_OP2('E', 'T'));
+                        if (prev_clean) {
+                            s->cmds[m_idx].kind = BP_PBIN_POLY_FILL;
+                            s->cmds[m_idx].op_code = op_s;
+                            s->cmds[m_idx].n_args &= 0x3fu;
+                            s->cmds_len = m_idx + 1;
+                            goto cmd_emitted;
+                        }
+                    }
                     /* Polygon with "faithful straight" curve sides: a cubic whose two
                      * control points both sit on the end points of its chord has both
                      * control distances 0, so the flattening test accepts it as flat
@@ -6122,7 +6170,8 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     if (idx > 0 && s->cmds[idx - 1].kind == BP_PBIN_NUMS &&
                         (s->cmds[idx - 1].op_code == BP_OP1('c') ||
                          s->cmds[idx - 1].op_code == BP_OP1('v') ||
-                         s->cmds[idx - 1].op_code == BP_OP1('y'))) {
+                         s->cmds[idx - 1].op_code == BP_OP1('y') ||
+                         s->cmds[idx - 1].op_code == BP_OP1('l'))) {
                         size_t scan = idx;
                         int nseg = 0;
                         while (scan > 0 && nseg < 15) {
@@ -6589,6 +6638,21 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 }
             }
             bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
+            continue;
+        }
+        /* Append a folded subpath to the current path, flushing staged
+         * subpaths and batched rectangles first to keep path order intact. */
+        if (kind == BP_PBIN_POLY_STROKE) {
+            const double *v = nums + cmd->arg_off;
+            int nv = (int)(cmd->n_args & 0x3fu);
+            if (nv >= 2) {
+                if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+                rbatch_ctm_ok = false;
+                bp_pbin_flush_stag(ctx);
+                bp_path_move(&ctx->path, v[0], v[1]);
+                for (int k = 1; k < nv; k++) bp_path_line(&ctx->path, v[k * 2], v[k * 2 + 1]);
+                if (cmd->n_args & 0x80u) bp_path_close(&ctx->path);
+            }
             continue;
         }
         if (kind == BP_PBIN_POLY_FILL) {
