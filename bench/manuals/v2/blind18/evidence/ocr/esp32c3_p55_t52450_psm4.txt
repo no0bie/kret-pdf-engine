@@ -1,0 +1,8 @@
+Parameter | Description
+
+VDDA, VDD3P3, VDD3P3_RTC | Recommended input voltage
+
+VDD3P3_CPU &+ 3 Recommended input voltage
+VDD_SPI (as input) —
+
+lvpD Cumulative input current

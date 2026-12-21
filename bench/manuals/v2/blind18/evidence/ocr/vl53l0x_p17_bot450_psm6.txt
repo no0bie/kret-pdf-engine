@@ -1,0 +1,10 @@
+tsu.DAT Data in setup time 50 — —
+tr SCL/SDA rise time — — 120 ns
+
+tr SCL/SDA fall time — — 120
+tsu.sTo Stop setup time 0.6 — — us
+
+Cilo Input/output capacitance (SDA) — — 10
+Cin Input capacitance (SCL) — — 4 pF
+
+CL Load capacitance — 125 400

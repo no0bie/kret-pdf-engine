@@ -1,0 +1,14 @@
+PARAMETER SYMBOL CONDITIONS MIN TYP MAX UNITS
+POWER SUPPLY
+
+Power-Supply Voltage grear;anngged by RED and IR count 1.7 : 2.0
+
+LED Supply Voltage
+
+Vi ep+ to PGND Guaranteed by PSRR of LED driver _ _ 50
+
+SpO» and HR mode, PW = 215yus, 600 1200
+Supply Current S0sps
+
+IR only mode, PW = 215uS, 50sps 600 1200
+Supply Current in Shutdown |SHDN Tp = +25°C, MODE = 0x80

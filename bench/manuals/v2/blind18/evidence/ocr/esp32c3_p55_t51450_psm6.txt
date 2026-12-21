@@ -1,0 +1,4 @@
+Table 5-1. Absolute Maximum Ratings
+parameter | Desoription | win_| wax | unit_
+o ? | Comuatie O ouputourent | — | 1000 | ma
+T EAr mAre infarmatinn AR inALF REWAr Rine caa Qantinn O 5 DAavear 1 inAhy

@@ -1,0 +1,10 @@
+Table 5-1. Absolute Maximum Ratings
+
+Parameter Description Min Max Unit
+
+Input power pms Allowed input voltage -0.3 3.6 V
+output Cumulative |0 output current 1000 mA
+
+TSTORE Storage temperature ~40 150 °C
+
+1 EAar morea information on innt it nowar nhine cap [Raetinnh 2 & Doiver <y inp/y

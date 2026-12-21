@@ -1,0 +1,33 @@
+tsu.DAT
+R
+tF
+tsu.sto
+Cilo
+Cin
+CL
+
+Data in setup time
+SCL/SDA rise time
+SCL/SDA fall time
+Stop setup time
+Input/output capacitance (SDA)
+Input capacitance (SCL)
+
+Load capacitance
+
+50
+
+125
+
+120
+120
+
+10
+
+400
+
+ns
+
+MS
+
+pF

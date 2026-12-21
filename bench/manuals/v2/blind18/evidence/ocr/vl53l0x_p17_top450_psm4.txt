@@ -1,0 +1,18 @@
+Operating frequency (standard L )
+Fiac and fast mode) 400 kHz
+
+tLow Clock pulse width low 1.6 — _
+us
+tHIGH Clock pulse width high 0.6 — _
+
+t Pulse width of spikes that are . . 50 ns
+SP suppressed by the input filter
+
+Bus free time between
+tBUE . 1.3 — — ms
+transmissions
+
+tHD.sTA Start hold time 0.26 — —
+tsu.sTA Start setup time 0.26 — — us
+
+tHD.DAT Data in hold time 0 — 0.9
