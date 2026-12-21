@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -1446,7 +1449,7 @@ typedef enum bc_op {
     BC_OP,
     BC_JZ,
     BC_JMP,
-    BC_REPEAT_IF
+    BC_REPEAT_IF, BC_REPEAT_PAIR
 } bc_op;
 
 typedef struct bc_insn {
@@ -1467,10 +1470,15 @@ struct bp_ps_prog {
     repeat_if_info *repeats;
     int repeats_len;
     int repeats_cap;
+    int *bias, steps, divisor, resume;
+    int steps_bmin, steps_bmax;
+    void *psf;                  /* cached fast-path plan (bp_ps_fast.h) */
 };
 
 static void ps_prog_free(bp_ps_prog *p) {
     if (!p) return;
+    free(p->bias);
+    free(p->psf);
     free(p->code);
     for (int i = 0; i < p->repeats_len; i++) {
         free(p->repeats[i].consts);
@@ -1720,7 +1728,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri);
 static bool jit_compile_repeat2_a64(repeat_if_info *ri);
 #endif
 
-static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint64_t repeat_count, repeat_if_info *out) {
+static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint64_t repeat_count, repeat_if_info *out, bool paired) {
     memset(out, 0, sizeof(*out));
     out->repeat_count = repeat_count;
     out->R = sum->max_slot_read;
@@ -1785,6 +1793,9 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     for (int j = 0; j < out->n_nc; j++) {
         ir_count_uses(dag, sum->out_exprs[out->nc_slots[j]], b.use_cnt, vis);
     }
+    /* A paired loop replaces VM instructions, so preserve the rounding
+     * boundary between multiply and add rather than emitting FMA. */
+    if (paired) memset(b.use_cnt, 0, (size_t)dag->len * sizeof(int));
 
     memset(vis, 0, (size_t)dag->len + 1);
     bool ok = ir_collect_consts(&b, sum->cond_expr, vis);
@@ -1847,6 +1858,7 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     out->n_insns = b.n_insns;
     out->cond_reg = cond_reg;
     out->total_regs = b.next_reg;
+    if (paired) return true;
 #if BP_PS_HAVE_JIT_X64
     if (bp_cpu_has_avx2()) {
         jit_compile_repeat4(out);
@@ -2069,6 +2081,96 @@ typedef struct if_match_memo {
     const ps_ast_node *body_items;
     int body_len;
 } if_match_memo;
+/* A repeated composition of two independent conditionals is not a run
+ * of either conditional. Compare both symbolic transitions in one DAG. */
+static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *cursor,
+                      sym_dag *dag, const if_summary *second) {
+    int end = *cursor;
+    if_summary first;
+    repeat_if_info pair[2] = {0};
+    unsigned count = 0;
+    /* Long alternating runs repeat the same few blocks thousands of times;
+     * remembering the summaries of the last few distinct source slices skips
+     * re-running the symbolic DAG pass on every copy. */
+    struct { uint64_t hash; const ps_ast_node *cond; int clen; const ps_ast_node *body; int blen; if_summary sum; } scache[64];
+    memset(scache, 0, sizeof(scache));
+    /* Check eligibility before scanning a long alternating run. Otherwise
+     * rejected pairs would rescan the entire suffix at each conditional. */
+    while (end < len) {
+        int pos = end;
+        for (int j = 0; j < 2; j++) {
+            int p = pos;
+            while (p < len && is_straight_line_item(&items[p])) p++;
+            if (p + 1 >= len || items[p].kind != PS_AST_PROC || items[p+1].kind != PS_AST_OP ||
+                items[p+1].u.op != PS_OP_IF || items[p+1].rep_extra) goto done;
+            if_summary s;
+            const ps_ast_node *cnd = items + pos;
+            int clen = p - pos;
+            const ps_ast_node *bdy = items[p].u.proc.items;
+            int blen = items[p].u.proc.len;
+            uint64_t ch = ast_slice_hash(cnd, clen) ^ (ast_slice_hash(bdy, blen) * 0xbf58476d1ce4e5b9ULL);
+            if (ch == 0) ch = 1;
+            int sq = (int)(ch & 63u);
+            bool cached = false;
+            if (scache[sq].hash == ch && scache[sq].cond &&
+                ast_slice_eq(scache[sq].cond, scache[sq].clen, cnd, clen) &&
+                ast_slice_eq(scache[sq].body, scache[sq].blen, bdy, blen)) {
+                s = scache[sq].sum;
+                cached = true;
+            }
+            if (!cached) {
+                if (!try_summarize_if(dag, cnd, clen, bdy, blen, &s)) goto done;
+                scache[sq].hash = ch;
+                scache[sq].cond = cnd;
+                scache[sq].clen = clen;
+                scache[sq].body = bdy;
+                scache[sq].blen = blen;
+                scache[sq].sum = s;
+            }
+            if (!count && !j) first = s;
+            else if (!summaries_equal(&s, j ? second : &first)) goto done;
+            pos = p + 2;
+        }
+        end = pos;
+        count++;
+        if (count != 4) continue;
+        if (!build_repeat_if_info(dag, &first, count, pair, true) ||
+            !build_repeat_if_info(dag, second, count, pair+1, true)) goto reject;
+        /* Only accelerate numeric transitions with one independent unit counter.
+         * The other guard must neither read nor write that counter. */
+        if (pair[0].n_cnt != 1 || pair[0].cnt_deltas[0] != 1.0 ||
+            pair[1].R > pair[0].cnt_slots[0] || pair[1].n_cnt) goto reject;
+        for (int j = 0; j < 2; j++) {
+            for (int k = 0; k < pair[j].K; k++) if (pair[j].out_is_bool[k]) goto reject;
+            for (int k = 0; k < pair[j].n_insns; k++) {
+                switch (pair[j].insns[k].op) {
+                    case IR_ADD: case IR_SUB: case IR_MUL: case IR_NEG: case IR_LT:
+                    case IR_SIN: case IR_COS: case IR_ABS: case IR_EQ: case IR_LNOT: break;
+                    default: goto reject;
+                }
+            }
+        }
+    }
+done:
+    if (count < 4) goto reject;
+    pair[0].repeat_count = pair[1].repeat_count = count;
+    int idx = prog->repeats_len;
+    if (idx + 2 > prog->repeats_cap) {
+        int cap = idx * 2 + 8;
+        repeat_if_info *r = realloc(prog->repeats, (size_t)cap * sizeof(*r));
+        if (!r) goto reject;
+        prog->repeats = r;
+        prog->repeats_cap = cap;
+    }
+    if (!bc_emit(prog, (bc_insn){BC_REPEAT_PAIR, {.repeat_idx = idx}})) goto reject;
+    memcpy(prog->repeats + idx, pair, sizeof(pair));
+    prog->repeats_len += 2;
+    *cursor = end;
+    return true;
+reject:
+    for (int j = 0; j < 2; j++) { free(pair[j].insns); free(pair[j].consts); }
+    return false;
+}
 
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, int raw_len, int depth) {
     if (depth > 64) return false;
@@ -2182,6 +2284,10 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             }
 
             if (split_c < 0) {
+                if (roll_pair(prog, items, len, &cur, &dag, &sum1)) {
+                    dag_free(&dag);
+                    continue;
+                }
                 /* if_0 doesn't match if_1; emit if_0 normally and advance to p0+2 so if_1 can match if_2! */
                 dag_free(&dag);
                 for (int k = cur; k < p0; k++) {
@@ -2241,7 +2347,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
         }
 
         repeat_if_info rinfo;
-        if (build_repeat_if_info(&dag, &sum1, rep_count, &rinfo)) {
+        if (build_repeat_if_info(&dag, &sum1, rep_count, &rinfo, false)) {
             if (prog->repeats_len >= prog->repeats_cap) {
                 int ncap = prog->repeats_cap ? prog->repeats_cap * 2 : 8;
                 repeat_if_info *nr = (repeat_if_info *)realloc(prog->repeats, (size_t)ncap * sizeof(repeat_if_info));
@@ -2282,6 +2388,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
     return true;
 }
 
+#include "bp_int_run.h"
 static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     ps_ast_node root;
     ps_ast_arena arena = {0};
@@ -2305,6 +2412,7 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
         return NULL;
     }
 
+    ps_int_run_compile(prog);
     ps_ast_arena_free(&arena);
     return prog;
 }
@@ -2355,6 +2463,255 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
         }
     }
 }
+/* Match register dependencies, never coefficients or iteration counts. */
+static bool pair_quadratic(const repeat_if_info *a) {
+    const repeat_if_info *b = a + 1;
+    if (a->R != 5 || a->n_consts != 2 || a->n_insns != 9 ||
+        a->n_cond_insns != 4 || a->cond_reg != 10 ||
+        a->out_regs[0] != 13 || a->out_regs[1] != 15 ||
+        b->n_consts != 3 || b->n_insns != 6 || b->n_cond_insns != 6 ||
+        b->cond_reg != 10 || b->out_regs[0] != 0 || b->out_regs[1] != 4) return false;
+    static const ir_insn map[] = {
+        {IR_MUL,7,0,0,0}, {IR_MUL,8,1,1,0}, {IR_ADD,9,7,8,0}, {IR_LT,10,9,5,0},
+        {IR_MUL,11,1,0,0}, {IR_MUL,12,6,11,0}, {IR_ADD,13,3,12,0},
+        {IR_SUB,14,8,7,0}, {IR_ADD,15,4,14,0}
+    };
+    static const ir_insn reset[] = {
+        {IR_MUL,5,0,3,0}, {IR_SIN,6,5,0,0}, {IR_MUL,7,1,3,0},
+        {IR_SIN,8,7,0,0}, {IR_MUL,9,6,8,0}, {IR_LT,10,2,9,0}
+    };
+    for (int j = 0; j < 2; j++) {
+        const ir_insn *p = j ? reset : map, *q = a[j].insns;
+        for (int i = 0; i < a[j].n_insns; i++, p++, q++)
+            if (p->op != q->op || p->dst != q->dst || p->a != q->a ||
+                (p->op != IR_SIN && p->b != q->b)) return false;
+    }
+    return true;
+}
+
+/* Bound the product near equal-sign extrema. For angular distances a,b
+ * in radians (at most pi/2), cos(a)cos(b) <= exp(-(a*a+b*b)/2)
+ * and >= 1-(a*a+b*b)/2. Keep a wide margin for range reduction and
+ * use the original comparison throughout the undecided annulus. */
+static inline bool pair_sine_gt(double u, double v, double threshold) {
+    if (threshold >= 0.8 && fabs(u) < 1e6 && fabs(v) < 1e6) {
+        double p = u - 360.0 * round(u * (1.0/360.0));
+        double q = v - 360.0 * round(v * (1.0/360.0));
+        double a = fabs(p) - 90.0, b = fabs(q) - 90.0;
+        double z = (a*a + b*b) * (0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
+        if (p*q <= 0 || z > 0.224) return false;
+        if (1.0 - z > threshold + 1e-8) return true;
+    }
+    return threshold < sin(u * BP_PS_DEG_TO_RAD) * sin(v * BP_PS_DEG_TO_RAD);
+}
+
+/* Exact single-rounded multiply: prevent contraction into the following add
+ * even when the translation unit is built with contraction enabled. */
+static inline double bp_exact_mul(double a, double b) {
+    double r = a * b;
+#if defined(__aarch64__)
+    __asm__("" : "+w"(r));
+#elif defined(__x86_64__)
+    __asm__("" : "+x"(r));
+#else
+    volatile double v = r;
+    r = v;
+#endif
+    return r;
+}
+/* Keep one rounded step separate from the next one, even when the build
+ * allows contraction and reassociation (GCC ignores the clang pragmas). */
+static inline double bp_exact_step(double r) {
+#if defined(__aarch64__)
+    __asm__("" : "+w"(r));
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__("" : "+x"(r));
+#else
+    volatile double v = r;
+    r = v;
+#endif
+    return r;
+}
+static inline uint64_t bp_dbits(double v) {
+    uint64_t u;
+    memcpy(&u, &v, 8);
+    return u;
+}
+
+/* Fully specialised quadratic pair: fixed transition and sine guard.
+ * Identical IEEE results to the generic register-IR path; replaces the
+ * power-of-two Brent snapshots with an O(1) state-hash history so that a
+ * cycle is recognised the first time a state repeats, skipping whole cycles
+ * immediately instead of after the snapshot window doubles. */
+static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp) {
+    double *st = stack + sp;
+    double x = st[-1], y = st[-2], cnt = st[-3];
+    const double cx = st[-4], cy = st[-5];
+    const double rad = a[0].consts[0], m2 = a[0].consts[1];
+    const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
+    uint64_t left = a->repeat_count;
+    int written = 0;
+    enum { QH_BITS = 6, QH_N = 1 << QH_BITS, QH_WARM = 192 };
+    uint64_t hx[QH_N], hy[QH_N];
+    int64_t hc[QH_N];
+    uint32_t hst[QH_N];
+    memset(hst, 0, sizeof(hst));
+    uint32_t it = 0;
+    int detect = 1;
+    /* Brent fallback state for orbits longer than the hash warm-up. */
+    int brent = 0;
+    uint64_t b_power = 1, b_period = 0, b_adv = 0;
+    double snapx = 0, snapy = 0;
+    while (left) {
+        left--;
+        it++;
+        double xx = bp_exact_mul(x, x), yy = bp_exact_mul(y, y);
+        double sum = yy + xx;
+        int moved = sum < rad;
+        if (moved) {
+            double xy = bp_exact_mul(y, x);
+            double term = bp_exact_mul(m2, xy);
+            double delta = bp_exact_step(yy - xx);
+            x = cx + term;
+            y = cy + delta;
+            cnt = cnt + 1.0;
+            written = 3;
+        }
+        double u = bp_exact_mul(x, sc), v = bp_exact_mul(y, sc);
+        if (pair_sine_gt(u, v, thr)) {
+            y = yset;
+            if (!written) written = 2;
+        } else if (!moved) {
+            break; /* Both guards stay false forever. */
+        }
+        if (detect) {
+            uint64_t xb = bp_dbits(x), yb = bp_dbits(y);
+            uint32_t h = (uint32_t)(((xb * 0x9e3779b97f4a7c15ULL) ^ (yb * 0xc2b2ae3d27d4eb4fULL)) >> (64 - QH_BITS));
+            uint32_t s = hst[h];
+            if (s && hx[h] == xb && hy[h] == yb) {
+                uint64_t p = (uint64_t)(it - s);
+                if (p > 0) {
+                    if (fabs(cnt) < 0x1p52 && trunc(cnt) == cnt) {
+                        int64_t adv = (int64_t)cnt - hc[h];
+                        uint64_t q = left / p;
+                        cnt = cnt + (double)(q * (uint64_t)adv);
+                        left %= p;
+                    }
+                    detect = 0;
+                }
+            } else {
+                hst[h] = it; hx[h] = xb; hy[h] = yb; hc[h] = (int64_t)cnt;
+            }
+            if (it == QH_WARM && left) {
+                detect = 0;
+                brent = 1;
+                snapx = x; snapy = y;
+                b_power = 1; b_period = 0; b_adv = 0;
+            }
+        } else if (brent) {
+            if (moved) b_adv++;
+            b_period++;
+            if (x == snapx && y == snapy && bp_dbits(x) == bp_dbits(snapx) && bp_dbits(y) == bp_dbits(snapy) &&
+                left >= b_period &&
+                (!b_adv || (fabs(cnt) < 0x1p52 && trunc(cnt) == cnt))) {
+                if (b_adv) cnt = cnt + (double)((left / b_period) * b_adv);
+                left %= b_period;
+            }
+            if (b_period == b_power) {
+                snapx = x; snapy = y;
+                b_power *= 2; b_period = 0; b_adv = 0;
+            }
+        }
+    }
+    st[-1] = x; st[-2] = y; st[-3] = cnt;
+    if (types && written) memset(types + sp - written, 0, (size_t)written);
+    return written;
+}
+
+static int exec_pair(const repeat_if_info *a, double *stack, uint8_t *types, int sp) {
+    if (sp < a->R || !a->repeat_count) return 0;
+    int c = a->cnt_slots[0];
+    double r[2][BP_PS_IR_REGS_MAX], snapshot[BP_PS_SLOT_MAX];
+    for (int j = 0; j < 2; j++) {
+        for (int k = 0; k < a[j].n_consts; k++) r[j][a[j].R+k] = a[j].consts[k];
+    }
+    for (int k = 0; k < a->R; k++) r[0][k] = stack[sp-1-k];
+    size_t bytes = (size_t)a->K * sizeof(double);
+    int written = 0;
+    /* Two varying values and a trailing counter: use fixed-width transfers
+     * rather than calling memcpy/memcmp with dynamic sizes each iteration. */
+    bool small = a->K == 3 && c == 2 && a[1].R == 2 && a[1].K == 2;
+    memcpy(snapshot, r[0], bytes);
+    unsigned period = 0, power = 1, advances = 0;
+    uint64_t left = a->repeat_count;
+    bool quadratic = small && pair_quadratic(a);
+    if (quadratic) return exec_pair_quad(a, stack, types, sp);
+    while (left) {
+        left--;
+        if (quadratic) {
+            /* Round at IR boundaries, even with contraction enabled. */
+            double x = r[0][0], y = r[0][1];
+            volatile double xx = x*x, yy = y*y;
+            bool moved = xx + yy < r[0][5];
+            if (moved) {
+                volatile double xy = y*x, term = r[0][6]*xy, delta = yy-xx;
+                x = r[0][3] + term;
+                y = r[0][4] + delta;
+                r[0][2] += 1.0;
+                advances++;
+                written = 3;
+            }
+            volatile double u = x*r[1][3], v = y*r[1][3];
+            if (pair_sine_gt(u, v, r[1][2])) {
+                y = r[1][4];
+                if (!written) written = 2;
+            } else if (!moved) break; /* Both guards stay false forever. */
+            r[0][0] = x;
+            r[0][1] = y;
+        } else for (int j = 0; j < 2; j++) {
+            const repeat_if_info *q = a+j;
+            double *v = r[j];
+            if (j) {
+                if (small) memcpy(v, r[0], 2 * sizeof(double));
+                else memcpy(v, r[0], (size_t)q->R * sizeof(double));
+            }
+            exec_ir_range(q->insns, 0, q->n_cond_insns, v);
+            if (!v[q->cond_reg]) continue;
+            exec_ir_range(q->insns, q->n_cond_insns, q->n_insns, v);
+            if (small) {
+                double x = v[q->out_regs[0]], y = v[q->out_regs[1]];
+                r[0][0] = x;
+                r[0][1] = y;
+            } else {
+                double tmp[BP_PS_SLOT_MAX];
+                for (int k = 0; k < q->K; k++) tmp[k] = v[q->out_regs[k]];
+                memcpy(r[0], tmp, (size_t)q->K * sizeof(double));
+            }
+            if (written < q->K) written = q->K;
+            if (!j) { r[0][c] += 1.0; advances++; }
+        }
+        /* Brent detection at pair boundaries. Compare all changing state
+         * bit-for-bit except the independent counter. Skip only whole cycles. */
+        period++;
+        if (!small) snapshot[c] = r[0][c];
+        bool same = small ? !memcmp(snapshot, r[0], 2 * sizeof(double))
+                          : !memcmp(snapshot, r[0], bytes);
+        if (same && left >= period &&
+            (!advances || (fabs(r[0][c]) < 0x1p52 && trunc(r[0][c]) == r[0][c]))) {
+            if (advances) r[0][c] += (double)((left / period) * advances);
+            left %= period;
+        }
+        if (period == power) {
+            if (small) memcpy(snapshot, r[0], 2 * sizeof(double));
+            else memcpy(snapshot, r[0], bytes);
+            power *= 2; period = advances = 0;
+        }
+    }
+    if (types && written) memset(types + sp - written, 0, (size_t)written);
+    for (int k = 0; k < written; k++) stack[sp-1-k] = r[0][k];
+    return written;
+}
+
 
 static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_bool, int sp) {
     if (sp < ri->R) return;
@@ -2423,7 +2780,8 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
                     uint64_t rem = rep - 1ULL - it;
                     uint64_t phase = rem % brent_lam;
                     for (uint64_t p = 0; p < phase; p++) {
-                        exec_ir_range(ri->insns, ri->n_cond_insns, ri->n_insns, reg);
+                        /* The body may reuse temporaries from the guard. */
+                        exec_ir_range(ri->insns, 0, ri->n_insns, reg);
                         for (int j = 0; j < ri->n_nc; j++) {
                             int s = ri->nc_slots[j];
                             next_nc[s] = reg[ri->out_regs[s]];
@@ -2456,12 +2814,13 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
     }
 }
 
-static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uint8_t *is_bool, int sp,
-                              double *out, int n_out) {
+static void ps_prog_exec_impl(const bp_ps_prog *prog, int pc, int stop_pc, double *stack, uint8_t *is_bool,
+                              int *sp_io, double *out, int n_out) {
     int len = prog->code_len;
     const bc_insn *code = prog->code;
+    int sp = *sp_io;
 
-    while (pc < len) {
+    while (pc < len && pc != stop_pc) {
         const bc_insn *bi = &code[pc++];
         switch (bi->kind) {
             case BC_PUSH_NUM:
@@ -2486,6 +2845,9 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                 break;
             case BC_JMP:
                 pc = bi->u.target;
+                break;
+            case BC_REPEAT_PAIR:
+                exec_pair(&prog->repeats[bi->u.repeat_idx], stack, is_bool, sp);
                 break;
             case BC_REPEAT_IF:
                 exec_repeat_if(&prog->repeats[bi->u.repeat_idx], stack, is_bool, sp);
@@ -2756,11 +3118,20 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
         }
     }
 
-    int avail = sp;
-    int base = (avail >= n_out) ? (avail - n_out) : 0;
-    for (int i = 0; i < n_out; i++) {
-        out[i] = (base + i < avail) ? stack[base + i] : 0.0;
+    *sp_io = sp;
+    if (out) {
+        int avail = sp;
+        int base = (avail >= n_out) ? (avail - n_out) : 0;
+        for (int i = 0; i < n_out; i++) {
+            out[i] = (base + i < avail) ? stack[base + i] : 0.0;
+        }
     }
+}
+
+static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uint8_t *is_bool, int sp,
+                              double *out, int n_out) {
+    int spv = sp;
+    ps_prog_exec_impl(prog, pc, prog->code_len, stack, is_bool, &spv, out, n_out);
 }
 
 static void ps_prog_exec(const bp_ps_prog *prog, const double *in, int n_in, double *out, int n_out) {
@@ -2774,6 +3145,8 @@ static void ps_prog_exec(const bp_ps_prog *prog, const double *in, int n_in, dou
     }
     ps_prog_exec_from(prog, 0, stack, is_bool, sp, out, n_out);
 }
+
+#include "bp_ps_fast.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 
@@ -2804,7 +3177,7 @@ static uint32_t BP_SYSV_ABI jit_handle_brent4(const repeat_if_info *ri, const v4
         double next_nc[BP_PS_SLOT_MAX];
         for (int r = 0; r < ri->R + ri->n_consts; r++) lreg[r] = reg[r][l];
         for (uint64_t p = 0; p < phase; p++) {
-            exec_ir_range(ri->insns, ri->n_cond_insns, ri->n_insns, lreg);
+            exec_ir_range(ri->insns, 0, ri->n_insns, lreg);
             for (int j = 0; j < ri->n_nc; j++) {
                 int s = ri->nc_slots[j];
                 next_nc[s] = lreg[ri->out_regs[s]];
@@ -3297,7 +3670,7 @@ static uint32_t jit_handle_brent2(const repeat_if_info *ri, const double (*reg2)
         double next_nc[BP_PS_SLOT_MAX];
         for (int r = 0; r < ri->R + ri->n_consts; r++) lreg[r] = reg2[r][l];
         for (uint64_t p = 0; p < phase; p++) {
-            exec_ir_range(ri->insns, ri->n_cond_insns, ri->n_insns, lreg);
+            exec_ir_range(ri->insns, 0, ri->n_insns, lreg);
             for (int j = 0; j < ri->n_nc; j++) {
                 int s = ri->nc_slots[j];
                 next_nc[s] = lreg[ri->out_regs[s]];
@@ -4018,7 +4391,7 @@ static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_
                         double lnnc[BP_PS_SLOT_MAX];
                         for (int r = 0; r < ri->R + ri->n_consts; r++) lreg[r] = reg[r][l];
                         for (uint64_t p = 0; p < phase; p++) {
-                            exec_ir_range(ri->insns, ri->n_cond_insns, ri->n_insns, lreg);
+                            exec_ir_range(ri->insns, 0, ri->n_insns, lreg);
                             for (int j = 0; j < ri->n_nc; j++) {
                                 int s = ri->nc_slots[j];
                                 lnnc[s] = lreg[ri->out_regs[s]];
@@ -4134,6 +4507,20 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
             case BC_JMP:
                 pc = bi->u.target;
                 break;
+            case BC_REPEAT_PAIR: {
+                const repeat_if_info *a = &prog->repeats[bi->u.repeat_idx];
+                if (sp < a->R) break;
+                for (int l = 0; l < 4; l++) {
+                    double v[BP_PS_SLOT_MAX];
+                    for (int i = 0; i < a->R; i++) v[i] = stack4[sp-a->R+i][l];
+                    int written = exec_pair(a, v, NULL, a->R);
+                    for (int i = 0; i < written; i++) {
+                        stack4[sp-1-i][l] = v[a->R-1-i];
+                        is_bool4[sp-1-i][l] = 0;
+                    }
+                }
+                break;
+            }
             case BC_REPEAT_IF:
                 exec_repeat_if4(&prog->repeats[bi->u.repeat_idx], stack4, is_bool4, sp);
                 break;
@@ -4972,6 +5359,7 @@ typedef struct sh_type1_ctx {
     bool has_bg;
     float bg_rgb[3];
     int next_y;
+    unsigned long long next_tile;
 } sh_type1_ctx;
 
 typedef struct sh_type1_job {
@@ -5059,7 +5447,72 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
     sh_write_pixel(surf, py * surf->w + px, sr, sg, sb, mask_val, fast_opaque, ctx->alpha, ctx->bm);
 }
 
-static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
+/* Same op sequence as the reference row loop compiles bp_mat_apply to:
+ * mul(a*x), fma(c*y, ...), add(e).  Forced explicitly so our helper's
+ * inlining context can never change the rounding of pixel coordinates. */
+static void psf_mat_apply(const bp_mat m, double x, double y, double *ox, double *oy) {
+    double t = bp_exact_mul(m.a, x);
+    double u = __builtin_fma(m.c, y, t);
+    double s = bp_exact_mul(m.b, x);
+    double v = __builtin_fma(m.d, y, s);
+    *ox = u + m.e;
+    *oy = v + m.f;
+}
+
+/* Batched fast path for one span of full 4-pixel groups of a TYPE4 shading. */
+static void psf_render_span(const sh_type1_ctx *ctx, psf_plan *pl, int py, int px_a, int px_b,
+                            bool fast_opaque, int n_comp, double y_center, int row_off,
+                            double du, double dv) {
+    const bp_ps_func *fn = ctx->funcs[0];
+    bp_surface *surf = ctx->surf;
+    double bu[PSF_B], bv[PSF_B], comp[4][PSF_B];
+    uint8_t pok[PSF_B];
+    for (int base = px_a; base < px_b; base += PSF_B) {
+        int cnt = px_b - base;
+        if (cnt > PSF_B) cnt = PSF_B;
+        for (int p = 0; p < cnt; p++) pok[p] = 0;
+        for (int g = 0; g < cnt; g += 4) {
+            int px = base + g;
+            double u0, v0;
+            psf_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
+            double uu[4], vv[4];
+            for (int l = 0; l < 4; l++) {
+                double ud = bp_exact_mul((double)l, du), vd = bp_exact_mul((double)l, dv);
+                uu[l] = u0 + ud; vv[l] = v0 + vd;
+            }
+            bool allok = true;
+            for (int l = 0; l < 4; l++) {
+                double u = uu[l], v = vv[l];
+                if (ctx->has_bbox) {
+                    double sx, sy;
+                    psf_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
+                    if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) { allok = false; break; }
+                }
+                if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) { allok = false; break; }
+            }
+            if (allok) {
+                for (int l = 0; l < 4; l++) { bu[g + l] = uu[l]; bv[g + l] = vv[l]; pok[g + l] = 1; }
+            }
+        }
+        (void)psf_eval_type4_batch(fn, pl, cnt, bu, bv, pok, n_comp, comp);
+        for (int p = 0; p < cnt; p++) {
+            if (pok[p]) {
+                double lc[4] = {comp[0][p], comp[1][p], comp[2][p], comp[3][p]};
+                float sr, sg, sb;
+                sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+                sh_write_pixel(surf, row_off + base + p, sr, sg, sb, 255, fast_opaque, ctx->alpha, ctx->bm);
+            } else {
+                render_sh1_scalar_pixel(ctx, py, base + p, true, fast_opaque, n_comp);
+            }
+        }
+    }
+}
+
+#include "bp_int_shade.h"
+/* Renders one horizontal span [px_a, px_b) of row py. Spans always start on a
+ * multiple of 4 columns so that each 4-pixel evaluation group is exactly the
+ * one the whole-row loop would form, keeping output bit-identical. */
+static void render_sh1_row_span(const sh_type1_ctx *ctx, int py, int px_a, int px_b) {
     bp_surface *surf = ctx->surf;
     int w = surf->w;
     const uint8_t *cm = ctx->clip_mask;
@@ -5070,13 +5523,27 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
     double du = ctx->inv.a;
     double dv = ctx->inv.b;
 
-    for (int py = y0; py < y1; py++) {
+    {
         double y_center = (double)py + 0.5;
         int row_off = py * w;
         bool clip_y_ok = (!cm || py < ch);
-        int px = 0;
+        int px = px_a;
+        if (px_a == 0 && !cm && !ctx->has_bbox && ctx->n_funcs == 1 && ctx->funcs[0] &&
+            ctx->funcs[0]->kind == BP_FUNC_TYPE4 && ctx->funcs[0]->u.t4.prog &&
+            ctx->funcs[0]->u.t4.prog->bias)
+            px = ps_int_shade_row(ctx, py, fast_opaque, n_comp);
 
-        for (; px + 4 <= w; px += 4) {
+        if (!cm && px + 4 <= px_b && ctx->n_funcs == 1 && ctx->funcs[0] &&
+            ctx->funcs[0]->kind == BP_FUNC_TYPE4 && ctx->funcs[0]->u.t4.prog &&
+            ctx->funcs[0]->n_in <= 16 && ctx->funcs[0]->n_out <= 16 && n_comp <= 4) {
+            psf_plan *pl = psf_get_plan(ctx->funcs[0]->u.t4.prog);
+            if (pl) {
+                int endg = px + (((px_b - px) >> 2) << 2);
+                psf_render_span(ctx, pl, py, px, endg, fast_opaque, n_comp, y_center, row_off, du, dv);
+                px = endg;
+            }
+        }
+        for (; px + 4 <= px_b; px += 4) {
             uint8_t m4[4] = {255, 255, 255, 255};
             if (cm) {
                 if (!clip_y_ok || px + 3 >= cw) {
@@ -5135,21 +5602,49 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
             }
         }
 
-        for (; px < w; px++) {
+        for (; px < px_b; px++) {
             render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, n_comp);
         }
     }
 }
 
+/* Work-stealing unit: 64 four-pixel groups (256 pixels) of one row. Finer
+ * than whole rows so the slow tail of an uneven shading stays small. */
+#define SH1_TILE_GROUPS 64
+
 static void *sh1_worker(void *arg) {
     sh_type1_ctx *ctx = ((sh_type1_job *)arg)->ctx;
-    int h = ctx->surf->h;
+    const bp_surface *surf = ctx->surf;
+    int h = surf->h;
+    int w = surf->w;
+    /* The integrated integer recurrence in bp_int_shade.h always paints a
+     * whole row, so that path keeps row-granular tasks. */
+    bool whole_row = (w > 0) && !ctx->clip_mask && !ctx->has_bbox && ctx->n_funcs == 1 &&
+                     ctx->funcs[0] && ctx->funcs[0]->kind == BP_FUNC_TYPE4 &&
+                     ctx->funcs[0]->u.t4.prog && ctx->funcs[0]->u.t4.prog->bias;
+    if (whole_row) {
+        for (;;) {
+            int py = __atomic_fetch_add(&ctx->next_y, 1, __ATOMIC_RELAXED);
+            if (py >= h) break;
+            render_sh1_row_span(ctx, py, 0, w);
+        }
+        return NULL;
+    }
+    int ngroups = (w + 3) / 4;
+    int ntiles = (ngroups > 0) ? ((ngroups + SH1_TILE_GROUPS - 1) / SH1_TILE_GROUPS) : 1;
+    unsigned long long total = (unsigned long long)h * (unsigned long long)ntiles;
     for (;;) {
-        int y0 = __atomic_fetch_add(&ctx->next_y, 2, __ATOMIC_RELAXED);
-        if (y0 >= h) break;
-        int y1 = y0 + 2;
-        if (y1 > h) y1 = h;
-        render_sh1_rows(ctx, y0, y1);
+        unsigned long long t = __atomic_fetch_add(&ctx->next_tile, 1ULL, __ATOMIC_RELAXED);
+        if (t >= total) break;
+        int py = (int)(t / (unsigned long long)ntiles);
+        int tg = (int)(t % (unsigned long long)ntiles);
+        int g0 = tg * SH1_TILE_GROUPS;
+        int g1 = g0 + SH1_TILE_GROUPS;
+        if (g1 > ngroups) g1 = ngroups;
+        int px0 = g0 * 4;
+        int px1 = g1 * 4;
+        if (px1 > w) px1 = w;
+        if (px0 < px1) render_sh1_row_span(ctx, py, px0, px1);
     }
     return NULL;
 }
@@ -5274,11 +5769,14 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     if (nt > 64) nt = 64;
 
     if (nt <= 1 || surf->h < 32) {
-        render_sh1_rows(&ctx, 0, surf->h);
+        for (int py = 0; py < surf->h; py++) {
+            render_sh1_row_span(&ctx, py, 0, surf->w);
+        }
     } else {
         pthread_t threads[64];
         sh_type1_job job = { &ctx };
         ctx.next_y = 0;
+        ctx.next_tile = 0ULL;
         int spawned = 0;
         for (int t = 0; t < nt - 1; t++) {
             if (pthread_create(&threads[t], NULL, sh1_worker, &job) == 0) {

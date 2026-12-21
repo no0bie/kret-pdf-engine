@@ -152,20 +152,47 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2,
             double dx = f.x3 - f.x0;
             double dy = f.y3 - f.y0;
             double d2 = dx * dx + dy * dy;
-            double dist1, dist2;
-            if (d2 < 1e-18) {
-                dist1 = hypot(f.x1 - f.x0, f.y1 - f.y0);
-                dist2 = hypot(f.x2 - f.x0, f.y2 - f.y0);
-            } else {
-                double len = sqrt(d2);
-                double inv_len = 1.0 / len;
-                double ux = dx * inv_len;
-                double uy = dy * inv_len;
-                dist1 = pt_to_seg_dist(f.x1, f.y1, f.x0, f.y0, f.x3, f.y3, ux, uy, len);
-                dist2 = pt_to_seg_dist(f.x2, f.y2, f.x0, f.y0, f.x3, f.y3, ux, uy, len);
+            bool decided = false;
+            if (d2 >= 1e-18) {
+                /* Fast test: when both control points project inside the chord,
+                 * their distance to the chord is |cross|/len, so the flatness
+                 * test is cross^2 <= flatness^2 * d2 without any sqrt/div.
+                 * Only decide when clearly away from the threshold; otherwise
+                 * (or when a projection falls outside the chord) fall through
+                 * to the exact distance computation. */
+                double v1x = f.x1 - f.x0, v1y = f.y1 - f.y0;
+                double v2x = f.x2 - f.x0, v2y = f.y2 - f.y0;
+                double dot1 = v1x * dx + v1y * dy;
+                double dot2 = v2x * dx + v2y * dy;
+                if (dot1 >= 0.0 && dot1 <= d2 && dot2 >= 0.0 && dot2 <= d2) {
+                    double c1 = v1x * dy - v1y * dx;
+                    double c2 = v2x * dy - v2y * dx;
+                    double lim = (flatness * flatness) * d2;
+                    double s1 = c1 * c1, s2 = c2 * c2;
+                    const double eps = 1e-5;
+                    if (s1 <= lim * (1.0 - eps) && s2 <= lim * (1.0 - eps)) {
+                        flat = true; decided = true;
+                    } else if (s1 >= lim * (1.0 + eps) || s2 >= lim * (1.0 + eps)) {
+                        decided = true; /* not flat */
+                    }
+                }
             }
-            if (dist1 <= flatness && dist2 <= flatness) {
-                flat = true;
+            if (!decided) {
+                double dist1, dist2;
+                if (d2 < 1e-18) {
+                    dist1 = hypot(f.x1 - f.x0, f.y1 - f.y0);
+                    dist2 = hypot(f.x2 - f.x0, f.y2 - f.y0);
+                } else {
+                    double len = sqrt(d2);
+                    double inv_len = 1.0 / len;
+                    double ux = dx * inv_len;
+                    double uy = dy * inv_len;
+                    dist1 = pt_to_seg_dist(f.x1, f.y1, f.x0, f.y0, f.x3, f.y3, ux, uy, len);
+                    dist2 = pt_to_seg_dist(f.x2, f.y2, f.x0, f.y0, f.x3, f.y3, ux, uy, len);
+                }
+                if (dist1 <= flatness && dist2 <= flatness) {
+                    flat = true;
+                }
             }
         }
 
@@ -2219,11 +2246,36 @@ static int cmp_act_x_qsort(const void *a, const void *b) {
     return 0;
 }
 
+/* A y-monotone outline produces two sorted chains in cyclic path order.
+ * Verify before committing: holes and non-monotone paths may need qsort. */
+static bool merge_edge_chains(bp_edge *edges, int n) {
+    bp_edge tmp[512];
+    if (n > 512) return false;
+    int lo = 0;
+    for (int i = 1; i < n; i++) if (edges[i].ymin < edges[lo].ymin) lo = i;
+    int hi = lo ? lo - 1 : n - 1;
+    for (int i = 0; i < n; i++) {
+        if (edges[lo].ymin <= edges[hi].ymin) {
+            tmp[i] = edges[lo];
+            if (++lo == n) lo = 0;
+        } else {
+            tmp[i] = edges[hi];
+            if (--hi < 0) hi = n - 1;
+        }
+        if (i && tmp[i].ymin < tmp[i-1].ymin) return false;
+    }
+    memcpy(edges, tmp, (size_t)n * sizeof(*edges));
+    return true;
+}
+
 static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
                                          int surf_w, int clip_y0, int clip_y1,
                                          int *out_len, int *out_y0, int *out_y1,
-                                         int **out_left_w) {
+                                         int **out_left_w,
+                                         bp_edge *scratch, int scratch_cap,
+                                         bool *out_heap) {
     if (out_left_w) *out_left_w = NULL;
+    if (out_heap) *out_heap = true;
     int max_edges = path->pt_len + path->sub_len;
     if (max_edges <= 0 || clip_y0 >= clip_y1 || surf_w <= 0) {
         *out_len = 0;
@@ -2236,7 +2288,15 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
         int est = max_edges / 4 + 4096;
         if (est < edge_cap) edge_cap = est;
     }
-    bp_edge *edges = (bp_edge *)malloc((size_t)edge_cap * sizeof(bp_edge));
+    bool owned = true;
+    bp_edge *edges;
+    if (scratch && scratch_cap >= max_edges) {
+        edges = scratch;
+        edge_cap = max_edges;
+        owned = false;
+    } else {
+        edges = (bp_edge *)malloc((size_t)edge_cap * sizeof(bp_edge));
+    }
     if (!edges) {
         *out_len = 0;
         return NULL;
@@ -2315,6 +2375,11 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
                             }
                         } else {
                             if (ne == edge_cap) {
+                                if (!owned) {
+                                    if (left_diff) free(left_diff);
+                                    *out_len = 0;
+                                    return NULL;
+                                }
                                 int ncap = edge_cap + (edge_cap >> 1) + 4096;
                                 if (ncap > max_edges) ncap = max_edges;
                                 bp_edge *nb = (bp_edge *)realloc(edges, (size_t)ncap * sizeof(bp_edge));
@@ -2368,7 +2433,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
     }
 
     if (ne == 0 && !any_left_nonzero) {
-        free(edges);
+        if (owned) free(edges);
         free(left_diff);
         *out_len = 0;
         *out_y0 = 0;
@@ -2377,11 +2442,13 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
     }
 
     if (ne > 1) {
-        qsort(edges, (size_t)ne, sizeof(bp_edge), cmp_edge_ymin);
+        if (ne < 16 || !merge_edge_chains(edges, ne))
+            qsort(edges, (size_t)ne, sizeof(bp_edge), cmp_edge_ymin);
     } else if (ne == 0) {
-        free(edges);
+        if (owned) free(edges);
         edges = NULL;
     }
+    if (out_heap) *out_heap = owned;
     int y0 = (int)floor(global_ymin);
     int y1 = (int)ceil(global_ymax);
     if (y0 < clip_y0) y0 = clip_y0;
@@ -2397,7 +2464,8 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
 static bp_edge *build_clipped_edges(const bp_path *path, bp_mat ctm, int w, int h,
                                     int *out_len, int *out_y0, int *out_y1,
                                     int **out_left_w) {
-    return build_clipped_edges_band(path, ctm, w, 0, h, out_len, out_y0, out_y1, out_left_w);
+    return build_clipped_edges_band(path, ctm, w, 0, h, out_len, out_y0, out_y1, out_left_w,
+                                    NULL, 0, NULL);
 }
 
 typedef struct scanline_fill_task {
@@ -2710,7 +2778,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         int ne = 0, y0 = 0, y1 = 0;
         int *left_w = NULL;
         bp_edge *edges = build_clipped_edges_band(path, ctm, surf->w, clip_y0, clip_y1,
-                                                  &ne, &y0, &y1, &left_w);
+                                                  &ne, &y0, &y1, &left_w, NULL, 0, NULL);
         if ((!edges && !left_w) || y0 >= y1) {
             free(edges);
             free(left_w);
@@ -2757,6 +2825,514 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         free(edges);
         free(left_w);
     }
+}
+
+/* A single span per subsample needs no width-sized coverage buffer.
+ * Evaluate only the uncertain pixels between the union and intersection
+ * of the four spans. Keep the same float additions as scanline_fill_worker. */
+static inline bool clip_contains_px(const double l[4], const double r[4], int x) {
+    /* Sum the four float-rounded sample overlaps exactly in double first.
+     * The step-by-step float sum differs from that total by well under 1e-5,
+     * so only values right at the 2.0 threshold need the stored float sum. */
+    double exact = 0.0;
+    for (int k = 0; k < 4; k++) {
+        double a = l[k] > x ? l[k] : x;
+        double b = r[k] < x + 1 ? r[k] : x + 1;
+        if (b > a) exact += (double)(float)(b - a);
+    }
+    if (exact > 2.00002) return true;
+    if (exact < 1.99998) return false;
+    /* The reference stores the sum after each sample, even under fast-math. */
+    volatile float sum = 0;
+    for (int k = 0; k < 4; k++) {
+        double a = l[k] > x ? l[k] : x;
+        double b = r[k] < x + 1 ? r[k] : x + 1;
+        if (b > a) sum += (float)(b - a);
+    }
+    return sum >= 2.0f;
+}
+
+static void clip_retire(uint8_t *mask, uint8_t *dst, int lo, int hi, const uint8_t *prev) {
+    if (lo >= hi) return;
+    if (prev) for (int i = lo; i < hi; i++) {
+        if (mask[i]) memcpy(dst + (size_t)i * 4, prev, 4);
+    }
+    memset(mask + lo, 0, (size_t)(hi - lo));
+}
+
+static bool clip_row_general(const bp_edge *edges, const int *active, int n, const int *left,
+                             int w, int y, bool even_odd, int a, int b,
+                             int *out_lo, int *out_hi) {
+    double l[4], r[4], outer_l = b, outer_r = a, inner_l = a, inner_r = b;
+    for (int k = 0; k < 4; k++) {
+        double ys = y + 0.125 + k * 0.25;
+        int wind = left ? left[4*y + k] : 0;
+        double x[2]; int dir[2], hits = 0;
+        for (int j = 0; j < n; j++) {
+            const bp_edge *e = &edges[active[j]];
+            if (e->ymin > ys || ys >= bp_edge_ymax(e)) continue;
+            double ex = e->x0 + (ys - e->ymin) * e->dx_dy;
+            if (ex <= 0) wind += bp_edge_dir(e);
+            else if (ex < w) {
+                if (hits == 2) return false;
+                x[hits] = (float)ex; /* Match bp_act_x precision. */
+                dir[hits++] = bp_edge_dir(e);
+            }
+        }
+        bool inside = even_odd ? (wind & 1) : wind != 0;
+        if (hits == 2) {
+            if (inside || dir[0] == dir[1]) return false;
+            l[k] = fmin(x[0], x[1]); r[k] = fmax(x[0], x[1]);
+        } else if (hits == 1) {
+            if (inside && !even_odd && wind + dir[0] != 0) return false;
+            l[k] = inside ? 0 : x[0]; r[k] = inside ? x[0] : w;
+        } else {
+            l[k] = 0; r[k] = inside ? w : 0;
+        }
+        if (r[k] > l[k]) {
+            outer_l = fmin(outer_l, l[k]); outer_r = fmax(outer_r, r[k]);
+        }
+        inner_l = fmax(inner_l, l[k]); inner_r = fmin(inner_r, r[k]);
+    }
+    if (inner_l <= a && inner_r >= b) { *out_lo = a; *out_hi = b; return true; }
+    int lo = (int)outer_l, hi = (int)ceil(outer_r);
+    if (lo < a) lo = a;
+    if (hi > b) hi = b;
+    if (hi <= lo) { *out_lo = a; *out_hi = a; return true; }
+    while (lo < hi && !clip_contains_px(l, r, lo)) lo++;
+    while (hi > lo && !clip_contains_px(l, r, hi-1)) hi--;
+    if (ceil(inner_l) >= floor(inner_r)) {
+        for (int i = lo+1; i < hi-1; i++) if (!clip_contains_px(l, r, i)) return false;
+    }
+    *out_lo = lo; *out_hi = hi;
+    return true;
+}
+
+/* Exact per-row semantics of the original shrink step (linear fast path then
+ * general four-subsample path). Used for rows where the linear run test does
+ * not hold; the caller guarantees active[] holds every edge active at y. */
+
+/* Fast general-row evaluation for the common simple case: at each of the four
+ * sub-scanlines every crossing lies strictly inside the clip box, there are
+ * exactly two crossings with opposite directions, and none sits left of x=0
+ * (so the winding at x=0 is zero). Produces the exact same l[]/r[] spans and
+ * span decisions as clip_row_general; returns false to request the fully
+ * general path whenever any sub-scanline deviates. */
+static bool clip_row_fastgen(const bp_edge *edges, const int *active, int n,
+                             int w, int y, int a, int b,
+                             int *out_lo, int *out_hi) {
+    double l[4], r[4];
+    double dw = (double)w;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    /* Four subsample scanlines evaluated together against every active edge:
+     * the common simple-span case needs two interior crossings with opposite
+     * directions per scanline; anything else falls back to the general row. */
+    {
+        double ysa[2] = { (double)y + 0.125, (double)y + 0.375 };
+        double ysb[2] = { (double)y + 0.625, (double)y + 0.875 };
+        float64x2_t ys01 = vld1q_f64(ysa), ys23 = vld1q_f64(ysb);
+        float64x2_t zero = vdupq_n_f64(0.0), wv = vdupq_n_f64(dw);
+        float64x2_t pov = vdupq_n_f64(INFINITY), nov = vdupq_n_f64(-INFINITY);
+        float64x2_t xmin01 = pov, xmin23 = pov, xmax01 = nov, xmax23 = nov;
+        float64x2_t cnt01 = zero, cnt23 = zero, dsum01 = zero, dsum23 = zero;
+        float64x2_t onev = vdupq_n_f64(1.0);
+        uint64x2_t bad01 = vdupq_n_u64(0), bad23 = vdupq_n_u64(0);
+        for (int j = 0; j < n; j++) {
+            const bp_edge *e = &edges[active[j]];
+            float64x2_t x0 = vdupq_n_f64((double)e->x0);
+            float64x2_t dx = vdupq_n_f64((double)e->dx_dy);
+            float64x2_t ym = vdupq_n_f64((double)e->ymin);
+            float64x2_t ymaxv = vdupq_n_f64(bp_edge_ymax(e));
+            float64x2_t ex01 = vfmaq_f64(x0, vsubq_f64(ys01, ym), dx);
+            float64x2_t ex23 = vfmaq_f64(x0, vsubq_f64(ys23, ym), dx);
+            uint64x2_t ok01 = vandq_u64(vcleq_f64(ym, ys01), vcltq_f64(ys01, ymaxv));
+            uint64x2_t ok23 = vandq_u64(vcleq_f64(ym, ys23), vcltq_f64(ys23, ymaxv));
+            uint64x2_t out01 = vorrq_u64(vcleq_f64(ex01, zero), vcgeq_f64(ex01, wv));
+            uint64x2_t out23 = vorrq_u64(vcleq_f64(ex23, zero), vcgeq_f64(ex23, wv));
+            bad01 = vorrq_u64(bad01, vandq_u64(ok01, out01));
+            bad23 = vorrq_u64(bad23, vandq_u64(ok23, out23));
+            xmin01 = vminq_f64(xmin01, vbslq_f64(ok01, ex01, pov));
+            xmin23 = vminq_f64(xmin23, vbslq_f64(ok23, ex23, pov));
+            xmax01 = vmaxq_f64(xmax01, vbslq_f64(ok01, ex01, nov));
+            xmax23 = vmaxq_f64(xmax23, vbslq_f64(ok23, ex23, nov));
+            cnt01 = vaddq_f64(cnt01, vbslq_f64(ok01, onev, zero));
+            cnt23 = vaddq_f64(cnt23, vbslq_f64(ok23, onev, zero));
+            float64x2_t dv = vdupq_n_f64((double)bp_edge_dir(e));
+            dsum01 = vaddq_f64(dsum01, vbslq_f64(ok01, dv, zero));
+            dsum23 = vaddq_f64(dsum23, vbslq_f64(ok23, dv, zero));
+        }
+        uint64x2_t bad = vorrq_u64(bad01, bad23);
+        if (vgetq_lane_u64(bad, 0) | vgetq_lane_u64(bad, 1)) return false;
+        if (vgetq_lane_f64(cnt01, 0) != 2.0 || vgetq_lane_f64(cnt01, 1) != 2.0 ||
+            vgetq_lane_f64(cnt23, 0) != 2.0 || vgetq_lane_f64(cnt23, 1) != 2.0) return false;
+        if (vgetq_lane_f64(dsum01, 0) != 0.0 || vgetq_lane_f64(dsum01, 1) != 0.0 ||
+            vgetq_lane_f64(dsum23, 0) != 0.0 || vgetq_lane_f64(dsum23, 1) != 0.0) return false;
+        float lf[4], rf[4];
+        vst1q_f32(lf, vcombine_f32(vcvt_f32_f64(xmin01), vcvt_f32_f64(xmin23)));
+        vst1q_f32(rf, vcombine_f32(vcvt_f32_f64(xmax01), vcvt_f32_f64(xmax23)));
+        for (int k = 0; k < 4; k++) { l[k] = lf[k]; r[k] = rf[k]; }
+    }
+#else
+    for (int k = 0; k < 4; k++) {
+        double ys = y + 0.125 + k * 0.25;
+        int hits = 0;
+        double x0 = 0.0, x1 = 0.0;
+        int d0 = 0, d1 = 0;
+        for (int j = 0; j < n; j++) {
+            const bp_edge *e = &edges[active[j]];
+            if (e->ymin > ys || ys >= bp_edge_ymax(e)) continue;
+            double ex = e->x0 + (ys - e->ymin) * e->dx_dy;
+            if (!(ex > 0.0) || !(ex < dw)) return false;
+            if (hits == 2) return false;
+            if (hits == 0) { x0 = (float)ex; d0 = bp_edge_dir(e); }
+            else { x1 = (float)ex; d1 = bp_edge_dir(e); }
+            hits++;
+        }
+        if (hits != 2 || d0 == d1) return false;
+        l[k] = fmin(x0, x1);
+        r[k] = fmax(x0, x1);
+    }
+#endif
+    double outer_l = b, outer_r = a, inner_l = a, inner_r = b;
+    for (int k = 0; k < 4; k++) {
+        if (r[k] > l[k]) {
+            outer_l = fmin(outer_l, l[k]);
+            outer_r = fmax(outer_r, r[k]);
+        }
+        inner_l = fmax(inner_l, l[k]);
+        inner_r = fmin(inner_r, r[k]);
+    }
+    if (inner_l <= a && inner_r >= b) { *out_lo = a; *out_hi = b; return true; }
+    int lo = (int)outer_l, hi = (int)ceil(outer_r);
+    if (lo < a) lo = a;
+    if (hi > b) hi = b;
+    if (hi <= lo) { *out_lo = a; *out_hi = a; return true; }
+    while (lo < hi && !clip_contains_px(l, r, lo)) lo++;
+    while (hi > lo && !clip_contains_px(l, r, hi - 1)) hi--;
+    if (ceil(inner_l) >= floor(inner_r)) {
+        for (int i = lo + 1; i < hi - 1; i++) {
+            if (!clip_contains_px(l, r, i)) return false;
+        }
+    }
+    *out_lo = lo; *out_hi = hi;
+    return true;
+}
+
+static bool clip_row_orig(const bp_edge *edges, const int *active, int n, const int *left,
+                          int w, int y, bool even_odd, int a, int b,
+                          int *out_lo, int *out_hi) {
+    if (n == 2 && !left) {
+        const bp_edge *p = &edges[active[0]], *q = &edges[active[1]];
+        if (p->ymin <= y + 0.125 && q->ymin <= y + 0.125 &&
+            bp_edge_ymax(p) > y + 0.875 && bp_edge_ymax(q) > y + 0.875 &&
+            bp_edge_dir(p) != bp_edge_dir(q)) {
+            double px = p->x0 + (y + 0.125 - p->ymin) * p->dx_dy;
+            double qx = q->x0 + (y + 0.125 - q->ymin) * q->dx_dy;
+            if (px > qx) {
+                const bp_edge *tmp = p; p = q; q = tmp;
+                double t = px; px = qx; qx = t;
+            }
+            double end_p = p->x0 + (y + 0.875 - p->ymin) * p->dx_dy;
+            double end_q = q->x0 + (y + 0.875 - q->ymin) * q->dx_dy;
+            if (px <= a && qx >= b && end_p <= a && end_q >= b) { *out_lo = a; *out_hi = b; return true; }
+            if (fmax(px, end_p) <= a + 1 && fmin(qx, end_q) >= b - 1 && b - a >= 3) {
+                double l[4], r[4];
+                for (int k = 0; k < 4; k++) {
+                    double ys = y + 0.125 + k * 0.25;
+                    l[k] = (float)(p->x0 + (ys - p->ymin) * p->dx_dy);
+                    r[k] = (float)(q->x0 + (ys - q->ymin) * q->dx_dy);
+                }
+                int nlo = a, nhi = b;
+                if (!clip_contains_px(l, r, a)) nlo = a + 1;
+                if (!clip_contains_px(l, r, b - 1)) nhi = b - 1;
+                *out_lo = nlo; *out_hi = nhi;
+                return true;
+            }
+        }
+    }
+    if (!left && n <= 8 && clip_row_fastgen(edges, active, n, w, y, a, b, out_lo, out_hi)) {
+        return true;
+    }
+    return clip_row_general(edges, active, n, left, w, y, even_odd, a, b, out_lo, out_hi);
+}
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+/* Evaluate an edge's x at four consecutive rows (yy..yy+3) plus `off`,
+ * returning the two double pairs and their float32x4 casts. */
+static inline void clip_eval_edge4(const bp_edge *e, int yy, double off,
+                                   float64x2_t *d01, float64x2_t *d23) {
+    float64x2_t x0 = vdupq_n_f64((double)e->x0);
+    float64x2_t dx = vdupq_n_f64((double)e->dx_dy);
+    float64x2_t ym = vdupq_n_f64((double)e->ymin);
+    double ys01[2] = { (double)yy + off, (double)yy + 1.0 + off };
+    double ys23[2] = { (double)yy + 2.0 + off, (double)yy + 3.0 + off };
+    float64x2_t y01 = vsubq_f64(vld1q_f64(ys01), ym);
+    float64x2_t y23 = vsubq_f64(vld1q_f64(ys23), ym);
+    *d01 = vfmaq_f64(x0, y01, dx);
+    *d23 = vfmaq_f64(x0, y23, dx);
+}
+
+static inline int clip_bad64(uint64x2_t m) {
+    return (int)((vgetq_lane_u64(m, 0) | vgetq_lane_u64(m, 1)) != 0);
+}
+
+/* Four consecutive rows under the two-edge linear fast path. Decides whether
+ * each row's span shrinks by a pixel at either end. Returns false (and stores
+ * nothing) unless every row is away from the thresholds, in which case the
+ * caller runs the exact scalar code for those rows. */
+static bool clip_rows_heavy4_neon(const bp_clip_row *rows, int yy,
+                                  const bp_edge *L, const bp_edge *Rt, int *out) {
+    int32x4x2_t ab = vld2q_s32((const int32_t *)(rows + yy));
+    int32x4_t alo = ab.val[0], bhi = ab.val[1];
+    if (vminvq_u32(vcgtq_s32(bhi, alo)) != 0xFFFFFFFFu) return false;
+    float64x2_t px01, px23, ep01, ep23, qx01, qx23, eq01, eq23;
+    clip_eval_edge4(L, yy, 0.125, &px01, &px23);
+    clip_eval_edge4(L, yy, 0.875, &ep01, &ep23);
+    clip_eval_edge4(Rt, yy, 0.125, &qx01, &qx23);
+    clip_eval_edge4(Rt, yy, 0.875, &eq01, &eq23);
+    float64x2_t a01 = vcvtq_f64_s64(vmovl_s32(vget_low_s32(alo)));
+    float64x2_t a23 = vcvtq_f64_s64(vmovl_s32(vget_high_s32(alo)));
+    float64x2_t b01 = vcvtq_f64_s64(vmovl_s32(vget_low_s32(bhi)));
+    float64x2_t b23 = vcvtq_f64_s64(vmovl_s32(vget_high_s32(bhi)));
+    float64x2_t one = vdupq_n_f64(1.0);
+    float64x2_t eps = vdupq_n_f64(1e-9);
+    float64x2_t three = vdupq_n_f64(3.0);
+    float64x2_t d1_01 = vsubq_f64(vaddq_f64(a01, one), vmaxq_f64(px01, ep01));
+    float64x2_t d1_23 = vsubq_f64(vaddq_f64(a23, one), vmaxq_f64(px23, ep23));
+    float64x2_t d2_01 = vsubq_f64(vminq_f64(qx01, eq01), vsubq_f64(b01, one));
+    float64x2_t d2_23 = vsubq_f64(vminq_f64(qx23, eq23), vsubq_f64(b23, one));
+    float64x2_t d3_01 = vsubq_f64(vsubq_f64(b01, a01), three);
+    float64x2_t d3_23 = vsubq_f64(vsubq_f64(b23, a23), three);
+    uint64x2_t bad = vorrq_u64(vcltq_f64(d1_01, eps), vcltq_f64(d1_23, eps));
+    bad = vorrq_u64(bad, vorrq_u64(vcltq_f64(d2_01, eps), vcltq_f64(d2_23, eps)));
+    bad = vorrq_u64(bad, vorrq_u64(vcltq_f64(d3_01, vdupq_n_f64(0.0)), vcltq_f64(d3_23, vdupq_n_f64(0.0))));
+    if (clip_bad64(bad)) return false;
+    float32x4_t l0 = vcombine_f32(vcvt_f32_f64(px01), vcvt_f32_f64(px23));
+    float32x4_t l3 = vcombine_f32(vcvt_f32_f64(ep01), vcvt_f32_f64(ep23));
+    float32x4_t r0 = vcombine_f32(vcvt_f32_f64(qx01), vcvt_f32_f64(qx23));
+    float32x4_t r3 = vcombine_f32(vcvt_f32_f64(eq01), vcvt_f32_f64(eq23));
+    float64x2_t t01, t23;
+    clip_eval_edge4(L, yy, 0.375, &t01, &t23);
+    float32x4_t l1 = vcombine_f32(vcvt_f32_f64(t01), vcvt_f32_f64(t23));
+    clip_eval_edge4(L, yy, 0.625, &t01, &t23);
+    float32x4_t l2 = vcombine_f32(vcvt_f32_f64(t01), vcvt_f32_f64(t23));
+    clip_eval_edge4(Rt, yy, 0.375, &t01, &t23);
+    float32x4_t r1 = vcombine_f32(vcvt_f32_f64(t01), vcvt_f32_f64(t23));
+    clip_eval_edge4(Rt, yy, 0.625, &t01, &t23);
+    float32x4_t r2 = vcombine_f32(vcvt_f32_f64(t01), vcvt_f32_f64(t23));
+    float32x4_t af = vcvtq_f32_s32(alo), bf = vcvtq_f32_s32(bhi);
+    float32x4_t ones = vdupq_n_f32(1.0f), zeros = vdupq_n_f32(0.0f), two = vdupq_n_f32(2.0f);
+    float32x4_t a1 = vaddq_f32(af, ones);
+    float32x4_t sa = vmaxq_f32(vsubq_f32(a1, vmaxq_f32(l0, af)), zeros);
+    sa = vaddq_f32(sa, vmaxq_f32(vsubq_f32(a1, vmaxq_f32(l1, af)), zeros));
+    sa = vaddq_f32(sa, vmaxq_f32(vsubq_f32(a1, vmaxq_f32(l2, af)), zeros));
+    sa = vaddq_f32(sa, vmaxq_f32(vsubq_f32(a1, vmaxq_f32(l3, af)), zeros));
+    float32x4_t bm1 = vsubq_f32(bf, ones);
+    float32x4_t sb = vmaxq_f32(vsubq_f32(vminq_f32(r0, bf), bm1), zeros);
+    sb = vaddq_f32(sb, vmaxq_f32(vsubq_f32(vminq_f32(r1, bf), bm1), zeros));
+    sb = vaddq_f32(sb, vmaxq_f32(vsubq_f32(vminq_f32(r2, bf), bm1), zeros));
+    sb = vaddq_f32(sb, vmaxq_f32(vsubq_f32(vminq_f32(r3, bf), bm1), zeros));
+    float32x4_t meps = vdupq_n_f32(2e-3f);
+    uint32x4_t near = vorrq_u32(vcltq_f32(vabsq_f32(vsubq_f32(sa, two)), meps),
+                                vcltq_f32(vabsq_f32(vsubq_f32(sb, two)), meps));
+    if ((vgetq_lane_u32(near, 0) | vgetq_lane_u32(near, 1) |
+         vgetq_lane_u32(near, 2) | vgetq_lane_u32(near, 3)) != 0) return false;
+    int32x4_t inca = vreinterpretq_s32_u32(vandq_u32(vcltq_f32(sa, two), vdupq_n_u32(1u)));
+    int32x4_t incb = vreinterpretq_s32_u32(vandq_u32(vcltq_f32(sb, two), vdupq_n_u32(1u)));
+    int32x4_t nlo = vaddq_s32(alo, inca);
+    int32x4_t nhi = vsubq_s32(bhi, incb);
+    vst1q_s32(out, nlo);
+    vst1q_s32(out + 4, nhi);
+    return true;
+}
+#else
+static bool clip_rows_heavy4_neon(const bp_clip_row *rows, int yy,
+                                  const bp_edge *L, const bp_edge *Rt, int *out) {
+    (void)rows; (void)yy; (void)L; (void)Rt; (void)out;
+    return false;
+}
+#endif
+
+bool bp_clip_shrink(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask,
+                    bp_surface *surf, bp_clip_row *rows, const uint8_t *previous,
+                    int *act_y0, int *act_y1) {
+    int w = surf->w, h = surf->h, ne = 0, y0 = 0, y1 = 0, *left = NULL;
+    int A0 = *act_y0, A1 = *act_y1;
+    if (A0 < 0) A0 = 0;
+    if (A1 > h) A1 = h;
+    /* An already empty clip is the intersection of nothing: intersecting it
+     * with any further path stays empty and the mask is already all zero. */
+    if (A0 >= A1) { *act_y0 = 0; *act_y1 = 0; return true; }
+    /* Per-thread scratch for the common moderate-sized clip path avoids a
+     * malloc/free pair per clip; larger paths still allocate on the heap. */
+    static _Thread_local bp_edge clip_scratch_edges[512];
+    bool edges_heap = false;
+    bp_edge *edges = build_clipped_edges_band(path, ctm, w, 0, h, &ne, &y0, &y1, &left,
+                                              clip_scratch_edges, 512, &edges_heap);
+    if (!edges && !left) return false;
+    /* Changed rows are staged in a compact list (rows + h, two entries per row:
+     * {y, new_lo}, {new_hi, 0}) so an unsupported shape falls back without side
+     * effects and unchanged rows are never rescanned. */
+    bp_clip_row *dirty = rows + h;
+    int ndirty = 0;
+    int ei = 0, active[8], n = 0;
+    int lo_y = y0 > A0 ? y0 : A0;
+    int hi_y = y1 < A1 ? y1 : A1;
+    /* Rows of the current clip outside the new path's vertical band become empty. */
+    {
+        int c0 = lo_y < A1 ? lo_y : A1;
+        for (int yy = A0; yy < c0; yy++) {
+            if (rows[yy].lo < rows[yy].hi) {
+                dirty[2*ndirty] = (bp_clip_row){yy, rows[yy].lo};
+                dirty[2*ndirty+1] = (bp_clip_row){rows[yy].lo, 0};
+                ndirty++;
+            }
+        }
+    }
+    int y = lo_y;
+    while (y < hi_y) {
+        int keep = 0;
+        for (int j = 0; j < n; j++) if (bp_edge_ymax(&edges[active[j]]) > y) active[keep++] = active[j];
+        n = keep;
+        while (ei < ne && edges[ei].ymin < y + 1) {
+            if (bp_edge_ymax(&edges[ei]) > y) {
+                if (n == 8) goto fallback;
+                active[n++] = ei;
+            }
+            ei++;
+        }
+        /* Number of consecutive rows over which the active edge set is unchanged. */
+        int R = hi_y - y;
+        if (ei < ne) {
+            double t = edges[ei].ymin;
+            int ya = t >= (double)hi_y ? hi_y : (int)floor(t);
+            if (ya > y) { int r = ya - y; if (r < R) R = r; }
+        }
+        for (int j = 0; j < n; j++) {
+            double ym = bp_edge_ymax(&edges[active[j]]);
+            int yr = ym >= (double)hi_y ? hi_y : (int)ceil(ym);
+            if (yr > y) { int r = yr - y; if (r < R) R = r; }
+        }
+        if (R < 1) R = 1;
+        if (n == 2 && !left) {
+            const bp_edge *pp = &edges[active[0]], *qq = &edges[active[1]];
+            if (bp_edge_dir(pp) != bp_edge_dir(qq) &&
+                pp->ymin <= y + 0.125 && qq->ymin <= y + 0.125 &&
+                bp_edge_ymax(pp) > y + R - 0.125 && bp_edge_ymax(qq) > y + R - 0.125) {
+                double yy_top = y + 0.125, yy_bot = y + R - 0.125;
+                double px0 = pp->x0 + (yy_top - pp->ymin) * pp->dx_dy;
+                double qx0 = qq->x0 + (yy_top - qq->ymin) * qq->dx_dy;
+                double px1 = pp->x0 + (yy_bot - pp->ymin) * pp->dx_dy;
+                double qx1 = qq->x0 + (yy_bot - qq->ymin) * qq->dx_dy;
+                if (px0 != qx0 && px1 != qx1 && ((px0 < qx0) == (px1 < qx1))) {
+                    const bp_edge *L = pp, *Rt = qq;
+                    if (!(px0 < qx0)) { L = qq; Rt = pp; }
+                    int yend = y + R;
+                    int yy = y;
+                    while (yy < yend) {
+                        int blk = yend - yy;
+                        if (blk > 16) blk = 16;
+                        /* Linear left edge never reaches min_a and the right
+                         * edge never falls below max_b across this block:
+                         * every active row is contained, nothing changes. */
+                        double plo = L->x0 + (yy + 0.125 - L->ymin) * L->dx_dy;
+                        double phi = L->x0 + (yy + blk - 0.125 - L->ymin) * L->dx_dy;
+                        double pmax = plo > phi ? plo : phi;
+                        double qlo = Rt->x0 + (yy + 0.125 - Rt->ymin) * Rt->dx_dy;
+                        double qhi = Rt->x0 + (yy + blk - 0.125 - Rt->ymin) * Rt->dx_dy;
+                        double qmin = qlo < qhi ? qlo : qhi;
+                        int min_a = 0x7fffffff, max_b = -0x7fffffff;
+                        bool any = false;
+                        for (int t = 0; t < blk; t++) {
+                            int ta = rows[yy + t].lo, tb = rows[yy + t].hi;
+                            if (ta >= tb) continue;
+                            any = true;
+                            if (ta < min_a) min_a = ta;
+                            if (tb > max_b) max_b = tb;
+                        }
+                        if (!any) { yy += blk; continue; }
+                        if (pmax <= (double)min_a && qmin >= (double)max_b) { yy += blk; continue; }
+                        for (int t = 0; t < blk; ) {
+                            if (t + 4 <= blk) {
+                                int out4[8];
+                                if (clip_rows_heavy4_neon(rows, yy + t, L, Rt, out4)) {
+                                    for (int u = 0; u < 4; u++) {
+                                        int y2 = yy + t + u;
+                                        int a = rows[y2].lo, b = rows[y2].hi;
+                                        int nlo = out4[u], nhi = out4[4 + u];
+                                        if (nlo != a || nhi != b) {
+                                            dirty[2*ndirty] = (bp_clip_row){y2, nlo};
+                                            dirty[2*ndirty+1] = (bp_clip_row){nhi, 0};
+                                            ndirty++;
+                                        }
+                                    }
+                                    t += 4;
+                                    continue;
+                                }
+                            }
+                            int y2 = yy + t;
+                            int a = rows[y2].lo, b = rows[y2].hi;
+                            if (a < b) {
+                                int nlo = a, nhi = b;
+                                if (!clip_row_orig(edges, active, n, left, w, y2, even_odd, a, b, &nlo, &nhi)) goto fallback;
+                                if (nlo != a || nhi != b) {
+                                    dirty[2*ndirty] = (bp_clip_row){y2, nlo};
+                                    dirty[2*ndirty+1] = (bp_clip_row){nhi, 0};
+                                    ndirty++;
+                                }
+                            }
+                            t++;
+                        }
+                        yy += blk;
+                    }
+                    y = yend;
+                    continue;
+                }
+            }
+        }
+        for (int yy = y; yy < y + R; yy++) {
+            int a = rows[yy].lo, b = rows[yy].hi;
+            if (a >= b) continue;
+            int nlo = a, nhi = b;
+            if (!clip_row_orig(edges, active, n, left, w, yy, even_odd, a, b, &nlo, &nhi)) goto fallback;
+            if (nlo != a || nhi != b) {
+                dirty[2*ndirty] = (bp_clip_row){yy, nlo};
+                dirty[2*ndirty+1] = (bp_clip_row){nhi, 0};
+                ndirty++;
+            }
+        }
+        y += R;
+    }
+    /* Rows below the new path's band become empty. */
+    {
+        int base = lo_y > A0 ? lo_y : A0;
+        int t0 = hi_y > base ? hi_y : base;
+        for (int yy = t0; yy < A1; yy++) {
+            if (rows[yy].lo < rows[yy].hi) {
+                dirty[2*ndirty] = (bp_clip_row){yy, rows[yy].lo};
+                dirty[2*ndirty+1] = (bp_clip_row){rows[yy].lo, 0};
+                ndirty++;
+            }
+        }
+    }
+    for (int i = 0; i < ndirty; i++) {
+        int y2 = dirty[2*i].lo;
+        int nlo = dirty[2*i].hi, nhi = dirty[2*i+1].lo;
+        bp_clip_row old = rows[y2];
+        size_t off = (size_t)y2 * w;
+        clip_retire(mask + off, surf->rgba8_direct + 4*off, old.lo, nlo, previous);
+        clip_retire(mask + off, surf->rgba8_direct + 4*off, nhi, old.hi, previous);
+        rows[y2] = (bp_clip_row){nlo, nhi};
+    }
+    int nA0 = A0, nA1 = A1;
+    while (nA0 < nA1 && rows[nA0].lo >= rows[nA0].hi) nA0++;
+    while (nA1 > nA0 && rows[nA1-1].lo >= rows[nA1-1].hi) nA1--;
+    *act_y0 = nA0; *act_y1 = nA1;
+    if (edges_heap) free(edges);
+    free(left); return true;
+fallback:
+    if (edges_heap) free(edges);
+    free(left); return false;
 }
 
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,

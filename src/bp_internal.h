@@ -622,6 +622,11 @@ int bp_render_shading_type5(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
+int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
+                           bp_mat ctm, const uint8_t *clip_mask,
+                           float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
+int bp_render_shading_mesh_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
+                                 bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
 int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
                                   bp_mat page_ctm, bp_mat fill_ctm,
                                   double rx0, double ry0, double rx1, double ry1,
@@ -747,6 +752,10 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+typedef struct { int lo, hi; } bp_clip_row;
+bool bp_clip_shrink(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask,
+                    bp_surface *surf, bp_clip_row *rows, const uint8_t *previous,
+                    int *act_y0, int *act_y1);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h);
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,

@@ -4165,6 +4165,586 @@ int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh
     return bp_render_shading_type5_impl(doc, arena, sh_stm, ctm, NULL, 1.0f, BP_BM_NORMAL, &dummy, out_rgba8, num_threads);
 }
 
+/* ==================== 2b. Shading Types 4, 6, 7 (Mesh Shadings) ==================== */
+
+#define BP_MESH_MAX_COMPS BP_MAX_CS_COMPS
+#define BP_MESH_LUT_N 1024
+#define BP_MESH_GRID_MAX 48
+
+typedef struct {
+    const uint8_t *p;
+    const uint8_t *end;
+    uint64_t buf;
+    int nbits;
+} bp_mbits;
+
+static inline bool bp_mb_get(bp_mbits *br, int n, uint32_t *out) {
+    if (n <= 0 || n > 32) return false;
+    while (br->nbits < n) {
+        if (br->p >= br->end) return false;
+        br->buf = (br->buf << 8) | (uint64_t)(*br->p++);
+        br->nbits += 8;
+    }
+    br->nbits -= n;
+    uint64_t mask = (n == 32) ? 0xFFFFFFFFULL : ((1ULL << n) - 1ULL);
+    *out = (uint32_t)((br->buf >> br->nbits) & mask);
+    if (br->nbits > 0) br->buf &= (1ULL << br->nbits) - 1ULL;
+    else br->buf = 0;
+    return true;
+}
+
+static inline bool bp_mb_has(const bp_mbits *br) {
+    return br->nbits > 0 || br->p < br->end;
+}
+
+/* Type 4 vertex records occupy a whole number of bytes; padding is discarded. */
+static inline void bp_mb_align(bp_mbits *br) {
+    br->nbits &= ~7;
+    if (br->nbits > 0) br->buf &= (1ULL << br->nbits) - 1ULL;
+    else br->buf = 0;
+}
+
+typedef struct {
+    double dx, dy;                    /* device-space position */
+    double comp[BP_MESH_MAX_COMPS];   /* decoded colour, or parametric t */
+} bp_mesh_vtx;
+
+typedef struct {
+    int bpc, bpcomp, bpflag, ncomp;
+    bool align_vertex;
+    double decode[20];
+    double max_coord, max_comp;
+    bp_mat ctm;
+} bp_mesh_dec;
+
+static inline double bp_mesh_scale_raw(uint32_t raw, double maxv, double lo, double hi) {
+    return lo + ((double)raw / maxv) * (hi - lo);
+}
+
+static bool bp_mesh_read_vertex(bp_mbits *br, const bp_mesh_dec *d, bool read_flag,
+                                int *flag_io, bp_mesh_vtx *v) {
+    uint32_t raw;
+    if (read_flag) {
+        if (!bp_mb_get(br, d->bpflag, &raw)) return false;
+        if (flag_io) *flag_io = (int)(raw & 3u);
+    }
+    if (!bp_mb_get(br, d->bpc, &raw)) return false;
+    double x = bp_mesh_scale_raw(raw, d->max_coord, d->decode[0], d->decode[1]);
+    if (!bp_mb_get(br, d->bpc, &raw)) return false;
+    double y = bp_mesh_scale_raw(raw, d->max_coord, d->decode[2], d->decode[3]);
+    for (int k = 0; k < d->ncomp; k++) {
+        if (!bp_mb_get(br, d->bpcomp, &raw)) return false;
+        v->comp[k] = bp_mesh_scale_raw(raw, d->max_comp, d->decode[4 + 2 * k], d->decode[5 + 2 * k]);
+    }
+    if (d->align_vertex) bp_mb_align(br);
+    bp_mat_apply(d->ctm, x, y, &v->dx, &v->dy);
+    return true;
+}
+
+typedef struct {
+    bp_surface *surf;
+    int w, h;
+    uint8_t *out_rgba8;
+    const uint8_t *clip_mask;
+    float alpha;
+    bp_blend_mode bm;
+    bool direct_opaque;
+    bool has_func;
+    const bp_cs_info *cs;
+    const float *fn_lut;              /* BP_MESH_LUT_N RGB triples over [tmin, tmax] */
+    double tmin, tmax;
+    int ncomp;
+    bool has_bbox;
+    double bbox[4];
+    bp_mat inv_ctm;
+} bp_mesh_ctx;
+
+static inline void bp_mesh_map_color(const bp_mesh_ctx *ctx, const double *comp,
+                                     float *r, float *g, float *b) {
+    if (ctx->has_func) {
+        double t = comp[0];
+        if (t < ctx->tmin) t = ctx->tmin;
+        else if (t > ctx->tmax) t = ctx->tmax;
+        double pos = 0.0;
+        if (ctx->tmax > ctx->tmin) {
+            pos = (t - ctx->tmin) * ((double)(BP_MESH_LUT_N - 1) / (ctx->tmax - ctx->tmin));
+        }
+        int i = (int)pos;
+        if (i < 0) i = 0;
+        if (i >= BP_MESH_LUT_N - 1) {
+            const float *e = ctx->fn_lut + 3 * (BP_MESH_LUT_N - 1);
+            *r = e[0]; *g = e[1]; *b = e[2];
+            return;
+        }
+        float f = (float)(pos - (double)i);
+        const float *l0 = ctx->fn_lut + 3 * i;
+        const float *l1 = l0 + 3;
+        *r = l0[0] + (l1[0] - l0[0]) * f;
+        *g = l0[1] + (l1[1] - l0[1]) * f;
+        *b = l0[2] + (l1[2] - l0[2]) * f;
+        return;
+    }
+    bp_cs_to_rgb(ctx->cs, comp, r, g, b);
+}
+
+static inline void bp_mesh_write_px(const bp_mesh_ctx *ctx, size_t idx, float r, float g, float b) {
+    if (ctx->out_rgba8) {
+        uint8_t *p = ctx->out_rgba8 + idx * 4u;
+        p[0] = bp_f32_to_u8(r);
+        p[1] = bp_f32_to_u8(g);
+        p[2] = bp_f32_to_u8(b);
+        p[3] = 255;
+        return;
+    }
+    if (ctx->direct_opaque) {
+        if (ctx->surf->rgba) {
+            float *p = ctx->surf->rgba + idx * 4u;
+            p[0] = bp_clampf(r, 0.0f, 1.0f);
+            p[1] = bp_clampf(g, 0.0f, 1.0f);
+            p[2] = bp_clampf(b, 0.0f, 1.0f);
+            p[3] = 1.0f;
+        } else {
+            uint8_t *p = ctx->surf->rgba8_direct + idx * 4u;
+            p[0] = bp_f32_to_u8(r);
+            p[1] = bp_f32_to_u8(g);
+            p[2] = bp_f32_to_u8(b);
+            p[3] = 255;
+        }
+        return;
+    }
+    float ca = ctx->alpha;
+    if (ctx->clip_mask) ca *= (float)ctx->clip_mask[idx] * (1.0f / 255.0f);
+    if (ca > 1e-7f) bp_composite_pixel(ctx->surf, (int)idx, r, g, b, ca, ctx->bm);
+}
+
+/* Barycentric triangle fill with a top-left rule so shared mesh edges do not double-paint. */
+static void bp_mesh_raster_tri(const bp_mesh_ctx *ctx,
+                               const bp_mesh_vtx *va, const bp_mesh_vtx *vb, const bp_mesh_vtx *vc) {
+    bp_mesh_vtx a = *va, b = *vb, c = *vc;
+    double den = (b.dx - a.dx) * (c.dy - a.dy) - (c.dx - a.dx) * (b.dy - a.dy);
+    if (!(fabs(den) > 1e-12)) return;
+    if (den < 0.0) {
+        bp_mesh_vtx t = b; b = c; c = t;
+        den = -den;
+    }
+    double minx = fmin(a.dx, fmin(b.dx, c.dx));
+    double maxx = fmax(a.dx, fmax(b.dx, c.dx));
+    double miny = fmin(a.dy, fmin(b.dy, c.dy));
+    double maxy = fmax(a.dy, fmax(b.dy, c.dy));
+
+    int ix0 = (int)floor(minx), ix1 = (int)ceil(maxx) - 1;
+    int iy0 = (int)floor(miny), iy1 = (int)ceil(maxy) - 1;
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > ctx->w - 1) ix1 = ctx->w - 1;
+    if (iy1 > ctx->h - 1) iy1 = ctx->h - 1;
+    if (ix0 > ix1 || iy0 > iy1) return;
+
+    double abx = b.dx - a.dx, aby = b.dy - a.dy;
+    double bcx = c.dx - b.dx, bcy = c.dy - b.dy;
+    double cax = a.dx - c.dx, cay = a.dy - c.dy;
+    bool tl0 = (aby == 0.0 && abx > 0.0) || (aby < 0.0);
+    bool tl1 = (bcy == 0.0 && bcx > 0.0) || (bcy < 0.0);
+    bool tl2 = (cay == 0.0 && cax > 0.0) || (cay < 0.0);
+    double inv_den = 1.0 / den;
+    const double eps = 1e-9;
+    double pxc0 = (double)ix0 + 0.5;
+    bool has_bbox = ctx->has_bbox;
+    const double bx0 = ctx->bbox[0], by0 = ctx->bbox[1], bx1 = ctx->bbox[2], by1 = ctx->bbox[3];
+    bp_mat inv = ctx->inv_ctm;
+
+    for (int py = iy0; py <= iy1; py++) {
+        double pyc = (double)py + 0.5;
+        double e0 = abx * (pyc - a.dy) - aby * (pxc0 - a.dx);
+        double e1 = bcx * (pyc - b.dy) - bcy * (pxc0 - b.dx);
+        double e2 = cax * (pyc - c.dy) - cay * (pxc0 - c.dx);
+        double sx = 0.0, sy = 0.0;
+        if (has_bbox) {
+            sx = inv.a * pxc0 + inv.c * pyc + inv.e;
+            sy = inv.b * pxc0 + inv.d * pyc + inv.f;
+        }
+        size_t idx = (size_t)py * (size_t)ctx->w + (size_t)ix0;
+        for (int px = ix0; px <= ix1; px++, idx++) {
+            bool in0 = (e0 > eps) || (e0 >= -eps && tl0);
+            bool in1 = in0 && ((e1 > eps) || (e1 >= -eps && tl1));
+            bool in2 = in1 && ((e2 > eps) || (e2 >= -eps && tl2));
+            if (in2 && has_bbox) {
+                if (sx < bx0 || sx > bx1 || sy < by0 || sy > by1) in2 = false;
+            }
+            if (in2) {
+                float r, g, bcol;
+                if (ctx->has_func) {
+                    double t = (e1 * a.comp[0] + e2 * b.comp[0] + e0 * c.comp[0]) * inv_den;
+                    bp_mesh_map_color(ctx, &t, &r, &g, &bcol);
+                } else {
+                    double comp[BP_MESH_MAX_COMPS];
+                    for (int k = 0; k < ctx->ncomp; k++) {
+                        comp[k] = (e1 * a.comp[k] + e2 * b.comp[k] + e0 * c.comp[k]) * inv_den;
+                    }
+                    bp_mesh_map_color(ctx, comp, &r, &g, &bcol);
+                }
+                bp_mesh_write_px(ctx, idx, r, g, bcol);
+            }
+            e0 -= aby; e1 -= bcy; e2 -= cay;
+            if (has_bbox) { sx += inv.a; sy += inv.b; }
+        }
+    }
+}
+
+static void bp_mesh_decode_type4(const bp_mesh_ctx *ctx, bp_mbits *br, const bp_mesh_dec *d) {
+    bp_mesh_vtx va, vb, vc, vd;
+    int flag = 0;
+    bool have_tri = false;
+    while (bp_mb_has(br)) {
+        if (!bp_mesh_read_vertex(br, d, true, &flag, &vd)) break;
+        if (!have_tri) {
+            if (flag != 0) break;
+            if (!bp_mesh_read_vertex(br, d, true, NULL, &vb)) break;
+            if (!bp_mesh_read_vertex(br, d, true, NULL, &vc)) break;
+            va = vd;
+            bp_mesh_raster_tri(ctx, &va, &vb, &vc);
+            have_tri = true;
+        } else if (flag == 0) {
+            va = vd;
+            if (!bp_mesh_read_vertex(br, d, true, NULL, &vb)) break;
+            if (!bp_mesh_read_vertex(br, d, true, NULL, &vc)) break;
+            bp_mesh_raster_tri(ctx, &va, &vb, &vc);
+        } else if (flag == 1) {
+            bp_mesh_raster_tri(ctx, &vb, &vc, &vd);
+            va = vb; vb = vc; vc = vd;
+        } else if (flag == 2) {
+            bp_mesh_raster_tri(ctx, &va, &vc, &vd);
+            vb = vc; vc = vd;
+        } else {
+            break;
+        }
+    }
+}
+
+typedef struct {
+    double x, y;
+} bp_mesh_pt;
+
+static void bp_mesh_bernstein(double t, double out[4]) {
+    double s = 1.0 - t;
+    out[0] = s * s * s;
+    out[1] = 3.0 * t * s * s;
+    out[2] = 3.0 * t * t * s;
+    out[3] = t * t * t;
+}
+
+static bp_mesh_pt bp_mesh_coons_pt(bp_mesh_pt a, bp_mesh_pt b, bp_mesh_pt c, bp_mesh_pt d,
+                                   bp_mesh_pt e, bp_mesh_pt f, bp_mesh_pt g, bp_mesh_pt h) {
+    bp_mesh_pt r;
+    r.x = (-4.0 * a.x + 6.0 * (b.x + c.x) - 2.0 * (d.x + e.x) + 3.0 * (f.x + g.x) - h.x) / 9.0;
+    r.y = (-4.0 * a.y + 6.0 * (b.y + c.y) - 2.0 * (d.y + e.y) + 3.0 * (f.y + g.y) - h.y) / 9.0;
+    return r;
+}
+
+static void bp_mesh_eval_grid_vertex(const bp_mesh_pt pole[4][4],
+                                     const double col[4][BP_MESH_MAX_COMPS], int ncomp,
+                                     const double bu[4], const double bv[4],
+                                     double u, double v, bp_mesh_vtx *out) {
+    double x = 0.0, y = 0.0;
+    for (int i = 0; i < 4; i++) {
+        double sx = 0.0, sy = 0.0;
+        for (int j = 0; j < 4; j++) {
+            double w = bu[i] * bv[j];
+            sx += w * pole[i][j].x;
+            sy += w * pole[i][j].y;
+        }
+        x += sx; y += sy;
+    }
+    out->dx = x; out->dy = y;
+    double w0 = (1.0 - u) * (1.0 - v);
+    double w1 = (1.0 - u) * v;
+    double w2 = u * v;
+    double w3 = u * (1.0 - v);
+    for (int k = 0; k < ncomp; k++) {
+        out->comp[k] = w0 * col[0][k] + w1 * col[1][k] + w2 * col[2][k] + w3 * col[3][k];
+    }
+}
+
+/* Tessellate one Coons/tensor patch into a grid of triangles and paint it in v, then u, order. */
+static void bp_mesh_draw_patch(const bp_mesh_ctx *ctx, const bp_mesh_pt pole[4][4],
+                               const double col[4][BP_MESH_MAX_COMPS], int ncomp) {
+    double minx = pole[0][0].x, maxx = pole[0][0].x;
+    double miny = pole[0][0].y, maxy = pole[0][0].y;
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            minx = fmin(minx, pole[i][j].x); maxx = fmax(maxx, pole[i][j].x);
+            miny = fmin(miny, pole[i][j].y); maxy = fmax(maxy, pole[i][j].y);
+        }
+    }
+    if (maxx < 0.0 || maxy < 0.0 || minx > (double)ctx->w || miny > (double)ctx->h) return;
+    double extent = fmax(fmin(maxx, (double)ctx->w) - fmax(minx, 0.0),
+                         fmin(maxy, (double)ctx->h) - fmax(miny, 0.0));
+    int N = (int)ceil(extent / 8.0);
+    if (N < 3) N = 3;
+    if (N > BP_MESH_GRID_MAX) N = BP_MESH_GRID_MAX;
+
+    double bu[BP_MESH_GRID_MAX + 1][4];
+    bp_mesh_bernstein(0.0, bu[0]);
+    bp_mesh_bernstein(1.0, bu[N]);
+    for (int i = 1; i < N; i++) bp_mesh_bernstein((double)i / (double)N, bu[i]);
+    bp_mesh_vtx row0[BP_MESH_GRID_MAX + 1], row1[BP_MESH_GRID_MAX + 1];
+    for (int i = 0; i <= N; i++) {
+        bp_mesh_eval_grid_vertex(pole, col, ncomp, bu[i], bu[0], (double)i / (double)N, 0.0, &row0[i]);
+    }
+    for (int j = 1; j <= N; j++) {
+        double v = (double)j / (double)N;
+        for (int i = 0; i <= N; i++) {
+            double u = (double)i / (double)N;
+            bp_mesh_eval_grid_vertex(pole, col, ncomp, bu[i], bu[j], u, v, &row1[i]);
+        }
+        for (int i = 0; i < N; i++) {
+            bp_mesh_raster_tri(ctx, &row0[i], &row0[i + 1], &row1[i + 1]);
+            bp_mesh_raster_tri(ctx, &row0[i], &row1[i + 1], &row1[i]);
+        }
+        memcpy(row0, row1, (size_t)(N + 1) * sizeof(bp_mesh_vtx));
+    }
+}
+
+static void bp_mesh_decode_patches(const bp_mesh_ctx *ctx, bp_mbits *br, int sh_type,
+                                   const bp_mesh_dec *d) {
+    int npts = (sh_type == 6) ? 12 : 16;
+    int ncomp = d->ncomp;
+    bp_mesh_pt prevp[16], curp[16];
+    double prevc[4][BP_MESH_MAX_COMPS], curc[4][BP_MESH_MAX_COMPS];
+    bool have_prev = false;
+
+    while (bp_mb_has(br)) {
+        uint32_t raw;
+        if (!bp_mb_get(br, d->bpflag, &raw)) break;
+        int flag = (int)(raw & 3u);
+        int start = (flag == 0) ? 0 : 4;
+        bool bad = false;
+        for (int i = start; i < npts; i++) {
+            if (!bp_mb_get(br, d->bpc, &raw)) { bad = true; break; }
+            double x = bp_mesh_scale_raw(raw, d->max_coord, d->decode[0], d->decode[1]);
+            if (!bp_mb_get(br, d->bpc, &raw)) { bad = true; break; }
+            double y = bp_mesh_scale_raw(raw, d->max_coord, d->decode[2], d->decode[3]);
+            bp_mat_apply(d->ctm, x, y, &curp[i].x, &curp[i].y);
+        }
+        if (bad) break;
+        int cstart = (flag == 0) ? 0 : 2;
+        for (int k = cstart; k < 4 && !bad; k++) {
+            for (int t = 0; t < ncomp; t++) {
+                if (!bp_mb_get(br, d->bpcomp, &raw)) { bad = true; break; }
+                curc[k][t] = bp_mesh_scale_raw(raw, d->max_comp, d->decode[4 + 2 * t], d->decode[5 + 2 * t]);
+            }
+        }
+        if (bad) break;
+
+        if (flag != 0) {
+            if (!have_prev) continue;
+            if (flag == 1) {
+                for (int i = 0; i < 4; i++) curp[i] = prevp[3 + i];
+                for (int t = 0; t < ncomp; t++) {
+                    curc[0][t] = prevc[1][t];
+                    curc[1][t] = prevc[2][t];
+                }
+            } else if (flag == 2) {
+                for (int i = 0; i < 4; i++) curp[i] = prevp[6 + i];
+                for (int t = 0; t < ncomp; t++) {
+                    curc[0][t] = prevc[2][t];
+                    curc[1][t] = prevc[3][t];
+                }
+            } else {
+                curp[0] = prevp[9]; curp[1] = prevp[10];
+                curp[2] = prevp[11]; curp[3] = prevp[0];
+                for (int t = 0; t < ncomp; t++) {
+                    curc[0][t] = prevc[3][t];
+                    curc[1][t] = prevc[0][t];
+                }
+            }
+        }
+
+        for (int i = 0; i < npts; i++) prevp[i] = curp[i];
+        for (int k = 0; k < 4; k++) {
+            for (int t = 0; t < ncomp; t++) prevc[k][t] = curc[k][t];
+        }
+        have_prev = true;
+
+        bp_mesh_pt pole[4][4];
+        pole[0][0] = curp[0]; pole[0][1] = curp[1]; pole[0][2] = curp[2]; pole[0][3] = curp[3];
+        pole[1][3] = curp[4]; pole[2][3] = curp[5]; pole[3][3] = curp[6];
+        pole[3][2] = curp[7]; pole[3][1] = curp[8]; pole[3][0] = curp[9];
+        pole[2][0] = curp[10]; pole[1][0] = curp[11];
+        if (sh_type == 6) {
+            /* Four interior control points implied by the twelve boundary points. */
+            pole[1][1] = bp_mesh_coons_pt(pole[0][0], pole[0][1], pole[1][0], pole[0][3],
+                                          pole[3][0], pole[3][1], pole[1][3], pole[3][3]);
+            pole[1][2] = bp_mesh_coons_pt(pole[0][3], pole[0][2], pole[1][3], pole[0][0],
+                                          pole[3][3], pole[3][2], pole[1][0], pole[3][0]);
+            pole[2][1] = bp_mesh_coons_pt(pole[3][0], pole[3][1], pole[2][0], pole[3][3],
+                                          pole[0][0], pole[0][1], pole[2][3], pole[0][3]);
+            pole[2][2] = bp_mesh_coons_pt(pole[3][3], pole[3][2], pole[2][3], pole[3][0],
+                                          pole[0][3], pole[0][2], pole[2][0], pole[0][0]);
+        } else {
+            pole[1][1] = curp[12]; pole[1][2] = curp[13];
+            pole[2][2] = curp[14]; pole[2][1] = curp[15];
+        }
+        bp_mesh_draw_patch(ctx, pole, (const double (*)[BP_MESH_MAX_COMPS])curc, ncomp);
+    }
+}
+
+static int bp_render_shading_mesh_impl(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
+                                       bp_mat ctm, const uint8_t *clip_mask,
+                                       float alpha, bp_blend_mode bm, bp_surface *surf,
+                                       int out_w, int out_h, uint8_t *out_rgba8, int num_threads) {
+    (void)num_threads;
+    int W = out_rgba8 ? out_w : (surf ? surf->w : 0);
+    int H = out_rgba8 ? out_h : (surf ? surf->h : 0);
+    if (!doc || !arena || !sh_stm || W <= 0 || H <= 0) return -1;
+    if (!out_rgba8 && (!surf || (!surf->rgba && !surf->rgba8_direct))) return -1;
+
+    bp_val *resolved = bp_resolve(doc, arena, (bp_val *)sh_stm);
+    if (!resolved || resolved->type != BP_VAL_STREAM) return -1;
+    bp_val *dict = resolved->u.stream.dict;
+    if (!dict || dict->type != BP_VAL_DICT) return -1;
+
+    int sh_type = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "ShadingType"), 0);
+    if (sh_type != 4 && sh_type != 6 && sh_type != 7) return -1;
+    int bpc = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerCoordinate"), 0);
+    int bpcomp = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"), 0);
+    int bpflag = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerFlag"), 0);
+    if (bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 12 && bpc != 16 && bpc != 24 && bpc != 32) return -1;
+    if (bpcomp != 1 && bpcomp != 2 && bpcomp != 4 && bpcomp != 8 && bpcomp != 12 && bpcomp != 16) return -1;
+    if (bpflag != 2 && bpflag != 4 && bpflag != 8) return -1;
+
+    bp_cs_info cs;
+    bp_cs_init(doc, arena, bp_dict_get_resolved(doc, arena, dict, "ColorSpace"), &cs);
+    if (cs.n_comps <= 0 || cs.n_comps > BP_MAX_CS_COMPS) {
+        bp_cs_destroy(&cs);
+        return -1;
+    }
+
+    bp_sh_func_set fn;
+    memset(&fn, 0, sizeof(fn));
+    bool has_func = false;
+    bp_val *fn_val = bp_dict_get_resolved(doc, arena, dict, "Function");
+    if (fn_val) {
+        if (!bp_sh_func_init(doc, arena, fn_val, &fn)) {
+            bp_cs_destroy(&cs);
+            return -1;
+        }
+        has_func = true;
+    }
+    int ncomp = has_func ? 1 : cs.n_comps;
+    if (ncomp <= 0 || ncomp > BP_MESH_MAX_COMPS) {
+        if (has_func) bp_sh_func_destroy(&fn);
+        bp_cs_destroy(&cs);
+        return -1;
+    }
+
+    double decode[20];
+    for (int i = 0; i < 10; i++) {
+        decode[2 * i] = 0.0;
+        decode[2 * i + 1] = 1.0;
+    }
+    int dec_len = 0;
+    bp_val *dec_val = bp_dict_get_resolved(doc, arena, dict, "Decode");
+    if (dec_val) bp_read_num_array(doc, arena, dec_val, decode, 4 + 2 * ncomp, &dec_len);
+
+    double max_coord = (bpc == 32) ? 4294967295.0 : (double)((1ULL << bpc) - 1ULL);
+    double max_comp = (double)((1ULL << bpcomp) - 1ULL);
+
+    float lut[BP_MESH_LUT_N][3];
+    double tmin = decode[4], tmax = decode[5];
+    if (tmin > tmax) { double tt = tmin; tmin = tmax; tmax = tt; }
+    if (has_func) {
+        for (int i = 0; i < BP_MESH_LUT_N; i++) {
+            double sv = (double)i / (double)(BP_MESH_LUT_N - 1);
+            double t = tmin + sv * (tmax - tmin);
+            double comps[BP_MESH_MAX_COMPS] = {0};
+            bp_sh_func_eval(&fn, t, comps, cs.n_comps);
+            bp_cs_to_rgb(&cs, comps, &lut[i][0], &lut[i][1], &lut[i][2]);
+        }
+    }
+
+    bp_mesh_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.surf = surf;
+    ctx.w = W;
+    ctx.h = H;
+    ctx.out_rgba8 = out_rgba8;
+    ctx.clip_mask = out_rgba8 ? NULL : clip_mask;
+    ctx.alpha = alpha;
+    ctx.bm = bm;
+    ctx.direct_opaque = (!out_rgba8 && surf && bm == BP_BM_NORMAL && !clip_mask &&
+                         alpha >= 1.0f - 1e-6f && !surf->premul);
+    ctx.has_func = has_func;
+    ctx.cs = &cs;
+    ctx.fn_lut = has_func ? &lut[0][0] : NULL;
+    ctx.tmin = tmin;
+    ctx.tmax = tmax;
+    ctx.ncomp = ncomp;
+
+    bp_val *bbox_val = bp_dict_get_resolved(doc, arena, dict, "BBox");
+    if (bbox_val) {
+        double bb[4];
+        int bb_len = 0;
+        if (bp_read_num_array(doc, arena, bbox_val, bb, 4, &bb_len) && bb_len == 4) {
+            double x0 = fmin(bb[0], bb[2]), x1 = fmax(bb[0], bb[2]);
+            double y0 = fmin(bb[1], bb[3]), y1 = fmax(bb[1], bb[3]);
+            if (bp_mat_invert(ctm, &ctx.inv_ctm)) {
+                ctx.has_bbox = true;
+                ctx.bbox[0] = x0; ctx.bbox[1] = y0; ctx.bbox[2] = x1; ctx.bbox[3] = y1;
+            }
+        }
+    }
+
+    size_t data_len = 0;
+    uint8_t *data = bp_decode_stream(doc, arena, resolved, &data_len);
+    if (!data) {
+        if (has_func) bp_sh_func_destroy(&fn);
+        bp_cs_destroy(&cs);
+        return -1;
+    }
+
+    if (data_len > 0) {
+        bp_mbits br;
+        br.p = data;
+        br.end = data + data_len;
+        br.buf = 0;
+        br.nbits = 0;
+
+        bp_mesh_dec d;
+        memset(&d, 0, sizeof(d));
+        d.bpc = bpc;
+        d.bpcomp = bpcomp;
+        d.bpflag = bpflag;
+        d.ncomp = ncomp;
+        d.align_vertex = (sh_type == 4);
+        d.max_coord = max_coord;
+        d.max_comp = max_comp;
+        d.ctm = ctm;
+        for (int i = 0; i < 4 + 2 * ncomp; i++) d.decode[i] = decode[i];
+
+        if (sh_type == 4) bp_mesh_decode_type4(&ctx, &br, &d);
+        else bp_mesh_decode_patches(&ctx, &br, sh_type, &d);
+    }
+
+    free(data);
+    if (has_func) bp_sh_func_destroy(&fn);
+    bp_cs_destroy(&cs);
+    return 0;
+}
+
+int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
+                           bp_mat ctm, const uint8_t *clip_mask,
+                           float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
+    return bp_render_shading_mesh_impl(doc, arena, sh_stm, ctm, clip_mask, alpha, bm, surf,
+                                       0, 0, NULL, num_threads);
+}
+
+int bp_render_shading_mesh_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
+                                 bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads) {
+    return bp_render_shading_mesh_impl(doc, arena, sh_stm, ctm, NULL, 1.0f, BP_BM_NORMAL, NULL,
+                                       w, h, out_rgba8, num_threads);
+}
+
 /* ==================== 3. Tiling Pattern Renderer (DAG + Mean + 4x4 SS) ==================== */
 
 typedef enum bp_pat_op_kind {
