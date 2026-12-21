@@ -493,7 +493,12 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
                 pal_streak = 0;
             }
 
-            bool raw_opaque = pc_tile_opaque(p0, row_bytes, cw, ch);
+            bool raw_opaque = false;
+            /* A palette tile only needs the alpha scan when a raw RGB24 tile
+             * could still be smaller: pal_payload <= 3 + 4*BP_PC_MAX_COLORS
+             * + np is strictly below 1 + 3*np once np > 513.  True-colour
+             * tiles always need it to pick RGB24 vs RGBA raw. */
+            if (high || np <= 513) raw_opaque = pc_tile_opaque(p0, row_bytes, cw, ch);
             size_t raw_payload = 1u + (size_t)np * (raw_opaque ? 3u : 4u);
             bool use_pal = false;
             size_t payload = raw_payload;
