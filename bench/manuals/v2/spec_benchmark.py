@@ -10,20 +10,36 @@ v2 manual pages whose ground truth was transcribed from the rendered pages
 (see ``spec-ground-truth.json`` and the "Spec benchmark" section of README.md).
 
 For every ground-truth case the answer is a triple (row anchor, column header
-anchor, expected value with unit):
+anchor, expected value with unit).  This file is the evaluator: it loads the
+ground truth and word boxes, scores answers, runs controls and drives the CLI.
+The lookup itself is the reusable ``spec_lookup.py`` module next to it; it sees
+only word boxes and the two printed anchors, never expected values, units or
+tolerances.
 
   * the page layout comes from ``bp_extract_char_quads`` (live mode) or from
     the recorded word boxes of engine commit 20d9738 (offline mode); glyph
     boxes, not the glued span boxes of ``bp_extract_text``, are needed because
     a span in a table row often covers the row label and several columns;
   * header candidates are lines whose words contain the header anchor as a
-    contiguous token sequence; the lowest candidate that has, below it, a line
-    with the row anchor and a digit in the header's column band wins.  That
-    band is bounded by the midpoints to the neighbouring header words;
+    contiguous token sequence.  A header owns only its own table section: the
+    next header row ends that section, so a blank or dash cell in a lower
+    table cannot fall through to an upper table with the same column name;
+  * within the section, the lowest candidate with the row anchor and a cell
+    in the header's column band wins.  The row anchor may be printed on one
+    line or wrapped over two adjacent lines at the same column; a cell that
+    holds a number is a value, a cell that holds only a dash is reported as a
+    distinct dash-only answer, and an empty cell is not row content.  A row
+    whose anchor is the complete printed label (column gaps around the match)
+    wins over an anchor that is only a substring of a longer label, with
+    substring matching kept as the fallback.  The band is bounded by the
+    midpoints to the neighbouring header words;
   * the cell is the text of the row's words whose centre falls in that band;
   * the quantity is the number in that cell plus the unit attached to it in
     the cell, or, when the table keeps units in a separate "Unit" column, the
-    unit printed for that row in the unit column;
+    unit printed for that row in the unit column.  A unit cell merged over
+    several rows is read from its printed line; a unit printed on another
+    numeric row is penalised, so the next row's own unit (NCP1117 "mA") is not
+    borrowed when a merged unit above it (NCP1117 "V") fits;
   * value match uses ``abs_tol`` and ``rel_tol`` declared per case; unit match
     uses a canonical unit symbol, normalising micro/ohm/degree spellings,
     private-use glyph codes and the plural "Bits"/"bits" only.  Scale prefixes
@@ -74,9 +90,7 @@ import json
 import math
 import os
 import re
-import statistics
 import sys
-import unicodedata
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -89,78 +103,30 @@ DEFAULT_CORPUS = HERE.parent / "corpus"
 GT_SCHEMA = "bestpdf-spec-ground-truth/v1"
 RECORDED_SCHEMA = "bestpdf-spec-spans/v1"
 REPORT_SCHEMA = "bestpdf-spec-benchmark/v1"
-# Layout pipeline that turns glyph quads into word boxes.  Recorded word boxes
-# are only comparable while this stays the same (or is refreshed explicitly).
-LAYOUT = "words-v1"
 RECORDED_ENGINE_COMMIT = "20d9738"
 
-# Private-use codes a Symbol-like font maps to (observed in the v2 corpus via
-# bp_extract_char_quads) plus their standard Unicode equivalents.
-_CHAR_MAP = {
-    "\uf02d": "-", "\u2212": "-", "\u2013": "-", "\u2014": "-", "\u2010": "-", "\u2011": "-",
-    "\uf0b0": "°", "\u00ba": "°", "\u00b0": "°",
-    "\uf06d": "µ", "\u00b5": "µ", "\u03bc": "µ",
-    "\u2126": "Ω",
-    "\u00a0": " ",
-    "\u202f": " ", "\u2009": " ", "\u2007": " ",
-}
-_CHAR_TABLE = str.maketrans(_CHAR_MAP)
+# The lookup pipeline (word geometry, value+unit parsing, row/header association)
+# lives in its own reusable module.  It receives only word boxes and the two
+# printed anchors, never expected values, units or tolerances.  The names are
+# re-exported here so existing callers and tests can keep importing them from
+# the evaluator.
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import spec_lookup  # noqa: E402
 
-# Tokens that may follow a bare number in a cell without being its unit.
-_NOT_UNITS = {
-    "to", "and", "at", "or", "of", "a", "an", "the", "in", "on", "per", "with", "for",
-    "dc", "ac", "typ", "min", "max", "nom", "typical", "minimum", "maximum", "note", "notes",
-}
-_UNIT_RE = re.compile(r"^[A-Za-zµΩ°%][A-Za-z0-9µΩ°%/]*$")
-
-
-def clean_text(text: str) -> str:
-    """Map private-use and non-ASCII punctuation/dash glyph codes to plain text."""
-    return unicodedata.normalize("NFC", text.translate(_CHAR_TABLE))
-
-
-def fold_token(token: str) -> str:
-    """Fold one printed token for anchor matching (case, punctuation, footnote marks)."""
-    folded = clean_text(token).lower()
-    folded = re.sub(r"\(\s*\d+\s*\)$", "", folded)  # trailing footnote "(3)"
-    folded = folded.strip("()[]{}.,;:'\"")
-    return folded
-
-
-def canonical_unit(raw: str) -> str:
-    """Return the canonical unit symbol for a printed unit token.
-
-    Only spellings of the same symbol collapse: micro sign / Greek mu / ASCII
-    "u" prefix, Greek and Latin omega, degree-sign variants, ohm(s) written
-    out, and bit/bits.  Prefix case is preserved: mW, MW, mA, MA, mV, MV are
-    different units and are never folded together.
-    """
-    unit = clean_text(raw).strip().strip(",;:()")
-    unit = unit.replace("℃", "°C").replace("℉", "°F")
-    unit = unit.replace("º", "°").replace("Ω", "Ω")
-    if unit.startswith("µ") or unit.startswith("μ"):
-        unit = "µ" + unit[1:]
-    elif len(unit) >= 2 and unit[0] == "u" and unit[1] in "VAsFgWmΩ":
-        unit = "µ" + unit[1:]
-    if unit in ("ohm", "ohms", "Ohm", "Ohms"):
-        unit = "Ω"
-    if unit.lower() in ("bit", "bits"):
-        unit = "bits"
-    if unit in ("Vrms", "VRMS", "vrms"):
-        unit = "Vrms"
-    if unit in ("Vpp", "VPP", "vpp"):
-        unit = "Vpp"
-    return unit
-
-
-def is_unit_token(token: str) -> bool:
-    """True when a token can be a unit symbol (not a stop word or a number)."""
-    token = clean_text(token).strip(",;:()")
-    if not token or token.lower() in _NOT_UNITS:
-        return False
-    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", token):
-        return False
-    return bool(_UNIT_RE.match(token))
+LAYOUT = spec_lookup.LAYOUT
+clean_text = spec_lookup.clean_text
+fold_token = spec_lookup.fold_token
+canonical_unit = spec_lookup.canonical_unit
+is_unit_token = spec_lookup.is_unit_token
+normalize_numeric_text = spec_lookup.normalize_numeric_text
+parse_quantity_pairs = spec_lookup.parse_quantity_pairs
+words_from_quads = spec_lookup.words_from_quads
+recorded_words_to_boxes = spec_lookup.recorded_words_to_boxes
+words_to_recorded = spec_lookup.words_to_recorded
+lines_from_words = spec_lookup.lines_from_words
+extract_quantity = spec_lookup.extract_quantity
+MERGED_UNIT_WINDOW = spec_lookup.MERGED_UNIT_WINDOW
 
 
 def within_tolerance(got: float, expected: float, abs_tol: float, rel_tol: float) -> bool:
@@ -173,354 +139,6 @@ def within_tolerance(got: float, expected: float, abs_tol: float, rel_tol: float
         return False
     limit = max(float(abs_tol), float(rel_tol) * abs(float(expected)))
     return abs(float(got) - float(expected)) <= limit + 1e-12
-
-
-def normalize_numeric_text(text: str) -> str:
-    """Clean cell text before number parsing.
-
-    Joins a decimal point separated from its integer part by typographic
-    spacing ("2 .0" printed in one Tektronix table, "2 .0 GS/s"), which is how
-    the page is read.  PUA dashes/degrees/micro signs are mapped first.
-    """
-    text = clean_text(text)
-    text = re.sub(r"(?<=\d)\s+\.\s*(?=\d)", ".", text)
-    return text
-
-
-def parse_quantity_pairs(text: str) -> list[list]:
-    """Parse every number in a cell with the unit printed next to it.
-
-    Returns [[value, unit-or-None], ...] in left-to-right order.  Attached
-    units ("0.02%", "5.5V") bind to their own number; a separate following
-    token binds only when it looks like a unit ("200 MHz", "2.0 GS/s"); a
-    range keeps its unit on the bound it is printed with ("0 to 32 V" yields
-    [0, None], [32, "V"]).  No unit is borrowed from a later cell here.
-    """
-    tokens = normalize_numeric_text(text).split()
-    pairs: list[list] = []
-    i = 0
-    while i < len(tokens):
-        token = tokens[i].strip(",;:()")
-        match = re.match(r"^[±]?([+-]?\d+(?:\.\d+)?)(.*)$", token)
-        if not match:
-            i += 1
-            continue
-        number = float(match.group(1))
-        tail = match.group(2).strip(",;:()")
-        if tail:
-            pairs.append([number, canonical_unit(tail) if is_unit_token(tail) else None])
-            i += 1
-            continue
-        unit = None
-        if i + 1 < len(tokens):
-            nxt = tokens[i + 1].strip(",;:()")
-            if is_unit_token(nxt):
-                unit = canonical_unit(nxt)
-                i += 1
-        pairs.append([number, unit])
-        i += 1
-    return pairs
-
-
-# ---------------------------------------------------------------------------
-# Glyph quads -> word boxes -> lines
-# ---------------------------------------------------------------------------
-
-def words_from_quads(quads: list[dict]) -> list[dict]:
-    """Group character quads into word boxes with a usable horizontal extent.
-
-    ``bp_extract_char_quads`` reports each cluster's text cell (pen to the
-    next pen).  In tables whose PDF positions glyphs with TJ offsets or a
-    fallback advance the cell can be several times wider than the glyph
-    (observed: a "-" whose cell spans 7 % of the page width).  Such a cell
-    overlaps the next column's glyphs and would glue columns into one word, so
-    a non-space cluster wider than twice its height is clipped to one glyph
-    height before word gaps are measured.  The glyph's left edge (x0) is kept
-    as reported.  Whitespace clusters are word separators; a horizontal gap
-    wider than 0.30 of the line's median glyph height is a separator too.
-    """
-    chars: list[dict] = []
-    for quad in quads:
-        if quad.get("wm", 0) != 0:
-            continue  # vertical writing is not used by any ground-truth table
-        text = quad.get("text", "")
-        if not text:
-            continue
-        y0, y1 = float(quad["y0"]), float(quad["y1"])
-        x0, x1 = float(quad["x0"]), float(quad["x1"])
-        height = max(y1 - y0, 1e-6)
-        is_space = text.isspace()
-        if not is_space and (x1 - x0) > 2.0 * height:
-            x1 = min(x1, x0 + 1.0 * height)
-        chars.append({
-            "t": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1,
-            "yc": 0.5 * (y0 + y1), "h": height, "ws": is_space,
-        })
-    if not chars:
-        return []
-
-    # 1. Cluster glyphs into lines by vertical overlap of their centres.
-    chars.sort(key=lambda c: (c["yc"], c["x0"]))
-    lines: list[dict] = []
-    for char in chars:
-        best = None
-        for line in lines:
-            tol = 0.72 * max(line["h"], char["h"])
-            if abs(char["yc"] - line["yc"]) <= tol:
-                if best is None or abs(char["yc"] - line["yc"]) < abs(char["yc"] - best["yc"]):
-                    best = line
-        if best is None:
-            lines.append({"yc": char["yc"], "h": char["h"], "chars": [char]})
-        else:
-            best["chars"].append(char)
-            best["yc"] = sum(c["yc"] for c in best["chars"]) / len(best["chars"])
-            best["h"] = max(best["h"], char["h"])
-
-    # 2. Split each line into words at whitespace clusters and gaps.
-    words: list[dict] = []
-    for line in lines:
-        ordered = sorted(line["chars"], key=lambda c: c["x0"])
-        solid = [c for c in ordered if not c["ws"]]
-        if not solid:
-            continue
-        gap_limit = 0.30 * statistics.median(c["h"] for c in solid)
-        current: list[dict] = []
-        previous: dict | None = None
-
-        def flush() -> None:
-            if not current:
-                return
-            words.append({
-                "t": "".join(c["t"] for c in current),
-                "x0": min(c["x0"] for c in current),
-                "y0": min(c["y0"] for c in current),
-                "x1": max(c["x1"] for c in current),
-                "y1": max(c["y1"] for c in current),
-                "yc": sum(c["yc"] for c in current) / len(current),
-            })
-
-        for char in ordered:
-            if char["ws"]:
-                flush()
-                current, previous = [], None
-                continue
-            if current and previous is not None and char["x0"] - previous["x1"] > gap_limit:
-                flush()
-                current = []
-            current.append(char)
-            previous = char
-        flush()
-    words.sort(key=lambda w: (w["yc"], w["x0"]))
-    return words
-
-
-def recorded_words_to_boxes(rows: list) -> list[dict]:
-    """Convert recorded [x0, y0, x1, y1, text] rows back into word boxes."""
-    words = []
-    for row in rows:
-        x0, y0, x1, y1, text = row
-        words.append({
-            "t": str(text), "x0": float(x0), "y0": float(y0), "x1": float(x1), "y1": float(y1),
-            "yc": 0.5 * (float(y0) + float(y1)),
-        })
-    words.sort(key=lambda w: (w["yc"], w["x0"]))
-    return words
-
-
-def words_to_recorded(words: list[dict]) -> list:
-    """Compact recorded form: [x0, y0, x1, y1, text] with 4-decimal coordinates."""
-    return [[round(w["x0"], 4), round(w["y0"], 4), round(w["x1"], 4), round(w["y1"], 4), w["t"]]
-            for w in words]
-
-
-def lines_from_words(words: list[dict]) -> list[dict]:
-    """Group word boxes into lines (same vertical tolerance as glyph lines)."""
-    lines: list[dict] = []
-    for word in sorted(words, key=lambda w: w["yc"]):
-        height = max(word["y1"] - word["y0"], 1e-6)
-        best = None
-        for line in lines:
-            if abs(word["yc"] - line["yc"]) <= 0.72 * max(line["h"], height):
-                if best is None or abs(word["yc"] - line["yc"]) < abs(word["yc"] - best["yc"]):
-                    best = line
-        if best is None:
-            lines.append({"yc": word["yc"], "h": height, "words": [word]})
-        else:
-            best["words"].append(word)
-            best["yc"] = sum(w["yc"] for w in best["words"]) / len(best["words"])
-            best["h"] = max(best["h"], height)
-    out = []
-    for line in sorted(lines, key=lambda ln: ln["yc"]):
-        out.append({"y": line["yc"], "words": sorted(line["words"], key=lambda w: w["x0"])})
-    return out
-
-
-# ---------------------------------------------------------------------------
-# Row / header / cell extraction
-# ---------------------------------------------------------------------------
-
-def _center(word: dict) -> float:
-    return 0.5 * (word["x0"] + word["x1"])
-
-
-def _tokens(line: dict) -> list[tuple[int, str, dict]]:
-    """(word index, folded token, word) for the words of one line with content."""
-    return [(i, folded, word) for i, word in enumerate(line["words"])
-            if (folded := fold_token(word["t"]))]
-
-
-def _anchor_positions(tokens: list[tuple[int, str, dict]], anchor: str) -> list[tuple[int, int]]:
-    """Contiguous subsequence matches of the anchor's folded tokens."""
-    wanted = [t for t in (fold_token(part) for part in anchor.split()) if t]
-    if not wanted:
-        return []
-    hits = []
-    for start in range(len(tokens) - len(wanted) + 1):
-        if all(tokens[start + j][1] == wanted[j] for j in range(len(wanted))):
-            hits.append((start, start + len(wanted) - 1))
-    return hits
-
-
-def _band(tokens: list[tuple[int, str, dict]], first: int, last: int) -> tuple[float, float]:
-    """Column band around a header token range: midpoints to its neighbours."""
-    x0 = tokens[first][2]["x0"]
-    x1 = tokens[last][2]["x1"]
-    centre = 0.5 * (x0 + x1)
-    lo = 0.5 * (_center(tokens[first - 1][2]) + centre) if first > 0 else float("-inf")
-    hi = 0.5 * (centre + _center(tokens[last + 1][2])) if last + 1 < len(tokens) else float("inf")
-    return lo, hi
-
-
-def _words_in_band(words: list[dict], lo: float, hi: float) -> list[dict]:
-    return [w for w in sorted(words, key=lambda w: w["x0"]) if lo <= _center(w) <= hi]
-
-
-def _has_number(words: list[dict]) -> bool:
-    return any(re.search(r"\d", clean_text(w["t"])) for w in words)
-
-
-def _empty_extraction(reason: str) -> dict:
-    return {
-        "row_located": False, "header_located": False, "row_unique": False, "header_unique": False,
-        "cell": "", "unit_cell": "", "unit_from_merged_cell": False, "pairs": [],
-        "header_y": None, "row_y": None, "reasons": [reason],
-    }
-
-
-MERGED_UNIT_WINDOW = 0.06  # normalised page height; see README ("merged unit cells")
-
-
-def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> dict:
-    """Extract the quantity at (row_anchor, column header_anchor) on one page.
-
-    The header line is the lowest line that has the header anchor and below
-    which a line containing the row anchor has numeric content inside that
-    header's column band.  Among such row lines the nearest below the header
-    is used.  Rows whose cell in the band holds no digit are ignored, which is
-    what keeps a two-column list entry like "Bandwidth limit" from competing
-    with the table row "Bandwidth" when the requested model column is empty
-    there.
-    """
-    lines = lines_from_words(words)
-    header_candidates = []
-    for li, line in enumerate(lines):
-        tokens = _tokens(line)
-        hits = _anchor_positions(tokens, header_anchor)
-        if hits:
-            header_candidates.append((li, hits, tokens))
-    if not header_candidates:
-        return _empty_extraction(f"header anchor {header_anchor!r} not found on page")
-
-    best_header = None
-    for li, hits, tokens in reversed(header_candidates):
-        for first, last in hits:
-            lo, hi = _band(tokens, first, last)
-            rows = []
-            for rj in range(li + 1, len(lines)):
-                row_tokens = _tokens(lines[rj])
-                row_hits = _anchor_positions(row_tokens, row_anchor)
-                if not row_hits:
-                    continue
-                cell_words = _words_in_band(lines[rj]["words"], lo, hi)
-                rows.append({"li": rj, "hits": row_hits, "cell_words": cell_words,
-                             "content": _has_number(cell_words)})
-            content_rows = [r for r in rows if r["content"]]
-            info = {"li": li, "first": first, "last": last, "lo": lo, "hi": hi,
-                    "tokens": tokens, "rows": rows, "content_rows": content_rows,
-                    "header_hits": hits}
-            if content_rows:
-                best_header = info
-                break
-        if best_header is not None:
-            break
-    if best_header is None:
-        return _empty_extraction(f"row anchor {row_anchor!r} not found below header {header_anchor!r} "
-                                 "with numeric content in that column")
-
-    header = best_header
-    li = header["li"]
-    header_line = lines[li]
-    chosen_row = header["content_rows"][0]  # lines are in y order: nearest below
-    row_line = lines[chosen_row["li"]]
-    cell_words = chosen_row["cell_words"]
-    cell_text = " ".join(w["t"] for w in cell_words)
-
-    # Unit column on the same header line ("Unit"/"UNIT"/"Units").
-    unit_band = None
-    for ui, (_, folded, _word) in enumerate(header["tokens"]):
-        if folded in ("unit", "units"):
-            unit_band = _band(header["tokens"], ui, ui)
-            break
-    unit_cell = ""
-    unit_from_merged = False
-    if unit_band is not None:
-        unit_cell_words = _words_in_band(row_line["words"], unit_band[0], unit_band[1])
-        unit_cell = " ".join(w["t"] for w in unit_cell_words)
-        if not unit_cell:
-            # Vertically merged unit cell: the unit glyphs are centred over
-            # the whole merged cell, so they sit on some other line.  Take the
-            # nearest unit word in the unit band within MERGED_UNIT_WINDOW.
-            nearest = None
-            for lj, other in enumerate(lines):
-                dy = abs(other["y"] - row_line["y"])
-                if lj == chosen_row["li"] or dy > MERGED_UNIT_WINDOW:
-                    continue
-                for word in _words_in_band(other["words"], unit_band[0], unit_band[1]):
-                    if is_unit_token(word["t"]) and (nearest is None or dy < nearest[0]):
-                        nearest = (dy, word["t"])
-            if nearest is not None:
-                unit_cell = nearest[1]
-                unit_from_merged = True
-
-    pairs = parse_quantity_pairs(cell_text)
-    # A unit kept in the row's unit column binds to the cell's numbers only
-    # when the cell itself carries no unit (a range that prints its unit on
-    # the upper bound already has one and is left as printed).
-    unit_canon = canonical_unit(unit_cell) if unit_cell and is_unit_token(unit_cell) else None
-    if unit_canon and pairs and not any(p[1] for p in pairs):
-        for pair in pairs:
-            pair[1] = unit_canon
-
-    reasons = []
-    if len(header["header_hits"]) > 1:
-        reasons.append(f"header anchor {header_anchor!r} appears {len(header['header_hits'])} times "
-                       f"on line y={header_line['y']:.3f}")
-    if len(header["content_rows"]) > 1:
-        reasons.append(f"row anchor {row_anchor!r} matches {len(header['content_rows'])} rows "
-                       "with content in that column")
-    return {
-        "row_located": True,
-        "header_located": True,
-        "row_unique": len(header["content_rows"]) == 1 and len(chosen_row["hits"]) == 1,
-        "header_unique": len(header["header_hits"]) == 1,
-        "cell": cell_text,
-        "unit_cell": unit_cell,
-        "unit_from_merged_cell": unit_from_merged,
-        "pairs": pairs,
-        "header_y": round(header_line["y"], 4),
-        "row_y": round(row_line["y"], 4),
-        "reasons": reasons,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -551,6 +169,8 @@ def evaluate_quantity(words: list[dict], row: str, header: str, value: float, un
     reasons = list(extraction["reasons"])
     if not extraction["row_located"] or not extraction["header_located"]:
         pass  # reasons already carry the missing anchor
+    elif not pairs and extraction.get("cell_kind") == "dash":
+        reasons.append(f"cell {extraction['cell']!r} is a dash-only placeholder (no printed value)")
     elif not pairs:
         reasons.append(f"no number parsed from cell {extraction['cell']!r}")
     elif not bound_ok:
@@ -1002,7 +622,7 @@ def build_recorded(pages: dict[tuple[str, int], list[dict]], ground_truth: dict,
         "engine_commit": engine_commit,
         "corpus": "v2 (bench/manuals/<category>.json + bench/manuals/v2/overlay.json)",
         "notes": ("Word boxes (text, normalised top-down [x0,y0,x1,y1]) reconstructed from "
-                  "bp_extract_char_quads with the layout pipeline in spec_benchmark.py. "
+                  "bp_extract_char_quads with the layout pipeline in spec_lookup.py. "
                   "Text and geometry only: no PDF bytes. Refresh with --lib ... --write-recorded."),
         "pages": [
             {"doc": doc, "page": page, "sha256": pins[(doc, page)],

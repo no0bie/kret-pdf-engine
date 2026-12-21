@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for the specification value benchmark (bench/manuals/v2/spec_benchmark.py).
+"""Tests for the specification value benchmark and its lookup module.
+
+The evaluator is ``bench/manuals/v2/spec_benchmark.py``; the reusable lookup
+(word geometry -> value+unit and row/header association) is
+``bench/manuals/v2/spec_lookup.py`` and takes only word boxes and printed anchors.
 
 The benchmark answers one question per real specification-table cell: is the
 printed value read back with the right unit symbol, from the requested row
@@ -23,8 +27,21 @@ measure that, so this suite pins the pieces it depends on:
     while recovering the probe's own quantity, and a control that would
     return the original quantity is reported as a false accept (controls_ok
     False), not hidden;
-  * uncovered failures: the two real cases the recorded layout does not get
-    right are reported with reasons (not silently dropped);
+  * lookup module: the lookup is separate from the evaluator, accepts only
+    words plus row/header anchors (never expected values, units or tolerances),
+    reads a wrapped row label across two printed lines, does not borrow the
+    next row's own unit when a merged unit above fits, and reports a dash-only
+    cell (PCA9685 "input capacitance" Min) in its own table instead of falling
+    through to an upper table with the same header;
+  * complete row labels: a row match bounded by column gaps on both sides is
+    preferred over an anchor that is only a substring of a longer printed
+    label (synthetic "Supply voltage" vs "I/O pins supply voltage",
+    "Bandwidth" vs "Bandwidth limit"); substring matching stays the fallback
+    when no complete label matches, and two genuine complete matches remain
+    ambiguous;
+  * uncovered failures: the original 49 cells now all associate, and a case
+    whose expected value is not in the extracted cell is still reported with
+    reasons (not silently dropped);
   * layout: glyph quads with an inflated advance (a hyphen whose cell is
     seven times its height) do not glue columns into one word; word boxes
     survive the recorded round-trip;
@@ -38,6 +55,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import inspect
 import json
 import math
 import os
@@ -51,9 +69,9 @@ ROOT = Path(__file__).resolve().parents[1]
 MANUALS = ROOT / "bench" / "manuals"
 V2 = MANUALS / "v2"
 SCRIPT = V2 / "spec_benchmark.py"
+LOOKUP_PATH = V2 / "spec_lookup.py"
 GT_PATH = V2 / "spec-ground-truth.json"
 REC_PATH = V2 / "spec-spans-20d9738.json"
-KNOWN_FAILURES = {"ncp1117_dropout_800ma_max", "stm32_ambient_temp_6_suffix_max"}
 
 
 def _load(name: str, path: Path):
@@ -64,6 +82,7 @@ def _load(name: str, path: Path):
     return module
 
 
+LOOKUP = _load("spec_lookup_for_tests", LOOKUP_PATH)
 SB = _load("spec_benchmark_for_tests", SCRIPT)
 GT = json.loads(GT_PATH.read_text(encoding="utf-8"))
 REC = json.loads(REC_PATH.read_text(encoding="utf-8"))
@@ -111,6 +130,86 @@ def _synthetic_page() -> list[dict]:
         _word("7", 0.815, 0.82, 0.74), _word("A", 0.905, 0.912, 0.74),
     ]
     return words
+
+
+def _unit_ownership_page() -> list[dict]:
+    """Synthetic table with a group unit above and the next row's own unit below.
+
+    Header y=0.15: Symbol | Parameter | Max | Unit
+    Group  y=0.28: Dropout Voltage ... V   (unit printed on a non-numeric line)
+    Row    y=0.32: (Iout = 800 mA) 1.20    (no unit on this line)
+    Row    y=0.345: Output limit 2200 mA   (next row's own unit, closer to y=0.32)
+    """
+    return [
+        _word("Symbol", 0.10, 0.15, 0.15), _word("Parameter", 0.18, 0.24, 0.15),
+        _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+        _word("Dropout", 0.10, 0.16, 0.28), _word("Voltage", 0.165, 0.20, 0.28),
+        _word("V", 0.905, 0.913, 0.28),
+        _word("(Iout", 0.10, 0.14, 0.32), _word("=", 0.145, 0.15, 0.32),
+        _word("800", 0.155, 0.175, 0.32), _word("mA)", 0.18, 0.20, 0.32),
+        _word("1.20", 0.805, 0.825, 0.32),
+        _word("Output", 0.10, 0.15, 0.345), _word("limit", 0.155, 0.185, 0.345),
+        _word("2200", 0.805, 0.825, 0.345), _word("mA", 0.90, 0.916, 0.345),
+    ]
+
+
+def _wrapped_label_page() -> list[dict]:
+    """Synthetic table whose first row label wraps over two printed lines.
+
+    Header y=0.15: Symbol | Parameter | Min | Typ | Max | Unit
+    y=0.30: Ambient temperature for 6  Maximum dissipation  85
+    y=0.32: suffix version             Low-power dissipation  125  °C
+    """
+    return [
+        _word("Symbol", 0.10, 0.15, 0.15), _word("Parameter", 0.18, 0.24, 0.15),
+        _word("Min", 0.60, 0.63, 0.15), _word("Typ", 0.70, 0.73, 0.15),
+        _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+        _word("Ambient", 0.18, 0.225, 0.30), _word("temperature", 0.23, 0.295, 0.30),
+        _word("for", 0.30, 0.318, 0.30), _word("6", 0.322, 0.329, 0.30),
+        _word("Maximum", 0.45, 0.50, 0.30), _word("dissipation", 0.505, 0.58, 0.30),
+        _word("85", 0.805, 0.82, 0.30),
+        _word("suffix", 0.18, 0.22, 0.32), _word("version", 0.225, 0.27, 0.32),
+        _word("Low-power", 0.45, 0.52, 0.32), _word("dissipation", 0.525, 0.60, 0.32),
+        _word("125", 0.805, 0.82, 0.32), _word("°C", 0.90, 0.916, 0.32),
+    ]
+
+
+def _label_priority_page() -> list[dict]:
+    """Exact labels sharing a substring with longer labels (geometry only).
+
+    Header y=0.15: Symbol | Parameter | Max | Unit
+    y=0.30: VDD    Supply voltage              3.6  V
+    y=0.36: VDD_IO I/O pins supply voltage     3.9  V
+    y=0.44:        Bandwidth                  30   MHz
+    y=0.50:        Bandwidth limit            20   MHz
+    """
+    return [
+        _word("Symbol", 0.10, 0.15, 0.15), _word("Parameter", 0.18, 0.24, 0.15),
+        _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+        _word("VDD", 0.10, 0.13, 0.30), _word("Supply", 0.16, 0.21, 0.30),
+        _word("voltage", 0.215, 0.26, 0.30),
+        _word("3.6", 0.805, 0.825, 0.30), _word("V", 0.905, 0.913, 0.30),
+        _word("VDD_IO", 0.10, 0.14, 0.36), _word("I/O", 0.16, 0.185, 0.36),
+        _word("pins", 0.19, 0.22, 0.36), _word("supply", 0.225, 0.255, 0.36),
+        _word("voltage", 0.26, 0.31, 0.36),
+        _word("3.9", 0.805, 0.825, 0.36), _word("V", 0.905, 0.913, 0.36),
+        _word("Bandwidth", 0.16, 0.24, 0.44), _word("30", 0.805, 0.82, 0.44),
+        _word("MHz", 0.895, 0.925, 0.44),
+        _word("Bandwidth", 0.16, 0.24, 0.50), _word("limit", 0.245, 0.28, 0.50),
+        _word("20", 0.805, 0.82, 0.50), _word("MHz", 0.895, 0.925, 0.50),
+    ]
+
+
+def _duplicate_label_page() -> list[dict]:
+    """Two rows whose complete printed label is identical (real ambiguity)."""
+    return [
+        _word("Parameter", 0.18, 0.24, 0.15),
+        _word("Max", 0.80, 0.83, 0.15), _word("Unit", 0.90, 0.925, 0.15),
+        _word("Supply", 0.16, 0.21, 0.30), _word("voltage", 0.215, 0.26, 0.30),
+        _word("3.6", 0.805, 0.825, 0.30), _word("V", 0.905, 0.913, 0.30),
+        _word("Supply", 0.16, 0.21, 0.36), _word("voltage", 0.215, 0.26, 0.36),
+        _word("3.9", 0.805, 0.825, 0.36), _word("V", 0.905, 0.913, 0.36),
+    ]
 
 
 def _synthetic_case(**overrides) -> dict:
@@ -257,15 +356,16 @@ class SpecBenchmarkMetricsAndControls(unittest.TestCase):
         self.assertEqual({c["id"] for c in self.report["cases"]}, {c["id"] for c in GT["cases"]})
 
     def test_recorded_baseline_values(self):
-        # Pinned for the word boxes of engine 20d9738 and this ground truth.
+        # Pinned for the word boxes of engine 20d9738 and the original 49 cells.
         self.assertEqual(self.metrics["cases"], 49)
-        self.assertEqual(self.metrics["value_correct"], 48)
-        self.assertEqual(self.metrics["unit_correct"], 47)
-        self.assertEqual(self.metrics["value_unit_correct"], 47)
-        self.assertEqual(self.metrics["association_correct"], 47)
-        self.assertAlmostEqual(self.metrics["association_accuracy"], 0.959, places=3)
-        self.assertEqual(self.metrics["row_located"], 48)
-        self.assertEqual(self.metrics["header_located"], 48)
+        self.assertEqual(self.metrics["value_correct"], 49)
+        self.assertEqual(self.metrics["unit_correct"], 49)
+        self.assertEqual(self.metrics["value_unit_correct"], 49)
+        self.assertEqual(self.metrics["association_correct"], 49)
+        self.assertAlmostEqual(self.metrics["association_accuracy"], 1.0, places=5)
+        self.assertEqual(self.metrics["row_located"], 49)
+        self.assertEqual(self.metrics["header_located"], 49)
+        self.assertEqual(self.report["failures"], [])
 
     def test_wrong_row_and_header_controls_are_rejected_and_informative(self):
         m = self.metrics
@@ -304,33 +404,44 @@ class SpecBenchmarkMetricsAndControls(unittest.TestCase):
                 checked += 1
         self.assertGreaterEqual(checked, 4)
 
-    def test_uncovered_failures_are_reported_with_reasons(self):
-        failures = {f["id"]: f for f in self.report["failures"]}
-        self.assertEqual(set(failures), KNOWN_FAILURES)
-        self.assertTrue(all(f["reasons"] for f in failures.values()))
-        self.assertTrue(any("mA" in reason for reason in failures["ncp1117_dropout_800ma_max"]["reasons"]))
-        self.assertTrue(any("Ambient temperature for 6 suffix version" in reason
-                            for reason in failures["stm32_ambient_temp_6_suffix_max"]["reasons"]))
+    def test_original_49_cases_and_their_controls_all_pass(self):
+        self.assertEqual(self.report["failures"], [])
+        self.assertEqual(self.metrics["wrong_row_rejected"], 49)
+        self.assertEqual(self.metrics["wrong_header_rejected"], 44)
+        self.assertEqual(self.metrics["wrong_row_probe_recovered"], 49)
+        self.assertEqual(self.metrics["wrong_header_probe_recovered"], 44)
         by_id = {c["id"]: c for c in self.report["cases"]}
-        # the NCP case reads the right value from the right row/column but
-        # binds the unit of the following table group (mA instead of V)
+        # NCP1117: the merged unit V belongs to the dropout group; the mA on
+        # the following "Output Current Limit" row is that row's own unit.
         ncp = by_id["ncp1117_dropout_800ma_max"]
-        self.assertTrue(ncp["checks"]["value_correct"])
-        self.assertFalse(ncp["checks"]["unit_correct"])
-        self.assertFalse(ncp["checks"]["association_correct"])
         self.assertEqual(ncp["extraction"]["cell"], "1.20")
-        self.assertEqual(ncp["extraction"]["pairs"], [[1.2, "mA"]])
-        # the STM32 row label wraps over two printed lines, so the single-line
-        # row anchor is not found at all
+        self.assertEqual(ncp["extraction"]["unit_cell"], "V")
+        self.assertEqual(ncp["extraction"]["pairs"], [[1.2, "V"]])
+        self.assertTrue(ncp["extraction"]["unit_from_merged_cell"])
+        # STM32: the row label wraps over two printed lines; the first
+        # sub-row under it carries Max 85 and the merged unit °C.
         stm = by_id["stm32_ambient_temp_6_suffix_max"]
-        self.assertFalse(stm["checks"]["value_correct"])
-        self.assertFalse(stm["extraction"]["row_located"])
-        # every other case passes both association and its controls
+        self.assertEqual(stm["extraction"]["cell"], "85")
+        self.assertEqual(stm["extraction"]["unit_cell"], "°C")
+        self.assertEqual(stm["extraction"]["pairs"], [[85.0, "°C"]])
+        self.assertAlmostEqual(stm["extraction"]["row_y"], 0.6483, places=3)
         for case in self.report["cases"]:
-            if case["id"] in KNOWN_FAILURES:
-                continue
             self.assertEqual(case["status"], "pass", case["id"])
             self.assertTrue(case["checks"]["association_correct"], case["id"])
+
+    def test_uncovered_failures_are_reported_with_reasons(self):
+        # A ground-truth expectation that the cell does not hold is still
+        # reported as an uncovered failure with reasons (deep copy only; the
+        # original expected data file is never edited).
+        wrong = copy.deepcopy(GT)
+        case = next(c for c in wrong["cases"] if c["id"] == "ncp1117_dropout_800ma_max")
+        case["value"] = 9.99
+        case["wrong_row"] = None
+        case["wrong_header"] = None
+        report = SB.score(wrong, _pages_from_recorded())
+        failures = {f["id"]: f for f in report["failures"]}
+        self.assertEqual(set(failures), {"ncp1117_dropout_800ma_max"})
+        self.assertTrue(any("do not hold 9.99 V" in r for r in failures["ncp1117_dropout_800ma_max"]["reasons"]))
 
     def test_report_recount_detects_tampering(self):
         tampered = copy.deepcopy(self.report)
@@ -425,13 +536,22 @@ class SpecBenchmarkLayout(unittest.TestCase):
         self.assertEqual([w["t"] for w in row], ["-", "6", "10", "pF"], [(w["t"], w["x0"], w["x1"]) for w in row])
         for word in row:
             self.assertLess(word["x1"] - word["x0"], 0.03, word)
-        extraction = SB.extract_quantity(page, "input capacitance", "Max")
+        extraction = LOOKUP.extract_quantity(page, "input capacitance", "Max")
         self.assertEqual(extraction["cell"], "10")
         self.assertEqual(extraction["pairs"], [[10.0, "pF"]])
         self.assertAlmostEqual(extraction["header_y"], 0.4401, places=3)
-        # NOTE: the Min cell of this row is a bare dash.  The extractor skips a
-        # header whose band holds no digit and falls through to Table 13's "Min"
-        # header above, reading "- 6" (gap documented in README, not asserted).
+        # Dash regression: the Min cell of this row is a bare dash.  It must be
+        # reported in Table 14 (as dash-only), not fall through to Table 13's
+        # "Min" header above, where the old lookup read "- 6" pF.
+        dash = LOOKUP.extract_quantity(page, "input capacitance", "Min")
+        self.assertTrue(dash["row_located"] and dash["header_located"])
+        self.assertTrue(dash["row_unique"] and dash["header_unique"])
+        self.assertEqual(dash["cell"], "-")
+        self.assertEqual(dash["cell_kind"], "dash")
+        self.assertTrue(dash["dash_cell"])
+        self.assertEqual(dash["pairs"], [])
+        self.assertAlmostEqual(dash["header_y"], 0.4401, places=3)
+        self.assertAlmostEqual(dash["row_y"], 0.6803, places=3)
 
     def test_recorded_round_trip(self):
         words = [
@@ -461,9 +581,13 @@ class SpecBenchmarkLayout(unittest.TestCase):
         # header above it is used
         self.assertLess(ex["header_y"], 0.5)
         self.assertLess(ex["header_y"], ex["row_y"])
-        # "Output limit" has dashes only in the numeric band: no row content
+        # "Output limit" has dashes only in the numeric band: the row is
+        # located, reported as dash-only, and produces no number/unit pair.
         ex = SB.extract_quantity(page, "Output limit", "Max")
-        self.assertFalse(ex["row_located"])
+        self.assertTrue(ex["row_located"] and ex["header_located"])
+        self.assertEqual(ex["cell"], "-")
+        self.assertEqual(ex["cell_kind"], "dash")
+        self.assertTrue(ex["dash_cell"])
         self.assertEqual(ex["pairs"], [])
         # a missing anchor names what was not found; anchors fold case, so
         # "typ" finds "Typ" but "Nominal" is genuinely absent
@@ -536,7 +660,115 @@ class SpecBenchmarkLayout(unittest.TestCase):
         self.assertTrue(case["extraction"]["row_located"])
         self.assertFalse(case["extraction"]["row_unique"])
         self.assertEqual(case["status"], "fail")
-        self.assertTrue(any("matches 2 rows" in r for r in case["reasons"]))
+        # all three "Output ..." rows match: voltage, current and dash-only limit
+        self.assertTrue(any("matches 3 rows" in r for r in case["reasons"]))
+
+
+
+class SpecLookupModule(unittest.TestCase):
+    """The reusable lookup is separate from the evaluator and uses geometry only."""
+
+    def test_lookup_is_separate_and_takes_only_words_and_anchors(self):
+        self.assertTrue(LOOKUP_PATH.is_file())
+        # No expected value, printed value, unit, tolerance or ground-truth case
+        # can be passed to the lookup: only word boxes and the two anchors.
+        params = inspect.signature(LOOKUP.extract_quantity).parameters
+        self.assertEqual(list(params), ["words", "row_anchor", "header_anchor"])
+        self.assertTrue(all(p.default is inspect.Parameter.empty for p in params.values()))
+        self.assertIs(SB.extract_quantity, SB.spec_lookup.extract_quantity)
+        for evaluator_only in ("score", "evaluate_quantity", "evaluate_control", "validate_ground_truth"):
+            self.assertFalse(hasattr(LOOKUP, evaluator_only), evaluator_only)
+        source = LOOKUP_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("import spec_benchmark", source)
+        self.assertNotIn("from spec_benchmark", source)
+        self.assertNotIn("spec-ground-truth", source)
+
+    def test_dash_regression_on_real_pca9685_page(self):
+        page = _pages_from_recorded()[("electronics/nxp_pca9685_datasheet.pdf", 38)]
+        dash = LOOKUP.extract_quantity(page, "input capacitance", "Min")
+        self.assertTrue(dash["row_located"] and dash["header_located"])
+        self.assertTrue(dash["row_unique"] and dash["header_unique"])
+        self.assertEqual(dash["cell"], "-")
+        self.assertEqual(dash["cell_kind"], "dash")
+        self.assertTrue(dash["dash_cell"])
+        self.assertEqual(dash["pairs"], [])
+        self.assertAlmostEqual(dash["header_y"], 0.4401, places=3)  # Table 14, not Table 13
+        # the neighbouring Typ cell in the same table still reads 6 pF
+        typ = LOOKUP.extract_quantity(page, "input capacitance", "Typ")
+        self.assertEqual(typ["pairs"], [[6.0, "pF"]])
+        self.assertAlmostEqual(typ["header_y"], 0.4401, places=3)
+        # negative control: a header absent from that table is not found above either
+        missing = LOOKUP.extract_quantity(page, "input capacitance", "Nominal")
+        self.assertFalse(missing["header_located"])
+        self.assertEqual(missing["pairs"], [])
+        # the dash cell is reported as a dash-only failure, never as 6 pF
+        evaluated = SB.evaluate_quantity(page, "input capacitance", "Min", 6.0, "pF", 0.1, 0.0)
+        self.assertFalse(evaluated["value_unit_correct"])
+        self.assertFalse(evaluated["association_correct"])
+        self.assertTrue(any("dash-only placeholder" in r for r in evaluated["reasons"]))
+
+    def test_wrapped_label_and_unit_ownership_are_geometry_only(self):
+        # merged group unit above beats the next numeric row's closer own unit
+        page = _unit_ownership_page()
+        ex = LOOKUP.extract_quantity(page, "(Iout = 800 mA)", "Max")
+        self.assertEqual(ex["cell"], "1.20")
+        self.assertEqual(ex["unit_cell"], "V")
+        self.assertEqual(ex["pairs"], [[1.2, "V"]])
+        self.assertTrue(ex["unit_from_merged_cell"])
+        own = LOOKUP.extract_quantity(page, "Output limit", "Max")
+        self.assertEqual(own["pairs"], [[2200.0, "mA"]])
+        self.assertEqual(own["unit_cell"], "mA")
+        # a row label wrapped over two adjacent printed lines at the same column
+        wrapped = _wrapped_label_page()
+        ex = LOOKUP.extract_quantity(wrapped, "Ambient temperature for 6 suffix version", "Max")
+        self.assertTrue(ex["row_located"] and ex["header_located"])
+        self.assertTrue(ex["row_unique"] and ex["header_unique"])
+        self.assertEqual(ex["cell"], "85")
+        self.assertEqual(ex["unit_cell"], "°C")
+        self.assertEqual(ex["pairs"], [[85.0, "°C"]])
+        self.assertAlmostEqual(ex["row_y"], 0.306, places=3)
+        # negative controls: the 7 suffix row and the Typ column are not there
+        wrong_row = LOOKUP.extract_quantity(wrapped, "Ambient temperature for 7 suffix version", "Max")
+        self.assertFalse(wrong_row["row_located"])
+        self.assertEqual(wrong_row["pairs"], [])
+        wrong_header = LOOKUP.extract_quantity(wrapped, "Ambient temperature for 6 suffix version", "Typ")
+        self.assertFalse(wrong_header["header_located"])
+        self.assertEqual(wrong_header["pairs"], [])
+
+    def test_complete_label_match_beats_substring_match(self):
+        page = _label_priority_page()
+        # "Supply voltage" is the complete label on the first row; the second
+        # row's "I/O pins supply voltage" only contains it as a substring.
+        exact = LOOKUP.extract_quantity(page, "Supply voltage", "Max")
+        self.assertTrue(exact["row_located"] and exact["header_located"])
+        self.assertTrue(exact["row_unique"] and exact["header_unique"])
+        self.assertEqual(exact["cell"], "3.6")
+        self.assertEqual(exact["pairs"], [[3.6, "V"]])
+        self.assertAlmostEqual(exact["row_y"], 0.306, places=3)
+        # prefix case: "Bandwidth" is complete on its row, "Bandwidth limit"
+        # continues the label inline and must not compete.
+        prefix = LOOKUP.extract_quantity(page, "Bandwidth", "Max")
+        self.assertTrue(prefix["row_unique"])
+        self.assertEqual(prefix["cell"], "30")
+        self.assertEqual(prefix["pairs"], [[30.0, "MHz"]])
+        self.assertAlmostEqual(prefix["row_y"], 0.446, places=3)
+        self.assertEqual(LOOKUP.extract_quantity(page, "Bandwidth limit", "Max")["pairs"],
+                         [[20.0, "MHz"]])
+        # substring matching is still the fallback when no complete label
+        # matches: the partial anchor reaches the longer row uniquely.
+        partial = LOOKUP.extract_quantity(page, "pins supply voltage", "Max")
+        self.assertTrue(partial["row_located"] and partial["row_unique"])
+        self.assertEqual(partial["cell"], "3.9")
+        self.assertEqual(partial["pairs"], [[3.9, "V"]])
+        # two genuinely complete labels with the same text stay ambiguous
+        ambiguous = LOOKUP.extract_quantity(_duplicate_label_page(), "Supply voltage", "Max")
+        self.assertTrue(ambiguous["row_located"])
+        self.assertFalse(ambiguous["row_unique"])
+        self.assertTrue(any("matches 2 rows" in r for r in ambiguous["reasons"]))
+        # the geometry threshold is exported and strictly between inline and
+        # column gaps (sanity: no expected value or answer is consulted)
+        self.assertGreater(LOOKUP.LABEL_INLINE_GAP, 0.0)
+        self.assertLess(LOOKUP.LABEL_INLINE_GAP, 0.9)
 
 
 class SpecBenchmarkCLI(unittest.TestCase):
@@ -555,7 +787,10 @@ class SpecBenchmarkCLI(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("row/header association", proc.stdout)
             self.assertIn("controls_ok: True", proc.stdout)
-            self.assertIn("uncovered failures (2)", proc.stdout)
+            self.assertIn("row/header association    49/49 = 100.0%", proc.stdout)
+            self.assertIn("wrong-row controls        49/49 rejected, 0 false accepts, 49 recovered", proc.stdout)
+            self.assertIn("wrong-header controls     44/44 rejected, 0 false accepts, 44 recovered", proc.stdout)
+            self.assertIn("uncovered failures: none", proc.stdout)
             report = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(report["schema"], SB.REPORT_SCHEMA)
             self.assertEqual(report["metrics"], SB.score(GT, _pages_from_recorded())["metrics"])
@@ -565,9 +800,19 @@ class SpecBenchmarkCLI(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("ground truth OK", proc.stdout)
         self.assertIn("recorded fixture OK", proc.stdout)
-        # --fail-under above the measured association fails, below it passes
-        self.assertEqual(self._run("--fail-under", "0.99", "--quiet").returncode, 1)
+        # --fail-under passes at the measured 100 % association; above the
+        # measured rate fails (pinned on a tmp copy whose expectation is not met)
+        self.assertEqual(self._run("--fail-under", "1.0", "--quiet").returncode, 0)
         self.assertEqual(self._run("--fail-under", "0.90", "--quiet").returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            unmet = copy.deepcopy(GT)
+            unmet["cases"][0]["value"] = 9.99
+            unmet["cases"][0]["wrong_row"] = None
+            unmet["cases"][0]["wrong_header"] = None
+            path = Path(tmp) / "unmet.json"
+            path.write_text(json.dumps(unmet), encoding="utf-8")
+            proc = self._run("--ground-truth", str(path), "--fail-under", "0.99", "--quiet")
+            self.assertEqual(proc.returncode, 1, proc.stderr)
         # configuration errors exit 2 with a message on stderr
         proc = self._run("--recorded", "/nonexistent/recorded.json")
         self.assertEqual(proc.returncode, 2)

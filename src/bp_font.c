@@ -432,17 +432,29 @@ static inline uint32_t font_fallback_cp(const bp_pdf_font *f, uint32_t code, uns
 /* Extraction fallback Unicode sequence when ToUnicode has no mapping for a code.
  * Simple fonts use their encoding table (base encoding plus Differences glyph
  * names); ligature values U+FB00..U+FB06 from a glyph name or from
- * MacRomanEncoding expand to their letters, as text tools read them. Identity-H
- * composite fonts have CID == code, so the CID is used when it is a printable
- * scalar: an unmapped control code, noncharacter or surrogate is a placeholder,
- * not text. A custom CMap's character codes are an encoding of their own and
- * its CIDs are glyph selectors, so without ToUnicode there is no Unicode to
- * recover and U+FFFD is emitted per code. Returns 1, or 2 or 3 for a ligature. */
+ * MacRomanEncoding expand to their letters, as text tools read them. A simple
+ * font that explicitly names single-byte code 32 `.notdef` still uses that
+ * code as a word space: subset encodings such as `/Differences [32 /.notdef]`
+ * with `/BaseEncoding /WinAnsiEncoding` are found on real datasheets, where
+ * code 32 advances the space width but names no glyph. Only this explicit
+ * `.notdef` name at code 32 is treated as a space; unnamed or other unknown
+ * codes stay U+FFFD, and a ToUnicode mapping for 32 always wins because this
+ * fallback runs only when ToUnicode has no mapping. Identity-H composite fonts
+ * have CID == code, so the CID is used when it is a printable scalar: an
+ * unmapped control code, noncharacter or surrogate is a placeholder, not text.
+ * A custom CMap's character codes are an encoding of their own and its CIDs are
+ * glyph selectors, so without ToUnicode there is no Unicode to recover and
+ * U+FFFD is emitted per code. Returns 1, or 2 or 3 for a ligature. */
 static size_t font_fallback_seq(const bp_pdf_font *f, uint32_t code, unsigned cid,
                                 uint32_t out[4]) {
     uint32_t raw = 0;
     if (!f->cid) {
         if (code < 256) raw = f->encoding[code];
+        if (!raw && code == 32 && f->glyph_names[32] &&
+            !strcmp(f->glyph_names[32], ".notdef")) {
+            out[0] = 32;
+            return 1;
+        }
     } else if (!f->cidmap) {
         if (cid >= 0x20 && cid <= 0x10ffff && !(cid >= 0x7f && cid < 0xa0) &&
             (cid & 0xfffeu) != 0xfffe)

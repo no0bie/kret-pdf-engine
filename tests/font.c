@@ -417,6 +417,121 @@ static void test_simple_fallback(void) {
     }
 }
 
+/* Real simple-font subsets sometimes write `/Differences [32 /.notdef]` over
+ * WinAnsiEncoding: code 32 still advances the space width, but the encoding
+ * names no glyph. Extraction treats exactly that explicit `.notdef` at code 32
+ * as a space, while ToUnicode mappings keep precedence, other unknown codes
+ * stay U+FFFD, and `.notdef` at any other code is not turned into text. */
+static void test_notdef_space_fallback(void) {
+    static const uint8_t content[] = CONTENT_TEXT;
+    static const char notdef32[] =
+        "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding "
+        "/Differences [32 /.notdef] >>";
+    static const char unknown32[] =
+        "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding "
+        "/Differences [32 /C0123 160 /.notdef] >>";
+    static const char tu_space[] =
+        "/CIDInit /ProcSet findresource begin\n"
+        "12 dict begin\n"
+        "begincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /FontTest-NotdefSpace def\n"
+        "/CMapType 2 def\n"
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "1 beginbfchar\n<20> <0058>\nendbfchar\n"
+        "endcmap\n"
+        "CMapName currentdict /CMap defineresource pop\n"
+        "end\n"
+        "end\n";
+    static const char tu_other[] =
+        "/CIDInit /ProcSet findresource begin\n"
+        "12 dict begin\n"
+        "begincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /FontTest-NotdefSpaceOther def\n"
+        "/CMapType 2 def\n"
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "1 beginbfchar\n<41> <0059>\nendbfchar\n"
+        "endcmap\n"
+        "CMapName currentdict /CMap defineresource pop\n"
+        "end\n"
+        "end\n";
+    {
+        /* Code 32 becomes a space; the undefined control code and WinAnsi's
+         * Euro are otherwise unchanged. */
+        pdf_t p = {0};
+        simple_pdf(&p, notdef32, NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x41, 0x20, 0x42, 0x01, 0x80};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == strlen("A B\xEF\xBF\xBD\xE2\x82\xAC"));
+            CHECK_STR(out, "A B\xEF\xBF\xBD\xE2\x82\xAC");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        /* An unknown code 32 name remains U+FFFD, and `.notdef` at code 160 is
+         * not a space: only code 32 has the word-space meaning. */
+        pdf_t p = {0};
+        simple_pdf(&p, unknown32, NULL, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x20, 0xA0};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == 6);
+            CHECK_STR(out, "\xEF\xBF\xBD\xEF\xBF\xBD");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        /* ToUnicode mapping for code 32 wins over the `.notdef` fallback. */
+        pdf_t p = {0};
+        simple_pdf(&p, notdef32, tu_space, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x41, 0x20, 0x42};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == 3);
+            CHECK_STR(out, "AXB");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        /* A ToUnicode CMap that maps other codes leaves 32 to the fallback. */
+        pdf_t p = {0};
+        simple_pdf(&p, notdef32, tu_other, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) == 0) {
+            char out[64] = {0};
+            double adv = 0;
+            static const uint8_t bytes[] = {0x41, 0x20, 0x42};
+            size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == 3);
+            CHECK_STR(out, "Y B");
+            close_font(&o);
+        }
+        free(pdf.p);
+        pdf_free(&p);
+    }
+}
+
 static const char VALUE_BF[] =
     "/CIDInit /ProcSet findresource begin\n"
     "12 dict begin\n"
@@ -1478,6 +1593,7 @@ static void test_first_font_dedup(void) {
 int main(int argc, char **argv) {
     test_first_font_dedup();
     test_simple_fallback();
+    test_notdef_space_fallback();
     test_simple_builtin_encoding();
     test_tex_glyph_names();
     test_simple_multi();

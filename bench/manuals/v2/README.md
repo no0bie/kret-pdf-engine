@@ -39,9 +39,14 @@ recorded under `overrides[].observed` in `overlay.json`.
 
 Specification-cell benchmark (same directory, no PDFs needed):
 
-- `spec_benchmark.py`: extraction, scoring and CLI for printed specification
-  values (value, unit symbol, row/header association, wrong-row and
-  wrong-header controls). See "Specification cells" below.
+- `spec_lookup.py`: reusable lookup from engine word geometry to
+  `(value, unit)` pairs for a printed row/header anchor pair. It is separate
+  from the evaluator and accepts only word boxes plus the two anchors, never
+  expected values, units, tolerances or ground-truth cases.
+- `spec_benchmark.py`: evaluator and CLI for printed specification values
+  (scoring, wrong-row and wrong-header controls, ground-truth validation). It
+  re-exports the lookup names for existing callers. See "Specification cells"
+  below.
 - `spec-ground-truth.json`: 49 hand-verified cells from 8 rendered pages of 7
   v2 documents, each with its printed text, tolerances, controls and evidence.
 - `spec-spans-20d9738.json`: word boxes of exactly those 8 pages, extracted
@@ -125,10 +130,11 @@ v1 run; every other document plans the same pages.
 ## Specification cells: value, unit and row/header association
 
 Page selection, CER and MAE do not say whether a printed specification was read
-correctly. `spec_benchmark.py` measures that directly: for one cell of a real
-specification table it asks "what does row *R* say under column *H*?", reads
-the cell, extracts `(number, unit)` pairs and checks them against ground truth
-with an absolute and a relative tolerance. It also asks two control questions
+correctly. `spec_lookup.py` answers "what does row *R* say under column *H*?"
+from word boxes and the two printed anchors alone. `spec_benchmark.py` is the
+evaluator: it asks the lookup for each real specification cell, extracts the
+`(number, unit)` pairs and checks them against ground truth with an absolute
+and a relative tolerance. It also asks two control questions
 that must **not** return the ground truth: the same cell under the same header
 of a different row (wrong row, e.g. `Output current` Max when the case is
 `Output voltage` Max), and the same row under a different column (wrong header,
@@ -145,25 +151,47 @@ association, not per-document tuning:
    writing (`wm != 0`) is ignored.
 2. Words are grouped into lines by vertical centre (0.72 of the line height).
 3. Header candidates are lines containing the header anchor as a contiguous
-   run of folded tokens. They are tried from the bottom of the page upwards;
-   the first one that has, below it, at least one line with the row anchor and
-   a digit in the header's column band wins. This keeps a two-column list entry
-   such as "Bandwidth limit" from competing with the numeric "Bandwidth" row
-   when the requested model column is empty there.
-4. The column band is bounded by the midpoint to each neighbouring header token;
+   run of folded tokens. They are tried from the bottom of the page upwards.
+   A header owns only its table section: the section ends at the next printed
+   header row (several column labels, or the same anchor printed again).
+   Within that section the lowest header with a row anchor and content in the
+   column band wins. Content is a cell with a digit or a dash-only placeholder;
+   an empty cell is not content, which keeps a two-column list entry such as
+   "Bandwidth limit" from competing with the numeric "Bandwidth" row when the
+   requested model column is empty there. A dash-only cell is returned as
+   `cell_kind == "dash"` with no pairs instead of falling through to an upper
+   table with the same column name.
+4. A row anchor normally occupies one line. A label wrapped over two adjacent
+   printed lines is matched when a prefix of the anchor is on the first line
+   and the continuation starts on the next line at the same left x; the first
+   line is the value line (the sub-row printed beside the start of the label).
+   For example STM32 "Ambient temperature for 6" / "suffix version" takes the
+   Max value 85 from the "Maximum power dissipation" sub-row on the first line.
+   A row match is *complete* when no neighbouring word sits closer than 0.6
+   of the line's median word height on either side (a column gap or the line
+   end). Among rows with content in the requested column, complete labels win
+   over anchors that only match a substring of a longer label (LIS3DH
+   "Supply voltage" versus "I/O pins supply voltage"); substring matching is
+   still the fallback when no complete label matches, and two genuine complete
+   matches remain ambiguous. Only word-box geometry is used.
+5. The column band is bounded by the midpoint to each neighbouring header token;
    the first and last columns extend to the page edge. The cell is the words in
    the band; a `Unit`/`Units` header token defines the unit column band on the
    same line. If the unit cell is empty and a unit word exists in that band on
-   a nearby line (merged unit cell centred over several rows, at most 0.06
-   page heights away), the nearest such unit is used and
-   `unit_from_merged_cell` is set.
-5. Numbers are parsed from the cell text (leading `±`, Unicode minus/en dash
+   a nearby line inside the same table section (merged unit cell centred over
+   several rows, at most 0.06 page heights away), the nearest such unit is used
+   and `unit_from_merged_cell` is set. A unit printed on another row that has
+   numeric content in the requested column pays a 0.02 distance penalty,
+   because it is likely that row's own unit: NCP1117 "(Iout = 800 mA)" Max
+   therefore reads `1.20 V` from the merged dropout-group unit instead of
+   borrowing `mA` from the next "Output Current Limit" row.
+6. Numbers are parsed from the cell text (leading `±`, Unicode minus/en dash
    signs, a stray space before a decimal point as printed in Tektronix
    "2 .0 GS/s"); a unit token directly attached to the number (`0.02%`) or
    following it (`200 MHz`) binds to that number. When the cell's numbers carry
    no unit of their own, the unit column's canonical unit binds to them; a
    range that prints its unit on the upper bound keeps it.
-6. A case passes only if a bound pair holds the ground-truth value within
+7. A case passes only if a bound pair holds the ground-truth value within
    `abs_tol` or `rel_tol * |value|` **and** the canonical unit equals the
    ground-truth unit, with a unique row and header match and no control false
    accept. `value_accuracy`, `unit_accuracy` and `value_unit_accuracy` (the
@@ -258,55 +286,83 @@ Baseline for the recorded fixture (engine `20d9738`, 49 cases):
 
 | Measure | Result |
 | --- | --- |
-| value accuracy | 48/49 = 98.0% |
-| unit accuracy (canonical unit present in the cell or unit column) | 47/49 = 95.9% |
-| value+unit accuracy (bound pair holds the ground truth) | 47/49 = 95.9% |
-| row/header association accuracy (headline) | 47/49 = 95.9% |
-| wrong-row controls | 49/49 rejected, 0 false accepts, 48 recovered the probe's own quantity |
-| wrong-header controls | 44/44 rejected, 0 false accepts, 42 recovered the probe's own quantity |
+| value accuracy | 49/49 = 100.0% |
+| unit accuracy (canonical unit present in the cell or unit column) | 49/49 = 100.0% |
+| value+unit accuracy (bound pair holds the ground truth) | 49/49 = 100.0% |
+| row/header association accuracy (headline) | 49/49 = 100.0% |
+| wrong-row controls | 49/49 rejected, 0 false accepts, 49 recovered the probe's own quantity |
+| wrong-header controls | 44/44 rejected, 0 false accepts, 44 recovered the probe's own quantity |
 | controls_ok | true |
 
 The live run of the same pages with the built library reproduces these
-numbers exactly. "Recovered the probe's own quantity" means the control was
+numbers exactly.
+
+### Held-out regression (`hold15`)
+
+`hold15/` is an independent, separately runnable regression cohort of 28
+hand-verified cells on 5 pages of 4 different v2 documents (`nxp_pcf8574`,
+`lis3dh`, `drv8825`, `ne555`), disjoint from the original 49 cells. Its gold
+and recorded word boxes are byte-frozen and hash-pinned:
+
+- `hold15/spec-ground-truth-hold15.json` (sha256 `2de0eaf32e8d588c28f3f982128f0f6274ad80322c34381b86bb7c797302cddd`)
+- `hold15/spec-spans-hold15-20d9738.json` (sha256 `b2451287724fd38ad3b3fa80ce6c1bed4678c45f1f9ab8594663c6a829d1728c`)
+
+Frozen result: value+unit 28/28 = 100.0%, row/header association 28/28 =
+100.0%, wrong-row controls 28/28 rejected (0 false accepts, 28 recovered the
+probe's own quantity), wrong-header controls 23/23 rejected (0 false accepts,
+23 recovered), `controls_ok` true. `run_hold15.py` exits non-zero on any
+hash, validation or metric mismatch.
+
+```sh
+python3 bench/manuals/v2/hold15/run_hold15.py
+python3 bench/manuals/v2/hold15/run_hold15.py --check
+python3 bench/manuals/v2/hold15/run_hold15.py \
+  --lib build/libkret_pdf_engine.so --corpus bench/manuals/corpus
+python3 tests/test_manuals_spec_hold15.py
+```
+
+The original 49-cell ground truth and recorded fixture are unchanged, and
+their suite (`tests/test_manuals_spec_benchmark.py`) remains independent of
+`hold15`. "Recovered the probe's own quantity" means the control was
 not rejected merely because nothing was found: its own value and unit were
-read back correctly and it still was not accepted for the case.
+read back correctly and it still was not accepted for the case. The original
+49 cells and their controls pass with the recorded word boxes; tests also pin
+the PCA9685 dash regression, wrapped and merged-unit synthetic geometry, and
+negative controls for anchors that are not on the page.
 
-### Uncovered failures and known gaps
+### Resolved gaps and remaining limits
 
-The benchmark reports the two real cases it does not get right instead of
-dropping them (`uncovered failures (2)` in the summary, `failures[]` in JSON):
+The three real extraction gaps found while building the ground truth are now
+fixed in `spec_lookup.py` and pinned by tests (the held-out regression also
+pinned the LIS3DH p12 "Supply voltage" ambiguity: the complete label row now
+wins over the longer "I/O pins supply voltage" row for Min and Max, taking
+association from 26/28 to 28/28 with every control retained):
 
-- `ncp1117_dropout_800ma_max` (NCP1117 p3, "(Iout = 800 mA)" Max): the value
-  `1.20` is read from the right row and column, but the unit comes out as `mA`
-  from the "Output Current Limit" group below instead of the `V` merged cell
-  centred over the dropout group. In the `(Iout = 500 mA)` case the same
-  fallback picks `V` correctly.
-- `stm32_ambient_temp_6_suffix_max` (STM32F103C8 p38, "Ambient temperature for
-  6 suffix version" Max): the row label wraps over two printed lines
-  ("Ambient temperature for 6" / "suffix version") and the value line is the
-  sub-row "Maximum power dissipation"; a single-line row anchor finds neither.
+- NCP1117 p3, "(Iout = 800 mA)" Max reads `1.20 V` from the merged dropout
+  group unit; it no longer borrows `mA` from the next "Output Current Limit"
+  row.
+- STM32F103C8 p38, "Ambient temperature for 6 suffix version" Max finds the
+  row label wrapped over two printed lines and reads `85 °C` from the first
+  sub-row ("Maximum power dissipation").
+- PCA9685 p38, "Input capacitance" Min reports the bare dash in Table 14 as
+  `cell_kind == "dash"` (`dash_cell: true`, no pairs) instead of falling
+  through to Table 13's "Min" header and reading `- 6` pF. A ground-truth case
+  that expects a number there now fails with a dash-only reason, and the wrong
+  header "Nominal" is still not found on that table.
 
-Further gaps, measured while building the ground truth, in decreasing order of
-consequence:
+The benchmark still reports failures with reasons instead of dropping them
+(`uncovered failures (N)` in the summary, `failures[]` in JSON); with the
+original ground truth the count is zero. Remaining limits, in decreasing order
+of consequence:
 
-- **Dash-only cells fall through to another table's header.** On PCA9685 p38
-  the row "Input capacitance" has `-` in Min, 6 in Typ and 10 in Max. Asking
-  for Min skips Table 14's header (its band holds no digit), lands on Table
-  13's "Min" header above, and reads "- 6" with pairs `[[6.0, "pF"]]` from
-  Table 13's wider Min band. The benchmark's numeric cases cannot assert a
-  dash cell; a future version could require the row/header pair to be unique
-  before applying the numeric-content filter, or report dash cells as a
-  distinct answer.
-- **Only single-line row anchors.** Wrapped group labels and two-level rows
-  (group label on one line, condition or sub-row label on the next, as in the
-  NCP1117 load-regulation and dropout groups and the STM32 TA group) need the
-  text printed on the value line itself; the leading group label cannot be
-  used as anchor. The merged-unit window (0.06 page heights) is what lets
-  sub-rows such as "(Iout = 500 mA)" find `V` above them; it is a distance
-  heuristic, and the 800 mA case shows its limit.
+- **Two-line wrap only.** A row label wrapped over more than two adjacent
+  lines, or continuation lines with a different left indent than the label's
+  first line, is not matched. Two-level rows whose leading group label is on a
+  separate line above the value line still need the text printed on the value
+  line itself.
 - **Values on a second printed line.** A multi-line cell whose number sits on
   a later line than its label (as in INA219 p4 "SDA pin"/"SCL pin" merged
-  label rows) is not read; only the single value line under the header is
+  label rows) is not read; only the first value line under the header is
   inspected.
 - **Single cells, not whole tables.** The benchmark scores requested
   (row, header) cells. It does not measure table detection, the full set of
