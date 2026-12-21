@@ -37,6 +37,19 @@ recorded under `overrides[].observed` in `overlay.json`.
   all 100 expected/actual SHA-256 values, page counts, byte sizes and the
   overlay hash for the verified run.
 
+Specification-cell benchmark (same directory, no PDFs needed):
+
+- `spec_benchmark.py`: extraction, scoring and CLI for printed specification
+  values (value, unit symbol, row/header association, wrong-row and
+  wrong-header controls). See "Specification cells" below.
+- `spec-ground-truth.json`: 49 hand-verified cells from 8 rendered pages of 7
+  v2 documents, each with its printed text, tolerances, controls and evidence.
+- `spec-spans-20d9738.json`: word boxes of exactly those 8 pages, extracted
+  from engine commit `20d9738` with `bp_extract_char_quads` (text and geometry
+  only, no PDF payload), so offline scoring runs on a clean checkout.
+- `tests/test_manuals_spec_benchmark.py` (repository `tests/` directory):
+  unittest suite for all of the above.
+
 ## Persistent local cache
 
 The PDFs live in `bench/manuals/corpus/<category>/<filename>` (100 files, about
@@ -108,6 +121,201 @@ bench/manuals/run.py \
 Note that because `gdb_user_manual.pdf` now has 1002 pages instead of 1008,
 the deterministic stratified page selection for that document differs from a
 v1 run; every other document plans the same pages.
+
+## Specification cells: value, unit and row/header association
+
+Page selection, CER and MAE do not say whether a printed specification was read
+correctly. `spec_benchmark.py` measures that directly: for one cell of a real
+specification table it asks "what does row *R* say under column *H*?", reads
+the cell, extracts `(number, unit)` pairs and checks them against ground truth
+with an absolute and a relative tolerance. It also asks two control questions
+that must **not** return the ground truth: the same cell under the same header
+of a different row (wrong row, e.g. `Output current` Max when the case is
+`Output voltage` Max), and the same row under a different column (wrong header,
+e.g. Min when the case is Max). Every question is answered by the benchmark's
+own layout steps from engine glyph boxes, so the score reflects extraction and
+association, not per-document tuning:
+
+1. `bp_extract_char_quads` (via ctypes, live mode) gives glyph clusters with
+   their text cells. A non-space cluster wider than twice its height is clipped
+   to one glyph height before gaps are measured: PCA9685 Table 14 contains a
+   hyphen whose reported cell is several times its glyph height and would
+   otherwise swallow the next column. Words are split at whitespace clusters and at
+   horizontal gaps wider than 0.30 of the line's median glyph height; vertical
+   writing (`wm != 0`) is ignored.
+2. Words are grouped into lines by vertical centre (0.72 of the line height).
+3. Header candidates are lines containing the header anchor as a contiguous
+   run of folded tokens. They are tried from the bottom of the page upwards;
+   the first one that has, below it, at least one line with the row anchor and
+   a digit in the header's column band wins. This keeps a two-column list entry
+   such as "Bandwidth limit" from competing with the numeric "Bandwidth" row
+   when the requested model column is empty there.
+4. The column band is bounded by the midpoint to each neighbouring header token;
+   the first and last columns extend to the page edge. The cell is the words in
+   the band; a `Unit`/`Units` header token defines the unit column band on the
+   same line. If the unit cell is empty and a unit word exists in that band on
+   a nearby line (merged unit cell centred over several rows, at most 0.06
+   page heights away), the nearest such unit is used and
+   `unit_from_merged_cell` is set.
+5. Numbers are parsed from the cell text (leading `±`, Unicode minus/en dash
+   signs, a stray space before a decimal point as printed in Tektronix
+   "2 .0 GS/s"); a unit token directly attached to the number (`0.02%`) or
+   following it (`200 MHz`) binds to that number. When the cell's numbers carry
+   no unit of their own, the unit column's canonical unit binds to them; a
+   range that prints its unit on the upper bound keeps it.
+6. A case passes only if a bound pair holds the ground-truth value within
+   `abs_tol` or `rel_tol * |value|` **and** the canonical unit equals the
+   ground-truth unit, with a unique row and header match and no control false
+   accept. `value_accuracy`, `unit_accuracy` and `value_unit_accuracy` (the
+   bound value+unit pair) are reported beside `association_accuracy`; the last
+   is the headline number.
+
+### Ground truth and how it was verified
+
+`spec-ground-truth.json` (schema `bestpdf-spec-ground-truth/v1`) holds 49
+cases from 7 v2 documents and 8 pages. Each case pins the document, its v2
+manifest SHA-256 and page, the row anchor and header anchor as printed, the
+printed value and unit text, the canonical unit, `abs_tol`/`rel_tol`, one
+wrong-row probe, usually one wrong-header probe, and `evidence` naming the
+table, the render command and the verification note. The pages were rendered
+with `pdftoppm` (120 dpi whole page, then 170 to 200 dpi crops for every table
+used) and each row, header, printed value and unit symbol was read from the
+rendered pixels; nothing was transcribed from engine output or `pdftotext`.
+That matters. A first reading of ADS1115 page 5 from `pdftotext -layout` put
+the "Resolution (no missing codes)" value `16` under TYP; the rendered page
+(checked at 200 dpi pixel positions) prints it in the MIN column, with TYP and
+MAX empty, and the stored case says MIN. The same pass confirmed the printed
+form of the Tektronix sample rate "2 .0 GS/s" (stray space) and the `ºC` of
+INA219, and located the wrapped STM32 labels. The README's "Tables used"
+column comes from those same renders.
+
+| Document (v2) | Page(s) | Tables used | Cases |
+| --- | --- | --- | --- |
+| `electronics/nxp_pca9685_datasheet.pdf` | 38 | Table 13 Limiting values; Table 14 Static characteristics | 9 |
+| `electronics/onsemi_ncp1117_datasheet.pdf` | 3 | Electrical Characteristics (fixed/adjustable load and line regulation, dropout, current limit) | 10 |
+| `electronics/stmicroelectronics_stm32f103c8_datasheet.pdf` | 38 | General operating conditions | 6 |
+| `electronics/texas-instruments_ads1115_datasheet.pdf` | 5 | Electrical Characteristics | 6 |
+| `electronics/texas-instruments_ina219_datasheet.pdf` | 4 | Absolute maximum ratings; Recommended Operating Conditions | 5 |
+| `equipment/fluke-87v-max-users-manual.pdf` | 46, 47 | Electrical specifications: voltage and resistance ranges | 9 |
+| `equipment/tektronix-tbs1000b-user-manual.pdf` | 139 | Model overview | 4 |
+
+Varied cases included: temperature in `°C`, current in `µA`/`mA`, charge in
+`pF`, power in `mW`, ratios and tolerances in `%` printed against the number
+(`0.02%`), frequency in `MHz`, sample rate in `GS/s` with the printed stray
+space, voltage in `V` and `mV`, resistance in `Ω`/`kΩ`/`MΩ`, conductance in
+`nS`, resolution in `bits` printed as `Bits`, units that exist only in a
+merged unit cell centred on another row, a unit cell whose `ºC` uses a
+masculine ordinal, a value in a column whose header lacks a neighbouring
+column, headers whose row has a dash only, a wrapped two-line row label, a
+range whose unit sits on its upper bound (`0 to 32 V`), and 4 wrong-row
+controls that hold the same number as their case but a different unit
+(400 mA against 400 mW and the reverse, 0.1 V against 0.1 mV, 0.01 nS against
+0.01 MΩ), which are rejected correctly only if the unit binding is right.
+
+### Recorded fixture, commands and baseline
+
+`spec-spans-20d9738.json` (schema `bestpdf-spec-spans/v1`, layout `words-v1`)
+contains the word boxes `[x0, y0, x1, y1, text]` of exactly the ground-truth
+pages, extracted from the pinned PDFs by engine commit `20d9738`; it holds no
+PDF bytes. Offline runs read it and need neither the corpus nor a library.
+Live runs extract the same pages from `bench/manuals/corpus` with a built
+library and must reproduce the recorded numbers.
+
+```sh
+# Offline scoring from the recorded word boxes (no PDFs, no library):
+python3 bench/manuals/v2/spec_benchmark.py
+
+# Validate ground truth + recorded fixture only, then score with a gate:
+python3 bench/manuals/v2/spec_benchmark.py --check --fail-under 0.90
+
+# Machine-readable report:
+python3 bench/manuals/v2/spec_benchmark.py --json /tmp/spec-report.json
+
+# Live extraction from the built library and the v2 corpus, compared live:
+python3 bench/manuals/v2/spec_benchmark.py \
+  --lib build/libkret_pdf_engine.so --corpus bench/manuals/corpus
+
+# Refresh the recorded fixture after an intentional layout change (the text
+# "live bp_extract_char_quads" in the output proves the source):
+python3 bench/manuals/v2/spec_benchmark.py --lib build/libkret_pdf_engine.so \
+  --corpus bench/manuals/corpus --engine-commit <commit> \
+  --write-recorded bench/manuals/v2/spec-spans-<commit>.json
+
+# Tests (offline tests always run; the live test runs when the library and
+# corpus are present, and skips otherwise):
+python3 tests/test_manuals_spec_benchmark.py
+```
+
+Exit status: 0 when the report is produced and `--fail-under` (if given) is met;
+1 when `--check` finds ground-truth or fixture problems, when a corpus PDF or
+library is missing or does not match its pin, when live extraction fails, or
+when the gate fails; 2 for usage or configuration errors. A report whose
+per-case records do not recount to its metrics is a bug, and
+`report_metrics()` returns the mismatches; `--check` does not depend on the
+library.
+
+Baseline for the recorded fixture (engine `20d9738`, 49 cases):
+
+| Measure | Result |
+| --- | --- |
+| value accuracy | 48/49 = 98.0% |
+| unit accuracy (canonical unit present in the cell or unit column) | 47/49 = 95.9% |
+| value+unit accuracy (bound pair holds the ground truth) | 47/49 = 95.9% |
+| row/header association accuracy (headline) | 47/49 = 95.9% |
+| wrong-row controls | 49/49 rejected, 0 false accepts, 48 recovered the probe's own quantity |
+| wrong-header controls | 44/44 rejected, 0 false accepts, 42 recovered the probe's own quantity |
+| controls_ok | true |
+
+The live run of the same pages with the built library reproduces these
+numbers exactly. "Recovered the probe's own quantity" means the control was
+not rejected merely because nothing was found: its own value and unit were
+read back correctly and it still was not accepted for the case.
+
+### Uncovered failures and known gaps
+
+The benchmark reports the two real cases it does not get right instead of
+dropping them (`uncovered failures (2)` in the summary, `failures[]` in JSON):
+
+- `ncp1117_dropout_800ma_max` (NCP1117 p3, "(Iout = 800 mA)" Max): the value
+  `1.20` is read from the right row and column, but the unit comes out as `mA`
+  from the "Output Current Limit" group below instead of the `V` merged cell
+  centred over the dropout group. In the `(Iout = 500 mA)` case the same
+  fallback picks `V` correctly.
+- `stm32_ambient_temp_6_suffix_max` (STM32F103C8 p38, "Ambient temperature for
+  6 suffix version" Max): the row label wraps over two printed lines
+  ("Ambient temperature for 6" / "suffix version") and the value line is the
+  sub-row "Maximum power dissipation"; a single-line row anchor finds neither.
+
+Further gaps, measured while building the ground truth, in decreasing order of
+consequence:
+
+- **Dash-only cells fall through to another table's header.** On PCA9685 p38
+  the row "Input capacitance" has `-` in Min, 6 in Typ and 10 in Max. Asking
+  for Min skips Table 14's header (its band holds no digit), lands on Table
+  13's "Min" header above, and reads "- 6" with pairs `[[6.0, "pF"]]` from
+  Table 13's wider Min band. The benchmark's numeric cases cannot assert a
+  dash cell; a future version could require the row/header pair to be unique
+  before applying the numeric-content filter, or report dash cells as a
+  distinct answer.
+- **Only single-line row anchors.** Wrapped group labels and two-level rows
+  (group label on one line, condition or sub-row label on the next, as in the
+  NCP1117 load-regulation and dropout groups and the STM32 TA group) need the
+  text printed on the value line itself; the leading group label cannot be
+  used as anchor. The merged-unit window (0.06 page heights) is what lets
+  sub-rows such as "(Iout = 500 mA)" find `V` above them; it is a distance
+  heuristic, and the 800 mA case shows its limit.
+- **Values on a second printed line.** A multi-line cell whose number sits on
+  a later line than its label (as in INA219 p4 "SDA pin"/"SCL pin" merged
+  label rows) is not read; only the single value line under the header is
+  inspected.
+- **Single cells, not whole tables.** The benchmark scores requested
+  (row, header) cells. It does not measure table detection, the full set of
+  rows recovered from a table, footnotes, or prose specifications, and
+  tolerances are per case (the real cases use absolute tolerances only;
+  relative tolerance is exercised by the tests).
+- **No PDFs in the repository.** The recorded fixture is tied to engine
+  commit `20d9738` and the v2 pins. After changing extraction or association,
+  refresh it with `--write-recorded` and state the new commit in the README.
 
 ## Changing the corpus again
 

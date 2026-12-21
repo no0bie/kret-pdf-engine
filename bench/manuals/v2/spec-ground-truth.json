@@ -1,0 +1,1552 @@
+{
+ "schema": "bestpdf-spec-ground-truth/v1",
+ "created": "2026-12-21",
+ "corpus": "manuals v2 (bench/manuals/<category>.json + bench/manuals/v2/overlay.json); sha256 per case is the v2 effective manifest pin",
+ "description": "Real specification-table cells from seven v2 documents: per case the row label, column header, printed value and unit symbol, transcribed from the rendered pages. Used by spec_benchmark.py to measure value+unit accuracy and row/header association; each case also carries wrong-row and, where the table has another numeric column for that row, wrong-header negative controls.",
+ "method": "Pages were rendered with pdftoppm (120 dpi full page, then 170-200 dpi crops of every table area, except the 80 dpi first pass noted in 'render') and the printed cell was transcribed by hand; table rules were used to confirm which column holds a number, and glyph positions were checked on the rendered pixels where a header and a value looked close (ADS1115 'Resolution (no missing codes)' 16 is printed in the MIN column, not TYP). Ground truth therefore does not come from engine extraction, pdftotext or Poppler bounding boxes. abs_tol is half a unit in the last printed decimal place (e.g. '5.5' -> 0.05, '1.70' -> 0.005, '1500' -> 0.5, '0.02' -> 0.005); rel_tol is 0.0 for every case because all values are printed to fixed precision. 'value_printed' shows the sign/decimal form on the page (U+2212/U+2013 dashes and PUA Symbol-font glyphs are normalised by the parser); 'unit' is the canonical symbol and 'unit_printed' the printed spelling. wrong_row keeps the case column and names another row whose cell in that column holds a different quantity (deliberately including equal numbers with different units, e.g. 400 mA vs 400 mW, 0.1 mV vs 0.1 V); wrong_header keeps the case row and names another numeric column. A control passes only when the extractor does not return the original case's value+unit for the probe.",
+ "cases": [
+  {
+   "id": "pca9685_storage_temperature_min",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "storage temperature",
+   "header": "Min",
+   "value": -65.0,
+   "value_printed": "−65",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "ambient temperature",
+    "header": "Min",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "storage temperature",
+    "header": "Max",
+    "value": 150.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "Table 13. Limiting values (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Limiting values row Tstg 'storage temperature', Min column '-65' (rendered with a minus sign), unit column '°C'."
+   }
+  },
+  {
+   "id": "pca9685_ambient_temperature_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "ambient temperature",
+   "header": "Max",
+   "value": 85.0,
+   "value_printed": "+85",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "storage temperature",
+    "header": "Max",
+    "value": 150.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "ambient temperature",
+    "header": "Min",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "Table 13. Limiting values (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Limiting values row Tamb 'ambient temperature', Max column '+85', unit column '°C'."
+   }
+  },
+  {
+   "id": "pca9685_output_current_led_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "output current on pin LEDn",
+   "header": "Max",
+   "value": 25.0,
+   "value_printed": "25",
+   "unit": "mA",
+   "unit_printed": "mA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "ground supply current",
+    "header": "Max",
+    "value": 400.0,
+    "unit": "mA"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "Table 13. Limiting values (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Limiting values row IO(LEDn) 'output current on pin LEDn', Max column '25', unit column 'mA' (row has no Min value, only '-')."
+   }
+  },
+  {
+   "id": "pca9685_ground_current_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "ground supply current",
+   "header": "Max",
+   "value": 400.0,
+   "value_printed": "400",
+   "unit": "mA",
+   "unit_printed": "mA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "total power dissipation",
+    "header": "Max",
+    "value": 400.0,
+    "unit": "mW"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "Table 13. Limiting values (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Limiting values row ISS 'ground supply current', Max column '400', unit column 'mA'."
+   }
+  },
+  {
+   "id": "pca9685_total_power_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "total power dissipation",
+   "header": "Max",
+   "value": 400.0,
+   "value_printed": "400",
+   "unit": "mW",
+   "unit_printed": "mW",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "ground supply current",
+    "header": "Max",
+    "value": 400.0,
+    "unit": "mA"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "Table 13. Limiting values (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Limiting values row Ptot 'total power dissipation', Max column '400', unit column 'mW'; the same number 400 is mA on the row above."
+   }
+  },
+  {
+   "id": "pca9685_standby_current_typ",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "standby current",
+   "header": "Typ",
+   "value": 2.2,
+   "value_printed": "2.2",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "input capacitance",
+    "header": "Typ",
+    "value": 6.0,
+    "unit": "pF"
+   },
+   "wrong_header": {
+    "row": "standby current",
+    "header": "Max",
+    "value": 15.5,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "Table 14. Static characteristics (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Static characteristics row Istb 'standby current', Typ column '2.2', unit column 'µA'."
+   }
+  },
+  {
+   "id": "pca9685_standby_current_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "standby current",
+   "header": "Max",
+   "value": 15.5,
+   "value_printed": "15.5",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "input capacitance",
+    "header": "Max",
+    "value": 10.0,
+    "unit": "pF"
+   },
+   "wrong_header": {
+    "row": "standby current",
+    "header": "Typ",
+    "value": 2.2,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "Table 14. Static characteristics (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Static characteristics row Istb 'standby current', Max column '15.5', unit column 'µA'."
+   }
+  },
+  {
+   "id": "pca9685_input_capacitance_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "input capacitance",
+   "header": "Max",
+   "value": 10.0,
+   "value_printed": "10",
+   "unit": "pF",
+   "unit_printed": "pF",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "standby current",
+    "header": "Max",
+    "value": 15.5,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "input capacitance",
+    "header": "Typ",
+    "value": 6.0,
+    "unit": "pF"
+   },
+   "evidence": {
+    "table": "Table 14. Static characteristics (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Static characteristics row Ci 'input capacitance', Max column '10', unit column 'pF' (Typ is 6 pF, Min is '-')."
+   }
+  },
+  {
+   "id": "ina219_operating_temperature_min",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "sha256": "58004eda854d07478e6fc6f4398c114f60a3bcf18d4877471c7c1a306d1fa1cb",
+   "page": 4,
+   "row": "Operating temperature",
+   "header": "MIN",
+   "value": -40.0,
+   "value_printed": "−40",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Storage temperature",
+    "header": "MIN",
+    "value": -65.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Operating temperature",
+    "header": "MAX",
+    "value": 125.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "7.1 Absolute Maximum Ratings (p4)",
+    "render": "pdftoppm -f 4 -l 4 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ina219_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Absolute Maximum Ratings row 'Operating temperature', MIN column '−40', UNIT column '°C'."
+   }
+  },
+  {
+   "id": "ina219_operating_temperature_max",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "sha256": "58004eda854d07478e6fc6f4398c114f60a3bcf18d4877471c7c1a306d1fa1cb",
+   "page": 4,
+   "row": "Operating temperature",
+   "header": "MAX",
+   "value": 125.0,
+   "value_printed": "125",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Storage temperature",
+    "header": "MAX",
+    "value": 150.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Operating temperature",
+    "header": "MIN",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "7.1 Absolute Maximum Ratings (p4)",
+    "render": "pdftoppm -f 4 -l 4 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ina219_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Absolute Maximum Ratings row 'Operating temperature', MAX column '125', UNIT column '°C'."
+   }
+  },
+  {
+   "id": "ina219_storage_temperature_min",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "sha256": "58004eda854d07478e6fc6f4398c114f60a3bcf18d4877471c7c1a306d1fa1cb",
+   "page": 4,
+   "row": "Storage temperature",
+   "header": "MIN",
+   "value": -65.0,
+   "value_printed": "−65",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Operating temperature",
+    "header": "MIN",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Storage temperature",
+    "header": "MAX",
+    "value": 150.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "7.1 Absolute Maximum Ratings (p4)",
+    "render": "pdftoppm -f 4 -l 4 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ina219_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Absolute Maximum Ratings row Tstg 'Storage temperature', MIN column '−65', UNIT column '°C'."
+   }
+  },
+  {
+   "id": "ina219_input_current_max",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "sha256": "58004eda854d07478e6fc6f4398c114f60a3bcf18d4877471c7c1a306d1fa1cb",
+   "page": 4,
+   "row": "Input current into any pin",
+   "header": "MAX",
+   "value": 5.0,
+   "value_printed": "5",
+   "unit": "mA",
+   "unit_printed": "mA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Open-drain digital output current",
+    "header": "MAX",
+    "value": 10.0,
+    "unit": "mA"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "7.1 Absolute Maximum Ratings (p4)",
+    "render": "pdftoppm -f 4 -l 4 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ina219_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Absolute Maximum Ratings row 'Input current into any pin', MAX column '5', UNIT column 'mA' (MIN cell is empty)."
+   }
+  },
+  {
+   "id": "ina219_recommended_ta_max",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "sha256": "58004eda854d07478e6fc6f4398c114f60a3bcf18d4877471c7c1a306d1fa1cb",
+   "page": 4,
+   "row": "TA",
+   "header": "MAX",
+   "value": 85.0,
+   "value_printed": "85",
+   "unit": "°C",
+   "unit_printed": "ºC",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Operating temperature",
+    "header": "MAX",
+    "value": 125.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "TA",
+    "header": "MIN",
+    "value": -25.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "7.3 Recommended Operating Conditions (p4)",
+    "render": "pdftoppm -f 4 -l 4 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ina219_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Recommended Operating Conditions row TA, MAX column '85', UNIT column printed with a masculine ordinal 'ºC' which reads as °C."
+   }
+  },
+  {
+   "id": "ads1115_gain_match_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "sha256": "eefff4d412ce2dcd7e659f47238edc9b2fa02e5971f2625af730502033701834",
+   "page": 5,
+   "row": "Gain match",
+   "header": "TYP",
+   "value": 0.02,
+   "value_printed": "0.02%",
+   "unit": "%",
+   "unit_printed": "%",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Gain channel match",
+    "header": "TYP",
+    "value": 0.05,
+    "unit": "%"
+   },
+   "wrong_header": {
+    "row": "Gain match",
+    "header": "MAX",
+    "value": 0.1,
+    "unit": "%"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ads1115_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Gain match' (footnote superscript 3), TYP column '0.02%' (unit attached to the number)."
+   }
+  },
+  {
+   "id": "ads1115_gain_match_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "sha256": "eefff4d412ce2dcd7e659f47238edc9b2fa02e5971f2625af730502033701834",
+   "page": 5,
+   "row": "Gain match",
+   "header": "MAX",
+   "value": 0.1,
+   "value_printed": "0.1%",
+   "unit": "%",
+   "unit_printed": "%",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Low-level output voltage",
+    "header": "MAX",
+    "value": 0.4,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Gain match",
+    "header": "TYP",
+    "value": 0.02,
+    "unit": "%"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ads1115_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Gain match', MAX column '0.1%' (unit attached)."
+   }
+  },
+  {
+   "id": "ads1115_gain_channel_match_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "sha256": "eefff4d412ce2dcd7e659f47238edc9b2fa02e5971f2625af730502033701834",
+   "page": 5,
+   "row": "Gain channel match",
+   "header": "TYP",
+   "value": 0.05,
+   "value_printed": "0.05%",
+   "unit": "%",
+   "unit_printed": "%",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Gain match",
+    "header": "TYP",
+    "value": 0.02,
+    "unit": "%"
+   },
+   "wrong_header": {
+    "row": "Gain channel match",
+    "header": "MAX",
+    "value": 0.1,
+    "unit": "%"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ads1115_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Gain channel match', TYP column '0.05%' (unit attached)."
+   }
+  },
+  {
+   "id": "ads1115_input_leakage_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "sha256": "eefff4d412ce2dcd7e659f47238edc9b2fa02e5971f2625af730502033701834",
+   "page": 5,
+   "row": "Input leakage current",
+   "header": "MAX",
+   "value": 10.0,
+   "value_printed": "10",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Low-level output voltage",
+    "header": "MAX",
+    "value": 0.4,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Input leakage current",
+    "header": "MIN",
+    "value": -10.0,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ads1115_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics DIGITAL INPUT/OUTPUT row 'Input leakage current', MAX column '10', UNIT column 'µA'."
+   }
+  },
+  {
+   "id": "ads1115_input_leakage_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "sha256": "eefff4d412ce2dcd7e659f47238edc9b2fa02e5971f2625af730502033701834",
+   "page": 5,
+   "row": "Input leakage current",
+   "header": "MIN",
+   "value": -10.0,
+   "value_printed": "–10",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "High-level input voltage",
+    "header": "MIN",
+    "value": 0.7,
+    "unit": "VDD"
+   },
+   "wrong_header": {
+    "row": "Input leakage current",
+    "header": "MAX",
+    "value": 10.0,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ads1115_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics DIGITAL INPUT/OUTPUT row 'Input leakage current', MIN column '–10', UNIT column 'µA'."
+   }
+  },
+  {
+   "id": "ads1115_resolution_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "sha256": "eefff4d412ce2dcd7e659f47238edc9b2fa02e5971f2625af730502033701834",
+   "page": 5,
+   "row": "Resolution (no missing codes)",
+   "header": "MIN",
+   "value": 16.0,
+   "value_printed": "16",
+   "unit": "bits",
+   "unit_printed": "Bits",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "High-level input voltage",
+    "header": "MIN",
+    "value": 0.7,
+    "unit": "VDD"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ads1115_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics SYSTEM PERFORMANCE row 'Resolution (no missing codes)': the page prints '16' in the MIN column (TYP and MAX cells are empty; the value is typeset left of TYP), UNIT column 'Bits' (plural printed)."
+   }
+  },
+  {
+   "id": "ncp1117_output_current_limit_typ",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "Output Current Limit",
+   "header": "Typ",
+   "value": 1500.0,
+   "value_printed": "1500",
+   "unit": "mA",
+   "unit_printed": "mA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Minimum Required Load Current for Regulation, Adjustable Output Devices",
+    "header": "Typ",
+    "value": 0.8,
+    "unit": "mA"
+   },
+   "wrong_header": {
+    "row": "Output Current Limit",
+    "header": "Max",
+    "value": 2200.0,
+    "unit": "mA"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Output Current Limit (Vin−Vout = 5.0 V, TA = 25°C, Note 6)', Typ column '1500', Unit column 'mA'."
+   }
+  },
+  {
+   "id": "ncp1117_output_current_limit_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "Output Current Limit",
+   "header": "Max",
+   "value": 2200.0,
+   "value_printed": "2200",
+   "unit": "mA",
+   "unit_printed": "mA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Minimum Required Load Current for Regulation, Adjustable Output Devices",
+    "header": "Max",
+    "value": 5.0,
+    "unit": "mA"
+   },
+   "wrong_header": {
+    "row": "Output Current Limit",
+    "header": "Min",
+    "value": 1000.0,
+    "unit": "mA"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Output Current Limit (...)', Max column '2200', Unit column 'mA'."
+   }
+  },
+  {
+   "id": "ncp1117_line_regulation_typ",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "Line Regulation (Note 5) Adjustable",
+   "header": "Typ",
+   "value": 0.04,
+   "value_printed": "0.04",
+   "unit": "%",
+   "unit_printed": "%",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Load Regulation (Note 5) Adjustable",
+    "header": "Typ",
+    "value": 0.2,
+    "unit": "%"
+   },
+   "wrong_header": {
+    "row": "Line Regulation (Note 5) Adjustable",
+    "header": "Max",
+    "value": 0.1,
+    "unit": "%"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Line Regulation (Note 5) Adjustable (Vin = 2.75 V to 16.25 V, Iout = 10 mA)', Typ column '0.04', Unit column '%'."
+   }
+  },
+  {
+   "id": "ncp1117_line_regulation_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "Line Regulation (Note 5) Adjustable",
+   "header": "Max",
+   "value": 0.1,
+   "value_printed": "0.1",
+   "unit": "%",
+   "unit_printed": "%",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Load Regulation (Note 5) Adjustable",
+    "header": "Max",
+    "value": 0.4,
+    "unit": "%"
+   },
+   "wrong_header": {
+    "row": "Line Regulation (Note 5) Adjustable",
+    "header": "Typ",
+    "value": 0.04,
+    "unit": "%"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Line Regulation (Note 5) Adjustable (...)', Max column '0.1', Unit column '%'."
+   }
+  },
+  {
+   "id": "ncp1117_load_regulation_typ",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "Load Regulation (Note 5) Adjustable",
+   "header": "Typ",
+   "value": 0.2,
+   "value_printed": "0.2",
+   "unit": "%",
+   "unit_printed": "%",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Line Regulation (Note 5) Adjustable",
+    "header": "Typ",
+    "value": 0.04,
+    "unit": "%"
+   },
+   "wrong_header": {
+    "row": "Load Regulation (Note 5) Adjustable",
+    "header": "Max",
+    "value": 0.4,
+    "unit": "%"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Load Regulation (Note 5) Adjustable (Iout = 10 mA to 800 mA, Vin = 4.25 V)', Typ column '0.2', Unit column '%'."
+   }
+  },
+  {
+   "id": "ncp1117_load_regulation_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "Load Regulation (Note 5) Adjustable",
+   "header": "Max",
+   "value": 0.4,
+   "value_printed": "0.4",
+   "unit": "%",
+   "unit_printed": "%",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Line Regulation (Note 5) Adjustable",
+    "header": "Max",
+    "value": 0.1,
+    "unit": "%"
+   },
+   "wrong_header": {
+    "row": "Load Regulation (Note 5) Adjustable",
+    "header": "Typ",
+    "value": 0.2,
+    "unit": "%"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Load Regulation (Note 5) Adjustable (...)', Max column '0.4', Unit column '%'."
+   }
+  },
+  {
+   "id": "ncp1117_min_load_current_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "Minimum Required Load Current for Regulation, Adjustable Output Devices",
+   "header": "Max",
+   "value": 5.0,
+   "value_printed": "5.0",
+   "unit": "mA",
+   "unit_printed": "mA",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Output Current Limit",
+    "header": "Max",
+    "value": 2200.0,
+    "unit": "mA"
+   },
+   "wrong_header": {
+    "row": "Minimum Required Load Current for Regulation, Adjustable Output Devices",
+    "header": "Typ",
+    "value": 0.8,
+    "unit": "mA"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics row 'Minimum Required Load Current for Regulation, Adjustable Output Devices (Vin = 15 V)', Max column '5.0', Unit column 'mA'."
+   }
+  },
+  {
+   "id": "stm32_internal_apb1_clock_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc",
+   "page": 38,
+   "row": "Internal APB1 clock frequency",
+   "header": "Max",
+   "value": 36.0,
+   "value_printed": "36",
+   "unit": "MHz",
+   "unit_printed": "MHz",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Internal APB2 clock frequency",
+    "header": "Max",
+    "value": 72.0,
+    "unit": "MHz"
+   },
+   "wrong_header": {
+    "row": "Internal APB1 clock frequency",
+    "header": "Min",
+    "value": 0.0,
+    "unit": "MHz"
+   },
+   "evidence": {
+    "table": "Table 9. General operating conditions (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_stm32f103c8_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "General operating conditions row fPCLK1 'Internal APB1 clock frequency', Max column '36', Unit column 'MHz' (unit cell merged with the AHB/APB2 rows)."
+   }
+  },
+  {
+   "id": "stm32_internal_apb1_clock_min",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc",
+   "page": 38,
+   "row": "Internal APB1 clock frequency",
+   "header": "Min",
+   "value": 0.0,
+   "value_printed": "0",
+   "unit": "MHz",
+   "unit_printed": "MHz",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Standard operating voltage",
+    "header": "Min",
+    "value": 2.0,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Internal APB1 clock frequency",
+    "header": "Max",
+    "value": 36.0,
+    "unit": "MHz"
+   },
+   "evidence": {
+    "table": "Table 9. General operating conditions (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_stm32f103c8_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "General operating conditions row fPCLK1 'Internal APB1 clock frequency', Min column '0', Unit column 'MHz'."
+   }
+  },
+  {
+   "id": "stm32_internal_apb2_clock_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc",
+   "page": 38,
+   "row": "Internal APB2 clock frequency",
+   "header": "Max",
+   "value": 72.0,
+   "value_printed": "72",
+   "unit": "MHz",
+   "unit_printed": "MHz",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Internal APB1 clock frequency",
+    "header": "Max",
+    "value": 36.0,
+    "unit": "MHz"
+   },
+   "wrong_header": {
+    "row": "Internal APB2 clock frequency",
+    "header": "Min",
+    "value": 0.0,
+    "unit": "MHz"
+   },
+   "evidence": {
+    "table": "Table 9. General operating conditions (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_stm32f103c8_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "General operating conditions row fPCLK2 'Internal APB2 clock frequency', Max column '72', Unit column 'MHz'."
+   }
+  },
+  {
+   "id": "stm32_standard_operating_voltage_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc",
+   "page": 38,
+   "row": "Standard operating voltage",
+   "header": "Max",
+   "value": 3.6,
+   "value_printed": "3.6",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Internal APB1 clock frequency",
+    "header": "Max",
+    "value": 36.0,
+    "unit": "MHz"
+   },
+   "wrong_header": {
+    "row": "Standard operating voltage",
+    "header": "Min",
+    "value": 2.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 9. General operating conditions (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_stm32f103c8_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "General operating conditions row VDD 'Standard operating voltage', Max column '3.6', Unit column 'V' (unit cell vertically merged across VDD/VBAT/V_DDA rows)."
+   }
+  },
+  {
+   "id": "stm32_backup_operating_voltage_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc",
+   "page": 38,
+   "row": "Backup operating voltage",
+   "header": "Max",
+   "value": 3.6,
+   "value_printed": "3.6",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Internal APB1 clock frequency",
+    "header": "Max",
+    "value": 36.0,
+    "unit": "MHz"
+   },
+   "wrong_header": {
+    "row": "Backup operating voltage",
+    "header": "Min",
+    "value": 1.8,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 9. General operating conditions (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_stm32f103c8_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "General operating conditions row VBAT 'Backup operating voltage', Max column '3.6', Unit column 'V' (merged unit cell)."
+   }
+  },
+  {
+   "id": "fluke_acv_600mv_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 46,
+   "row": "600.0 mV",
+   "header": "Resolution",
+   "value": 0.1,
+   "value_printed": "0.1 mV",
+   "unit": "mV",
+   "unit_printed": "mV",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "1000 V",
+    "header": "Resolution",
+    "value": 1.0,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "600.0 mV",
+    "header": "Range",
+    "value": 600.0,
+    "unit": "mV"
+   },
+   "evidence": {
+    "table": "AC Voltage, Range/Resolution table (p46, printed page 40)",
+    "render": "pdftoppm -f 46 -l 46 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "AC Voltage table row '600.0 mV', Resolution column '0.1 mV'; Range column holds '600.0 mV'."
+   }
+  },
+  {
+   "id": "fluke_acv_1000v_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 46,
+   "row": "1000 V",
+   "header": "Resolution",
+   "value": 1.0,
+   "value_printed": "1 V",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "600.0 mV",
+    "header": "Resolution",
+    "value": 0.1,
+    "unit": "mV"
+   },
+   "wrong_header": {
+    "row": "1000 V",
+    "header": "Range",
+    "value": 1000.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "AC Voltage, Range/Resolution table (p46, printed page 40)",
+    "render": "pdftoppm -f 46 -l 46 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "AC Voltage table row '1000 V', Resolution column '1 V'; Range column holds '1000 V'."
+   }
+  },
+  {
+   "id": "fluke_acv_600v_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 46,
+   "row": "600.0 V",
+   "header": "Resolution",
+   "value": 0.1,
+   "value_printed": "0.1 V",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "600.0 mV",
+    "header": "Resolution",
+    "value": 0.1,
+    "unit": "mV"
+   },
+   "wrong_header": {
+    "row": "600.0 V",
+    "header": "Range",
+    "value": 600.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "AC Voltage, Range/Resolution table (p46, printed page 40)",
+    "render": "pdftoppm -f 46 -l 46 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "AC Voltage table row '600.0 V', Resolution column '0.1 V'; the 600.0 mV row has the same number 0.1 with unit mV."
+   }
+  },
+  {
+   "id": "fluke_acv_6v_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 46,
+   "row": "6.000 V",
+   "header": "Resolution",
+   "value": 0.001,
+   "value_printed": "0.001 V",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.0005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "600.0 V",
+    "header": "Resolution",
+    "value": 0.1,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "6.000 V",
+    "header": "Range",
+    "value": 6.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "AC Voltage, Range/Resolution table (p46, printed page 40)",
+    "render": "pdftoppm -f 46 -l 46 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "AC Voltage table row '6.000 V', Resolution column '0.001 V'; Range column holds '6.000 V'."
+   }
+  },
+  {
+   "id": "fluke_res_600ohm_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 47,
+   "row": "600.0 Ω",
+   "header": "Resolution",
+   "value": 0.1,
+   "value_printed": "0.1 Ω",
+   "unit": "Ω",
+   "unit_printed": "Ω",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "6.000 kΩ",
+    "header": "Resolution",
+    "value": 0.001,
+    "unit": "kΩ"
+   },
+   "wrong_header": {
+    "row": "600.0 Ω",
+    "header": "Range",
+    "value": 600.0,
+    "unit": "Ω"
+   },
+   "evidence": {
+    "table": "DC Voltage, Conductance, and Resistance (p47, printed page 41)",
+    "render": "pdftoppm -f 47 -l 47 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "DC Voltage/Resistance table row '600.0 Ω', Resolution column '0.1 Ω'; Range column holds '600.0 Ω'."
+   }
+  },
+  {
+   "id": "fluke_res_6kohm_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 47,
+   "row": "6.000 kΩ",
+   "header": "Resolution",
+   "value": 0.001,
+   "value_printed": "0.001 kΩ",
+   "unit": "kΩ",
+   "unit_printed": "kΩ",
+   "abs_tol": 0.0005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "60.00 kΩ",
+    "header": "Resolution",
+    "value": 0.01,
+    "unit": "kΩ"
+   },
+   "wrong_header": {
+    "row": "6.000 kΩ",
+    "header": "Range",
+    "value": 6.0,
+    "unit": "kΩ"
+   },
+   "evidence": {
+    "table": "DC Voltage, Conductance, and Resistance (p47, printed page 41)",
+    "render": "pdftoppm -f 47 -l 47 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "DC Voltage/Resistance table row '6.000 kΩ', Resolution column '0.001 kΩ'."
+   }
+  },
+  {
+   "id": "fluke_res_6mohm_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 47,
+   "row": "6.000 MΩ",
+   "header": "Resolution",
+   "value": 0.001,
+   "value_printed": "0.001 MΩ",
+   "unit": "MΩ",
+   "unit_printed": "MΩ",
+   "abs_tol": 0.0005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "50.00 MΩ",
+    "header": "Resolution",
+    "value": 0.01,
+    "unit": "MΩ"
+   },
+   "wrong_header": {
+    "row": "6.000 MΩ",
+    "header": "Range",
+    "value": 6.0,
+    "unit": "MΩ"
+   },
+   "evidence": {
+    "table": "DC Voltage, Conductance, and Resistance (p47, printed page 41)",
+    "render": "pdftoppm -f 47 -l 47 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "DC Voltage/Resistance table row '6.000 MΩ', Resolution column '0.001 MΩ'."
+   }
+  },
+  {
+   "id": "fluke_res_50mohm_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 47,
+   "row": "50.00 MΩ",
+   "header": "Resolution",
+   "value": 0.01,
+   "value_printed": "0.01 MΩ",
+   "unit": "MΩ",
+   "unit_printed": "MΩ",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "6.000 MΩ",
+    "header": "Resolution",
+    "value": 0.001,
+    "unit": "MΩ"
+   },
+   "wrong_header": {
+    "row": "50.00 MΩ",
+    "header": "Range",
+    "value": 50.0,
+    "unit": "MΩ"
+   },
+   "evidence": {
+    "table": "DC Voltage, Conductance, and Resistance (p47, printed page 41)",
+    "render": "pdftoppm -f 47 -l 47 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "DC Voltage/Resistance table row '50.00 MΩ', Resolution column '0.01 MΩ'."
+   }
+  },
+  {
+   "id": "fluke_conductance_60ns_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "sha256": "ec49af4117ed2bd313909d57c68ebd142746b07f6e601321659b0cae527d8df2",
+   "page": 47,
+   "row": "60.00 nS",
+   "header": "Resolution",
+   "value": 0.01,
+   "value_printed": "0.01 nS",
+   "unit": "nS",
+   "unit_printed": "nS",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "50.00 MΩ",
+    "header": "Resolution",
+    "value": 0.01,
+    "unit": "MΩ"
+   },
+   "wrong_header": {
+    "row": "60.00 nS",
+    "header": "Range",
+    "value": 60.0,
+    "unit": "nS"
+   },
+   "evidence": {
+    "table": "DC Voltage, Conductance, and Resistance (p47, printed page 41)",
+    "render": "pdftoppm -f 47 -l 47 -r 120 -png -singlefile bench/manuals/corpus/equipment/fluke-87v-max-users-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "DC Voltage/Resistance table row '60.00 nS', Resolution column '0.01 nS'; the 50.00 MΩ row has the same number 0.01 with unit MΩ."
+   }
+  },
+  {
+   "id": "tektronix_bandwidth_tbs1202b",
+   "doc": "equipment/tektronix-tbs1000b-user-manual.pdf",
+   "sha256": "4eb96b6303f283e81858079470fdd86fe2efacf73a59f33704a1faf423419741",
+   "page": 139,
+   "row": "Bandwidth",
+   "header": "TBS1202B",
+   "value": 200.0,
+   "value_printed": "200 MHz",
+   "unit": "MHz",
+   "unit_printed": "MHz",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Sample rate on each channel",
+    "header": "TBS1202B",
+    "value": 2.0,
+    "unit": "GS/s"
+   },
+   "wrong_header": {
+    "row": "Bandwidth",
+    "header": "TBS1032B",
+    "value": 30.0,
+    "unit": "MHz"
+   },
+   "evidence": {
+    "table": "Specifications: Model overview table (p139, printed page 115)",
+    "render": "pdftoppm -f 139 -l 139 -r 120 -png -singlefile bench/manuals/corpus/equipment/tektronix-tbs1000b-user-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Model overview row 'Bandwidth', TBS1202B column '200 MHz' (value and unit in the same cell)."
+   }
+  },
+  {
+   "id": "tektronix_bandwidth_tbs1052b",
+   "doc": "equipment/tektronix-tbs1000b-user-manual.pdf",
+   "sha256": "4eb96b6303f283e81858079470fdd86fe2efacf73a59f33704a1faf423419741",
+   "page": 139,
+   "row": "Bandwidth",
+   "header": "TBS1052B",
+   "value": 50.0,
+   "value_printed": "50 MHz",
+   "unit": "MHz",
+   "unit_printed": "MHz",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Sample rate on each channel",
+    "header": "TBS1052B",
+    "value": 1.0,
+    "unit": "GS/s"
+   },
+   "wrong_header": {
+    "row": "Bandwidth",
+    "header": "TBS1202B",
+    "value": 200.0,
+    "unit": "MHz"
+   },
+   "evidence": {
+    "table": "Specifications: Model overview table (p139, printed page 115)",
+    "render": "pdftoppm -f 139 -l 139 -r 120 -png -singlefile bench/manuals/corpus/equipment/tektronix-tbs1000b-user-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Model overview row 'Bandwidth', TBS1052B column '50 MHz'."
+   }
+  },
+  {
+   "id": "tektronix_sample_rate_tbs1052b",
+   "doc": "equipment/tektronix-tbs1000b-user-manual.pdf",
+   "sha256": "4eb96b6303f283e81858079470fdd86fe2efacf73a59f33704a1faf423419741",
+   "page": 139,
+   "row": "Sample rate on each channel",
+   "header": "TBS1052B",
+   "value": 1.0,
+   "value_printed": "1.0 GS/s",
+   "unit": "GS/s",
+   "unit_printed": "GS/s",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Bandwidth",
+    "header": "TBS1052B",
+    "value": 50.0,
+    "unit": "MHz"
+   },
+   "wrong_header": {
+    "row": "Sample rate on each channel",
+    "header": "TBS1032B",
+    "value": 500.0,
+    "unit": "MS/s"
+   },
+   "evidence": {
+    "table": "Specifications: Model overview table (p139, printed page 115)",
+    "render": "pdftoppm -f 139 -l 139 -r 120 -png -singlefile bench/manuals/corpus/equipment/tektronix-tbs1000b-user-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Model overview row 'Sample rate on each channel', TBS1052B column '1.0 GS/s'."
+   }
+  },
+  {
+   "id": "tektronix_sample_rate_tbs1202b",
+   "doc": "equipment/tektronix-tbs1000b-user-manual.pdf",
+   "sha256": "4eb96b6303f283e81858079470fdd86fe2efacf73a59f33704a1faf423419741",
+   "page": 139,
+   "row": "Sample rate on each channel",
+   "header": "TBS1202B",
+   "value": 2.0,
+   "value_printed": "2 .0 GS/s",
+   "unit": "GS/s",
+   "unit_printed": "GS/s",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Bandwidth",
+    "header": "TBS1202B",
+    "value": 200.0,
+    "unit": "MHz"
+   },
+   "wrong_header": {
+    "row": "Sample rate on each channel",
+    "header": "TBS1032B",
+    "value": 500.0,
+    "unit": "MS/s"
+   },
+   "evidence": {
+    "table": "Specifications: Model overview table (p139, printed page 115)",
+    "render": "pdftoppm -f 139 -l 139 -r 120 -png -singlefile bench/manuals/corpus/equipment/tektronix-tbs1000b-user-manual.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Model overview row 'Sample rate on each channel', TBS1202B column printed '2 .0 GS/s' (stray space before the decimal point); read as 2.0 GS/s."
+   }
+  },
+  {
+   "id": "pca9685_power_on_reset_typ",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+   "page": 38,
+   "row": "power-on reset voltage",
+   "header": "Typ",
+   "value": 1.7,
+   "value_printed": "1.70",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "standby current",
+    "header": "Typ",
+    "value": 2.2,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "power-on reset voltage",
+    "header": "Max",
+    "value": 2.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 14. Static characteristics (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pca9685_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Static characteristics row VPOR 'power-on reset voltage', Typ column '1.70', unit column 'V'; Min is '-' and Max is '2.0' (the span text of this row glues numbers together, the glyph boxes do not)."
+   }
+  },
+  {
+   "id": "ncp1117_load_reg_subrow_1v5_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "1.5 V (Iout = 0 mA to 800 mA, Vin = 2.9 V)",
+   "header": "Max",
+   "value": 5.5,
+   "value_printed": "5.5",
+   "unit": "mV",
+   "unit_printed": "mV",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "1.8 V (Iout = 0 mA to 800 mA, Vin = 3.2 V)",
+    "header": "Max",
+    "value": 6.0,
+    "unit": "mV"
+   },
+   "wrong_header": {
+    "row": "1.5 V (Iout = 0 mA to 800 mA, Vin = 2.9 V)",
+    "header": "Typ",
+    "value": 2.3,
+    "unit": "mV"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics sub-row of the 'Load Regulation (Note 5)' group printed '1.5 V (Iout = 0 mA to 800 mA, Vin = 2.9 V)', Max column '5.5', unit cell 'mV' merged over the ten voltage sub-rows."
+   }
+  },
+  {
+   "id": "ncp1117_dropout_500ma_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "(Iout = 500 mA)",
+   "header": "Max",
+   "value": 1.15,
+   "value_printed": "1.15",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "(Iout = 100 mA)",
+    "header": "Max",
+    "value": 1.1,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "(Iout = 500 mA)",
+    "header": "Typ",
+    "value": 1.01,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "Electrical Characteristics 'Dropout Voltage (Measured at Vout − 100 mV)' sub-row '(Iout = 500 mA)', Max column '1.15', unit cell 'V' merged over the three current sub-rows and centred on the group."
+   }
+  },
+  {
+   "id": "ncp1117_dropout_800ma_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+   "page": 3,
+   "row": "(Iout = 800 mA)",
+   "header": "Max",
+   "value": 1.2,
+   "value_printed": "1.20",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "(Iout = 500 mA)",
+    "header": "Max",
+    "value": 1.15,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "(Iout = 800 mA)",
+    "header": "Typ",
+    "value": 1.07,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "ELECTRICAL CHARACTERISTICS (p3)",
+    "render": "pdftoppm -f 3 -l 3 -r 120 -png -singlefile bench/manuals/corpus/electronics/onsemi_ncp1117_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "HARD CASE: Electrical Characteristics 'Dropout Voltage (...)' sub-row '(Iout = 800 mA)', Max column '1.20', unit cell 'V' (merged over the three current sub-rows; the next group below starts with 'mA')."
+   }
+  },
+  {
+   "id": "stm32_ambient_temp_6_suffix_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc",
+   "page": 38,
+   "row": "Ambient temperature for 6 suffix version",
+   "header": "Max",
+   "value": 85.0,
+   "value_printed": "85",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Ambient temperature for 7 suffix version",
+    "header": "Max",
+    "value": 105.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Ambient temperature for 6 suffix version",
+    "header": "Min",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "Table 9. General operating conditions (p38)",
+    "render": "pdftoppm -f 38 -l 38 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_stm32f103c8_datasheet.pdf <out>.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and viewed; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output or pdftotext",
+    "note": "HARD CASE: General operating conditions TA group 'Ambient temperature for 6 suffix version' (label wrapped over two printed lines 'Ambient temperature for 6' / 'suffix version'), value sub-row 'Maximum power dissipation', Max column '85', unit cell '°C' merged over the four TA sub-rows."
+   }
+  }
+ ]
+}
