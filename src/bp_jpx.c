@@ -425,3 +425,11 @@ uint8_t *bp_jpx_decode_target(const uint8_t *data, size_t len, int width,
     return NULL;
 #endif
 }
+
+int bp_jpx_available(void) {
+#ifdef BP_HAVE_OPENJPEG
+    return 1;
+#else
+    return 0;
+#endif
+}

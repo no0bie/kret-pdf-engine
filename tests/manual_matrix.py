@@ -42,14 +42,22 @@ What it does, all from real sources in this checkout (never stubs or fakes):
      Every other tests/*.py or tests/*.sh discovered at run time (excluding
      manual_matrix.py, manual_fonts.py and underscore-prefixed helpers) is run
      as `python3 <test> <shared_lib>` or `bash <test> <shared_lib>` against every
-     shared library.  Every tests/*.c discovered there is treated as a C test
+     shared library.  A Python test that declares a --stub option (tests/jpx.py)
+     also receives --stub on all-off libraries, so it checks the stub contract
+     instead of a codec that was not compiled in.  For tests/jpx.py the matrix
+     additionally calls bp_jpx_available() in the tested shared library itself:
+     every all-on library must report 1 (ON) and every all-off library must
+     report 0 (OFF).  Those stub runs and availability proofs are required on
+     both sides, so an all-off build that fails to report JPEG 2000 as OFF, or
+     an all-on build that cannot report it as ON, fails the matrix.
+     Every tests/*.c discovered there is treated as a C test
      program (see the build comment at the top of such files), compiled against
      each static archive with `-Iinclude -Isrc -Ithird_party` and the libraries
      of that configuration, then run with no arguments.  Feature runs on all-on
-     libraries/archives are required; runs on all-off configurations are
-     recorded as informational because optional codecs may be unavailable there
-     by design.  KRET_PDF_LIB, KRET_MATRIX_CONFIG and KRET_MATRIX_FEATURES are
-     also exported to each test.
+     libraries/archives are required; only the remaining runs on all-off
+     configurations are recorded as informational because optional codecs may be
+     unavailable there by design.  KRET_PDF_LIB, KRET_MATRIX_CONFIG and
+     KRET_MATRIX_FEATURES are also exported to each test.
      For tests/manual_real.py, every printed corpus case is additionally
      classified against Poppler pdfinfo's "Encrypted:" metadata for the PDF
      that the case names in tests/manual_real.py CASES: failing cases on
@@ -1326,6 +1334,47 @@ def script_accepts_lib_arg(script: Path) -> bool:
     return False
 
 
+def script_accepts_stub(script: Path) -> bool:
+    """True when a Python test declares a --stub option for a stub-only
+    contract run (tests/jpx.py).  Only such scripts are given --stub, and they
+    get it only when the shared library under test is an all-off build."""
+    try:
+        text = script.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if script.suffix != ".py":
+        return False
+    for m in re.finditer(r"add_argument\s*\(\s*([\'\"])(.*?)\1", text):
+        if m.group(2) == "--stub":
+            return True
+    return False
+
+
+def probe_jpx_available(shared_path: Path, expected: int) -> dict:
+    """Call bp_jpx_available() in a built shared library and require it to
+    report the configuration: 1 for an all-on build with OpenJPEG, 0 for the
+    all-off stub.  A direct runtime proof of ON/OFF that does not depend on
+    anything the test script prints."""
+    result = {"expected": expected, "available": None, "ok": False, "error": None}
+    try:
+        lib = ctypes.CDLL(str(shared_path))
+        fn = lib.bp_jpx_available
+        fn.argtypes = []
+        fn.restype = ctypes.c_int
+        result["available"] = int(fn())
+    except Exception as exc:  # noqa: BLE001 - load error or missing symbol
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return result
+    result["ok"] = result["available"] == expected
+    if not result["ok"]:
+        got = "ON" if result["available"] else "OFF"
+        want = "ON (1)" if expected else "OFF (0)"
+        result["error"] = (
+            f"bp_jpx_available() returned {result['available']} ({got}); expected {want}"
+        )
+    return result
+
+
 def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Path, font_path: Path | None, required: bool, corpus_version: str = "v1") -> dict:
     name = script.name
     stem = script.stem
@@ -1334,12 +1383,16 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
     reset_dir(out_dir, scratch)
     log_path = scratch / "logs" / f"test-{tag}.log"
     pass_lib_arg = script_accepts_lib_arg(script)
+    pass_stub_arg = script_accepts_stub(script) and shared_cfg["mode"] == "off"
     if script.suffix == ".sh":
         cmd = ["bash", str(script), str(shared_path)]
     else:
         cmd = [sys.executable, str(script)]
         if pass_lib_arg:
             cmd.append(str(shared_path))
+        if pass_stub_arg:
+            # All-off library: check the stub contract, not the absent codec.
+            cmd.append("--stub")
         if stem == "manual_real":
             cmd += ["--corpus-version", corpus_version]
         if stem == "embedded_cff" and "--workdir" not in cmd:
@@ -1351,6 +1404,17 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
     stdout = res["stdout"] or ""
     stderr = res["stderr"] or ""
     ok = res["rc"] == 0 and not res["timed_out"]
+    stage = None
+    jpx_availability = None
+    if stem == "jpx":
+        # Explicitly verify ON/OFF from the library itself: all-on must
+        # report 1, all-off must report 0 (the stub is really switched off).
+        jpx_availability = probe_jpx_available(
+            shared_path, 1 if shared_cfg["mode"] == "on" else 0
+        )
+        if ok and not jpx_availability["ok"]:
+            ok = False
+            stage = "jpx-availability"
     measured = {}
     if stem == "manual_fonts":
         m = re.search(r"dark ink pixels:\s*(\d+)", stdout)
@@ -1361,12 +1425,17 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
             measured["extracted_utf8"] = m.group(1).strip()
     summary_out = tail_lines(stdout, 3)
     summary_err = tail_lines(stderr, 5) if not ok else []
+    if stage == "jpx-availability":
+        summary_err = [jpx_availability["error"]] + summary_err
     return {
         "test": name,
         "config": shared_cfg["config"],
         "shared_lib": str(shared_path),
         "command": cmd,
         "lib_arg_passed": pass_lib_arg,
+        "stub_arg_passed": pass_stub_arg,
+        "jpx_availability": jpx_availability,
+        "stage": stage,
         "required": required,
         "ok": ok,
         "status": "PASS" if ok else "FAIL",
@@ -2906,29 +2975,51 @@ def main(argv=None) -> int:
     if ignored_tests:
         print("ignored other files in tests/: " + ", ".join(ignored_tests))
 
+    def feature_detail(tr: dict) -> str:
+        """Extra facts recorded for a feature run: the --stub contract mode and
+        the explicit bp_jpx_available() result (ON=1 / OFF=0)."""
+        bits = []
+        if tr.get("stub_arg_passed"):
+            bits.append("--stub")
+        ja = tr.get("jpx_availability")
+        if ja:
+            if ja.get("available") is None:
+                bits.append("bp_jpx_available() error: " + str(ja.get("error")))
+            else:
+                bits.append(f"bp_jpx_available()={ja['available']}")
+            if not ja.get("ok") and ja.get("available") is not None:
+                bits.append("expected %d: %s" % (ja["expected"], ja["error"]))
+        return (" (" + "; ".join(bits) + ")") if bits else ""
+
     def record_feature_run(test_name: str, cfg_name: str, required: bool, tr: dict) -> None:
         report["tests"]["feature_runs"].append(tr)
+        detail = feature_detail(tr)
         if tr["ok"]:
-            print(f"[OK] {test_name} on {cfg_name} ({tr['duration_s']}s){' [required]' if required else ' [info]'}")
+            print(f"[OK] {test_name} on {cfg_name} ({tr['duration_s']}s){detail}{' [required]' if required else ' [info]'}")
         elif required:
             stage = f" stage={tr['stage']}" if tr.get("stage") else ""
             print(f"[FAIL] {test_name} on {cfg_name} rc={tr['returncode']}{stage} ({tr['duration_s']}s) [required]"
-                  + encryption_failure_note(tr))
+                  + detail + encryption_failure_note(tr))
             for ln in (tr["stderr_tail"] or tr["stdout_tail"])[-4:]:
                 print("       " + ln)
-            failures.append(f"{test_name} on {cfg_name}: rc={tr['returncode']}{stage}")
+            failures.append(f"{test_name} on {cfg_name}: rc={tr['returncode']}{stage}{detail}")
         else:
             tr["status"] = "WARN"
             stage = f" stage={tr['stage']}" if tr.get("stage") else ""
             print(f"[WARN] {test_name} on {cfg_name} rc={tr['returncode']}{stage} ({tr['duration_s']}s) [info; off config]"
-                  + encryption_failure_note(tr))
+                  + detail + encryption_failure_note(tr))
             warnings.append(
-                f"{test_name} failed on all-off config {cfg_name} (informational): rc={tr['returncode']}"
+                f"{test_name} failed on all-off config {cfg_name} (informational): rc={tr['returncode']}{detail}"
             )
 
     for script in feature_scripts:
+        accepts_stub = script_accepts_stub(script)
         for cfg in shared_cfgs:
-            required = cfg["mode"] == "on"
+            # Required on all-on.  On all-off only a --stub contract run is
+            # required, because it carries the explicit bp_jpx_available()==0
+            # (OFF) proof; other all-off failures stay informational.
+            stub_run = accepts_stub and cfg["mode"] == "off"
+            required = cfg["mode"] == "on" or stub_run
             sh_path = Path(cfg["artifacts"]["shared"]["path"])
             tr = run_script_test(
                 script, cfg, sh_path,

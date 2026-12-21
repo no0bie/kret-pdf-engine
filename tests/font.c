@@ -693,27 +693,121 @@ static void test_simple_builtin_encoding(void) {
         free(pdf.p);
         pdf_free(&p);
     }
-    /* /Differences may name TeX glyphs directly; an unknown name is U+FFFD. */
+    /* /Differences may name TeX glyphs directly; a known CMEX10 name maps
+     * to its base character and an unverified name is U+FFFD. */
     {
         pdf_t p = {0};
         simple_pdf(&p,
                    "/Encoding << /Type /Encoding "
-                   "/Differences [1 /circlecopyrt /epsilon1 /A /mapsto] >>",
+                   "/Differences [1 /circlecopyrt /epsilon1 /A /mapsto "
+                   "/summationdisplay /parenleftbigg /tildewide] >>",
                    NULL, content, sizeof content - 1);
         buf pdf = emit_pdf(&p);
         opened o;
         if (open_font(&o, &pdf) == 0) {
             char out[64] = {0};
             double adv = 0;
-            static const uint8_t bytes[] = {0x01, 0x02, 0x03, 0x04};
+            static const uint8_t bytes[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
             size_t n = extract(&o, bytes, sizeof bytes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
-            CHECK(n == 9);
-            CHECK_STR(out, "\xE2\x97\x8B\xCF\xB5" "A" "\xEF\xBF\xBD");
+            CHECK(n == 15);
+            CHECK_STR(out, "\xE2\x97\x8B\xCF\xB5" "A" "\xEF\xBF\xBD"
+                          "\xE2\x88\x91(" "\xCB\x9C");
             close_font(&o);
         }
         free(pdf.p);
         pdf_free(&p);
     }
+}
+
+/* Corpus-verified TeX glyph names: CMEX10 size variants map to their base
+ * character through tex_names[], as do the other TeX names absent from the
+ * Adobe Glyph List.  Names with no verified mapping stay unknown. */
+static void test_tex_glyph_names(void) {
+    static const struct { const char *name; uint32_t cp; } expected[] = {
+        {"arrowhookleft", 8618},
+        {"bracehtipdownleft", 65079},
+        {"bracehtipdownright", 65079},
+        {"bracehtipupleft", 65080},
+        {"bracehtipupright", 65080},
+        {"braceleftBig", 123},
+        {"braceleftBigg", 123},
+        {"braceleftbig", 123},
+        {"braceleftbigg", 123},
+        {"bracerightBig", 125},
+        {"bracerightBigg", 125},
+        {"bracerightbig", 125},
+        {"bracketleftBig", 91},
+        {"bracketleftBigg", 91},
+        {"bracketleftbig", 91},
+        {"bracketleftbigg", 91},
+        {"bracketrightBig", 93},
+        {"bracketrightBigg", 93},
+        {"bracketrightbig", 93},
+        {"bracketrightbigg", 93},
+        {"ceilingleftBig", 8968},
+        {"ceilingleftbig", 8968},
+        {"ceilingrightBig", 8969},
+        {"ceilingrightbig", 8969},
+        {"circleR", 174},
+        {"circledot", 8857},
+        {"floorleftBig", 8970},
+        {"floorleftbig", 8970},
+        {"floorleftbigg", 8970},
+        {"floorrightBig", 8971},
+        {"floorrightbig", 8971},
+        {"floorrightbigg", 8971},
+        {"hatwide", 770},
+        {"integraldisplay", 8747},
+        {"integraltext", 8747},
+        {"parenleftBig", 40},
+        {"parenleftBigg", 40},
+        {"parenleftbig", 40},
+        {"parenleftbigg", 40},
+        {"parenrightBig", 41},
+        {"parenrightBigg", 41},
+        {"parenrightbig", 41},
+        {"parenrightbigg", 41},
+        {"productdisplay", 8719},
+        {"producttext", 8719},
+        {"radicalBig", 8730},
+        {"radicalBigg", 8730},
+        {"radicalbig", 8730},
+        {"radicalbigg", 8730},
+        {"radicalbt", 8730},
+        {"radicaltp", 8730},
+        {"radicalvertex", 8730},
+        {"star", 8902},
+        {"summationdisplay", 8721},
+        {"summationtext", 8721},
+        {"tildewide", 732},
+        {"triangleright", 9655},
+        {"uniondisplay", 8899},
+        {"vector", 8407},
+        {"vextendsingle", 8739},
+    };
+    for (size_t i = 0; i < sizeof expected / sizeof expected[0]; i++) {
+        uint32_t got = bp_encoding_glyph_unicode(expected[i].name);
+        g_checks++;
+        if (got != expected[i].cp) {
+            FAILF("%s -> U+%04X, expected U+%04X", expected[i].name, got, expected[i].cp);
+            return;
+        }
+    }
+    /* Subset, icon, dingbat-name and unverified TeX names are not guessed. */
+    CHECK(bp_encoding_glyph_unicode("mapsto") == 0);
+    CHECK(bp_encoding_glyph_unicode("T_h") == 0);
+    CHECK(bp_encoding_glyph_unicode("suppress") == 0);
+    CHECK(bp_encoding_glyph_unicode("C0043") == 0);
+    CHECK(bp_encoding_glyph_unicode("c45") == 0);
+    CHECK(bp_encoding_glyph_unicode("char31") == 0);
+    CHECK(bp_encoding_glyph_unicode("a8") == 0);
+    CHECK(bp_encoding_glyph_unicode("a50") == 0);
+    CHECK(bp_encoding_glyph_unicode("info-circle") == 0);
+    CHECK(bp_encoding_glyph_unicode("slashbig") == 0);
+    CHECK(bp_encoding_glyph_unicode("summationdisplay") == 0x2211);
+    CHECK(bp_encoding_glyph_unicode("parenleftBigg") == '(');
+    CHECK(bp_encoding_glyph_unicode("hatwide") == 0x0302);
+    CHECK(bp_encoding_glyph_unicode("circleR") == 0x00AE);
 }
 
 /* Simple font with a multi-character ToUnicode: extraction follows the whole
@@ -1357,6 +1451,7 @@ static void test_named_glyphs(void) {
 int main(int argc, char **argv) {
     test_simple_fallback();
     test_simple_builtin_encoding();
+    test_tex_glyph_names();
     test_simple_multi();
     test_cmap_values_and_ligatures();
     test_cid_widths_not_conflated();

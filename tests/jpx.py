@@ -10,8 +10,13 @@ With no library argument the script compiles src/bp_jpx.c into a temporary
 directory twice, once with -DBP_HAVE_OPENJPEG and libopenjp2 and once without
 it as the stub, then calls bp_jpx_decode() through ctypes. The test needs a C
 compiler, pkg-config (to locate libopenjp2) and ctypes; it needs no Python
-imaging packages at run time. If libopenjp2 cannot be found, the OpenJPEG suite
-is skipped with a notice and only the stub contract is checked.
+imaging packages at run time. Every tested library is first asked
+bp_jpx_available(): the stub must report 0 and return NULL for every valid
+fixture, while the OpenJPEG build must report 1 and pass the full decode suite.
+An enabled build that reports 0, fails to compile, or returns NULL is a test
+failure, not a skip. If libopenjp2 cannot be found, the OpenJPEG suite is
+skipped with a notice and only the stub contract is checked. With --stub and
+no library, only the stub build is compiled and tested.
 
 Fixtures are embedded as base64 so the test is deterministic and self-contained.
 They were generated once from deterministic pixel patterns with Pillow 12.2
@@ -279,6 +284,13 @@ G4 = g4_reference()
 GS = gs_reference()
 YUV420 = yuv420_reference()
 
+FIXTURE_DIMS = {
+    "rgb.jp2": (W, H), "rgb.j2k": (W, H), "gray.jp2": (W, H), "gray.j2k": (W, H),
+    "cmyk.jp2": (W, H), "cmyk.j2k": (W, H), "gray16.jp2": (W, H),
+    "rgb_lossy.jp2": (W, H), "big_tiles.jp2": (48, 32), "yuv420.jp2": (16, 16),
+    "rgba.jp2": (W, H), "g4.jp2": (W, H), "gs.jp2": (W, H),
+}
+
 
 # ---------------------------------------------------------------------------
 # Library loading and ctypes plumbing
@@ -292,9 +304,20 @@ class Decoder:
                        C.POINTER(C.c_int)]
         fn.restype = C.POINTER(C.c_uint8)
         self.fn = fn
+        try:
+            avail = self.lib.bp_jpx_available
+        except AttributeError:
+            raise SystemExit("%s does not export bp_jpx_available(); it cannot be "
+                             "identified as an OpenJPEG build or a stub" % path)
+        avail.argtypes = []
+        avail.restype = C.c_int
+        self.fn_available = avail
         self._libc = C.CDLL(None)
         self._libc.free.argtypes = [C.c_void_p]
         self._libc.free.restype = None
+
+    def available(self):
+        return self.fn_available()
 
     @staticmethod
     def _buffer(data, length):
@@ -479,13 +502,7 @@ def run_decode_suite(dec, rep):
         expect_null(dec, rep, "garbage: " + name, blob, W, H)
 
     # --- truncation: every fixture must fail at several cut points, including len-1 ---
-    dims = {
-        "rgb.jp2": (W, H), "rgb.j2k": (W, H), "gray.jp2": (W, H), "gray.j2k": (W, H),
-        "cmyk.jp2": (W, H), "cmyk.j2k": (W, H), "gray16.jp2": (W, H),
-        "rgb_lossy.jp2": (W, H), "big_tiles.jp2": (48, 32), "yuv420.jp2": (16, 16),
-        "rgba.jp2": (W, H), "g4.jp2": (W, H), "gs.jp2": (W, H),
-    }
-    for name, (w, h) in dims.items():
+    for name, (w, h) in FIXTURE_DIMS.items():
         data = FIXTURES[name]
         cuts = sorted({1, 3, 11, 12, len(data) // 4, len(data) // 2,
                        (3 * len(data)) // 4, len(data) - 4, len(data) - 1})
@@ -525,15 +542,46 @@ def run_decode_suite(dec, rep):
 
 
 def run_stub_suite(dec, rep, label="stub"):
-    for name, (w, h) in (("rgb.jp2", (W, H)), ("gray.jp2", (W, H)),
-                         ("cmyk.jp2", (W, H)), ("big_tiles.jp2", (48, 32))):
+    for name, (w, h) in FIXTURE_DIMS.items():
         raw, comps = dec.decode(FIXTURES[name], w, h)
         rep.check(raw is None, "%s: %s returns NULL" % (label, name),
                   "no-OpenJPEG build must return NULL")
         rep.check(comps == 0, "%s: %s sets *components = 0" % (label, name),
                   "expected 0, got %d" % comps)
+    # A stub still rejects NULL arguments and a NULL components pointer.
+    ptr, _ = dec.call(FIXTURES["rgb.jp2"], W, H, components=False)
+    if ptr:
+        dec.free(ptr)
+    rep.check(not ptr, "%s: NULL components pointer returns NULL" % label,
+              "expected NULL when components is NULL")
     expect_null(dec, rep, "%s: invalid dims still NULL" % label, FIXTURES["rgb.jp2"], 0, -1)
     expect_null(dec, rep, "%s: NULL data still NULL" % label, None, W, H, 0)
+
+
+def run_stub_contract(dec, rep, label="stub"):
+    avail = dec.available()
+    rep.check(avail == 0, "%s [bp_jpx_available]" % label,
+              "stub build must report bp_jpx_available() == 0, got %d" % avail)
+    run_stub_suite(dec, rep, label)
+
+
+def run_enabled_suite(dec, rep, label="OpenJPEG build"):
+    avail = dec.available()
+    if not rep.check(avail == 1, "%s [bp_jpx_available]" % label,
+                     "OpenJPEG build must report bp_jpx_available() == 1, got %d" % avail):
+        return
+    raw, comps = dec.decode(FIXTURES["rgb.jp2"], W, H)
+    if raw is None:
+        rep.check(False, "%s [rgb.jp2 preflight]" % label,
+                  "bp_jpx_available() == 1 but bp_jpx_decode() returned NULL for the "
+                  "valid RGB fixture (components=%d); the enabled decoder is broken" % comps)
+        return
+    if not rep.check(comps == 3, "%s [rgb.jp2 preflight components]" % label,
+                     "expected 3 components, got %d" % comps):
+        return
+    if not rep.check(raw == RGB, "%s [rgb.jp2 preflight]" % label, _describe_diff(raw, RGB)):
+        return
+    run_decode_suite(dec, rep)
 
 
 # ---------------------------------------------------------------------------
@@ -541,13 +589,19 @@ def run_stub_suite(dec, rep, label="stub"):
 # ---------------------------------------------------------------------------
 
 def openjpeg_flags():
-    """Returns (cflags, libs) for libopenjp2, or None when it is not installed."""
+    """Returns (cflags, libs) for libopenjp2, or None when it is not installed.
+
+    Candidate flags are verified with a tiny compile and link probe, so a
+    header without a usable library still counts as unavailable, while a real
+    libopenjp2 that later fails to compile src/bp_jpx.c is a hard test error.
+    """
+    candidates = []
     try:
         cflags = subprocess.run(["pkg-config", "--cflags", "libopenjp2"],
                                 capture_output=True, text=True, check=True).stdout.split()
         libs = subprocess.run(["pkg-config", "--libs", "libopenjp2"],
                               capture_output=True, text=True, check=True).stdout.split()
-        return cflags, libs
+        candidates.append((cflags, libs))
     except (OSError, subprocess.CalledProcessError):
         pass
     # No pkg-config entry; accept a system header + -lopenjp2 as a fallback.
@@ -557,8 +611,32 @@ def openjpeg_flags():
                  "/usr/include/openjpeg-2.4/openjpeg.h",
                  "/usr/include/openjpeg-2.3/openjpeg.h",
                  "/opt/homebrew/include/openjpeg-2.5/openjpeg.h"):
-        if Path(cand).is_file():
-            return [], ["-lopenjp2"]
+        path = Path(cand)
+        if path.is_file():
+            parent = path.parent
+            inc = [] if parent in (Path("/usr/include"), Path("/usr/local/include")) \
+                else ["-I%s" % parent]
+            candidates.append((inc, ["-lopenjp2"]))
+            break
+    if not candidates:
+        return None
+    cc = os.environ.get("CC", "cc")
+    try:
+        with tempfile.TemporaryDirectory(prefix="jpx-probe-") as td:
+            probe = Path(td) / "probe.c"
+            probe.write_text("#include <openjpeg.h>\n"
+                             "int main(void) { return opj_version() ? 0 : 0; }\n")
+            exe = Path(td) / "probe"
+            for cflags, libs in candidates:
+                try:
+                    proc = subprocess.run([cc] + cflags + [str(probe), "-o", str(exe)] + libs,
+                                          capture_output=True, text=True)
+                except OSError:
+                    return None
+                if proc.returncode == 0:
+                    return cflags, libs
+    except OSError:
+        return None
     return None
 
 
@@ -579,8 +657,8 @@ def compile_variant(tmpdir, name, with_openjpeg):
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
-        if with_openjpeg and any(tok in detail.lower() for tok in ("openjp2", "openjpeg")):
-            return None, detail
+        # openjpeg_flags() already proved the library usable; any compile or
+        # link error here is a broken enabled build and must not be skipped.
         raise SystemExit("compiling bp_jpx.c (%s) failed:\n%s\ncommand: %s" % (
             name, detail, " ".join(cmd)))
     return out, None
@@ -605,30 +683,21 @@ def main():
             if not lib_path.is_file():
                 raise SystemExit("library not found: %s" % lib_path)
             if args.stub:
-                run_stub_suite(Decoder(lib_path), rep, "stub")
+                run_stub_contract(Decoder(lib_path), rep, "stub (%s)" % lib_path)
             else:
-                dec = Decoder(lib_path)
-                raw, comps = dec.decode(FIXTURES["rgb.jp2"], W, H)
-                if raw is None:
-                    raise SystemExit(
-                        "%s did not decode a valid RGB JP2 (components=%d); it may have been "
-                        "built without OpenJPEG, or the decoder is broken." % (lib_path, comps))
-                if raw != RGB or comps != 3:
-                    rep.check(False, "rgb.jp2 preflight", _describe_diff(raw, RGB))
-                else:
-                    rep.passed += 1
-                run_decode_suite(dec, rep)
+                run_enabled_suite(Decoder(lib_path), rep, "OpenJPEG build (%s)" % lib_path)
         else:
             tmpbase = ROOT / ".tmp"
             tmpbase.mkdir(exist_ok=True)
             tmpdir = tempfile.mkdtemp(prefix="jpx-test-", dir=str(tmpbase))
             stub_so, _ = compile_variant(tmpdir, "stub", False)
-            run_stub_suite(Decoder(stub_so), rep, "no-OpenJPEG build")
-            opj_so, why = compile_variant(tmpdir, "openjpeg", True)
-            if opj_so is None:
-                notes.append("SKIP OpenJPEG decode suite: %s" % (why.splitlines()[0] if why else "unavailable"))
-            else:
-                run_decode_suite(Decoder(opj_so), rep)
+            run_stub_contract(Decoder(stub_so), rep, "no-OpenJPEG build")
+            if not args.stub:
+                opj_so, why = compile_variant(tmpdir, "openjpeg", True)
+                if opj_so is None:
+                    notes.append("SKIP OpenJPEG decode suite: %s" % why)
+                else:
+                    run_enabled_suite(Decoder(opj_so), rep, "OpenJPEG build")
     finally:
         if tmpdir and os.path.isdir(tmpdir):
             shutil.rmtree(tmpdir, ignore_errors=True)
