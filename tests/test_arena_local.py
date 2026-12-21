@@ -12,9 +12,12 @@ The end-to-end test needs cmake, a C compiler, git and numpy, like the CLI itsel
 """
 from __future__ import annotations
 
+import contextlib
 import getpass
 import importlib.util
+import io
 import json
+import math
 import os
 import shutil
 import socket
@@ -486,6 +489,171 @@ class TestScoring(unittest.TestCase):
         self.assertEqual(perf["total"], 15)
 
 
+# --------------------------------------------------------------------------------------------- interactivity runs
+
+class FakeInteractivity:
+    """Official interactividad.py surface used by arena_local: medir(ns) appends a raw row; puntuar(row)."""
+    BUDGETS = {"scroll": (2.0, 50.0), "salto": (10.0, 300.0), "zoom": (15.0, 500.0),
+               "gigante": (300.0, 15000.0)}
+    # The three runs recorded in the prior aba77a0 report.
+    ROWS = (
+        {"fecha": "2026-12-21T10:19:56", "scroll_ms": 2.6, "salto_ms": 6.56, "zoom_ms": 14.75,
+         "gigante_ms": 362.08, "abrir": 0.18, "zoom1000_ms": 6.73, "scroll_estado": "ok",
+         "zoom_estado": "ok", "gigante_estado": "ok"},
+        {"fecha": "2026-12-21T10:19:56", "scroll_ms": 2.57, "salto_ms": 7.44, "zoom_ms": 14.33,
+         "gigante_ms": 363.35, "abrir": 0.2, "zoom1000_ms": 6.6, "scroll_estado": "ok",
+         "zoom_estado": "ok", "gigante_estado": "ok"},
+        {"fecha": "2026-12-21T10:19:57", "scroll_ms": 2.4, "salto_ms": 6.64, "zoom_ms": 15.42,
+         "gigante_ms": 366.44, "abrir": 0.22, "zoom1000_ms": 6.73, "scroll_estado": "ok",
+         "zoom_estado": "ok", "gigante_estado": "ok"},
+    )
+
+    def __init__(self, path, rows):
+        self.RESULTADOS = path
+        self.pending = [dict(r) for r in rows]
+        self.calls = []
+
+    def medir(self, ns):
+        self.calls.append(ns)
+        if not self.pending:
+            return
+        row = self.pending.pop(0)
+        row.setdefault("lector", al.READER)
+        row.setdefault("limite", ns.limite)
+        with open(self.RESULTADOS, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    @classmethod
+    def puntuar(cls, row):
+        notes = {}
+        for k, (good, bad) in cls.BUDGETS.items():
+            ms = row.get(f"{k}_ms")
+            if ms is None:
+                n = 0.0
+            elif ms <= good:
+                n = 1.0
+            elif ms >= bad:
+                n = 0.0
+            else:
+                n = (math.log(bad) - math.log(ms)) / (math.log(bad) - math.log(good))
+            notes[k] = n
+        return notes, sum(notes.values()) / len(notes)
+
+
+class TestInteractivityRuns(unittest.TestCase):
+    def _harness(self, rows):
+        d = tempfile.mkdtemp(prefix="arena-local-inter-")
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "interactividad.jsonl")
+        inter = FakeInteractivity(path, rows)
+        return {"interactividad": inter}, path, inter
+
+    def test_cli_option_default_and_choices(self):
+        parser = al.build_parser()
+        self.assertEqual(parser.parse_args([]).interactivity_runs, 1)
+        self.assertEqual(parser.parse_args(["--interactivity-runs", "3"]).interactivity_runs, 3)
+        for bad in ("0", "2", "4", "x"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                parser.parse_args(["--interactivity-runs", bad])
+
+    def test_default_single_run_preserves_official_schema(self):
+        h, path, inter = self._harness(FakeInteractivity.ROWS[:1])
+        # No interactivity_runs attribute (old callers) must behave as the default single run.
+        res = al.measure_interactivity(h, types.SimpleNamespace(interactivity_timeout=120))
+        self.assertEqual(len(inter.calls), 1)
+        self.assertEqual(inter.calls[0].limite, 120)
+        self.assertEqual(inter.calls[0].lectores, [al.READER])
+        self.assertEqual(len(al.read_rows(path)), 1)
+        notes, score = FakeInteractivity.puntuar(FakeInteractivity.ROWS[0])
+        self.assertEqual(set(res), {"score", "notes", "ms", "open_ms", "zoom1000_ms", "states", "limit_s"})
+        self.assertEqual(res["score"], round(score, 4))
+        self.assertEqual(res["notes"], {k: round(v, 4) for k, v in notes.items()})
+        self.assertEqual(res["ms"], {"scroll": 2.6, "salto": 6.56, "zoom": 14.75, "gigante": 362.08})
+        self.assertEqual(res["open_ms"], 0.18)
+        self.assertEqual(res["zoom1000_ms"], 6.73)
+        self.assertEqual(res["states"], {"scroll": "ok", "zoom": "ok", "gigante": "ok"})
+        self.assertEqual(res["limit_s"], 120)
+
+    def test_median_of_three_mirrors_aba77a0_aggregation(self):
+        h, path, inter = self._harness(FakeInteractivity.ROWS)
+        args = types.SimpleNamespace(interactivity_timeout=120, interactivity_runs=3)
+        res = al.measure_interactivity(h, args)
+        self.assertEqual(len(inter.calls), 3)
+        raw = al.read_rows(path)
+        self.assertEqual(len(raw), 3)                      # all raw official rows kept in the file
+        full = [FakeInteractivity.puntuar(r)[1] for r in raw]
+        self.assertEqual(res["run_scores"], [round(s, 12) for s in full])
+        self.assertEqual(res["run_scores"], [0.967603459886, 0.968281068968, 0.971086378324])
+        self.assertEqual(res["median_run_score"], 0.968281068968)
+        self.assertEqual(res["median_run_score_percent"], 96.828107)
+        self.assertEqual(res["mean_run_score"], round(sum(full) / 3, 15))
+        self.assertEqual(res["mean_run_score"], 0.968990302392617)
+        self.assertEqual(res["mean_run_score_percent"], 96.89903)
+        self.assertEqual(res["median_latencies_ms"],
+                         {"scroll": 2.57, "salto": 6.64, "zoom": 14.75, "gigante": 363.35})
+        med_notes, med_score = FakeInteractivity.puntuar(
+            {f"{k}_ms": v for k, v in res["median_latencies_ms"].items()})
+        self.assertEqual(res["median_latency_notas"], {k: round(v, 9) for k, v in med_notes.items()})
+        self.assertEqual(res["score_from_median_latencies"], round(med_score, 12))
+        self.assertEqual(res["score_from_median_latencies_percent"], 96.828107)
+        self.assertEqual(res["aggregation"],
+                         "axis value = median of the 3 independent official run scores (sorted "
+                         "0.967603459886, 0.968281068968, 0.971086378324 -> 0.968281068968); all 3 runs kept, "
+                         "each scored by official interactividad.py puntuar()")
+        self.assertEqual(res["axis_fraction"], res["median_run_score"])
+        self.assertEqual(res["axis_percent"], res["median_run_score_percent"])
+        # The local report's usual fields carry the median run score and the median latencies.
+        self.assertEqual(res["score"], res["median_run_score"])
+        self.assertEqual(res["ms"], res["median_latencies_ms"])
+        self.assertEqual(res["notes"], res["median_latency_notas"])
+        # Per-run records have the fields of the prior report's `runs` entries.
+        self.assertEqual(len(res["runs"]), 3)
+        expected_keys = {"run", "fecha", "inter", "inter_pct", "notas", "ms", "estados", "abrir_ms",
+                         "zoom1000_ms"}
+        for i, run in enumerate(res["runs"], 1):
+            self.assertEqual(set(run), expected_keys)
+            self.assertEqual(run["run"], i)
+            self.assertEqual(run["inter"], res["run_scores"][i - 1])
+            self.assertEqual(run["estados"], ["ok", "ok", "ok"])
+            self.assertEqual(run["fecha"], raw[i - 1]["fecha"])
+            self.assertEqual(run["abrir_ms"], raw[i - 1]["abrir"])
+            self.assertEqual(run["zoom1000_ms"], raw[i - 1]["zoom1000_ms"])
+            self.assertEqual(set(run["notas"]), set(al.INTERACTIVITY_SUBTESTS))
+            self.assertEqual(run["notas"], {k: round(v, 9) for k, v in
+                                            FakeInteractivity.puntuar(raw[i - 1])[0].items()})
+
+    def test_missing_row_never_reuses_a_stale_one(self):
+        # Default single run: no appended row behaves as before (axis not available).
+        h, path, inter = self._harness([])
+        res = al.measure_interactivity(h, types.SimpleNamespace(interactivity_timeout=120))
+        self.assertIsNone(res)
+        self.assertEqual(len(inter.calls), 1)
+        # Median-of-three: every run must produce its own row; one short is an explicit error.
+        h, path, inter = self._harness(FakeInteractivity.ROWS[:1])
+        args = types.SimpleNamespace(interactivity_timeout=120, interactivity_runs=3)
+        with self.assertRaises(RuntimeError) as ctx:
+            al.measure_interactivity(h, args)
+        self.assertIn("run 2 of 3", str(ctx.exception))
+        self.assertEqual(len(inter.calls), 2)
+        self.assertEqual(len(al.read_rows(path)), 1)       # the raw row already written is preserved
+        with self.assertRaises(ValueError):
+            al.measure_interactivity(h, types.SimpleNamespace(interactivity_timeout=120, interactivity_runs=2))
+
+    def test_build_axes_carries_median_block_and_uses_median_run_score(self):
+        h, _, inter = self._harness(FakeInteractivity.ROWS)
+        args = types.SimpleNamespace(interactivity_timeout=120, interactivity_runs=3)
+        inter_block = al.measure_interactivity(h, args)
+        axes, _ = al.build_axes(types.SimpleNamespace(pruebas=None, casos=None, no_fuzz=False), {}, None,
+                                inter_block, None, {}, False, True)
+        a = axes["interactivity"]
+        self.assertEqual(a["ratio"], a["median_run_score"])
+        self.assertEqual(a["score"], a["median_run_score"])
+        self.assertFalse(a["partial"])
+        self.assertEqual(len(a["runs"]), 3)
+        self.assertEqual(a["aggregation"], inter_block["aggregation"])
+        self.assertEqual(a["axis_percent"], 96.828107)
+
+
 # --------------------------------------------------------------------------------------------- build / output
 
 class TestBuildVerify(unittest.TestCase):
@@ -619,6 +787,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIsNone(r["overall"]["ratio"])
         # optional stages can be switched OFF, and the report says so
         self.assertEqual(r["options"]["sanitizer"], "OFF")
+        self.assertEqual(r["limits"]["interactivity_runs"], 1)   # default stays the single official run
         self.assertIsNone(r["build"]["sanitizer"])
         self.assertIsNone(r["official"])
         md = read_text(os.path.join(self.out, "informe.md"))

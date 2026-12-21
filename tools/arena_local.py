@@ -33,7 +33,7 @@ import time
 
 # --------------------------------------------------------------------------------------------- pin
 
-TOOL_VERSION = "1.0"
+TOOL_VERSION = "1.1"
 UPSTREAM = "https://github.com/devruso-php-caca/pdf-arena"
 PIN_COMMIT = "a667c1006ad224b25ea861259175b6e4922a9024"
 PIN_TREE = "ebbe4ec4506ed3f5c2ba8a0ecf5770c560a9eb88"
@@ -46,6 +46,8 @@ GITIGNORED_DIRS = ("__pycache__",)
 FID_D = 16.0  # official fidelity constant (docs/visor.js)
 EST_PESO = {"aguanta": 0, "memoria": 1, "cuelgue": 2, "cierre": 3}  # official stability weights
 AXES = ("performance", "fidelity", "conformance", "interactivity", "stability")
+INTERACTIVITY_SUBTESTS = ("scroll", "salto", "zoom", "gigante")
+INTERACTIVITY_RUN_CHOICES = (1, 3)  # 1 = official single run (default); 3 = median of three official runs
 OFFICIAL_TESTS_REF = ("base_devicergb", "filtro_flate_pred", "capa_oculta")
 OPTIONAL_LIBS = ("KRET_PDF_FREETYPE", "KRET_PDF_OPENJPEG", "KRET_PDF_JBIG2DEC", "KRET_PDF_LCMS2")
 RELEASE_LIBS_ALLOWED = ("linux-vdso", "libm.so", "libz.so", "libc.so", "libpthread.so", "libdl.so",
@@ -781,20 +783,108 @@ def measure_conformance(h, args, tests):
     return out
 
 
+def _numeric_median(values):
+    """Median of a non-empty list of numbers; None when empty or when any value is missing."""
+    if not values or any(v is None for v in values):
+        return None
+    ordered = sorted(float(v) for v in values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def _interactivity_reading(inter, row):
+    notes, score = inter.puntuar(row)
+    return {"score": float(score), "notes": {k: float(notes.get(k, 0.0)) for k in INTERACTIVITY_SUBTESTS},
+            "ms": {k: row.get(f"{k}_ms") for k in INTERACTIVITY_SUBTESTS}, "open_ms": row.get("abrir"),
+            "zoom1000_ms": row.get("zoom1000_ms"),
+            "states": {"scroll": row.get("scroll_estado"), "zoom": row.get("zoom_estado"),
+                       "gigante": row.get("gigante_estado")}, "limit_s": row.get("limite")}
+
+
+def single_interactivity(inter, row):
+    """Default axis block: one official run, same fields and rounding as before."""
+    rd = _interactivity_reading(inter, row)
+    return {"score": round(rd["score"], 4), "notes": {k: round(v, 4) for k, v in rd["notes"].items()},
+            "ms": rd["ms"], "open_ms": rd["open_ms"], "zoom1000_ms": rd["zoom1000_ms"],
+            "states": rd["states"], "limit_s": rd["limit_s"]}
+
+
+def aggregate_interactivity(inter, rows):
+    """Median of independent official runs, mirroring the prior aba77a0 report's aggregation block.
+
+    Each run is scored by the unmodified official interactividad.puntuar(); the axis value is the median
+    of the 3 official run scores. Mean of run scores and score-from-median-latencies are sensitivities.
+    """
+    readings = []
+    for index, row in enumerate(rows, 1):
+        rd = _interactivity_reading(inter, row)
+        readings.append({
+            "run": index, "fecha": row.get("fecha"), "_score_full": rd["score"],
+            "inter": round(rd["score"], 12), "inter_pct": round(100.0 * rd["score"], 6),
+            "notas": {k: round(v, 9) for k, v in rd["notes"].items()}, "ms": rd["ms"],
+            "estados": [rd["states"]["scroll"], rd["states"]["zoom"], rd["states"]["gigante"]],
+            "abrir_ms": rd["open_ms"], "zoom1000_ms": rd["zoom1000_ms"]})
+    n = len(readings)
+    run_scores = [r["inter"] for r in readings]
+    axis_fraction = round(_numeric_median(run_scores), 12)
+    mean_full = sum(r["_score_full"] for r in readings) / n
+    median_ms = {k: _numeric_median([r["ms"].get(k) for r in readings]) for k in INTERACTIVITY_SUBTESTS}
+    median_row = {f"{k}_ms": median_ms[k] for k in INTERACTIVITY_SUBTESTS}
+    med_notes, med_score = inter.puntuar(median_row)
+    median_notes = {k: round(float(med_notes.get(k, 0.0)), 9) for k in INTERACTIVITY_SUBTESTS}
+    sorted_scores = ", ".join(f"{v:.12f}" for v in sorted(run_scores))
+    aggregation = ("axis value = median of the %d independent official run scores (sorted %s -> %.12f); "
+                   "all %d runs kept, each scored by official interactividad.py puntuar()"
+                   % (n, sorted_scores, axis_fraction, n))
+    median_reading = min(readings, key=lambda r: abs(r["_score_full"] - axis_fraction))
+    return {
+        "score": axis_fraction,
+        "notes": median_notes,
+        "ms": median_ms,
+        "open_ms": _numeric_median([r["abrir_ms"] for r in readings]),
+        "zoom1000_ms": _numeric_median([r["zoom1000_ms"] for r in readings]),
+        "states": {"scroll": median_reading["estados"][0], "zoom": median_reading["estados"][1],
+                   "gigante": median_reading["estados"][2]},
+        "limit_s": rows[-1].get("limite"),
+        "runs": [{k: v for k, v in r.items() if not k.startswith("_")} for r in readings],
+        "run_scores": run_scores,
+        "median_run_score": axis_fraction,
+        "median_run_score_percent": round(100.0 * axis_fraction, 6),
+        "mean_run_score": round(mean_full, 15),
+        "mean_run_score_percent": round(100.0 * mean_full, 6),
+        "score_from_median_latencies": round(float(med_score), 12),
+        "score_from_median_latencies_percent": round(100.0 * float(med_score), 6),
+        "median_latencies_ms": median_ms,
+        "median_latency_notas": median_notes,
+        "aggregation": aggregation,
+        "axis_fraction": axis_fraction,
+        "axis_percent": round(100.0 * axis_fraction, 6),
+    }
+
+
 def measure_interactivity(h, args):
     inter = h["interactividad"]
+    runs = getattr(args, "interactivity_runs", 1)
+    if runs not in INTERACTIVITY_RUN_CHOICES:
+        raise ValueError(f"interactivity runs must be one of {INTERACTIVITY_RUN_CHOICES}, not {runs}")
     ns = argparse.Namespace(lectores=[READER], limite=args.interactivity_timeout)
-    inter.medir(ns)
-    rows = read_rows(inter.RESULTADOS)
-    r = next((x for x in reversed(rows) if x.get("lector") == READER), None)
-    if r is None:
-        return None
-    notes, score = inter.puntuar(r)
-    return {"score": round(float(score), 4), "notes": {k: round(float(v), 4) for k, v in notes.items()},
-            "ms": {"scroll": r.get("scroll_ms"), "salto": r.get("salto_ms"), "zoom": r.get("zoom_ms"),
-                   "gigante": r.get("gigante_ms")}, "open_ms": r.get("abrir"), "zoom1000_ms": r.get("zoom1000_ms"),
-            "states": {"scroll": r.get("scroll_estado"), "zoom": r.get("zoom_estado"),
-                       "gigante": r.get("gigante_estado")}, "limit_s": r.get("limite")}
+    rows = []
+    for index in range(runs):
+        before = len(read_rows(inter.RESULTADOS))
+        inter.medir(ns)
+        all_rows = read_rows(inter.RESULTADOS)
+        # Only a row appended by this call counts: never reuse a stale row from an earlier run.
+        row = next((x for x in reversed(all_rows[before:]) if x.get("lector") == READER), None)
+        if row is None:
+            if runs == 1:
+                return None
+            raise RuntimeError(f"interactivity run {index + 1} of {runs} produced no official row for {READER}")
+        rows.append(row)
+    if runs == 1:
+        return single_interactivity(inter, rows[0])
+    return aggregate_interactivity(inter, rows)
 
 
 def measure_stability(h, args, cases, sanitizer):
@@ -915,6 +1005,9 @@ def render_markdown(report):
                  f"verified clean, never modified during the run.")
     lines.append(f"- Seed: {report['seed']}. Limits: {lim['timeout_s']:g} s and {lim['memory_gb']:g} GB per "
                  f"performance case. Sanitizer: {'on (ASan+UBSan build and pass)' if lim['sanitizer'] else 'OFF'}.")
+    if lim.get("interactivity_runs", 1) != 1:
+        lines.append(f"- Interactivity: median of {lim['interactivity_runs']} independent official runs "
+                     f"(`--interactivity-runs {lim['interactivity_runs']}`); every run and raw row is kept.")
     lines.append(f"- Published: no. Generated: {report['generated']}.")
     lines.append("")
     axes = report["axes"]
@@ -964,8 +1057,11 @@ def render_markdown(report):
     if a is None:
         lines.append("| Interactivity (mean of 4 notes) | not run |" + (" - |" if off else "") + " |")
     else:
+        int_note = " scroll/salto/zoom/gigante |"
+        if a.get("runs"):
+            int_note = f" median of {len(a['runs'])} official run scores; scroll/salto/zoom/gigante |"
         lines.append(f"| Interactivity (mean of 4 notes) | {a['score']:.4f} ({a['pct']}%) |"
-                     + off_cell("interactivity", "") + " scroll/salto/zoom/gigante |")
+                     + off_cell("interactivity", "") + int_note)
     a = axes["stability"]
     if a is None:
         lines.append("| Stability (stable cases) | not run |" + (" - |" if off else "") + " |")
@@ -1001,10 +1097,34 @@ def render_markdown(report):
         lines.append("")
         lines.append("## Interactivity")
         lines.append("")
+        if a.get("runs"):
+            lines.append(f"Axis value: median of the {len(a['runs'])} independent official run scores = "
+                         f"{a['median_run_score']:.12f} ({a['median_run_score_percent']:.6f}%).")
+            lines.append("")
+            lines.append("Per-subtest median latencies across runs (sensitivity check; the axis value is the "
+                         "median of the run scores above):")
+            lines.append("")
         lines.append("| subtest | ms | note |")
         lines.append("|---|---:|---:|")
-        for k in ("scroll", "salto", "zoom", "gigante"):
+        for k in INTERACTIVITY_SUBTESTS:
             lines.append(f"| {k} | {a['ms'].get(k)} | {a['notes'].get(k)} |")
+        if a.get("runs"):
+            lines.append("")
+            lines.append("| run | fecha | official score | scroll ms | salto ms | zoom ms | gigante ms | states |")
+            lines.append("|---|---|---:|---:|---:|---:|---:|---|")
+            for r in a["runs"]:
+                ms = r.get("ms") or {}
+                lines.append(f"| {r['run']} | {r.get('fecha') or '-'} | {r['inter']:.12f} | {ms.get('scroll')} | "
+                             f"{ms.get('salto')} | {ms.get('zoom')} | {ms.get('gigante')} | "
+                             f"{', '.join(str(x) for x in (r.get('estados') or []))} |")
+            lines.append("")
+            lines.append(f"- Run scores: {', '.join(f'{x:.12f}' for x in a['run_scores'])}.")
+            lines.append(f"- Mean of run scores (sensitivity): {a['mean_run_score']:.15f} "
+                         f"({a['mean_run_score_percent']:.6f}%).")
+            lines.append(f"- Score recomputed from per-subtest median latencies (sensitivity): "
+                         f"{a['score_from_median_latencies']:.12f} "
+                         f"({a['score_from_median_latencies_percent']:.6f}%).")
+            lines.append(f"- Aggregation: {a['aggregation']}.")
     if report["axes"]["stability"]:
         a = report["axes"]["stability"]
         lines.append("")
@@ -1192,7 +1312,11 @@ def cmd_run(args):
 
     interactivity = None
     if "interactivity" in axes_wanted:
-        print("[arena_local] interactivity: pergamino + abismo", flush=True)
+        if args.interactivity_runs == 1:
+            print("[arena_local] interactivity: pergamino + abismo (1 official run)", flush=True)
+        else:
+            print(f"[arena_local] interactivity: pergamino + abismo ({args.interactivity_runs} independent "
+                  f"official runs, axis = median of the run scores)", flush=True)
         interactivity = measure_interactivity(h, args)
 
     stability_cases = fuzz = None
@@ -1239,6 +1363,8 @@ def cmd_run(args):
                 shutil.copy2(os.path.join(arena.IMAGENES, name), os.path.join(ppm_dir, name))
 
     command = "python3 tools/arena_local.py --out " + "$OUT"
+    if args.interactivity_runs != 1:
+        command += f" --interactivity-runs {args.interactivity_runs}"
     report = {
         "schema": 1,
         "tool": {"name": "tools/arena_local.py", "version": TOOL_VERSION},
@@ -1255,6 +1381,7 @@ def cmd_run(args):
         "limits": {"timeout_s": args.timeout, "memory_gb": args.memory_gb,
                    "conformance_timeout_s": args.conformance_timeout,
                    "interactivity_timeout_s": args.interactivity_timeout,
+                   "interactivity_runs": args.interactivity_runs,
                    "stability_timeout_s": args.stability_timeout, "fuzz_n": args.fuzz_n,
                    "fuzz": not args.no_fuzz, "sanitizer": args.sanitizer, "official_comparison": not args.no_official},
         "linux_metrics": linux_metrics_report(),
@@ -1312,6 +1439,9 @@ def build_parser():
     ap.add_argument("--memory-gb", type=float, default=24.0, help="RSS cap per case in GB, enforced via /proc (official: 24)")
     ap.add_argument("--conformance-timeout", type=float, default=30.0)
     ap.add_argument("--interactivity-timeout", type=float, default=120.0)
+    ap.add_argument("--interactivity-runs", type=int, choices=INTERACTIVITY_RUN_CHOICES, default=1,
+                    help="official interactividad runs: 1 = single official run and score (default); "
+                         "3 = median of the 3 official run scores, all runs and raw rows kept")
     ap.add_argument("--stability-timeout", type=float, default=45.0)
     ap.add_argument("--pdfs", nargs="+", default=None, help="subset of PDFs (partial run, not official numbers)")
     ap.add_argument("--pruebas", nargs="+", default=None, help="subset of conformance tests (partial run)")

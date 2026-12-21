@@ -2164,11 +2164,13 @@ int bp_layout_stream_is_column_major(const bp_text_span *spans, int count) {
         int nl = 0, nr = 0, nc = 0, sw = 0, up = 0;
         int last = 0, run = 0, longest = 0, seen = 0;
         double ply = 0.0, pry = 0.0, ly0 = 0.0, ly1 = 0.0, ry0 = 0.0, ry1 = 0.0;
+        int nl_tag = 0, nr_tag = 0;
         for (int i = 0; i < n; i++) {
-            if (x1[i] <= s + 1e-9) tag[i] = 1;
-            else if (x0[i] >= s - 1e-9) tag[i] = 2;
-            else { tag[i] = 3; nc++; }
+            if (x1[i] <= s + 1e-9) { tag[i] = 1; nl_tag++; }
+            else if (x0[i] >= s - 1e-9) { tag[i] = 2; nr_tag++; }
+            else { tag[i] = 3; nc++; if ((double)nc > maxcross) break; }
         }
+        if ((double)nc > maxcross || nl_tag < minside || nr_tag < minside) continue;
         for (int i = 0; i < n; i++) {
             int t = tag[i];
             if (t == 3) continue;
@@ -2373,6 +2375,10 @@ typedef struct NChar {
 
 #define BP_NC_OPT 1u
 
+typedef struct SRect {
+    double x0, y0, x1, y1, h;
+} SRect;
+
 typedef struct PageIdx {
     const bp_text_span *spans;
     Seg *segs;
@@ -2380,21 +2386,17 @@ typedef struct PageIdx {
     uint8_t *btype;    /* btype[k] = boundary before segment k (k >= 1) */
     NChar *base;
     int nbase;
-    int32_t *viewA;    /* base indices, optional hyphens removed */
-    int32_t *viewB;    /* base indices, optional hyphens literal */
+    uint32_t *cps;     /* contiguous base[i].cp, scanned by the matcher */
+    SRect *rects;      /* one computed span rectangle per segment */
+    NormCh *segpool;   /* one allocation backing every segs[k].ch */
+    int32_t *viewA;    /* base indices, optional hyphens removed; NULL = identity */
     int vlenA, vlenB;
 } PageIdx;
 
 static int bp_norm_push(Seg *seg, uint32_t cp, int bs, int be, uint8_t opt) {
-    if (seg->n >= seg->cap) {
-        int nc = seg->cap ? seg->cap * 2 : 16;
-        if (nc <= seg->cap) return -1;
-        if ((size_t)nc > (size_t)INT32_MAX / sizeof(NormCh)) return -1;
-        NormCh *nch = (NormCh *)realloc(seg->ch, (size_t)nc * sizeof(NormCh));
-        if (!nch) return -1;
-        seg->ch = nch;
-        seg->cap = nc;
-    }
+    /* Capacity is sized by the caller's exact upper bound; the backing
+     * character pool is one allocation shared by every segment of the page. */
+    if (seg->n >= seg->cap) return -1;
     NormCh *c = &seg->ch[seg->n++];
     c->cp = cp;
     c->bstart = bs;
@@ -2403,18 +2405,59 @@ static int bp_norm_push(Seg *seg, uint32_t cp, int bs, int be, uint8_t opt) {
     return 0;
 }
 
+static int bp_bytes_ascii(const unsigned char *s, size_t len) {
+    size_t i = 0;
+    while (i + 8 <= len) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        if (w & 0x8080808080808080ULL) return 0;
+        i += 8;
+    }
+    for (; i < len; i++) if (s[i] & 0x80) return 0;
+    return 1;
+}
+
 /* Normalize one span into folded code points with original byte origins.
  * Whitespace runs collapse to one internal space (leading/trailing runs are
  * recorded as flags instead), and a hyphen followed by a single line break
  * inside the same span becomes an optional hyphen with the break removed. */
-static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg) {
+static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg, size_t len) {
     seg->span = span_idx;
     if (!sp || !sp->text) return 0;
     const unsigned char *s = (const unsigned char *)sp->text;
-    size_t len = strlen(sp->text);
     size_t pos = 0;
     int have_pending = 0, pending_breaks = 0;
     int pend_b0 = 0, pend_b1 = 0;
+    if (bp_bytes_ascii(s, len)) {
+        /* ASCII fast path: identical folding, punctuation mapping and
+         * whitespace rules, without the UTF-8 / table lookups per byte. */
+        while (pos < len) {
+            unsigned char b = s[pos];
+            if (b == ' ' || (b >= 0x09 && b <= 0x0D)) {
+                if (!have_pending) { pend_b0 = (int)pos; pending_breaks = 0; }
+                pend_b1 = (int)pos + 1;
+                if (b >= 0x0A && b <= 0x0D) pending_breaks++;
+                have_pending = 1;
+                pos++;
+                continue;
+            }
+            uint32_t cp = (b >= 'A' && b <= 'Z') ? (uint32_t)(b + 32) : (uint32_t)b;
+            if (have_pending) {
+                if (seg->n == 0) {
+                    seg->lead_space = 1;
+                } else if (pending_breaks == 1 && seg->ch[seg->n - 1].cp == '-' && !seg->ch[seg->n - 1].opt) {
+                    seg->ch[seg->n - 1].opt = 1;
+                } else {
+                    if (bp_norm_push(seg, ' ', pend_b0, pend_b1, 0) != 0) return -1;
+                }
+                have_pending = 0;
+            }
+            if (bp_norm_push(seg, cp, (int)pos, (int)pos + 1, 0) != 0) return -1;
+            pos++;
+        }
+        if (have_pending && seg->n > 0) seg->trail_space = 1;
+        return 0;
+    }
     while (pos < len) {
         size_t b0 = pos;
         uint32_t cp = bp_utf8_next(s, len, &pos);
@@ -2513,31 +2556,15 @@ static int *bp_kmp_prefix(const uint32_t *q, int n) {
 }
 
 static void bp_pageidx_free(PageIdx *pi) {
-    if (pi->segs) {
-        for (int k = 0; k < pi->nseg; k++) free(pi->segs[k].ch);
-        free(pi->segs);
-    }
+    free(pi->segs);
+    free(pi->segpool);
     free(pi->btype);
     free(pi->base);
+    free(pi->cps);
+    free(pi->rects);
     free(pi->viewA);
-    free(pi->viewB);
     memset(pi, 0, sizeof(*pi));
 }
-
-static int bp_base_push(NChar **base, int *n, int *cap, NChar v) {
-    if (*n >= *cap) {
-        int nc = *cap ? *cap * 2 : 64;
-        if (nc <= *cap) return -1;
-        if ((size_t)nc > (size_t)INT32_MAX / sizeof(NChar)) return -1;
-        NChar *nb = (NChar *)realloc(*base, (size_t)nc * sizeof(NChar));
-        if (!nb) return -1;
-        *base = nb;
-        *cap = nc;
-    }
-    (*base)[(*n)++] = v;
-    return 0;
-}
-
 
 /* ---- Dehyphenation adjacency across interleaved span orders ----
  *
@@ -2576,6 +2603,20 @@ static int bp_dh_scan_text(const char *t, int *only_hyph, int *ends_hyph, int *s
     size_t len = strlen(t), pos = 0;
     int count = 0;
     uint32_t first = 0, last = 0;
+    if (bp_bytes_ascii(s, len)) {
+        for (size_t i = 0; i < len; i++) {
+            unsigned char b = s[i];
+            if (b == ' ' || (b >= 0x09 && b <= 0x0D)) continue;
+            if (!count) first = b;
+            last = b;
+            count++;
+        }
+        if (!count) return 0;
+        *only_hyph = (count == 1 && last == '-');
+        *ends_hyph = (last == '-');
+        *starts_letter = (first >= 'a' && first <= 'z');
+        return 1;
+    }
     while (pos < len) {
         uint32_t cp = bp_utf8_next(s, len, &pos);
         if (bp_is_space_cp(cp) || bp_is_ignorable_cp(cp)) continue;
@@ -2599,6 +2640,14 @@ static int bp_dh_starts_lower(const char *t) {
     if (!t) return 0;
     const unsigned char *s = (const unsigned char *)t;
     size_t len = strlen(t), pos = 0;
+    if (bp_bytes_ascii(s, len)) {
+        for (size_t i = 0; i < len; i++) {
+            unsigned char b = s[i];
+            if (b == ' ' || (b >= 0x09 && b <= 0x0D)) continue;
+            return b >= 'a' && b <= 'z';
+        }
+        return 0;
+    }
     while (pos < len) {
         uint32_t cp = bp_utf8_next(s, len, &pos);
         if (bp_is_space_cp(cp) || bp_is_ignorable_cp(cp)) continue;
@@ -2926,7 +2975,7 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
                             int want_literal, int want_dehyphen) {
     memset(pi, 0, sizeof(*pi));
     pi->spans = spans;
-    pi->segs = (Seg *)calloc((size_t)(count > 0 ? count : 1), sizeof(Seg));
+    pi->segs = (Seg *)malloc((size_t)(count > 0 ? count : 1) * sizeof(Seg));
     if (!pi->segs) return -1;
     int *ord = NULL;
     if (want_dehyphen && count > 1) {
@@ -2934,23 +2983,47 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
         if (!ord) return -1;
         if (bp_dh_order(spans, count, ord) != 0) { free(ord); return -1; }
     }
+    /* One character pool for all segments: each span gets a capacity that is
+     * a proven upper bound of its normalized length (one char per ASCII byte,
+     * at most eight per byte when UTF-8 folding expands). */
+    size_t poolcap = 0;
+    for (int oi = 0; oi < count; oi++) {
+        int i = ord ? ord[oi] : oi;
+        if (!spans[i].text) continue;
+        size_t len = strlen(spans[i].text);
+        int asc = bp_bytes_ascii((const unsigned char *)spans[i].text, len);
+        if (!asc && len > (SIZE_MAX - 8) / 8) { free(ord); return -1; }
+        poolcap += (asc ? len : len * 8) + 1;
+    }
+    if (poolcap == 0) { free(ord); return 0; }
+    pi->segpool = (NormCh *)malloc(poolcap * sizeof(NormCh));
+    if (!pi->segpool) { free(ord); return -1; }
+    size_t pool_used = 0;
     int m = 0;
     for (int oi = 0; oi < count; oi++) {
         int i = ord ? ord[oi] : oi;
         if (!spans[i].text) continue;
-        if (bp_norm_seg(&spans[i], i, &pi->segs[m]) != 0) {
+        size_t len = strlen(spans[i].text);
+        int asc = bp_bytes_ascii((const unsigned char *)spans[i].text, len);
+        size_t bound = (asc ? len : len * 8) + 1;
+        Seg *sg = &pi->segs[m];
+        sg->ch = pi->segpool + pool_used;
+        sg->cap = (int)bound;
+        sg->n = 0;
+        sg->span = i;
+        sg->lead_space = 0;
+        sg->trail_space = 0;
+        pool_used += bound;
+        if (bp_norm_seg(&spans[i], i, sg, len) != 0) {
             free(ord);
-            free(pi->segs[m].ch);
-            pi->segs[m].ch = NULL;
             pi->nseg = m;
             return -1;
         }
-        if (pi->segs[m].n > 0) {
+        if (sg->n > 0) {
             m++;
             pi->nseg = m;
         } else {
-            free(pi->segs[m].ch);
-            memset(&pi->segs[m], 0, sizeof(Seg));
+            memset(sg, 0, sizeof(Seg));
         }
     }
     free(ord);
@@ -2958,8 +3031,13 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
     if (m == 0) return 0;
 
     pi->btype = (uint8_t *)calloc((size_t)m, sizeof(uint8_t));
+    pi->rects = (SRect *)malloc((size_t)m * sizeof(SRect));
     int *trail_opt = (int *)calloc((size_t)m, sizeof(int));
-    if (!pi->btype || !trail_opt) { free(trail_opt); return -1; }
+    if (!pi->btype || !pi->rects || !trail_opt) { free(trail_opt); return -1; }
+    for (int k = 0; k < m; k++) {
+        bp_lg_span_rect(&spans[pi->segs[k].span], &pi->rects[k].x0, &pi->rects[k].y0,
+                        &pi->rects[k].x1, &pi->rects[k].y1, &pi->rects[k].h);
+    }
 
     for (int k = 1; k < m; k++) {
         Seg *prev = &pi->segs[k - 1], *cur = &pi->segs[k];
@@ -2968,9 +3046,10 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
         if (prev->n <= 0 || cur->n <= 0) continue;
         uint32_t last = prev->ch[prev->n - 1].cp;
         uint32_t first = cur->ch[0].cp;
-        double px0, py0, px1, py1, ph, cx0, cy0, cx1, cy1, chh;
-        bp_lg_span_rect(&spans[prev->span], &px0, &py0, &px1, &py1, &ph);
-        bp_lg_span_rect(&spans[cur->span], &cx0, &cy0, &cx1, &cy1, &chh);
+        double py0 = pi->rects[k - 1].y0, py1 = pi->rects[k - 1].y1,
+               px1 = pi->rects[k - 1].x1, ph = pi->rects[k - 1].h;
+        double cx0 = pi->rects[k].x0, cy0 = pi->rects[k].y0,
+               cy1 = pi->rects[k].y1, chh = pi->rects[k].h;
         double pyc = 0.5 * (py0 + py1), cyc = 0.5 * (cy0 + cy1);
         int same = bp_same_line_stats(pyc, ph, py0, py1, cyc, chh, cy0, cy1);
         /* A hyphen at a line break is word hyphenation even when extraction
@@ -2992,54 +3071,65 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
         }
     }
 
-    int base_cap = 0;
+    size_t total_chars = (size_t)(m > 0 ? m - 1 : 0);
+    for (int k = 0; k < m; k++) total_chars += (size_t)pi->segs[k].n;
+    if (total_chars > (size_t)INT32_MAX / sizeof(NChar)) { free(trail_opt); return -1; }
+    pi->base = (NChar *)malloc((total_chars ? total_chars : 1) * sizeof(NChar));
+    if (!pi->base) { free(trail_opt); return -1; }
+    int nb = 0;
     for (int k = 0; k < m; k++) {
         if (k > 0 && pi->btype[k] == BP_B_SPACE) {
-            NChar v;
-            memset(&v, 0, sizeof(v));
-            v.cp = ' ';
-            v.seg = -1;
-            if (bp_base_push(&pi->base, &pi->nbase, &base_cap, v) != 0) { free(trail_opt); return -1; }
+            NChar *v = &pi->base[nb++];
+            v->cp = ' ';
+            v->seg = -1;
+            v->bstart = 0;
+            v->bend = 0;
+            v->flags = 0;
         }
         Seg *sg = &pi->segs[k];
+        int opt_trail = trail_opt[k];
+        int lastj = sg->n - 1;
         for (int j = 0; j < sg->n; j++) {
             NormCh *c = &sg->ch[j];
-            NChar v;
-            memset(&v, 0, sizeof(v));
-            v.cp = c->cp;
-            v.seg = k;
-            v.bstart = c->bstart;
-            v.bend = c->bend;
-            if (c->opt || (j == sg->n - 1 && trail_opt[k])) v.flags |= BP_NC_OPT;
-            if (bp_base_push(&pi->base, &pi->nbase, &base_cap, v) != 0) { free(trail_opt); return -1; }
+            NChar *v = &pi->base[nb++];
+            v->cp = c->cp;
+            v->seg = k;
+            v->bstart = c->bstart;
+            v->bend = c->bend;
+            v->flags = (uint8_t)((c->opt || (j == lastj && opt_trail)) ? BP_NC_OPT : 0);
         }
     }
+    pi->nbase = nb;
     free(trail_opt);
     if (pi->nbase <= 0) return 0;
 
+    pi->cps = (uint32_t *)malloc((size_t)pi->nbase * sizeof(uint32_t));
+    if (!pi->cps) return -1;
     int has_opt = 0, nA = 0;
     for (int i = 0; i < pi->nbase; i++) {
+        pi->cps[i] = pi->base[i].cp;
         if (pi->base[i].flags & BP_NC_OPT) has_opt = 1;
         else nA++;
     }
-    pi->viewA = (int32_t *)malloc((size_t)(nA > 0 ? nA : 1) * sizeof(int32_t));
-    if (!pi->viewA) return -1;
-    int a = 0;
-    for (int i = 0; i < pi->nbase; i++)
-        if (!(pi->base[i].flags & BP_NC_OPT)) pi->viewA[a++] = i;
-    pi->vlenA = a;
-    if (has_opt && want_literal) {
-        pi->viewB = (int32_t *)malloc((size_t)pi->nbase * sizeof(int32_t));
-        if (!pi->viewB) return -1;
-        for (int i = 0; i < pi->nbase; i++) pi->viewB[i] = i;
-        pi->vlenB = pi->nbase;
+    if (!has_opt) {
+        /* No optional hyphens: the matcher reads cps[] directly, no view. */
+        pi->vlenA = pi->nbase;
+    } else {
+        pi->viewA = (int32_t *)malloc((size_t)(nA > 0 ? nA : 1) * sizeof(int32_t));
+        if (!pi->viewA) return -1;
+        int a = 0;
+        for (int i = 0; i < pi->nbase; i++)
+            if (!(pi->base[i].flags & BP_NC_OPT)) pi->viewA[a++] = i;
+        pi->vlenA = a;
+        /* Literal view is the identity over base; represented by NULL view. */
+        if (want_literal) pi->vlenB = pi->nbase;
     }
     return 0;
 }
 
 typedef struct Matcher {
-    const NChar *base;
-    const int32_t *view;
+    const uint32_t *cps;
+    const int32_t *view;   /* NULL means identity over cps[] */
     int vlen;
     const uint32_t *q;
     const int *pi;
@@ -3047,9 +3137,9 @@ typedef struct Matcher {
     int pos, k;
 } Matcher;
 
-static void bp_matcher_init(Matcher *m, const NChar *base, const int32_t *view, int vlen,
+static void bp_matcher_init(Matcher *m, const uint32_t *cps, const int32_t *view, int vlen,
                             const uint32_t *q, const int *pi, int qlen) {
-    m->base = base;
+    m->cps = cps;
     m->view = view;
     m->vlen = vlen;
     m->q = q;
@@ -3061,21 +3151,43 @@ static void bp_matcher_init(Matcher *m, const NChar *base, const int32_t *view, 
 
 /* KMP over view positions; reports overlapping matches as base [bs, be). */
 static int bp_matcher_next(Matcher *m, int *bs, int *be) {
-    if (!m->view || m->qlen <= 0) return 0;
-    while (m->pos < m->vlen) {
-        uint32_t c = m->base[m->view[m->pos]].cp;
-        m->pos++;
-        while (m->k > 0 && m->q[m->k] != c) m->k = m->pi[m->k - 1];
-        if (m->q[m->k] == c) m->k++;
-        if (m->k == m->qlen) {
-            int end_view = m->pos;
-            int start_view = end_view - m->qlen;
-            *bs = m->view[start_view];
-            *be = m->view[end_view - 1] + 1;
-            m->k = m->pi[m->k - 1];
-            return 1;
+    if (!m->cps || m->vlen <= 0 || m->qlen <= 0) return 0;
+    const uint32_t *cps = m->cps;
+    const int32_t *view = m->view;
+    const uint32_t *q = m->q;
+    const int *pi = m->pi;
+    int qlen = m->qlen, k = m->k, pos = m->pos, vlen = m->vlen;
+    if (!view) {
+        while (pos < vlen) {
+            uint32_t c = cps[pos++];
+            while (k > 0 && q[k] != c) k = pi[k - 1];
+            if (q[k] == c) k++;
+            if (k == qlen) {
+                *bs = pos - qlen;
+                *be = pos;
+                m->k = pi[k - 1];
+                m->pos = pos;
+                return 1;
+            }
+        }
+    } else {
+        while (pos < vlen) {
+            uint32_t c = cps[view[pos++]];
+            while (k > 0 && q[k] != c) k = pi[k - 1];
+            if (q[k] == c) k++;
+            if (k == qlen) {
+                int end_view = pos;
+                int start_view = end_view - qlen;
+                *bs = view[start_view];
+                *be = view[end_view - 1] + 1;
+                m->k = pi[k - 1];
+                m->pos = pos;
+                return 1;
+            }
         }
     }
+    m->pos = pos;
+    m->k = k;
     return 0;
 }
 
@@ -3089,9 +3201,8 @@ typedef struct SnipOut {
     int last_space;
 } SnipOut;
 
-static void bp_snip_feed(SnipOut *o, const char *s, size_t start, size_t end) {
+static void bp_snip_feed(SnipOut *o, const char *s, size_t len, size_t start, size_t end) {
     if (!s) return;
-    size_t len = strlen(s);
     if (start > len) start = len;
     if (end > len) end = len;
     if (start >= end) return;
@@ -3148,10 +3259,10 @@ static void bp_fill_snippet(const PageIdx *pi, int bs, int be, char out[256]) {
         if (fb > l0) fb = l0;
         size_t ps = fb > 40 ? fb - 40 : 0;
         while (ps < fb && ((unsigned char)t0[ps] & 0xC0) == 0x80) ps++;
-        bp_snip_feed(&o, t0, ps, fb);
+        bp_snip_feed(&o, t0, l0, ps, fb);
     }
     for (int k = sfirst; k <= slast; k++) {
-        if (k > sfirst && pi->btype[k] == BP_B_SPACE) bp_snip_feed(&o, " ", 0, 1);
+        if (k > sfirst && pi->btype[k] == BP_B_SPACE) bp_snip_feed(&o, " ", 1, 0, 1);
         const char *t = pi->spans[pi->segs[k].span].text;
         if (!t) continue;
         size_t lt = strlen(t);
@@ -3159,7 +3270,7 @@ static void bp_fill_snippet(const PageIdx *pi, int bs, int be, char out[256]) {
         size_t en = (k == slast) ? (size_t)base[last].bend : lt;
         if (st > lt) st = lt;
         if (en > lt) en = lt;
-        if (st < en) bp_snip_feed(&o, t, st, en);
+        if (st < en) bp_snip_feed(&o, t, lt, st, en);
     }
     const char *t1 = pi->spans[pi->segs[slast].span].text;
     if (t1) {
@@ -3168,7 +3279,7 @@ static void bp_fill_snippet(const PageIdx *pi, int bs, int be, char out[256]) {
         if (lb > l1) lb = l1;
         size_t se = lb + 40;
         if (se > l1) se = l1;
-        bp_snip_feed(&o, t1, lb, se);
+        bp_snip_feed(&o, t1, l1, lb, se);
     }
     while (o.len > 0 && out[o.len - 1] == ' ') o.len--;
     out[o.len] = 0;
@@ -3179,12 +3290,14 @@ static void bp_fill_hit(const PageIdx *pi, int bs, int be, int page_idx, bp_sear
     h->page_idx = page_idx;
     double bx0 = 0.0, by0 = 0.0, bx1 = 0.0, by1 = 0.0;
     int have = 0;
+    int prev_seg = -2;
     for (int i = bs; i < be; i++) {
         int seg = pi->base[i].seg;
         if (seg < 0) continue; /* synthetic boundary space */
-        const bp_text_span *sp = &pi->spans[pi->segs[seg].span];
-        double x0, y0, x1, y1, hgt;
-        bp_lg_span_rect(sp, &x0, &y0, &x1, &y1, &hgt);
+        if (seg == prev_seg) continue; /* same span, same rectangle */
+        prev_seg = seg;
+        const SRect *r = &pi->rects[seg];
+        double x0 = r->x0, y0 = r->y0, x1 = r->x1, y1 = r->y1;
         if (!have) {
             bx0 = x0; by0 = y0; bx1 = x1; by1 = y1;
             have = 1;
@@ -3237,13 +3350,13 @@ static int bp_search_ordered(const bp_text_span *spans, int count,
         return 0;
     }
     Matcher ma, mb;
-    bp_matcher_init(&ma, pi.base, pi.viewA, pi.vlenA, q, pi_kmp, qlen);
+    bp_matcher_init(&ma, pi.cps, pi.viewA, pi.vlenA, q, pi_kmp, qlen);
     int abs_ = 0, abe_ = 0, bbs_ = 0, bbe_ = 0;
     int haveA = bp_matcher_next(&ma, &abs_, &abe_);
-    int useB = (pi.viewB && pi.vlenB > 0);
+    int useB = (pi.vlenB > 0);
     int haveB = 0;
     if (useB) {
-        bp_matcher_init(&mb, pi.base, pi.viewB, pi.vlenB, q, pi_kmp, qlen);
+        bp_matcher_init(&mb, pi.cps, NULL, pi.vlenB, q, pi_kmp, qlen);
         haveB = bp_matcher_next(&mb, &bbs_, &bbe_);
     }
     int last_end = 0;

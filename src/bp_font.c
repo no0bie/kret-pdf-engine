@@ -18,8 +18,17 @@
  * mapping); CIDFontType2 uses /CIDToGIDMap when it is a stream and the CID
  * itself when the map is Identity or absent; simple fonts pass gid < 0 so the
  * embedded face resolves Unicode, raw code, then the symbolic range. */
+#define BP_FONT_EXT_CACHE 256
+typedef struct bp_font_ext_slot {
+    double width;   /* raw /Widths value, or -1 for the half-em fallback */
+    uint32_t cps[4];
+    uint8_t ncp;
+    uint8_t valid;
+} bp_font_ext_slot;
+
 struct bp_pdf_font {
     bp_pdf_font *next;
+    bp_font_ext_slot *ext_cache; /* extraction-only simple-code memo, lazy */
     bp_val *dict;
     bp_val *cidfont;   /* descendant CIDFont dict, or dict for simple fonts */
     bp_widths *widths;
@@ -73,6 +82,7 @@ void bp_pdf_fonts_free(bp_pdf_font *f) {
         if (f->program) bp_font_program_release(f->program);
         free(f->owned_program);
         free(f->gids);
+        free(f->ext_cache);
     }
 }
 
@@ -95,19 +105,24 @@ typedef struct {
     bool ok;
 } bp_font_key;
 
-static uint64_t font_key_mix(uint64_t h, uint64_t v) {
-    for (int i = 0; i < 8; i++) {
-        h ^= (uint8_t)(v >> (8 * i));
-        h *= 1099511628211ull;
-    }
-    return h;
+static inline uint64_t font_key_mix(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ull;
+    return h ^ (h >> 29);
 }
 
 static uint64_t font_key_bytes(uint64_t h, const void *p, size_t n) {
     const uint8_t *b = p;
-    for (size_t i = 0; i < n; i++) {
-        h ^= b[i];
-        h *= 1099511628211ull;
+    while (n >= 8) {
+        uint64_t w;
+        memcpy(&w, b, sizeof(w));
+        h = font_key_mix(h, w);
+        b += 8;
+        n -= 8;
+    }
+    while (n > 0) {
+        h = font_key_mix(h, *b++);
+        n--;
     }
     return h;
 }
@@ -288,7 +303,7 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
      * fall through to the generic path, while copies of an already cached
      * value tree resolve to that entry and never grow the list. */
     bp_font_key key = {BP_FONT_KEY_HASH_SEED, 0, true};
-    font_key_hash_val(dict, 0, &key);
+    bool have_key = false;
     bp_pdf_font *key_match = NULL;
     int count = 0;
     for (bp_pdf_font *it = arena->pdf_fonts; it; it = it->next) {
@@ -296,6 +311,13 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
             /* A font cached by extraction has no embedded face yet. */
             if (render) font_load_face(doc, arena, it);
             return it;
+        }
+        /* The overwhelmingly common repeat /Tf names the same arena dict
+         * already cached by pointer; fingerprint the tree only when no
+         * pointer match exists, so a copied dict can still deduplicate. */
+        if (!have_key) {
+            font_key_hash_val(dict, 0, &key);
+            have_key = true;
         }
         if (font_key_same(it, dict, &key)) {
             key_match = it;
@@ -619,11 +641,15 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
  * ligature mapping such as <00660069> extracts as "fi", not just "f". Once
  * the output buffer cannot hold another scalar, writing stops (the returned
  * count stays a prefix of the text) while advances are still accumulated. */
-static size_t font_extract_run(const bp_pdf_font *f, const uint8_t *bytes, size_t len,
+static size_t font_extract_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
                                double size, double tc, double tw, char *text, size_t capacity,
                                double *advance, bool *text_truncated) {
     const bool simple = !f->cid, custom = f->cidmap != NULL;
     const bool vertical = bp_font_vertical(f);
+    if (simple && !f->ext_cache) {
+        f->ext_cache = (bp_font_ext_slot *)calloc(BP_FONT_EXT_CACHE, sizeof(*f->ext_cache));
+    }
+    const bool use_cache = simple && f->ext_cache != NULL;
     double advance_y = 0;
     size_t used = 0, i = 0;
     bool full = text == NULL;
@@ -652,18 +678,43 @@ static size_t font_extract_run(const bp_pdf_font *f, const uint8_t *bytes, size_
         /* A ToUnicode destination may be a whole sequence (up to
          * BP_CMAP_MAX_SCALARS scalars), so the buffer covers the maximum. */
         uint32_t cps[BP_CMAP_MAX_SCALARS];
-        size_t ncp = font_unicode_seq(f, code, step, cps, BP_CMAP_MAX_SCALARS);
-        if (!ncp) ncp = font_fallback_seq(f, code, cid, cps);
+        const uint32_t *seq = cps;
+        size_t ncp = 0;
+        if (use_cache) {
+            /* Simple fonts are one byte per code and never vertical, so the
+             * ToUnicode/fallback text and /Widths value depend on the byte
+             * alone. Real pages repeat a few dozen codes thousands of times. */
+            bp_font_ext_slot *sl = &f->ext_cache[code];
+            if (!sl->valid) {
+                size_t tn = font_unicode_seq(f, code, 1, cps, BP_CMAP_MAX_SCALARS);
+                if (!tn) tn = font_fallback_seq(f, code, cid, cps);
+                ncp = tn;
+                double width = f->widths ? bp_widths_get(f->widths, cid) : -1;
+                sl->width = width;
+                if (tn <= 4) {
+                    memcpy(sl->cps, cps, tn * sizeof(uint32_t));
+                    sl->ncp = (uint8_t)tn;
+                    sl->valid = 1;
+                }
+            } else {
+                seq = sl->cps;
+                ncp = sl->ncp;
+            }
+            advance_y += font_step(f, cid, size, tc, tw, code == 32, vertical);
+        } else {
+            ncp = font_unicode_seq(f, code, step, cps, BP_CMAP_MAX_SCALARS);
+            if (!ncp) ncp = font_fallback_seq(f, code, cid, cps);
+            advance_y += font_step(f, cid, size, tc, tw, step == 1 && code == 32, vertical);
+        }
         if (!full) {
             for (size_t k = 0; k < ncp; k++) {
                 uint8_t buf[4];
-                size_t n = utf8(font_text_scalar(cps[k]), buf);
+                size_t n = utf8(font_text_scalar(seq[k]), buf);
                 if (n > capacity - used) { full = true; cut = true; break; }
                 memcpy(text + used, buf, n);
                 used += n;
             }
         }
-        advance_y += font_step(f, cid, size, tc, tw, step == 1 && code == 32, vertical);
     }
     *advance = advance_y;
     if (text_truncated) *text_truncated = cut;

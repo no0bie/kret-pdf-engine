@@ -1534,7 +1534,8 @@ typedef enum bp_tok_kind {
     TOK_NULL,
     TOK_ARRAY,
     TOK_DICT,
-    TOK_OP
+    TOK_OP,
+    TOK_RAWNUM   /* extraction only: number slice, converted by bp_op_num */
 } bp_tok_kind;
 
 typedef struct bp_op_val {
@@ -2022,6 +2023,135 @@ static inline void bp_skip_ws_comments_cr(const uint8_t **pp, const uint8_t **pe
     *pend = end;
 }
 
+/* Single-pass number scan shared by the streaming tokenizer and the plain
+ * extraction walker. On success *pp advances past the number and *out is the
+ * value; on failure *pp is untouched so the caller can rescan as a keyword. */
+static inline bool bp_nocr_scan_number(const uint8_t **pp, const uint8_t *end, double *out) {
+    static const double inv_pow10[19] = {
+        1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
+        1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18
+    };
+    const uint8_t *q = *pp;
+    int neg = 0;
+    if (*q == '-') { neg = 1; q++; }
+    else if (*q == '+') { q++; }
+
+    uint64_t int_part = 0;
+    int digits = 0;
+    double val = 0.0;
+    int overflow = 0;
+    bool has_digit = false;
+
+    while (q < end && (unsigned)(*q - '0') < 10u) {
+        has_digit = true;
+        if (digits < 18) {
+            int_part = int_part * 10u + (uint64_t)(*q - '0');
+            digits++;
+        } else {
+            if (!overflow) { val = (double)int_part; overflow = 1; }
+            val = val * 10.0 + (double)(*q - '0');
+        }
+        q++;
+    }
+    if (!overflow) val = (double)int_part;
+
+    if (q < end && *q == '.') {
+        q++;
+        uint64_t frac_int = 0;
+        int frac_digits = 0;
+        while (q < end && (unsigned)(*q - '0') < 10u) {
+            has_digit = true;
+            if (frac_digits < 18) {
+                frac_int = frac_int * 10u + (uint64_t)(*q - '0');
+                frac_digits++;
+            }
+            q++;
+        }
+        if (frac_int != 0) {
+            val += (double)frac_int * inv_pow10[frac_digits];
+        }
+    }
+
+    if (has_digit) {
+        if (q < end && (*q == 'e' || *q == 'E')) {
+            const uint8_t *ep = q + 1;
+            int eneg = 0;
+            if (ep < end && *ep == '-') { eneg = 1; ep++; }
+            else if (ep < end && *ep == '+') { ep++; }
+            if (ep < end && (unsigned)(*ep - '0') < 10u) {
+                int expv = 0;
+                while (ep < end && (unsigned)(*ep - '0') < 10u) {
+                    if (expv < 400) expv = expv * 10 + (*ep - '0');
+                    ep++;
+                }
+                q = ep;
+                if (eneg) expv = -expv;
+                val *= pow(10.0, (double)expv);
+            }
+        }
+        if (q == end || (bp_cc[*q] & BP_CC_STOP)) {
+            *out = neg ? -val : val;
+            *pp = q;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Same grammar as bp_nocr_scan_number without building the double: extraction
+ * stores a slice and converts only when an operator actually reads the value. */
+static inline bool bp_nocr_skip_number(const uint8_t **pp, const uint8_t *end) {
+    const uint8_t *q = *pp;
+    if (*q == '-' || *q == '+') q++;
+    bool has_digit = false;
+    while (q < end && (unsigned)(*q - '0') < 10u) { has_digit = true; q++; }
+    if (q < end && *q == '.') {
+        q++;
+        while (q < end && (unsigned)(*q - '0') < 10u) { has_digit = true; q++; }
+    }
+    if (!has_digit) return false;
+    if (q < end && (*q == 'e' || *q == 'E')) {
+        const uint8_t *ep = q + 1;
+        if (ep < end && (*ep == '-' || *ep == '+')) ep++;
+        if (ep < end && (unsigned)(*ep - '0') < 10u) {
+            while (ep < end && (unsigned)(*ep - '0') < 10u) ep++;
+            q = ep;
+        }
+    }
+    if (q == end || (bp_cc[*q] & BP_CC_STOP)) { *pp = q; return true; }
+    return false;
+}
+
+/* Operator or keyword (true/false/null), shared by both tokenizers. */
+static inline bp_op_val bp_nocr_scan_word(const uint8_t **pp, const uint8_t *end,
+                                          char op_out[32]) {
+    const uint8_t *p = *pp;
+    bp_op_val tok;
+    tok.kind = TOK_OP;
+    tok.op_code = 0;
+    uint32_t code = 0;
+    size_t n = 0;
+    while (p < end && !(bp_cc[*p] & BP_CC_STOP)) {
+        if (n < 4) code |= ((uint32_t)*p) << (n * 8u);
+        if (n + 1 < 32) op_out[n] = (char)*p;
+        n++;
+        p++;
+    }
+    if (n < 32) op_out[n] = '\0';
+    else op_out[31] = '\0';
+    *pp = p;
+    if (n == 4 && memcmp(op_out, "true", 4) == 0) {
+        tok.kind = TOK_BOOL; tok.u.b = 1;
+    } else if (n == 5 && memcmp(op_out, "false", 5) == 0) {
+        tok.kind = TOK_BOOL; tok.u.b = 0;
+    } else if (n == 4 && memcmp(op_out, "null", 4) == 0) {
+        tok.kind = TOK_NULL;
+    } else {
+        tok.op_code = (n <= 4) ? code : 0u;
+    }
+    return tok;
+}
+
 static bp_op_val bp_next_token_cr(const uint8_t **pp, const uint8_t **pend,
                                     bp_content_reader *cr, bp_tok_buf *tb, char op_out[32]) {
     bp_op_val tok;
@@ -2263,108 +2393,76 @@ retry:
 
     /* Single-pass Number: starts with +, -, ., or digit */
     if (bp_cc[c] & BP_CC_NUM0) {
-        static const double inv_pow10[19] = {
-            1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
-            1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18
-        };
+        double num = 0.0;
         const uint8_t *q = p;
-        int neg = 0;
-        if (*q == '-') { neg = 1; q++; }
-        else if (*q == '+') { q++; }
-
-        uint64_t int_part = 0;
-        int digits = 0;
-        double val = 0.0;
-        int overflow = 0;
-        bool has_digit = false;
-
-        while (q < end && (unsigned)(*q - '0') < 10u) {
-            has_digit = true;
-            if (digits < 18) {
-                int_part = int_part * 10u + (uint64_t)(*q - '0');
-                digits++;
-            } else {
-                if (!overflow) { val = (double)int_part; overflow = 1; }
-                val = val * 10.0 + (double)(*q - '0');
-            }
-            q++;
-        }
-        if (!overflow) val = (double)int_part;
-
-        if (q < end && *q == '.') {
-            q++;
-            uint64_t frac_int = 0;
-            int frac_digits = 0;
-            while (q < end && (unsigned)(*q - '0') < 10u) {
-                has_digit = true;
-                if (frac_digits < 18) {
-                    frac_int = frac_int * 10u + (uint64_t)(*q - '0');
-                    frac_digits++;
-                }
-                q++;
-            }
-            if (frac_int != 0) {
-                val += (double)frac_int * inv_pow10[frac_digits];
-            }
-        }
-
-        if (has_digit) {
-            if (q < end && (*q == 'e' || *q == 'E')) {
-                const uint8_t *ep = q + 1;
-                int eneg = 0;
-                if (ep < end && *ep == '-') { eneg = 1; ep++; }
-                else if (ep < end && *ep == '+') { ep++; }
-                if (ep < end && (unsigned)(*ep - '0') < 10u) {
-                    int expv = 0;
-                    while (ep < end && (unsigned)(*ep - '0') < 10u) {
-                        if (expv < 400) expv = expv * 10 + (*ep - '0');
-                        ep++;
-                    }
-                    q = ep;
-                    if (eneg) expv = -expv;
-                    val *= pow(10.0, (double)expv);
-                }
-            }
-            if (q == end || (bp_cc[*q] & BP_CC_STOP)) {
-                tok.kind = TOK_NUM;
-                tok.u.num = neg ? -val : val;
-                *pp = q;
-                *pend = end;
-                return tok;
-            }
+        if (bp_nocr_scan_number(&q, end, &num)) {
+            tok.kind = TOK_NUM;
+            tok.u.num = num;
+            *pp = q;
+            *pend = end;
+            return tok;
         }
     }
 
     /* Operator or keyword (true/false/null) */
-    uint32_t code = 0;
-    size_t n = 0;
-    while (p < end && !(bp_cc[*p] & BP_CC_STOP)) {
-        if (n < 4) code |= ((uint32_t)*p) << (n * 8u);
-        if (n + 1 < 32) op_out[n] = (char)*p;
-        n++;
-        p++;
-    }
-    if (n < 32) op_out[n] = '\0';
-    else op_out[31] = '\0';
+    tok = bp_nocr_scan_word(&p, end, op_out);
     *pp = p;
     *pend = end;
-
-    if (n == 4 && memcmp(op_out, "true", 4) == 0) {
-        tok.kind = TOK_BOOL; tok.u.b = 1;
-    } else if (n == 5 && memcmp(op_out, "false", 5) == 0) {
-        tok.kind = TOK_BOOL; tok.u.b = 0;
-    } else if (n == 4 && memcmp(op_out, "null", 4) == 0) {
-        tok.kind = TOK_NULL;
-    } else {
-        tok.kind = TOK_OP;
-        tok.op_code = (n <= 4) ? code : 0u;
-    }
     return tok;
+}
+
+/* Extraction walks fully decoded content in one buffer and is dominated by
+ * plain numbers. Skip the streaming refill machinery and all delimiter/string
+ * branches for that common case; everything richer falls back to the full
+ * tokenizer at the same cursor. */
+static inline bp_op_val bp_next_token_extract(const uint8_t **pp, const uint8_t **pend,
+                                              bp_tok_buf *tb, char op_out[32]) {
+    const uint8_t *p = *pp;
+    const uint8_t *end = *pend;
+    bp_op_val tok;
+    tok.kind = TOK_NONE;
+    tok.op_code = 0;
+    op_out[0] = '\0';
+    for (;;) {
+        while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
+        if (p < end && *p == '%') {
+            p++;
+            while (p < end && *p != '\n' && *p != '\r') p++;
+            continue;
+        }
+        break;
+    }
+    if (p >= end) { *pp = p; *pend = end; return tok; }
+    uint8_t c = *p;
+    if (bp_cc[c] & BP_CC_NUM0) {
+        const uint8_t *q = p;
+        if (bp_nocr_skip_number(&q, end)) {
+            tok.kind = TOK_RAWNUM;
+            tok.u.raw.ptr = p;
+            tok.u.raw.len = (size_t)(q - p);
+            *pp = q;
+            *pend = end;
+            return tok;
+        }
+    } else if (!(bp_cc[c] & BP_CC_STOP)) {
+        tok = bp_nocr_scan_word(&p, end, op_out);
+        *pp = p;
+        *pend = end;
+        return tok;
+    }
+    return bp_next_token_cr(pp, pend, NULL, tb, op_out);
 }
 
 static inline double bp_op_num(const bp_op_val *ops, int n_ops, int idx, double def) {
     if (idx < 0 || idx >= n_ops) return def;
-    return ops[idx].kind == TOK_NUM ? ops[idx].u.num : def;
+    const bp_op_val *op = &ops[idx];
+    if (op->kind == TOK_NUM) return op->u.num;
+    if (op->kind == TOK_RAWNUM) {
+        double v = 0.0;
+        const uint8_t *q = op->u.raw.ptr;
+        if (bp_nocr_scan_number(&q, q + op->u.raw.len, &v)) return v;
+    }
+    return def;
 }
 
 /* ==================== Path & Paint Helpers ==================== */
@@ -8872,6 +8970,80 @@ static bool bp_stream_has_marked_props(const uint8_t *d, size_t n) {
     return false;
 }
 
+/* PDF name equal to /ActualText after #xx unescaping. Other marked-content
+ * properties (/Span <</MCID 0>>, /OC ...) never contribute replacement text,
+ * so their streams must not pay for tracking every painted path point. */
+static bool bp_stream_names_actualtext(const uint8_t *d, size_t n) {
+    static const char want[] = "ActualText";
+    for (size_t i = 0; i < n; i++) {
+        if (d[i] != '/') continue;
+        size_t p = i + 1, k = 0;
+        while (p < n && !(bp_cc[d[p]] & BP_CC_STOP)) {
+            uint8_t ch = d[p++];
+            if (ch == '#' && p + 1 < n) {
+                int h1 = bp_hex_val(d[p]), h2 = bp_hex_val(d[p + 1]);
+                if (h1 >= 0 && h2 >= 0) { ch = (uint8_t)((h1 << 4) | h2); p += 2; }
+            }
+            if (k >= 10 || ch != (uint8_t)want[k]) { k = 11; break; }
+            k++;
+        }
+        if (k == 10) return true;
+    }
+    return false;
+}
+
+/* A named property list can carry /ActualText in the page resources while
+ * the stream itself only says /Span /P1 BDC. */
+static bool bp_resources_name_actualtext(bp_doc *doc, bp_arena *arena,
+                                         const bp_val *resources) {
+    if (!resources || resources->type != BP_VAL_DICT) return false;
+    bp_val *props = bp_dict_get_resolved(doc, arena, resources, "Properties");
+    if (!props || props->type != BP_VAL_DICT) return false;
+    for (int i = 0; i < props->u.dict.len; i++) {
+        bp_val *v = bp_resolve(doc, arena, props->u.dict.kvs[i].val);
+        if (v && v->type == BP_VAL_DICT && bp_dict_get(v, "ActualText")) return true;
+    }
+    return false;
+}
+
+/* Resources and names repeat for every text object while each /Tf resolves
+ * the font dictionary again into a fresh arena copy. Remember successful
+ * extraction fonts by (resources, name) so the structural fingerprint walk
+ * only runs when a font is first seen in the stream. */
+#define BP_TEXT_TF_CACHE 8
+#define BP_TEXT_TF_NAME 64
+typedef struct bp_text_tf_slot {
+    const bp_val *resources;
+    uint32_t hash;
+    size_t len;
+    bp_pdf_font *font;
+    char name[BP_TEXT_TF_NAME];
+} bp_text_tf_slot;
+
+static inline uint32_t bp_text_tf_hash(const char *s, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 16777619u;
+    return h;
+}
+
+/* Operator classes for the extraction walk: 0 = irrelevant to text, 1 = a
+ * text/graphics operator the walk handles, 2 = path construction/painting
+ * (only read while ActualText geometry tracking is on). One table lookup
+ * skips the long painter operator set that dominates real page streams. */
+static const uint8_t bp_extract_op_class[65536] = {
+    [BP_OP1('q')] = 1, [BP_OP1('Q')] = 1, [BP_OP2('D','P')] = 1, [BP_OP2('M','P')] = 1,
+    [BP_OP2('c','m')] = 1, [BP_OP2('B','T')] = 1, [BP_OP2('T','c')] = 1,
+    [BP_OP2('T','w')] = 1, [BP_OP2('T','z')] = 1, [BP_OP2('T','L')] = 1,
+    [BP_OP2('T','f')] = 1, [BP_OP2('T','s')] = 1, [BP_OP2('T','d')] = 1,
+    [BP_OP2('T','D')] = 1, [BP_OP2('T','m')] = 1, [BP_OP2('T','*')] = 1,
+    [BP_OP2('T','j')] = 1, [BP_OP1('\'')] = 1, [BP_OP1('"')] = 1,
+    [BP_OP2('T','J')] = 1, [BP_OP2('D','o')] = 1, [BP_OP2('B','I')] = 1,
+    [BP_OP1('m')] = 2, [BP_OP1('l')] = 2, [BP_OP1('c')] = 2, [BP_OP1('v')] = 2,
+    [BP_OP1('y')] = 2, [BP_OP2('r','e')] = 2, [BP_OP1('f')] = 2, [BP_OP1('F')] = 2,
+    [BP_OP2('f','*')] = 2, [BP_OP1('S')] = 2, [BP_OP1('s')] = 2, [BP_OP1('B')] = 2,
+    [BP_OP2('B','*')] = 2, [BP_OP1('b')] = 2, [BP_OP2('b','*')] = 2, [BP_OP1('n')] = 2
+};
+
 static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                                    const uint8_t *stream_data, size_t stream_len,
                                    const bp_val *resources, bp_mat base_ctm,
@@ -8894,8 +9066,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
 
     int actual_base = tctx->actual_len;
     int actual_extra_base = tctx->actual_extra;
-    bool track_paths = tctx->actual_owner >= 0 || depth > 0 ||
-                       bp_stream_has_marked_props(stream_data, stream_len);
+    bool track_paths = tctx->actual_owner >= 0 ||
+                       bp_stream_names_actualtext(stream_data, stream_len) ||
+                       bp_resources_name_actualtext(doc, arena, resources);
     bp_actual_path path_b;
     memset(&path_b, 0, sizeof(path_b));
 
@@ -8905,6 +9078,8 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
     bp_tok_buf_init(&tb);
     bp_res_cache rc;
     memset(&rc, 0, sizeof(rc));
+    bp_text_tf_slot tf_cache[BP_TEXT_TF_CACHE];
+    memset(tf_cache, 0, sizeof(tf_cache));
 
     const uint8_t *p = stream_data;
     const uint8_t *end = stream_data + stream_len;
@@ -8915,7 +9090,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
         /* A recursive Form may have hit a budget; stop this walk too instead
          * of appending text after the point where extraction was cut. */
         if (tctx->budget_hit) break;
-        bp_op_val tok = bp_next_token_cr(&p, &end, NULL, &tb, op);
+        bp_op_val tok = bp_next_token_extract(&p, &end, &tb, op);
         if (tok.kind == TOK_NONE) break;
         if (tok.kind != TOK_OP) {
             if (n_ops < BP_MAX_OPS) ops[n_ops++] = tok;
@@ -8930,65 +9105,94 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             break;
         }
         bp_gstate *gs = &gs_stack[gs_top];
+        uint32_t op_code = tok.op_code;
+        bool track_now = track_paths || tctx->actual_owner >= 0;
+        uint8_t op_class = 0;
+        if (op_code == BP_OP3('B','M','C') || op_code == BP_OP3('B','D','C') ||
+            op_code == BP_OP3('E','M','C')) op_class = 1;
+        else if (op_code <= 0xFFFFu) op_class = bp_extract_op_class[op_code];
 
-        if (strcmp(op, "q") == 0) {
+        if (op_class == 0 || (op_class == 2 && !track_now)) {
+            /* Painting/graphics operators outside ActualText capture. */
+        } else if (op_code == BP_OP1('q')) {
             if (gs_top + 1 < BP_MAX_GSTATE) { gs_stack[gs_top + 1] = *gs; gs_top++; }
-        } else if (strcmp(op, "Q") == 0) {
+        } else if (op_code == BP_OP1('Q')) {
             if (gs_top > 0) gs_top--;
-        } else if (strcmp(op, "BMC") == 0) {
+        } else if (op_code == BP_OP3('B','M','C')) {
             bp_actual_push(tctx, doc, arena, &rc, resources, &tb, NULL, gs);
-        } else if (strcmp(op, "BDC") == 0) {
+        } else if (op_code == BP_OP3('B','D','C')) {
             const bp_op_val *prop = (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME)
                                         ? &ops[n_ops - 1] : NULL;
             bp_actual_push(tctx, doc, arena, &rc, resources, &tb, prop, gs);
-        } else if (strcmp(op, "EMC") == 0) {
+        } else if (op_code == BP_OP3('E','M','C')) {
             /* A Form XObject's content is its own marked-content stream. */
             if (tctx->actual_len > actual_base) bp_actual_pop(tctx, vec, true);
-        } else if (strcmp(op, "DP") == 0) {
+        } else if (op_code == BP_OP2('D','P')) {
             const bp_op_val *prop = (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME)
                                         ? &ops[n_ops - 1] : NULL;
             bp_actual_point(tctx, vec, doc, arena, &rc, resources, &tb, prop, gs);
-        } else if (strcmp(op, "MP") == 0) {
+        } else if (op_code == BP_OP2('M','P')) {
             /* Marked point without a property list: nothing to replace. */
-        } else if (strcmp(op, "cm") == 0 && n_ops >= 6) {
+        } else if (op_code == BP_OP2('c','m') && n_ops >= 6) {
             bp_mat m = {
                 bp_op_num(ops, n_ops, n_ops - 6, 1.0), bp_op_num(ops, n_ops, n_ops - 5, 0.0),
                 bp_op_num(ops, n_ops, n_ops - 4, 0.0), bp_op_num(ops, n_ops, n_ops - 3, 1.0),
                 bp_op_num(ops, n_ops, n_ops - 2, 0.0), bp_op_num(ops, n_ops, n_ops - 1, 0.0)
             };
             gs->ctm = bp_mat_mul(m, gs->ctm);
-        } else if (strcmp(op, "BT") == 0) {
+        } else if (op_code == BP_OP2('B','T')) {
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
-        } else if (strcmp(op, "Tc") == 0) {
+        } else if (op_code == BP_OP2('T','c')) {
             gs->char_space = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
-        } else if (strcmp(op, "Tw") == 0) {
+        } else if (op_code == BP_OP2('T','w')) {
             gs->word_space = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
-        } else if (strcmp(op, "Tz") == 0) {
+        } else if (op_code == BP_OP2('T','z')) {
             gs->h_scale = bp_op_num(ops, n_ops, n_ops - 1, 100.0);
-        } else if (strcmp(op, "TL") == 0) {
+        } else if (op_code == BP_OP2('T','L')) {
             gs->leading = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
-        } else if (strcmp(op, "Tf") == 0 && n_ops >= 2) {
+        } else if (op_code == BP_OP2('T','f') && n_ops >= 2) {
             gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
             const char *name = ops[n_ops - 2].kind == TOK_NAME ? bp_op_name(&tb, &ops[n_ops - 2]) : NULL;
-            bp_val *dict = bp_res_lookup(&rc, doc, arena, resources, "Font", name);
-            gs->pdf_font = bp_pdf_font_get(doc, arena, dict, false);
-        } else if (strcmp(op, "Ts") == 0) {
+            bp_pdf_font *font = NULL;
+            size_t nlen = name ? strlen(name) : 0;
+            uint32_t nhash = bp_text_tf_hash(name, nlen);
+            bp_text_tf_slot *slot = NULL;
+            if (name && nlen < BP_TEXT_TF_NAME) {
+                slot = &tf_cache[nhash & (BP_TEXT_TF_CACHE - 1)];
+                if (slot->font && slot->resources == resources && slot->hash == nhash &&
+                    slot->len == nlen && memcmp(slot->name, name, nlen) == 0) {
+                    font = slot->font;
+                }
+            }
+            if (!font) {
+                bp_val *dict = bp_res_lookup(&rc, doc, arena, resources, "Font", name);
+                font = bp_pdf_font_get(doc, arena, dict, false);
+                if (slot && font) {
+                    slot->resources = resources;
+                    slot->hash = nhash;
+                    slot->len = nlen;
+                    slot->font = font;
+                    memcpy(slot->name, name, nlen);
+                }
+            }
+            gs->pdf_font = font;
+        } else if (op_code == BP_OP2('T','s')) {
             gs->text_rise = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
-        } else if (strcmp(op, "Td") == 0 && n_ops >= 2) {
+        } else if (op_code == BP_OP2('T','d') && n_ops >= 2) {
             bp_mat t = {1.0, 0.0, 0.0, 1.0,
                         bp_op_num(ops, n_ops, n_ops - 2, 0.0),
                         bp_op_num(ops, n_ops, n_ops - 1, 0.0)};
             gs->tlm = bp_mat_mul(t, gs->tlm);
             gs->tm = gs->tlm;
-        } else if (strcmp(op, "TD") == 0 && n_ops >= 2) {
+        } else if (op_code == BP_OP2('T','D') && n_ops >= 2) {
             double tx = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
             double ty = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
             gs->leading = -ty;
             bp_mat t = {1.0, 0.0, 0.0, 1.0, tx, ty};
             gs->tlm = bp_mat_mul(t, gs->tlm);
             gs->tm = gs->tlm;
-        } else if (strcmp(op, "Tm") == 0 && n_ops >= 6) {
+        } else if (op_code == BP_OP2('T','m') && n_ops >= 6) {
             bp_mat t = {
                 bp_op_num(ops, n_ops, n_ops - 6, 1.0), bp_op_num(ops, n_ops, n_ops - 5, 0.0),
                 bp_op_num(ops, n_ops, n_ops - 4, 0.0), bp_op_num(ops, n_ops, n_ops - 3, 1.0),
@@ -8996,16 +9200,16 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             };
             gs->tm = t;
             gs->tlm = t;
-        } else if (strcmp(op, "T*") == 0) {
+        } else if (op_code == BP_OP2('T','*')) {
             bp_mat t = {1.0, 0.0, 0.0, 1.0, 0.0, -gs->leading};
             gs->tlm = bp_mat_mul(t, gs->tlm);
             gs->tm = gs->tlm;
-        } else if (strcmp(op, "Tj") == 0 || strcmp(op, "'") == 0 || strcmp(op, "\"") == 0) {
-            if (strcmp(op, "\"") == 0 && n_ops >= 3) {
+        } else if (op_code == BP_OP2('T','j') || op_code == BP_OP1('\'') || op_code == BP_OP1('\"')) {
+            if (op_code == BP_OP1('\"') && n_ops >= 3) {
                 gs->word_space = bp_op_num(ops, n_ops, n_ops - 3, 0.0);
                 gs->char_space = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
             }
-            if (strcmp(op, "'") == 0 || strcmp(op, "\"") == 0) {
+            if (op_code == BP_OP1('\'') || op_code == BP_OP1('\"')) {
                 bp_mat t = {1.0, 0.0, 0.0, 1.0, 0.0, -gs->leading};
                 gs->tlm = bp_mat_mul(t, gs->tlm);
                 gs->tm = gs->tlm;
@@ -9047,7 +9251,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                     gs->tm = bp_mat_mul(m_adv, gs->tm);
                 }
             }
-        } else if (strcmp(op, "TJ") == 0) {
+        } else if (op_code == BP_OP2('T','J')) {
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
                 size_t st = ops[n_ops - 1].u.arr.start;
                 size_t cnt = ops[n_ops - 1].u.arr.count;
@@ -9132,7 +9336,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                     }
                 }
             }
-        } else if (strcmp(op, "Do") == 0 && n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
+        } else if (op_code == BP_OP2('D','o') && n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             if (tctx->forms_visited >= (int)BP_TEXT_MAX_FORMS) {
                 bp_text_budget_hit(tctx, BP_EXTRACT_FLAG_FORMS);
                 break;
@@ -9201,17 +9405,17 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                     }
                 }
             }
-        } else if (track_paths && n_ops >= 2 &&
-                   (strcmp(op, "m") == 0 || strcmp(op, "l") == 0)) {
+        } else if (track_now && n_ops >= 2 &&
+                   (op_code == BP_OP1('m') || op_code == BP_OP1('l'))) {
             bp_actual_path_pair(&path_b, &gs->ctm, ops, n_ops, n_ops - 2);
-        } else if (track_paths && n_ops >= 6 && strcmp(op, "c") == 0) {
+        } else if (track_now && n_ops >= 6 && op_code == BP_OP1('c')) {
             for (int j = n_ops - 6; j <= n_ops - 2; j += 2)
                 bp_actual_path_pair(&path_b, &gs->ctm, ops, n_ops, j);
-        } else if (track_paths && n_ops >= 4 &&
-                   (strcmp(op, "v") == 0 || strcmp(op, "y") == 0)) {
+        } else if (track_now && n_ops >= 4 &&
+                   (op_code == BP_OP1('v') || op_code == BP_OP1('y'))) {
             bp_actual_path_pair(&path_b, &gs->ctm, ops, n_ops, n_ops - 4);
             bp_actual_path_pair(&path_b, &gs->ctm, ops, n_ops, n_ops - 2);
-        } else if (track_paths && n_ops >= 4 && strcmp(op, "re") == 0) {
+        } else if (track_now && n_ops >= 4 && op_code == BP_OP2('r','e')) {
             double x = bp_op_num(ops, n_ops, n_ops - 4, 0.0);
             double y = bp_op_num(ops, n_ops, n_ops - 3, 0.0);
             double w = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
@@ -9220,19 +9424,19 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             bp_actual_path_xy(&path_b, &gs->ctm, x + w, y);
             bp_actual_path_xy(&path_b, &gs->ctm, x + w, y + h);
             bp_actual_path_xy(&path_b, &gs->ctm, x, y + h);
-        } else if (track_paths &&
-                   (strcmp(op, "f") == 0 || strcmp(op, "F") == 0 || strcmp(op, "f*") == 0 ||
-                    strcmp(op, "S") == 0 || strcmp(op, "s") == 0 ||
-                    strcmp(op, "B") == 0 || strcmp(op, "B*") == 0 ||
-                    strcmp(op, "b") == 0 || strcmp(op, "b*") == 0)) {
+        } else if (track_now &&
+                   (op_code == BP_OP1('f') || op_code == BP_OP1('F') || op_code == BP_OP2('f','*') ||
+                    op_code == BP_OP1('S') || op_code == BP_OP1('s') ||
+                    op_code == BP_OP1('B') || op_code == BP_OP2('B','*') ||
+                    op_code == BP_OP1('b') || op_code == BP_OP2('b','*'))) {
             if (path_b.has) {
                 tctx->content_seq++;
                 bp_actual_capture_box(tctx, path_b.x0, path_b.y0, path_b.x1, path_b.y1);
             }
             path_b.has = false;
-        } else if (track_paths && strcmp(op, "n") == 0) {
+        } else if (track_now && op_code == BP_OP1('n')) {
             path_b.has = false;
-        } else if (strcmp(op, "BI") == 0) {
+        } else if (op_code == BP_OP2('B','I')) {
             tctx->content_seq++;
             bp_skip_inline_image(&p, &end, NULL);
         }
