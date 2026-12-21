@@ -97,6 +97,10 @@ static const char *const PAGE_CONTENT[] = {
     /* 4: triangle fan (small polygon shortcut) and translucent curves. */
     ("q 0.4 0.2 0.9 rg 20 20 m 40 22 l 30 36 l h f Q "
      "q 0.9 0.1 0.2 rg 6 30 m 6 30 20 44 34 40 c 34 40 46 36 58 30 c h f Q"),
+    /* 5: stroked rectangle wholly above the top edge whose 4 pt stroke
+     * still reaches 2 units into the page: the rect batch's coverage band
+     * must include the stroke's reach, not just the rectangle. */
+    "4 w 0.1 0.1 0.1 RG 12 48 40 2 re S",
 };
 #define N_CONTENT ((int)(sizeof PAGE_CONTENT / sizeof PAGE_CONTENT[0]))
 #define N_PAGES 10
@@ -241,6 +245,37 @@ static void test_thread_counts_match_serial(const uint8_t *pdf, size_t pdf_len) 
         prev = got;
     }
     CHECK(prev == serial[1], "repeated page 1 hash differs from the first serial render");
+}
+
+/* A stroked rectangle that sits wholly beyond the top edge still paints the
+ * part of its stroke that reaches into the page. */
+static void test_stroke_reach_past_page_edge(const uint8_t *pdf, size_t pdf_len) {
+    const int w = 128, h = 96;
+    char err[256] = {0};
+    bp_doc *doc = bp_open_memory(pdf, pdf_len, err, sizeof err);
+    CHECK(doc != NULL, "bp_open_memory failed: %s", err);
+    if (!doc) return;
+    uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+    CHECK(rgba != NULL, "out of memory");
+    if (rgba) {
+        memset(rgba, 0, (size_t)w * (size_t)h * 4u);
+        bp_render_opts o;
+        memset(&o, 0, sizeof o);
+        o.num_threads = 1;
+        o.bg_rgba = 0xFFFFFFFFu;
+        int rc = bp_render_page(doc, 5, w, h, &o, rgba);
+        CHECK(rc == 0, "render of the edge-stroke page failed: %d", rc);
+        int ink = 0;
+        for (int y = 0; y < 6; y++) {
+            for (int x = 0; x < w; x++) {
+                const uint8_t *px = rgba + ((size_t)y * (size_t)w + (size_t)x) * 4u;
+                if (px[0] < 128 && px[1] < 128 && px[2] < 128) ink++;
+            }
+        }
+        CHECK(ink > 0, "stroke of a rectangle above the top edge left no ink in the top rows");
+        free(rgba);
+    }
+    bp_close(doc);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -625,6 +660,7 @@ int main(void) {
         return 1;
     }
     test_thread_counts_match_serial(pdf, pdf_len);
+    test_stroke_reach_past_page_edge(pdf, pdf_len);
     test_concurrent_threads(pdf, pdf_len);
     test_pool_nested();
     test_pool_busy_runs_inline();

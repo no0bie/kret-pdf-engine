@@ -599,7 +599,7 @@ static void test_ligature_paint(void) {
             double padv = 0;
             bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, true);
             CHECK(f != NULL);
-            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &cv->s};
+            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &cv->s, NULL, {0,0,0,0,0,0}, {0,0,0,0,0,0}, false};
             CHECK(bp_font_run(f, &cases[c].code, 1, 24.0, 0.0, 0.0, &pp, NULL, 0, &padv) == 0);
             /* No /Widths: the collection face advances these ligatures by more
              * than half an em (12, 18, 12, 12 at 24 pt; a single letter 'f'
@@ -870,7 +870,7 @@ static void test_simple_multi(void) {
     double padv = 0;
     bp_pdf_font *f = bp_pdf_font_get(o.doc, &o.arena, o.f1, true);
     CHECK(f != NULL);
-    bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &cv->s};
+    bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &cv->s, NULL, {0,0,0,0,0,0}, {0,0,0,0,0,0}, false};
     CHECK(bp_font_run(f, bytes, 1, 24.0, 0.0, 0.0, &pp, NULL, 0, &padv) == 0);
     /* One code at size 24. The simple font declares no /Widths, so the drawing
      * path takes the advance measured from the collection fallback face for
@@ -1194,7 +1194,7 @@ static void test_vertical_paint(int argc, char **argv) {
             CHECK(f && bp_font_vertical(f));
             va = canvas_new(W, H);
             bp_mat m = {1, 0, 0, -1, 120, 80};
-            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &va->s};
+            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &va->s, NULL, {0,0,0,0,0,0}, {0,0,0,0,0,0}, false};
             double adv = 0;
             static const uint8_t code[] = {0x01};
             CHECK(bp_font_run(f, code, 1, 100.0, 0.0, 0.0, &pp, NULL, 0, &adv) == 0);
@@ -1222,7 +1222,7 @@ static void test_vertical_paint(int argc, char **argv) {
             CHECK(f && !bp_font_vertical(f));
             hb = canvas_new(W, H);
             bp_mat m = {1, 0, 0, -1, 105, 167};
-            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &hb->s};
+            bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &hb->s, NULL, {0,0,0,0,0,0}, {0,0,0,0,0,0}, false};
             double adv = 0;
             uint8_t code[2] = {(uint8_t)(gid >> 8), (uint8_t)(gid & 0xFF)};
             CHECK(bp_font_run(f, code, 2, 100.0, 0.0, 0.0, &pp, NULL, 0, &adv) == 0);
@@ -1244,7 +1244,7 @@ static void test_vertical_paint(int argc, char **argv) {
             hc = canvas_new(W, H);
             if (f) {
                 bp_mat m = {1, 0, 0, -1, 105, 167};
-                bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &hc->s};
+                bp_font_paint pp = {cache, NULL, m, black, 1.0f, BP_BM_NORMAL, NULL, &hc->s, NULL, {0,0,0,0,0,0}, {0,0,0,0,0,0}, false};
                 double adv = 0;
                 static const uint8_t code[2] = {0x00, 0x01};
                 (void)bp_font_run(f, code, 2, 100.0, 0.0, 0.0, &pp, NULL, 0, &adv);

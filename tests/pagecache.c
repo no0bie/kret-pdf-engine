@@ -1111,6 +1111,45 @@ static void test_varied_tile_runs_exact(void) {
     (void)prev_bytes;
 }
 
+/* Opaque true-colour tiles (every alpha byte 255, more than 256 colours) are
+ * retained as RGB24: the repeat must be byte-exact and the page must take
+ * clearly less than RGBA. */
+static void test_opaque_raw_tiles_compact(void) {
+    enum { OW = 641, OH = 401 };
+    const size_t raw = (size_t)OW * (size_t)OH * 4u;
+    const size_t budget = 16u * MIB;
+    uint8_t *out = (uint8_t *)malloc(raw);
+    uint8_t *expected = (uint8_t *)malloc(raw);
+    CHECK(out != NULL && expected != NULL);
+    if (!out || !expected) {
+        free(out);
+        free(expected);
+        return;
+    }
+    fill_varied(expected, 1, OW, OH); /* mode 1: opaque, >256 colours per tile */
+    VariedCtx vc;
+    atomic_init(&vc.calls, 0);
+    vc.delay_ns = 3000000ull;
+    bp_pagecache *slot = NULL;
+    bp_pagecache_stats s;
+    memset(out, 0xA5, raw);
+    CHECK(bp_pagecache_render(&slot, 1, OW, OH, NULL, out, budget,
+                              varied_render, &vc) == 0);
+    CHECK(memcmp(out, expected, raw) == 0);
+    memset(out, 0x5A, raw);
+    CHECK(bp_pagecache_render(&slot, 1, OW, OH, NULL, out, budget,
+                              varied_render, &vc) == 0);
+    CHECK(varied_calls(&vc) == 1);
+    CHECK(memcmp(out, expected, raw) == 0);
+    bp_pagecache_get_stats(slot, &s);
+    CHECK(s.entries == 1 && s.hits == 1);
+    CHECK(s.bytes < raw * 4u / 5u); /* RGB24 tiles, not RGBA */
+    check_invariants(slot, budget);
+    bp_pagecache_destroy(slot);
+    free(out);
+    free(expected);
+}
+
 /* Large images are timed: a clearly expensive first render is retained at
  * once and the repeat is a hit; a render near the store/re-render crossover
  * is retained by the second call at the latest; a no-op cheap render is never
@@ -1437,6 +1476,7 @@ int main(void) {
     test_concurrency();
     test_compact_tiles_exact();
     test_varied_tile_runs_exact();
+    test_opaque_raw_tiles_compact();
     test_cost_gated_admission();
     test_adversarial_no_reuse();
     test_benchmark();

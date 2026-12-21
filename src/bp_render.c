@@ -3949,7 +3949,8 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
 }
 
 BP_ALWAYS_INLINE void bp_rect_batch_add_box_cov_band(uint16_t *cov, int w, int y_lo, int y_hi,
-                                                     float x0, float y0, float x1, float y1, float weight) {
+                                                     int cov_y0, float x0, float y0, float x1, float y1,
+                                                     float weight) {
     if (x1 <= 0.0f || x0 >= (float)w || y1 <= (float)y_lo || y0 >= (float)y_hi || weight <= 0.0f) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
@@ -3964,7 +3965,7 @@ BP_ALWAYS_INLINE void bp_rect_batch_add_box_cov_band(uint16_t *cov, int w, int y
     if (ix1 > w) ix1 = w;
     if (iy1 > y_hi) iy1 = y_hi;
     if (ix1 == ix0 + 1 && iy1 == iy0 + 1) {
-        uint16_t *cell = cov + (size_t)iy0 * (size_t)w + (size_t)ix0;
+        uint16_t *cell = cov + (size_t)(iy0 - cov_y0) * (size_t)w + (size_t)ix0;
         if (*cell < 65535u) {
             uint32_t add = (uint32_t)((x1 - x0) * (y1 - y0) * weight * 65535.0f + 0.5f);
             uint32_t sum = (uint32_t)*cell + add;
@@ -3978,7 +3979,7 @@ BP_ALWAYS_INLINE void bp_rect_batch_add_box_cov_band(uint16_t *cov, int w, int y
         float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
         if (oy <= 0.0f) continue;
         float wy = oy * weight * 65535.0f;
-        uint16_t *row = cov + (size_t)py * (size_t)w;
+        uint16_t *row = cov + (size_t)(py - cov_y0) * (size_t)w;
         for (int px = ix0; px < ix1; px++) {
             if (row[px] == 65535u) continue;
             float cx0 = (float)px;
@@ -3993,16 +3994,17 @@ BP_ALWAYS_INLINE void bp_rect_batch_add_box_cov_band(uint16_t *cov, int w, int y
 }
 
 static void bp_rect_batch_composite_band(bp_surface *surf, const uint8_t *clip_mask,
-                                         const uint16_t *cov, int y_lo, int y_hi,
+                                         const uint16_t *cov, int cov_y0, int y_lo, int y_hi,
                                          float r, float g, float b, float alpha) {
     size_t i0 = (size_t)y_lo * (size_t)surf->w;
     size_t i1 = (size_t)y_hi * (size_t)surf->w;
+    size_t cbase = (size_t)cov_y0 * (size_t)surf->w;
     const float inv65535 = 1.0f / 65535.0f;
     if (!surf->rgba && surf->rgba8_direct) {
         uint8_t *dst8 = surf->rgba8_direct;
         uint8_t r8 = bp_f32_to_u8(r), g8 = bp_f32_to_u8(g), b8 = bp_f32_to_u8(b);
         for (size_t i = i0; i < i1; i++) {
-            uint16_t cv = cov[i];
+            uint16_t cv = cov[i - cbase];
             if (cv == 0u) continue;
             float c = (float)cv * inv65535;
             if (clip_mask) {
@@ -4029,7 +4031,7 @@ static void bp_rect_batch_composite_band(bp_surface *surf, const uint8_t *clip_m
     }
     float *dst = surf->rgba;
     for (size_t i = i0; i < i1; i++) {
-        uint16_t cv = cov[i];
+        uint16_t cv = cov[i - cbase];
         if (cv == 0u) continue;
         float c = (float)cv * inv65535;
         if (clip_mask) {
@@ -4062,6 +4064,8 @@ typedef struct bp_rb_band_task {
     bp_surface          *surf;
     const uint8_t       *clip_mask;
     uint16_t            *cov;
+    int                  cov_y0;
+    int                  cov_y1;
     int                  y_lo;
     int                  y_hi;
     float                r, g, b, alpha;
@@ -4070,7 +4074,7 @@ typedef struct bp_rb_band_task {
 } bp_rb_band_task;
 
 static BP_NOINLINE void bp_rb_band_fill_r16(const bp_dev_rect16 * restrict rq, int len,
-                                            uint16_t * restrict cov, int w, int y_lo, int y_hi,
+                                            uint16_t * restrict cov, int w, int cov_y0, int y_lo, int y_hi,
                                             uint16_t q_lo, uint16_t q_hi) {
     for (int i = 0; i < len; i++) {
         bp_dev_rect16 q = rq[i];
@@ -4079,12 +4083,12 @@ static BP_NOINLINE void bp_rb_band_fill_r16(const bp_dev_rect16 * restrict rq, i
         float y0 = (float)q.y0 * BP_RB_INV_SCALE - BP_RB_BIAS;
         float x1 = (float)q.x1 * BP_RB_INV_SCALE - BP_RB_BIAS;
         float y1 = (float)q.y1 * BP_RB_INV_SCALE - BP_RB_BIAS;
-        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0, y0, x1, y1, 1.0f);
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x0, y0, x1, y1, 1.0f);
     }
 }
 
 static BP_NOINLINE void bp_rb_band_stroke_r16(const bp_dev_rect16 * restrict rq, int len,
-                                              uint16_t * restrict cov, int w, int y_lo, int y_hi,
+                                              uint16_t * restrict cov, int w, int cov_y0, int y_lo, int y_hi,
                                               uint16_t q_lo, uint16_t q_hi, float hw) {
     float two_hw = 2.0f * hw;
     for (int i = 0; i < len; i++) {
@@ -4094,38 +4098,38 @@ static BP_NOINLINE void bp_rb_band_stroke_r16(const bp_dev_rect16 * restrict rq,
         float y0 = (float)q.y0 * BP_RB_INV_SCALE - BP_RB_BIAS;
         float x1 = (float)q.x1 * BP_RB_INV_SCALE - BP_RB_BIAS;
         float y1 = (float)q.y1 * BP_RB_INV_SCALE - BP_RB_BIAS;
-        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y0 - hw, x1 + hw, y0 + hw, 1.0f);
-        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y1 - hw, x1 + hw, y1 + hw, 1.0f);
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x0 - hw, y0 - hw, x1 + hw, y0 + hw, 1.0f);
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x0 - hw, y1 - hw, x1 + hw, y1 + hw, 1.0f);
         if (y1 - y0 > two_hw) {
-            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y0 + hw, x0 + hw, y1 - hw, 1.0f);
-            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x1 - hw, y0 + hw, x1 + hw, y1 - hw, 1.0f);
+            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x0 - hw, y0 + hw, x0 + hw, y1 - hw, 1.0f);
+            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x1 - hw, y0 + hw, x1 + hw, y1 - hw, 1.0f);
         }
     }
 }
 
 static BP_NOINLINE void bp_rb_band_fill_f32(const bp_dev_rect * restrict rf, int len,
-                                            uint16_t * restrict cov, int w, int y_lo, int y_hi,
+                                            uint16_t * restrict cov, int w, int cov_y0, int y_lo, int y_hi,
                                             float fy_lo, float fy_hi) {
     for (int i = 0; i < len; i++) {
         const bp_dev_rect *r = &rf[i];
         if (r->y1 <= fy_lo || r->y0 >= fy_hi) continue;
-        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, r->x0, r->y0, r->x1, r->y1, 1.0f);
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, r->x0, r->y0, r->x1, r->y1, 1.0f);
     }
 }
 
 static BP_NOINLINE void bp_rb_band_stroke_f32(const bp_dev_rect * restrict rf, int len,
-                                              uint16_t * restrict cov, int w, int y_lo, int y_hi,
+                                              uint16_t * restrict cov, int w, int cov_y0, int y_lo, int y_hi,
                                               float fy_lo, float fy_hi, float hw) {
     float two_hw = 2.0f * hw;
     for (int i = 0; i < len; i++) {
         const bp_dev_rect *r = &rf[i];
         if (r->y1 <= fy_lo || r->y0 >= fy_hi) continue;
         float x0 = r->x0, y0 = r->y0, x1 = r->x1, y1 = r->y1;
-        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y0 - hw, x1 + hw, y0 + hw, 1.0f);
-        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y1 - hw, x1 + hw, y1 + hw, 1.0f);
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x0 - hw, y0 - hw, x1 + hw, y0 + hw, 1.0f);
+        bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x0 - hw, y1 - hw, x1 + hw, y1 + hw, 1.0f);
         if (y1 - y0 > two_hw) {
-            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x0 - hw, y0 + hw, x0 + hw, y1 - hw, 1.0f);
-            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, x1 - hw, y0 + hw, x1 + hw, y1 - hw, 1.0f);
+            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x0 - hw, y0 + hw, x0 + hw, y1 - hw, 1.0f);
+            bp_rect_batch_add_box_cov_band(cov, w, y_lo, y_hi, cov_y0, x1 - hw, y0 + hw, x1 + hw, y1 - hw, 1.0f);
         }
     }
 }
@@ -4135,8 +4139,12 @@ static void *bp_rb_band_worker(void *arg) {
     const bp_rect_batch *rb = t->rb;
     uint16_t *cov = t->cov;
     int w = t->surf->w;
+    int cov_y0 = t->cov_y0;
     int y_lo = t->y_lo;
     int y_hi = t->y_hi;
+    if (y_lo < cov_y0) y_lo = cov_y0;
+    if (y_hi > t->cov_y1) y_hi = t->cov_y1;
+    if (y_lo >= y_hi) return NULL;
     float hw = t->half_w;
     float fy_lo = (float)y_lo - hw;
     float fy_hi = (float)y_hi + hw;
@@ -4148,19 +4156,19 @@ static void *bp_rb_band_worker(void *arg) {
         uint16_t q_lo = qlo_f <= 0.0f ? 0u : (qlo_f >= 65535.0f ? 65535u : (uint16_t)qlo_f);
         uint16_t q_hi = qhi_f <= 0.0f ? 0u : (qhi_f >= 65535.0f ? 65535u : (uint16_t)qhi_f);
         if (!t->is_stroke) {
-            bp_rb_band_fill_r16(rb->rects16, len, cov, w, y_lo, y_hi, q_lo, q_hi);
+            bp_rb_band_fill_r16(rb->rects16, len, cov, w, cov_y0, y_lo, y_hi, q_lo, q_hi);
         } else {
-            bp_rb_band_stroke_r16(rb->rects16, len, cov, w, y_lo, y_hi, q_lo, q_hi, hw);
+            bp_rb_band_stroke_r16(rb->rects16, len, cov, w, cov_y0, y_lo, y_hi, q_lo, q_hi, hw);
         }
     } else {
         if (!t->is_stroke) {
-            bp_rb_band_fill_f32(rb->rects, len, cov, w, y_lo, y_hi, fy_lo, fy_hi);
+            bp_rb_band_fill_f32(rb->rects, len, cov, w, cov_y0, y_lo, y_hi, fy_lo, fy_hi);
         } else {
-            bp_rb_band_stroke_f32(rb->rects, len, cov, w, y_lo, y_hi, fy_lo, fy_hi, hw);
+            bp_rb_band_stroke_f32(rb->rects, len, cov, w, cov_y0, y_lo, y_hi, fy_lo, fy_hi, hw);
         }
     }
 
-    bp_rect_batch_composite_band(t->surf, t->clip_mask, cov, y_lo, y_hi,
+    bp_rect_batch_composite_band(t->surf, t->clip_mask, cov, cov_y0, y_lo, y_hi,
                                  t->r, t->g, t->b, t->alpha);
     return NULL;
 }
@@ -4185,20 +4193,46 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
         }
     }
 
-    uint16_t *cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
+    /* Coverage is only written and read on rows the batch can reach.
+     * Bounding the zeroed buffer to those rows avoids touching a full-page
+     * coverage plane for small vector fills and keeps the temporary small. */
+    float by_lo = (float)surf->h, by_hi = 0.0f;
+    float pad = is_stroke ? half_w : 0.0f;
+    for (int i = 0; i < rb->len; i++) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
+        /* A stroke reaches half_w past the rectangle, so a rectangle outside
+         * the surface can still paint inside it: test the expanded box. */
+        if (x1 + pad <= 0.0f || x0 - pad >= (float)surf->w ||
+            y1 + pad <= 0.0f || y0 - pad >= (float)surf->h) continue;
+        if (y0 - pad < by_lo) by_lo = y0 - pad;
+        if (y1 + pad > by_hi) by_hi = y1 + pad;
+    }
+    if (by_lo < 0.0f) by_lo = 0.0f;
+    if (by_hi > (float)surf->h) by_hi = (float)surf->h;
+    int by0 = (int)floorf(by_lo);
+    int by1 = (int)ceilf(by_hi);
+    if (by0 < 0) by0 = 0;
+    if (by1 > surf->h) by1 = surf->h;
+    if (by0 >= by1) return true;
+    size_t band_px = (size_t)surf->w * (size_t)(by1 - by0);
+    uint16_t *cov = (uint16_t *)calloc(band_px, sizeof(uint16_t));
     if (!cov) return false;
 
     int nt = (rb->len >= 16384 && num_threads >= 2 && surf->h >= 32) ? num_threads : 1;
     if (nt > 16) nt = 16;
     if (nt == 1) {
-        bp_rb_band_task task = { rb, surf, clip_mask, cov, 0, surf->h, r, g, b, alpha, half_w, is_stroke };
+        bp_rb_band_task task = { rb, surf, clip_mask, cov, by0, by1, by0, by1, r, g, b, alpha, half_w, is_stroke };
         bp_rb_band_worker(&task);
     } else {
         bp_rb_band_task tasks[16];
         for (int t = 0; t < nt; t++) {
+            int tlo = (surf->h * t) / nt, thi = (surf->h * (t + 1)) / nt;
+            if (thi <= by0 || tlo >= by1) { tlo = by0; thi = by0; }
+            else { if (tlo < by0) tlo = by0; if (thi > by1) thi = by1; }
             tasks[t] = (bp_rb_band_task){
                 rb, surf, clip_mask, cov,
-                (surf->h * t) / nt, (surf->h * (t + 1)) / nt,
+                by0, by1, tlo, thi,
                 r, g, b, alpha, half_w, is_stroke
             };
         }

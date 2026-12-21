@@ -26,7 +26,8 @@
 /* Full 32x32 tiles dominate a page, so their solid fill, raw copy and
  * palette expansion have straight-line SIMD paths.  Every path writes the
  * same bytes as the portable scalar loops used for partial edge tiles. */
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__SSSE3__)
+#include <tmmintrin.h>
 #include <immintrin.h>
 #elif defined(__SSE2__)
 #include <emmintrin.h>
@@ -47,6 +48,7 @@
 #define BP_PC_KIND_RAW 0u
 #define BP_PC_KIND_PAL16 1u
 #define BP_PC_KIND_PAL256 2u
+#define BP_PC_KIND_RAW_OPAQUE 3u /* raw tile stored as RGB24; alpha is 255 */
 #define BP_PC_MAX_COLORS 256u
 #define BP_PC_HASH_SLOTS 512u
 
@@ -393,6 +395,18 @@ static size_t pc_sample_payload(const uint8_t *p0, size_t row_bytes, int cw, int
     return 1u + (size_t)np * 4u;
 }
 
+/* True when every pixel in the tile has alpha 255, so a raw tile can be
+ * retained as RGB24 and decoded with alpha restored to 255. */
+static bool pc_tile_opaque(const uint8_t *p0, size_t row_bytes, int cw, int ch) {
+    for (int y = 0; y < ch; y++) {
+        const uint8_t *row = p0 + (size_t)y * row_bytes;
+        for (int x = 0; x < cw; x++) {
+            if (row[(size_t)x * 4u + 3u] != 255u) return false;
+        }
+    }
+    return true;
+}
+
 /* Encode src (wpx * hpx RGBA8888) into one compact allocation holding the
  * tile descriptor array followed by the tile stream.  Returns NULL on
  * allocation failure.  On success *storage_bytes is the retained stream size
@@ -479,12 +493,14 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
                 pal_streak = 0;
             }
 
+            bool raw_opaque = pc_tile_opaque(p0, row_bytes, cw, ch);
+            size_t raw_payload = 1u + (size_t)np * (raw_opaque ? 3u : 4u);
             bool use_pal = false;
-            size_t payload = 1u + (size_t)np * 4u;
+            size_t payload = raw_payload;
             if (!high) {
                 size_t pal_payload = 3u + (size_t)ncol * 4u +
                                      ((ncol <= 16u) ? (size_t)((np + 1) / 2) : (size_t)np);
-                if (pal_payload < (size_t)np * 4u) {
+                if (pal_payload < raw_payload) {
                     use_pal = true;
                     payload = pal_payload;
                 }
@@ -525,10 +541,22 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
             bp_pc_tile *t = &((bp_pc_tile *)buf)[ti];
             t->off = (uint32_t)(sp - dstart);
             if (!use_pal) {
-                buf[sp++] = (uint8_t)BP_PC_KIND_RAW;
-                for (int y = 0; y < ch; y++) {
-                    memcpy(buf + sp, p0 + (size_t)y * row_bytes, (size_t)cw * 4u);
-                    sp += (size_t)cw * 4u;
+                if (raw_opaque) {
+                    buf[sp++] = (uint8_t)BP_PC_KIND_RAW_OPAQUE;
+                    for (int y = 0; y < ch; y++) {
+                        const uint8_t *srow = p0 + (size_t)y * row_bytes;
+                        for (int x = 0; x < cw; x++) {
+                            buf[sp++] = srow[(size_t)x * 4u];
+                            buf[sp++] = srow[(size_t)x * 4u + 1u];
+                            buf[sp++] = srow[(size_t)x * 4u + 2u];
+                        }
+                    }
+                } else {
+                    buf[sp++] = (uint8_t)BP_PC_KIND_RAW;
+                    for (int y = 0; y < ch; y++) {
+                        memcpy(buf + sp, p0 + (size_t)y * row_bytes, (size_t)cw * 4u);
+                        sp += (size_t)cw * 4u;
+                    }
                 }
             } else {
                 buf[sp++] = (ncol <= 16u) ? (uint8_t)BP_PC_KIND_PAL16
@@ -742,6 +770,48 @@ static inline void pc_decode_pal256_full(const uint8_t *palp, const uint8_t *ip,
     }
 }
 
+/* Expand one row of an RGB24 raw tile (alpha implicitly 255) to RGBA8888.
+ * 16 pixels per iteration with SSSE3 shuffles when available; scalar
+ * fallback is byte-identical. */
+static inline void pc_expand_raw_opaque_row(uint8_t *dst, const uint8_t *src, int cw) {
+#if defined(__SSSE3__) || defined(__AVX2__)
+    const __m128i sh = _mm_setr_epi8(0, 1, 2, -128, 3, 4, 5, -128,
+                                     6, 7, 8, -128, 9, 10, 11, -128);
+    const __m128i af = _mm_set1_epi32((int)0xFF000000u);
+    int x = 0;
+    for (; x + 16 <= cw; x += 16) {
+        __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(src + (size_t)x * 3u));
+        __m128i b = _mm_loadu_si128((const __m128i *)(const void *)(src + (size_t)x * 3u + 16u));
+        __m128i c = _mm_loadu_si128((const __m128i *)(const void *)(src + (size_t)x * 3u + 32u));
+        __m128i o0 = _mm_or_si128(_mm_shuffle_epi8(a, sh), af);
+        __m128i d1 = _mm_alignr_epi8(b, a, 12);
+        __m128i o1 = _mm_or_si128(_mm_shuffle_epi8(d1, sh), af);
+        __m128i d2 = _mm_alignr_epi8(c, b, 8);
+        __m128i o2 = _mm_or_si128(_mm_shuffle_epi8(d2, sh), af);
+        __m128i d3 = _mm_alignr_epi8(c, c, 4);
+        __m128i o3 = _mm_or_si128(_mm_shuffle_epi8(d3, sh), af);
+        uint8_t *d = dst + (size_t)x * 4u;
+        _mm_storeu_si128((__m128i *)(void *)(d), o0);
+        _mm_storeu_si128((__m128i *)(void *)(d + 16), o1);
+        _mm_storeu_si128((__m128i *)(void *)(d + 32), o2);
+        _mm_storeu_si128((__m128i *)(void *)(d + 48), o3);
+    }
+    for (; x < cw; x++) {
+        dst[(size_t)x * 4u] = src[(size_t)x * 3u];
+        dst[(size_t)x * 4u + 1u] = src[(size_t)x * 3u + 1u];
+        dst[(size_t)x * 4u + 2u] = src[(size_t)x * 3u + 2u];
+        dst[(size_t)x * 4u + 3u] = 255u;
+    }
+#else
+    for (int x = 0; x < cw; x++) {
+        dst[(size_t)x * 4u] = src[(size_t)x * 3u];
+        dst[(size_t)x * 4u + 1u] = src[(size_t)x * 3u + 1u];
+        dst[(size_t)x * 4u + 2u] = src[(size_t)x * 3u + 2u];
+        dst[(size_t)x * 4u + 3u] = 255u;
+    }
+#endif
+}
+
 /* Decode a compact entry into a wpx * hpx RGBA8888 caller buffer, byte-exact. */
 static void pc_tiles_decode(const bp_pagecache_entry *e, int wpx, int hpx, uint8_t *out) {
     const bp_pc_tile *tiles = (const bp_pc_tile *)e->storage;
@@ -778,6 +848,14 @@ static void pc_tiles_decode(const bp_pagecache_entry *e, int wpx, int hpx, uint8
                         memcpy(o0 + (size_t)y * stride,
                                src + (size_t)y * (size_t)cw * 4u, (size_t)cw * 4u);
                     }
+                }
+                continue;
+            }
+            if (p[0] == BP_PC_KIND_RAW_OPAQUE) {
+                const uint8_t *src = p + 1;
+                for (int y = 0; y < ch; y++) {
+                    pc_expand_raw_opaque_row(o0 + (size_t)y * stride,
+                                             src + (size_t)y * (size_t)cw * 3u, cw);
                 }
                 continue;
             }
