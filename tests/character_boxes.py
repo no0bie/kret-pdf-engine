@@ -818,6 +818,35 @@ TESTS = [
 ]
 
 
+def test_negative_font_size_advances_and_mirrors_box():
+    # Negative /Tfs flips glyphs about the baseline: the pen advances in -x
+    # and the reported box sits on the drawn side (ascent below the baseline
+    # in PDF y, descent above), not mirrored like a positive size.
+    pdf = PdfBuilder()
+    font = add_simple_font(pdf, {65: "A", 66: "B"}, widths={65: 600, 66: 700})
+    res = make_res(pdf, font=font)
+    content = "BT /F1 -10 Tf 1 0 0 1 20 60 Tm (AB) Tj ET"
+    pdf_bytes = pdf.one_page(content, res, w=300, h=100)
+    with opened(pdf_bytes) as doc:
+        p = C.POINTER(TextSpan)()
+        n = C.c_int(-7)
+        rc = LIB.bp_extract_text(doc, 0, C.byref(p), C.byref(n))
+        assert rc == STATUS_OK and n.value == 1, (rc, n.value)
+        s = p[0]
+        assert bytes(s.text) == b"AB", s.text
+        # Advance = -(6.0 + 7.0) pt from x=20 -> [7, 20] pt of 300 pt page.
+        assert abs(s.x0 - 7.0 / 300.0) < 1e-9, s.x0
+        assert abs(s.x1 - 20.0 / 300.0) < 1e-9, s.x1
+        # PDF y spans [60 - 8.5, 60 + 2.0] -> top-down [0.38, 0.485].
+        assert abs(s.y0 - 0.38) < 1e-9, s.y0
+        assert abs(s.y1 - 0.485) < 1e-9, s.y1
+        assert abs(s.font_size - 10.0) < 1e-9, s.font_size
+        LIB.bp_free_text_spans(p, n.value)
+
+
+TESTS.append(test_negative_font_size_advances_and_mirrors_box)
+
+
 def main():
     load_library(sys.argv)
     failed = 0

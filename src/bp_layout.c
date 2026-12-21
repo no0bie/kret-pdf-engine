@@ -1139,6 +1139,9 @@ static const unsigned char bp_fold_pool[9124] =
 
 
 static uint32_t bp_fold_emit(uint32_t cp, uint32_t out[8]) {
+    /* NFKC-style compatibility: a trademark sign is the letters "TM" in
+     * running text ("Compaq TM 286" indexes as "compaq tm 286"). */
+    if (cp == 0x2122u) { out[0] = 't'; out[1] = 'm'; return 2; }
     if (cp < 0x80) {
         if (cp >= 'A' && cp <= 'Z') cp += 32;
         out[0] = cp;
@@ -1904,7 +1907,30 @@ static void bp_lg_order_units(LayCtx *ctx, const int *uids, int n, int depth) {
      * them column by column would lift them out of their place, so such a
      * run is left to the line sorter. */
     int small_side = nl < nr ? nl : nr;
-    if (nl < 0 || nl + nr + nc != n || small_side < 2 ||
+    /* A unit crossing the candidate gutter is a horizontal bar (heading,
+     * rule, table block) only when it occupies its own visual line.  When
+     * left or right units sit on the same line as a crossing unit, the three
+     * are word-box fragments of one text line (for example a long TJ span
+     * split around shorter pieces), not columns around a bar; treating the
+     * valley as a gutter would emit the line's fragments column by column
+     * and break words such as "suscept" + "ible". */
+    int line_fragments = 0;
+    if (nl >= 0 && nl + nr + nc == n && nc > 0) {
+        for (int c = 0; c < nc && !line_fragments; c++) {
+            const Unit *cu = &units[cross[c]];
+            for (int q = 0; q < nl; q++) {
+                const Unit *lu = &units[left[q]];
+                if (bp_same_line_stats(cu->yc, cu->h, cu->y0, cu->y1,
+                                       lu->yc, lu->h, lu->y0, lu->y1)) { line_fragments = 1; break; }
+            }
+            for (int q = 0; q < nr && !line_fragments; q++) {
+                const Unit *ru = &units[right[q]];
+                if (bp_same_line_stats(cu->yc, cu->h, cu->y0, cu->y1,
+                                       ru->yc, ru->h, ru->y0, ru->y1)) { line_fragments = 1; break; }
+            }
+        }
+    }
+    if (nl < 0 || nl + nr + nc != n || line_fragments || small_side < 2 ||
         (small_side == 2 && (double)small_side < 0.08 * (double)n)) {
         free(left); free(right); free(cross);
         bp_lg_line_sort(ctx, uids, n);
@@ -2539,6 +2565,8 @@ typedef struct DhSpan {
     int ends_hyph;   /* last visible code point folds to '-' */
     int only_hyph;   /* visible text is exactly one '-' */
     int starts_letter;
+    int lower_start; /* first visible character is a lowercase letter */
+    int text_len;    /* byte length of the original span text */
 } DhSpan;
 
 static int bp_dh_scan_text(const char *t, int *only_hyph, int *ends_hyph, int *starts_letter) {
@@ -2563,11 +2591,32 @@ static int bp_dh_scan_text(const char *t, int *only_hyph, int *ends_hyph, int *s
     return 1;
 }
 
+/* Lowercase test for the first visible character, using the search fold: a
+ * lowercase letter is unchanged by bp_fold_emit, an uppercase one maps to a
+ * different code point.  New continuation rules only accept lowercase
+ * starts, which keeps them out of table rows such as "T-" + "Access". */
+static int bp_dh_starts_lower(const char *t) {
+    if (!t) return 0;
+    const unsigned char *s = (const unsigned char *)t;
+    size_t len = strlen(t), pos = 0;
+    while (pos < len) {
+        uint32_t cp = bp_utf8_next(s, len, &pos);
+        if (bp_is_space_cp(cp) || bp_is_ignorable_cp(cp)) continue;
+        cp = bp_map_punct_cp(cp);
+        uint32_t out[8];
+        uint32_t n = bp_fold_emit(cp, out);
+        return n == 1 && out[0] == cp && bp_is_letter_cp(cp);
+    }
+    return 0;
+}
+
 static void bp_dh_load(const bp_text_span *s, DhSpan *d) {
     memset(d, 0, sizeof(*d));
     if (!s || !s->text) return;
     bp_lg_span_rect(s, &d->x0, &d->y0, &d->x1, &d->y1, &d->h);
     d->yc = 0.5 * (d->y0 + d->y1);
+    d->text_len = (int)strlen(s->text);
+    d->lower_start = bp_dh_starts_lower(s->text);
     d->text = bp_dh_scan_text(s->text, &d->only_hyph, &d->ends_hyph, &d->starts_letter);
 }
 
@@ -2616,8 +2665,57 @@ static double bp_dh_run_left(const DhSpan *d, int n, int i) {
     return left;
 }
 
-/* First span of the nearest visual line below k that starts at column edge
- * left and begins with a letter; -1 when there is none. */
+/* True when no visible text span shares j's visual line further left. */
+static int bp_dh_line_first_text(const DhSpan *d, int n, int j) {
+    for (int i = 0; i < n; i++) {
+        if (i == j || !d[i].text) continue;
+        if (!bp_dh_same_line(&d[j], &d[i])) continue;
+        if (d[i].x0 < d[j].x0 - BP_LG_GAP_EPS) return 0;
+    }
+    return 1;
+}
+
+/* Horizontal extent (x0 minimum, x1 maximum) of all visible spans sharing
+ * idx's visual line. */
+static void bp_dh_line_extent(const DhSpan *d, int n, int idx, double *minx, double *maxx) {
+    double mn = d[idx].x0, mx = d[idx].x1;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].text) continue;
+        if (i != idx && !bp_dh_same_line(&d[idx], &d[i])) continue;
+        if (d[i].x0 < mn) mn = d[i].x0;
+        if (d[i].x1 > mx) mx = d[i].x1;
+    }
+    *minx = mn;
+    *maxx = mx;
+}
+
+/* True when another visual line starts (line-first text) within tol of x. */
+static int bp_dh_other_line_first_near(const DhSpan *d, int n, int k, double tol) {
+    for (int i = 0; i < n; i++) {
+        if (i == k || !d[i].text) continue;
+        if (bp_dh_same_line(&d[k], &d[i])) continue;
+        if (fabs(d[i].x0 - d[k].x0) <= tol + BP_LG_GAP_EPS && bp_dh_line_first_text(d, n, i)) return 1;
+    }
+    return 0;
+}
+
+/* First span of the nearest visual line below k that begins with a letter and
+ * is its geometric continuation; -1 when there is none.
+ *
+ * The original alignment test (A) pairs a continuation that starts at the
+ * left edge of the hyphenated line's horizontal run.  Four conservative
+ * cases cover layouts where that one edge is not the visible one:
+ *   B1 carrier line has other text to its left (run_left differs from the
+ *      carrier's own x0) and the next line starts directly under the carrier;
+ *   B2 a full-width line with a first-line indent, whose continuation
+ *      outdents by up to two line heights (old books);
+ *   C a first line indented right of the line's left edge, continuation
+ *      starting at a different indent between the two;
+ *   D a right-edge carrier followed by a line entirely far to its left,
+ *      aligned with the carrier line's left margin.
+ * New rules require a lowercase continuation of at least two bytes, a
+ * line-first span, and never cross a recurring column edge, so table rows,
+ * footers and multi-column gutters stay unpaired. */
 static int bp_dh_continuation(const DhSpan *d, int n, int k, double left) {
     double best_gap = 1e300;
     for (int j = 0; j < n; j++) {
@@ -2629,18 +2727,68 @@ static int bp_dh_continuation(const DhSpan *d, int n, int k, double left) {
     }
     if (best_gap > 1e299) return -1;
     double hk = d[k].h > 0.0 ? d[k].h : 0.0;
+    double cx = d[k].x0;
+    double line_left = d[k].x0, line_right = d[k].x1;
+    bp_dh_line_extent(d, n, k, &line_left, &line_right);
+    (void)line_right;
+    double line_left_strict = line_left;
+    int have_strict = 0;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].text) continue;
+        if (i == k || (bp_dh_same_line(&d[k], &d[i]) && fabs(d[i].yc - d[k].yc) <= 0.15 * hk)) {
+            if (!have_strict || d[i].x0 < line_left_strict) { line_left_strict = d[i].x0; have_strict = 1; }
+        }
+    }
+    if (!have_strict) line_left_strict = line_left;
+    int run_is_only = (left <= line_left + BP_LG_GAP_EPS);
+    int rec_edge = bp_dh_other_line_first_near(d, n, k, hk);
+    int wide = (d[k].x1 >= 0.88) || (d[k].x0 <= 0.12 && d[k].x1 - d[k].x0 >= 0.35);
     int best = -1;
-    double best_dx = 1e300;
+    double best_score = 1e300;
     for (int j = 0; j < n; j++) {
         if (j == k || !d[j].text || !d[j].starts_letter) continue;
         if (d[j].yc <= d[k].yc || bp_dh_same_line(&d[k], &d[j])) continue;
         double gap = d[j].y0 - d[k].y1;
         if (gap < 0.0) gap = 0.0;
         if (gap > best_gap + BP_DH_LINE_GAP * hk + BP_LG_GAP_EPS) continue;
-        if (d[j].x0 > d[k].x0 + BP_LG_GAP_EPS) continue;
-        double dx = fabs(d[j].x0 - left);
-        if (dx > BP_DH_COL_TOL * hk + BP_LG_GAP_EPS) continue;
-        if (dx < best_dx - BP_LG_GAP_EPS) { best_dx = dx; best = j; }
+        double x = d[j].x0;
+        if (x > cx + 0.1 * hk + BP_LG_GAP_EPS) continue;
+        int newok = d[j].text_len >= 2 && d[j].lower_start;
+        int first = bp_dh_line_first_text(d, n, j);
+        double jx0 = x, jx1 = d[j].x1;
+        bp_dh_line_extent(d, n, j, &jx0, &jx1);
+        (void)jx0;
+        double score = 1e300;
+        /* A: original alignment to the run's left edge */
+        double dx = fabs(x - left);
+        if (dx <= BP_DH_COL_TOL * hk + BP_LG_GAP_EPS && x <= cx + BP_LG_GAP_EPS) score = dx;
+        /* B1: small right rounding offset, carrier line polluted on its left */
+        double ddx = x - cx;
+        if (newok && first && left < cx - BP_LG_GAP_EPS &&
+            ddx >= -BP_LG_GAP_EPS && ddx <= 0.1 * hk + BP_LG_GAP_EPS) {
+            double sc = 0.85 * hk + ddx;
+            if (sc < score) score = sc;
+        }
+        /* B2: full-width line, continuation outdented (first-line indent) */
+        if (newok && first && run_is_only && wide &&
+            x < cx - BP_LG_GAP_EPS && cx - x <= 2.0 * hk + BP_LG_GAP_EPS) {
+            double sc = 0.90 * hk + (cx - x);
+            if (sc < score) score = sc;
+        }
+        /* C: first line indented right; continuation at a different indent */
+        if (newok && run_is_only && first &&
+            x >= left - 2.0 * hk - BP_LG_GAP_EPS && x <= cx - BP_LG_GAP_EPS &&
+            (x - left) > 2.0 * hk + BP_LG_GAP_EPS) {
+            double sc = 1.0 * hk + (x - left);
+            if (sc < score) score = sc;
+        }
+        /* D: right-edge carrier, next line entirely far left, at line margin */
+        if (newok && first && !rec_edge && d[k].x1 >= 0.65 &&
+            jx1 <= cx - 8.0 * hk && fabs(x - line_left_strict) <= 1.0 * hk + BP_LG_GAP_EPS) {
+            double sc = 0.95 * hk + fabs(x - line_left_strict);
+            if (sc < score) score = sc;
+        }
+        if (score < best_score - BP_LG_GAP_EPS) { best_score = score; best = j; }
     }
     return best;
 }
@@ -2825,7 +2973,11 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
         bp_lg_span_rect(&spans[cur->span], &cx0, &cy0, &cx1, &cy1, &chh);
         double pyc = 0.5 * (py0 + py1), cyc = 0.5 * (cy0 + cy1);
         int same = bp_same_line_stats(pyc, ph, py0, py1, cyc, chh, cy0, cy1);
-        if (!same && last == '-' && !prev->trail_space && !cur->lead_space && bp_is_letter_cp(first)) {
+        /* A hyphen at a line break is word hyphenation even when extraction
+         * left spaces beside it: a trailing space after the hyphen or a
+         * leading space on the next line are layout artifacts, not a word
+         * gap ("inter- \n ference.", "Troubleshooting \n" headings). */
+        if (!same && last == '-' && bp_is_letter_cp(first)) {
             trail_opt[k - 1] = 1;
             pi->btype[k] = BP_B_OPTHYPH;
         } else if (prev->trail_space || cur->lead_space) {

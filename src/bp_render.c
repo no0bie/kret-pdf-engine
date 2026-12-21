@@ -7916,12 +7916,21 @@ static void bp_push_span_box(bp_span_vec *vec, const char *utf8, size_t ulen,
  * end-of-run pen - 0.88 fs (upward writing). */
 static void bp_run_box_local(bool vertical, double lo, double hi, double fs, double rise,
                              double *x0, double *y0, double *x1, double *y1) {
+    /* Signed fs: a negative /Tfs mirrors horizontal glyphs about the baseline
+     * rise (ascent toward -y, descent toward +y).  Boxes are returned ordered. */
+    double mag = fabs(fs);
     if (!vertical) {
         *x0 = lo < hi ? lo : hi;
         *x1 = lo < hi ? hi : lo;
-        *y0 = rise - 0.20 * fs;
-        *y1 = rise + 0.85 * fs;
+        if (fs < 0.0) {
+            *y0 = rise - 0.85 * mag;
+            *y1 = rise + 0.20 * mag;
+        } else {
+            *y0 = rise - 0.20 * mag;
+            *y1 = rise + 0.85 * mag;
+        }
     } else {
+        fs = mag;
         *x0 = -0.50 * fs;
         *x1 = 0.50 * fs;
         if (hi <= 0.0) {           /* downward writing (w1y < 0): lo is the far pen */
@@ -7940,7 +7949,7 @@ static void bp_push_run_box(bp_span_vec *vec, const char *utf8, size_t ulen,
     if (!utf8 || ulen == 0) return;
     double x0, y0, x1, y1;
     bp_run_box_local(vertical, lo, hi, fs, rise, &x0, &y0, &x1, &y1);
-    bp_push_span_box(vec, utf8, ulen, text_to_norm, x0, y0, x1, y1, fs);
+    bp_push_span_box(vec, utf8, ulen, text_to_norm, x0, y0, x1, y1, fabs(fs));
 }
 
 #define BP_TEXT_MAX_FORMS BP_EXTRACT_BUDGET_FORMS
@@ -8414,13 +8423,17 @@ static bool bp_chars_run_string(bp_text_ctx *tctx, bp_gstate *gs,
                                 const uint8_t *s, size_t len) {
     if (len == 0) return true;
     bp_char_sink *sink = tctx->chars;
-    double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+    /* A visible negative /Tfs (paired with negative /Tz on some pages, e.g.
+     * "-14.944 Tf -100 Tz") flips the glyph advance direction in text space.
+     * Keep the signed size for advances and the absolute one for cell height. */
+    double fs_abs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+    double fs = fabs(gs->font_size) > 1e-6 ? gs->font_size : 12.0;
     bp_chars_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.sink = sink;
     ctx.tctx = tctx;
     ctx.tm_norm = bp_mat_mul(gs->tm, gs->ctm);
-    ctx.fs = fs;
+    ctx.fs = fs_abs;
     ctx.th = gs->h_scale / 100.0;
     ctx.rise = gs->text_rise;
     ctx.vertical = bp_font_vertical(gs->pdf_font) ? true : false;
@@ -8446,7 +8459,7 @@ static bool bp_chars_run_string(bp_text_ctx *tctx, bp_gstate *gs,
         for (size_t i = 0; i < len; i++) {
             char ubuf[8];
             size_t n = bp_pdf_str_to_utf8(s + i, 1, ubuf, sizeof(ubuf));
-            double adv = 0.5 * fs;
+            double adv = 0.5 * fs; /* fs is signed here */
             total_advance += adv;
             if (n == 0) { ctx.pen_x += adv * ctx.th; continue; }
             if (!bp_chars_emit(&ctx, ubuf, n, 1, s[i], adv)) {
@@ -8833,7 +8846,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                     tctx->runs_seen++;
                 } else {
                     double adv;
-                    double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+                    /* Signed size drives pen advances and mirrors the glyph
+                     * box when /Tfs is negative (see bp_run_box_local). */
+                    double fs = fabs(gs->font_size) > 1e-6 ? gs->font_size : 12.0;
                     bool vertical = bp_font_vertical(gs->pdf_font);
                     bool cut = false;
                     bool actual = tctx->actual_owner >= 0;
@@ -8860,7 +8875,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
                 size_t st = ops[n_ops - 1].u.arr.start;
                 size_t cnt = ops[n_ops - 1].u.arr.count;
-                double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
+                /* Signed size gives the text-space pen advance and box
+                 * orientation; stored span sizes stay absolute. */
+                double fs = fabs(gs->font_size) > 1e-6 ? gs->font_size : 12.0;
                 bool vertical = bp_font_vertical(gs->pdf_font);
                 if (tctx->chars) {
                     bool aborted = false;

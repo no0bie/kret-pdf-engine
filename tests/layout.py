@@ -753,6 +753,60 @@ def test_search_unicode_compat_punctuation():
     assert snip(h) == "Ｈｅｌｌｏ Ｗｏｒｌｄ"
 
 
+def test_search_trademark_fold_and_dehyphen_alignment():
+    box = (0.30, 0.34, 0.90, 0.36)
+    for q in ("RecognitionTM", "recognitiontm", "RECOGNITION™"):
+        h = expect_one([("Label Recognition™ works", box)], q)
+        assert snip(h) == "Label Recognition™ works"
+        check_box(h, 0.30, 0.34, 0.90, 0.36, q)
+    # ™ still folds inside a phrase and next to a line break.
+    lines = [("Automatic Recognition™", (0.08, 0.10, 0.92, 0.12)),
+             ("works", (0.08, 0.15, 0.92, 0.17))]
+    h = expect_one(lines, "recognitiontm works")
+    assert snip(h) == "Automatic Recognition™ works"
+
+    # A leading space left on the continuation span must not block the join.
+    spaced = [
+        ("The computa-", (0.08, 0.10, 0.92, 0.12)),
+        (" tion works", (0.08, 0.15, 0.92, 0.17)),
+    ]
+    h = expect_one(spaced, "computation")
+    assert snip(h) == "The computa- tion works"
+    check_box(h, 0.08, 0.10, 0.92, 0.17)
+
+    # Carrier word starts slightly right of its x0 on the line above (B1).
+    b1 = [
+        ("prefix text ", (0.08, 0.10, 0.45, 0.12)),
+        ("recom-", (0.45, 0.10, 0.92, 0.12)),
+        ("mendations follow", (0.451, 0.15, 0.92, 0.17)),
+    ]
+    h = expect_one(b1, "recommendations")
+    assert snip(h) == "recom-mendations follow"
+    check_box(h, 0.45, 0.10, 0.92, 0.17)
+
+    # A short right-cell hyphen at the edge continues at the left margin (D).
+    d1 = [
+        ("Contents", (0.08, 0.10, 0.25, 0.12)),
+        ("Speci-", (0.60, 0.10, 0.66, 0.12)),
+        ("fications follow", (0.08, 0.13, 0.30, 0.15)),
+    ]
+    h = expect_one(d1, "specifications")
+    assert snip(h) == "Speci-fications follow"
+    check_box(h, 0.08, 0.10, 0.66, 0.15)
+
+    # A hyphen with a touching word after it on the same line is not line-final.
+    not_final = [
+        ("exam-", (0.08, 0.10, 0.28, 0.12)),
+        ("ple today", (0.29, 0.10, 0.92, 0.12)),
+        ("next line", (0.08, 0.15, 0.92, 0.17)),
+    ]
+    expect_none(not_final, "example")
+    # A table row / footer separator is not joined to a body line below.
+    table = [("Y  Y  -  -  -", (0.08, 0.10, 0.92, 0.12)),
+             ("lowercase cell text", (0.08, 0.13, 0.40, 0.15))]
+    expect_none(table, "Y  Y  -lowercase")
+
+
 def test_search_whitespace_and_zero_width():
     box = (0.1, 0.1, 0.9, 0.12)
     s = [("  Hello \t\n  world  ", box)]
