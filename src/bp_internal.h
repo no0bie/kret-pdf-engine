@@ -618,6 +618,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 
 /* bp_mesh_pat.c */
+bool bp_shading_background_rgb(bp_doc *doc, bp_arena *arena, const bp_val *sh_val, float rgb[3]);
 int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                               bp_mat ctm, const uint8_t *clip_mask,
                               float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);

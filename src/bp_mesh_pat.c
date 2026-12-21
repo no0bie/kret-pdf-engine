@@ -327,6 +327,30 @@ static bool bp_read_num_array(bp_doc *doc, bp_arena *arena, bp_val *arr,
     return true;
 }
 
+/* Resolve the optional /Background colour of a shading dictionary to RGB in
+ * the shading's colour space.  Returns false when the entry is absent or
+ * unusable.  The caller paints it before the shading, only for shading
+ * patterns: /Background has no effect for the sh operator. */
+bool bp_shading_background_rgb(bp_doc *doc, bp_arena *arena, const bp_val *sh_val, float rgb[3]) {
+    if (!doc || !arena || !sh_val || !rgb) return false;
+    bp_val *sh_dict = bp_resolve(doc, arena, (bp_val *)sh_val);
+    if (!sh_dict) return false;
+    if (sh_dict->type == BP_VAL_STREAM) sh_dict = sh_dict->u.stream.dict;
+    if (!sh_dict || sh_dict->type != BP_VAL_DICT) return false;
+    bp_val *bg_val = bp_dict_get_resolved(doc, arena, sh_dict, "Background");
+    if (!bg_val) return false;
+    bp_cs_info cs;
+    bp_cs_init(doc, arena, bp_dict_get_resolved(doc, arena, sh_dict, "ColorSpace"), &cs);
+    double comps[BP_MAX_CS_COMPS] = {0};
+    int n = 0;
+    bool ok = cs.n_comps > 0 && cs.n_comps <= BP_MAX_CS_COMPS &&
+              bp_read_num_array(doc, arena, bg_val, comps, BP_MAX_CS_COMPS, &n) &&
+              n >= cs.n_comps;
+    if (ok) bp_cs_to_rgb(&cs, comps, &rgb[0], &rgb[1], &rgb[2]);
+    bp_cs_destroy(&cs);
+    return ok;
+}
+
 /* ==================== 1. Shading Type 2 (Axial) & Type 3 (Radial) ==================== */
 
 #define BP_SH23_LUT_N 1024

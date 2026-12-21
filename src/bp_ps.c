@@ -5358,8 +5358,6 @@ typedef struct sh_type1_ctx {
     bp_ps_func *funcs[4];
     float alpha;
     bp_blend_mode bm;
-    bool has_bg;
-    float bg_rgb[3];
     int next_y;
     unsigned long long next_tile;
 } sh_type1_ctx;
@@ -5432,8 +5430,7 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
     }
     float sr, sg, sb;
     if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
-        if (!ctx->has_bg) return;
-        sr = ctx->bg_rgb[0]; sg = ctx->bg_rgb[1]; sb = ctx->bg_rgb[2];
+        return;
     } else {
         double uv[2] = {u, v};
         double comp[4] = {0.0, 0.0, 0.0, 0.0};
@@ -5734,17 +5731,6 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
             ctx.bbox[3] = bb[1] < bb[3] ? bb[3] : bb[1];
         }
         free(bb);
-    }
-
-    bp_val *bg_val = bp_dict_get_resolved(doc, arena, sh_dict, "Background");
-    if (bg_val) {
-        int bg_len = 0;
-        double *bg = read_num_array(doc, arena, bg_val, &bg_len);
-        if (bg && bg_len >= (int)ctx.cs_kind) {
-            ctx.has_bg = true;
-            sh_comp_to_rgb(ctx.cs_kind, bg, bg_len, &ctx.bg_rgb[0], &ctx.bg_rgb[1], &ctx.bg_rgb[2]);
-        }
-        free(bg);
     }
 
     bp_val *fn_val = bp_dict_get_resolved(doc, arena, sh_dict, "Function");

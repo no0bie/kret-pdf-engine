@@ -2580,6 +2580,38 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                 bp_val *mval = bp_dict_get_resolved(doc, arena, pat_val, "Matrix");
                 if (mval) bp_read_matrix(doc, arena, mval, &pmat);
                 bp_mat sh_ctm = bp_mat_mul(pmat, base_ctm);
+                float bg_rgb[3];
+                if (bp_shading_background_rgb(doc, arena, sh_val, bg_rgb)) {
+                    /* /Background is the backdrop of a shading pattern: paint it
+                       over the whole filled path first, so parts outside the
+                       shading's extended coverage show it.  Not for sh. */
+                    if (gs->smask_dict || gs->fill_alpha < 0.9999f || gs->bm != BP_BM_NORMAL) {
+                        /* Translucent, blended or soft-masked fill: build backdrop
+                           and shading in one layer so the pattern is composited once. */
+                        size_t npx = (size_t)surf->w * (size_t)surf->h;
+                        uint8_t *bg8 = (uint8_t *)calloc(npx * 4u, 1u);
+                        if (bg8) {
+                            /* bg8 already receives the painted /Background, so the
+                               surface has no deferred background of its own. */
+                            bp_surface ts = {surf->w, surf->h, NULL, false, bg8, NULL, 0, false, NULL, 1, 0u, 0, false};
+                            bp_rast_fill_path(path, gs->ctm, even_odd, bg_rgb[0], bg_rgb[1], bg_rgb[2],
+                                              1.0f, BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
+                            bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
+                                              NULL, eff_clip, 1.0f, BP_BM_NORMAL, &ts, num_threads, depth);
+                            float *lum = gs->smask_dict
+                                ? bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
+                                                      gs->smask_ctm, NULL, surf->w, surf->h, num_threads, depth)
+                                : NULL;
+                            bp_composite_surface(surf, &ts, lum, gs->fill_alpha, gs->bm, num_threads);
+                            free(lum);
+                            free(bg8);
+                            free(pat_clip);
+                            return;
+                        }
+                    }
+                    bp_rast_fill_path(path, gs->ctm, even_odd, bg_rgb[0], bg_rgb[1], bg_rgb[2],
+                                      gs->fill_alpha, gs->bm, gs->clip_mask, surf, num_threads);
+                }
                 bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
                                   gs->smask_dict, eff_clip, gs->fill_alpha, gs->bm, surf, num_threads, depth);
             }
