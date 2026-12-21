@@ -2613,8 +2613,11 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
 }
 
-static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
+static void bp_apply_pending_clip(bp_surface *surf, bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
     if (pending_clip == 0 || path->pt_len <= 0) return;
+    /* The clip mask is edited in place; settle queued zero-length strokes that
+     * kept a reference to the previous mask first. */
+    if (surf && surf->sbatch) bp_surface_flush_sbatch(surf, surf->sbatch_threads);
     if (bp_gstate_ensure_clip_owned(gs, w, h)) {
         bp_rast_clip_path(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h);
     }
@@ -2682,7 +2685,8 @@ static void bp_text_clip_add(bp_gstate *gs, const bp_path *user_path) {
 /* ET: intersects the accumulated glyph outlines with the existing clip mask,
  * then clears the accumulator. All glyphs of the text object count as one path
  * (nonzero winding), so they combine as a union. */
-static void bp_text_clip_end(bp_gstate *gs, int w, int h) {
+static void bp_text_clip_end(bp_surface *surf, bp_gstate *gs, int w, int h) {
+    if (surf && surf->sbatch) bp_surface_flush_sbatch(surf, surf->sbatch_threads);
     if (!gs || !gs->text_clip) return;
     if (gs->text_clip->sub_len > 0 && w > 0 && h > 0 &&
         bp_gstate_ensure_clip_owned(gs, w, h)) {
@@ -3587,7 +3591,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3598,7 +3602,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3607,7 +3611,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3616,7 +3620,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3626,7 +3630,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3636,14 +3640,14 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
         break;
     case BP_OP1('n'):
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -4851,7 +4855,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_paint_fill(doc, arena, &rc, &fc, resources, gs, &path, false, base_ctm, surf, num_threads, depth);
             }
             if (pending_clip != 0) {
-                bp_apply_pending_clip(gs, &path, pending_clip, surf->w, surf->h);
+                bp_apply_pending_clip(surf, gs, &path, pending_clip, surf->w, surf->h);
                 pending_clip = 0;
             }
             bp_path_reset(&path);
@@ -4868,7 +4872,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_paint_stroke(doc, arena, &fc, resources, gs, &path, surf, num_threads, depth);
             }
             if (pending_clip != 0) {
-                bp_apply_pending_clip(gs, &path, pending_clip, surf->w, surf->h);
+                bp_apply_pending_clip(surf, gs, &path, pending_clip, surf->w, surf->h);
                 pending_clip = 0;
             }
             bp_path_reset(&path);
@@ -4886,6 +4890,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP1('Q'):
             if (gs_top > 0) {
                 if (gs->clip_owned && gs->clip_mask) {
+                    if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
                     free(gs->clip_mask);
                 }
                 bp_text_clip_reset(gs);
@@ -5026,7 +5031,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
-            bp_text_clip_end(gs, surf->w, surf->h);
+            bp_text_clip_end(surf, gs, surf->w, surf->h);
             break;
         case BP_OP2('T', 'd'):
             if (n_ops >= 2) {
@@ -5113,6 +5118,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
 #undef BP_FLUSH_STAG
 
+    if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
     while (gs_top >= 0) {
         if (gs_stack[gs_top].clip_owned && gs_stack[gs_top].clip_mask) {
             free(gs_stack[gs_top].clip_mask);
@@ -5748,7 +5754,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                           &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
         }
         if (ctx->pending_clip != 0) {
-            bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+            bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
             ctx->pending_clip = 0;
         }
         bp_path_reset(&ctx->path);
@@ -5766,7 +5772,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                             &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
         }
         if (ctx->pending_clip != 0) {
-            bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+            bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
             ctx->pending_clip = 0;
         }
         bp_path_reset(&ctx->path);
@@ -5781,7 +5787,10 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         return;
     case BP_OP1('Q'):
         if (ctx->gs_top > 0) {
-            if (gs->clip_owned && gs->clip_mask) free(gs->clip_mask);
+            if (gs->clip_owned && gs->clip_mask) {
+                if (ctx->surf->sbatch) bp_surface_flush_sbatch(ctx->surf, ctx->num_threads);
+                free(gs->clip_mask);
+            }
             bp_text_clip_reset(gs);
             ctx->gs_top--;
         }
@@ -5835,7 +5844,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         gs->tlm = bp_mat_identity();
         return;
     case BP_OP2('E', 'T'):
-        bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
+        bp_text_clip_end(ctx->surf, gs, ctx->surf->w, ctx->surf->h);
         return;
     case BP_OP2('T', 'd'):
         if (n_ops >= 2) {
@@ -6741,6 +6750,10 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             if (ctx->oc.skip > 0) continue;
         }
+        /* The 'n' fast path can intersect the clip mask in place: settle queued
+         * zero-length strokes that reference the mask before it changes. */
+        if (cmd->op_code == BP_OP1('n') && ctx->surf->sbatch)
+            bp_surface_flush_sbatch(ctx->surf, ctx->num_threads);
         if (rgba8 && (rows || cmd->op_code == BP_OP1('n'))) {
             uint32_t op = cmd->op_code;
             bool simple = kind == BP_PBIN_NUMS;
@@ -6847,7 +6860,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                        ctx->depth, gs, raw + cmd->str_off, cmd->str_len,
                                        ctx->surf, k_et_bytes, k_et_bytes + 2);
                 }
-                bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
+                bp_text_clip_end(ctx->surf, gs, ctx->surf->w, ctx->surf->h);
                 continue;
             }
             /* The subpixel skips only describe plain fill/invisible text; stroked
@@ -6878,7 +6891,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     }
                 }
             }
-            bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
+            bp_text_clip_end(ctx->surf, gs, ctx->surf->w, ctx->surf->h);
             continue;
         }
         /* Append a folded subpath to the current path, flushing staged
@@ -7032,7 +7045,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                               &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
             }
             if (ctx->pending_clip != 0) {
-                bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
                 ctx->pending_clip = 0;
             }
             bp_path_reset(&ctx->path);
@@ -7268,7 +7281,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                   &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
                 }
                 if (ctx->pending_clip != 0) {
-                    bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                    bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
                     ctx->pending_clip = 0;
                 }
                 bp_path_reset(&ctx->path);
@@ -7277,6 +7290,24 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             break;
         case BP_OP1('S'):
+            /* Staged zero-length single segment with an otherwise empty path:
+             * a degenerate subpath (ISO 32000-1 8.5.3.2), painted by its cap
+             * alone. Skip path materialisation and the generic stroke path. */
+            if (ctx->stag_n == 2 && !ctx->stag_closed && ctx->path.pt_len == 0 && ctx->rbatch.len == 0 &&
+                ctx->pending_clip == 0 && ctx->stag_x[0] == ctx->stag_x[1] && ctx->stag_y[0] == ctx->stag_y[1]) {
+                if (re_stroke_skip || gs->stroke_alpha <= 1e-7f) {
+                    ctx->stag_n = 0;
+                    break;
+                }
+                if (!gs->smask_dict && gs->stroke_cs != BP_CS_PATTERN) {
+                    bp_rast_dot_stroke(ctx->stag_x[0], ctx->stag_y[0], gs->ctm, gs->line_width, gs->line_cap,
+                                       gs->dash_arr, gs->dash_len,
+                                       gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
+                                       gs->bm, gs->clip_mask, ctx->surf, ctx->num_threads);
+                    ctx->stag_n = 0;
+                    break;
+                }
+            }
             if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
                 (re_stroke_skip || gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf, ctx->num_threads))) {
                 ctx->rbatch.len = 0;
@@ -7290,7 +7321,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                     &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
                 }
                 if (ctx->pending_clip != 0) {
-                    bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                    bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
                     ctx->pending_clip = 0;
                 }
                 bp_path_reset(&ctx->path);
@@ -7309,7 +7340,10 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             break;
         case BP_OP1('Q'):
             if (ctx->gs_top > 0) {
-                if (gs->clip_owned && gs->clip_mask) free(gs->clip_mask);
+                if (gs->clip_owned && gs->clip_mask) {
+                    if (ctx->surf->sbatch) bp_surface_flush_sbatch(ctx->surf, ctx->num_threads);
+                    free(gs->clip_mask);
+                }
                 bp_text_clip_reset(gs);
                 ctx->gs_top--;
                 BP_PBIN_REFRESH_GS();
@@ -7440,7 +7474,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
-            bp_text_clip_end(gs, ctx->surf->w, ctx->surf->h);
+            bp_text_clip_end(ctx->surf, gs, ctx->surf->w, ctx->surf->h);
             break;
         case BP_OP2('T', 'd'):
             if (na >= 2) {
@@ -7745,6 +7779,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
         free(ctx->slots[t].nums);
     }
     free(ctx->seam_buf);
+    if (ctx->surf->sbatch) bp_surface_flush_sbatch(ctx->surf, ctx->num_threads);
     while (ctx->gs_top >= 0) {
         if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
             free(ctx->gs_stack[ctx->gs_top].clip_mask);
@@ -7811,6 +7846,7 @@ static void bp_exec_dlist_page(bp_doc *doc, bp_arena *arena, const bp_val *resou
     bp_pbin_replay_slot(ctx, &slot);
     bp_pbin_aa_finish(ctx);
 
+    if (ctx->surf->sbatch) bp_surface_flush_sbatch(ctx->surf, ctx->num_threads);
     while (ctx->gs_top >= 0) {
         if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
             free(ctx->gs_stack[ctx->gs_top].clip_mask);

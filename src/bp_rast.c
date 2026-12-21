@@ -5022,11 +5022,9 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
         if (line_cap == 1) {
             raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                            p0.x, p0.y, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
-        } else if (line_cap == 2) {
-            raster_aa_box(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                          p0.x - half_w, p0.y - half_w, p0.x + half_w, p0.y + half_w,
-                          band_y0, band_y1, r, g, b, eff_a, bm);
         }
+        /* Butt and square caps leave no mark on a zero-length subpath
+         * (ISO 32000-1 8.5.3.2). */
         return;
     }
 
@@ -5606,10 +5604,36 @@ typedef struct bp_sbatch_item {
     int by0, by1;
 } bp_sbatch_item;
 
+typedef struct bp_dot {
+    double x, y;
+} bp_dot;
+
+typedef struct bp_dot_band {
+    bp_dot *d;
+    int n, cap;
+} bp_dot_band;
+
+/* Zero-length strokes are painted as a disc the diameter of the line width
+ * (ISO 32000-1 8.5.3.2) when the cap is round. Sub-pixel discs used to pay
+ * one rasteriser call, a surface-type dispatch and a single-threaded loop per
+ * dot. Dots that share paint state (colour, alpha, clip, radius) are queued
+ * in row bands; each band is composited independently and in stroke order,
+ * so every pixel gets exactly the same per-dot coverage and blend as the
+ * direct raster_aa_disk call (including 8-bit rounding after each dot). */
+#define BP_DOT_MAX_RADIUS 0.5
+#define BP_DOT_BAND_H 32
+#define BP_DOT_MAX_PENDING (1 << 19)
+
 typedef struct bp_sbatch {
     bp_sbatch_item *items;
     int len;
     int cap;
+    bp_dot_band *dbands;
+    int nbands;
+    int dtot;
+    const uint8_t *dclip;
+    double drad;
+    float dr, dg, db, da;
 } bp_sbatch;
 
 static inline void bp_sbatch_blend_span_f32(float * restrict dst, int n,
@@ -5857,6 +5881,162 @@ static void *bp_sbatch_worker(void *arg) {
     return NULL;
 }
 
+typedef struct bp_dot_job {
+    bp_surface *surf;
+    bp_dot_band *band;
+    int y0, y1;
+    double rad;
+    float r, g, b, a;
+    const uint8_t *clip;
+} bp_dot_job;
+
+/* Composite one row band of queued zero-length dots. The per-pixel maths is
+ * raster_aa_disk + stroke_put_px for an opaque straight RGBA8 surface with
+ * normal blending, which is the only surface that reaches the dot queue. */
+static void *bp_dot_worker(void *arg) {
+    const bp_dot_job *j = (const bp_dot_job *)arg;
+    const bp_dot_band *band = j->band;
+    const int w = j->surf->w;
+    const int y0 = j->y0, y1 = j->y1;
+    if (band->n <= 0 || y1 <= y0 || w <= 0) return NULL;
+    uint8_t *dst = j->surf->rgba8_direct + (size_t)y0 * (size_t)w * 4u;
+    const double rad = j->rad;
+    const float r = j->r, g = j->g, b = j->b, eff_a = j->a;
+    const uint8_t *clip = j->clip;
+    for (int i = 0; i < band->n; i++) {
+        const double cx = band->d[i].x, cy = band->d[i].y;
+        int bx0 = (int)floor(cx - rad - 1.0);
+        int bx1 = (int)ceil(cx + rad + 1.0);
+        int by0 = (int)floor(cy - rad - 1.0);
+        int by1 = (int)ceil(cy + rad + 1.0);
+        if (bx0 < 0) bx0 = 0;
+        if (bx1 > w) bx1 = w;
+        if (by0 < y0) by0 = y0;
+        if (by1 > y1) by1 = y1;
+        for (int py = by0; py < by1; py++) {
+            double dy = ((double)py + 0.5) - cy;
+            uint8_t *drow = dst + (size_t)(py - y0) * (size_t)w * 4u;
+            const uint8_t *crow = clip ? clip + (size_t)py * (size_t)w : NULL;
+            for (int px = bx0; px < bx1; px++) {
+                double dx = ((double)px + 0.5) - cx;
+                double sd = hypot(dx, dy) - rad;
+                float cov = (float)bp_clampd(0.5 - sd, 0.0, 1.0);
+                if (cov > 1e-6f) {
+                    if (crow && !crow[px]) continue;
+                    composite_straight_px_u8(drow + (size_t)px * 4u, r, g, b, eff_a * cov, BP_BM_NORMAL);
+                }
+            }
+        }
+    }
+    return NULL;
+}
+
+static void bp_dot_flush(bp_surface *surf, bp_sbatch *sb, int num_threads) {
+    (void)num_threads;
+    if (!sb || sb->dtot <= 0) return;
+    sb->dtot = 0;
+    if (!surf || !surf->rgba8_direct || !surf->all_opaque || surf->rgba || surf->rgba16 ||
+        surf->premul || !sb->dbands) {
+        return;
+    }
+    bp_dot_job jobs[64];
+    int nj = 0;
+    for (int bnd = 0; bnd < sb->nbands; bnd++) {
+        bp_dot_band *bd = &sb->dbands[bnd];
+        if (bd->n <= 0) continue;
+        int y0 = bnd * BP_DOT_BAND_H, y1 = y0 + BP_DOT_BAND_H;
+        if (y1 > surf->h) y1 = surf->h;
+        if (y0 >= y1) { bd->n = 0; continue; }
+        jobs[nj++] = (bp_dot_job){surf, bd, y0, y1, sb->drad, sb->dr, sb->dg, sb->db, sb->da, sb->dclip};
+        if (nj == (int)(sizeof(jobs) / sizeof(jobs[0]))) {
+            bp_pool_run_range(nj, bp_dot_worker, jobs, sizeof(jobs[0]));
+            for (int k = 0; k < nj; k++) {
+                bp_dot_band *bdk = jobs[k].band;
+                bdk->n = 0;
+                /* Release the large per-band buffers: peak occupancy moves
+                 * from band to band as dots of different zones are queued. */
+                if (bdk->cap > 1024) { free(bdk->d); bdk->d = NULL; bdk->cap = 0; }
+            }
+            nj = 0;
+        }
+    }
+    if (nj > 0) {
+        bp_pool_run_range(nj, bp_dot_worker, jobs, sizeof(jobs[0]));
+        for (int k = 0; k < nj; k++) {
+            bp_dot_band *bdk = jobs[k].band;
+            bdk->n = 0;
+            if (bdk->cap > 1024) { free(bdk->d); bdk->d = NULL; bdk->cap = 0; }
+        }
+    }
+}
+
+static void bp_dot_push(bp_surface *surf, double cx, double cy, double rad,
+                        float r, float g, float b, float a, const uint8_t *clip_mask,
+                        int num_threads) {
+    if (!(rad > 0.0) || rad >= BP_DOT_MAX_RADIUS ||
+        cx + rad <= 0.0 || cx - rad >= (double)surf->w ||
+        cy + rad <= 0.0 || cy - rad >= (double)surf->h) return;
+    bp_sbatch *sb = (bp_sbatch *)surf->sbatch;
+    if (!sb) {
+        sb = (bp_sbatch *)calloc(1, sizeof(bp_sbatch));
+        if (!sb) {
+            raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, cx, cy, rad, 0, surf->h, r, g, b, a, BP_BM_NORMAL);
+            return;
+        }
+        surf->sbatch = sb;
+    }
+    if (num_threads > surf->sbatch_threads) surf->sbatch_threads = num_threads;
+    /* Segments and dots never coexist: strokes are painted in call order. */
+    if (sb->len > 0) bp_surface_flush_sbatch(surf, num_threads);
+    if (sb->dtot >= BP_DOT_MAX_PENDING) bp_dot_flush(surf, sb, num_threads);
+    if (sb->dtot == 0 || sb->dclip != clip_mask || sb->drad != rad ||
+        sb->dr != r || sb->dg != g || sb->db != b || sb->da != a) {
+        if (sb->dtot > 0) bp_dot_flush(surf, sb, num_threads);
+        if (!sb->dbands) {
+            sb->nbands = (surf->h + BP_DOT_BAND_H - 1) / BP_DOT_BAND_H;
+            sb->dbands = (bp_dot_band *)calloc((size_t)sb->nbands, sizeof(bp_dot_band));
+            if (!sb->dbands) {
+                raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, cx, cy, rad, 0, surf->h, r, g, b, a, BP_BM_NORMAL);
+                return;
+            }
+        }
+        sb->dclip = clip_mask;
+        sb->drad = rad;
+        sb->dr = r; sb->dg = g; sb->db = b; sb->da = a;
+    }
+    /* Rows this disc can touch (the analytic disc kernel has radius rad + 1). */
+    int ylo = (int)floor(cy - rad - 1.0), yhi = (int)ceil(cy + rad + 1.0) - 1;
+    if (ylo < 0) ylo = 0;
+    if (yhi >= surf->h) yhi = surf->h - 1;
+    if (ylo > yhi) return;
+    int b0 = ylo / BP_DOT_BAND_H, b1 = yhi / BP_DOT_BAND_H;
+    bp_dot dot = {cx, cy};
+    for (int bi = b0; bi <= b1; bi++) {
+        bp_dot_band *bd = &sb->dbands[bi];
+        if (bd->n >= bd->cap) {
+            int ncap = bd->cap ? (bd->cap * 2) : 64;
+            bp_dot *nd = (bp_dot *)realloc(bd->d, (size_t)ncap * sizeof(bp_dot));
+            if (!nd) {
+                /* Keep paint order exact: flush pending same-paint dots, then retry once. */
+                bp_dot_flush(surf, sb, num_threads);
+                nd = (bp_dot *)realloc(bd->d, (size_t)ncap * sizeof(bp_dot));
+                if (!nd) {
+                    /* Bands before bi were already painted by the flush; draw
+                     * only the rows still pending, directly. */
+                    raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, cx, cy, rad,
+                                   bi * BP_DOT_BAND_H, surf->h, r, g, b, a, BP_BM_NORMAL);
+                    return;
+                }
+                sb->dclip = clip_mask; sb->drad = rad; sb->dr = r; sb->dg = g; sb->db = b; sb->da = a;
+            }
+            bd->d = nd;
+            bd->cap = ncap;
+        }
+        bd->d[bd->n++] = dot;
+    }
+    sb->dtot++;
+}
+
 static void bp_sbatch_push(bp_surface *surf, bp_pt p0, bp_pt p1, double half_w, int line_cap,
                            float r, float g, float b, float eff_a, int num_threads) {
     double pad = (line_cap == 2 ? half_w * 1.41421356237 : half_w) + 1.5;
@@ -5880,6 +6060,7 @@ static void bp_sbatch_push(bp_surface *surf, bp_pt p0, bp_pt p1, double half_w, 
         surf->sbatch = sb;
     }
     if (num_threads > surf->sbatch_threads) surf->sbatch_threads = num_threads;
+    if (sb->dtot > 0) bp_dot_flush(surf, sb, num_threads);
     if (sb->len >= sb->cap) {
         int ncap = sb->cap ? (sb->cap * 2) : 64;
         bp_sbatch_item *ni = (bp_sbatch_item *)realloc(sb->items, (size_t)ncap * sizeof(bp_sbatch_item));
@@ -5898,6 +6079,7 @@ static void bp_sbatch_push(bp_surface *surf, bp_pt p0, bp_pt p1, double half_w, 
 void bp_surface_flush_sbatch(bp_surface *surf, int num_threads) {
     if (!surf || !surf->sbatch) return;
     bp_sbatch *sb = (bp_sbatch *)surf->sbatch;
+    if (sb->dtot > 0) bp_dot_flush(surf, sb, num_threads);
     int n = sb->len;
     if (n <= 0) return;
     /* Detach length first to prevent re-entrancy */
@@ -5957,8 +6139,74 @@ void bp_surface_free_sbatch(bp_surface *surf) {
     bp_surface_flush_sbatch(surf, surf->sbatch_threads);
     bp_sbatch *sb = (bp_sbatch *)surf->sbatch;
     free(sb->items);
+    if (sb->dbands) {
+        for (int b = 0; b < sb->nbands; b++) free(sb->dbands[b].d);
+        free(sb->dbands);
+    }
     free(sb);
     surf->sbatch = NULL;
+}
+
+/* Zero-length path stroke. ISO 32000-1 8.5.3.2: a degenerate subpath (one
+ * point) is painted as a disc the diameter of the line width with a round
+ * cap, and paints nothing with butt or square caps. For sub-pixel diameters
+ * the disc is folded into the area-LOD dot batch; larger discs go straight
+ * to the analytic disc rasterizer. */
+void bp_rast_dot_stroke(double ux, double uy, bp_mat ctm,
+                        double line_width, int line_cap,
+                        const double *dash_arr, int dash_len,
+                        float r, float g, float b, float a, bp_blend_mode bm,
+                        const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    if (!surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0 ||
+        a <= 1e-7f || line_cap != 1) {
+        return;
+    }
+    double scale = bp_mat_scale(ctm);
+    if (scale < 1e-12) scale = 1e-12;
+    double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
+    double rad = 0.5 * lw_px;
+    if (!(rad > 0.0) || !isfinite(rad)) return;
+    float eff_a = a;
+    if (dash_arr && dash_len > 0) {
+        double P = 0.0;
+        for (int i = 0; i < dash_len; i++) {
+            if (dash_arr[i] > 0.0) P += dash_arr[i];
+        }
+        if (P > 1e-12) {
+            double P_px = P * scale;
+            if (P_px < 0.25) {
+                /* Sub-pixel dash collapse: same uniform duty rule as full strokes. */
+                double duty;
+                if (dash_len % 2 == 1) {
+                    duty = 0.5;
+                } else {
+                    double on_sum = 0.0;
+                    for (int i = 0; i < dash_len; i += 2) {
+                        if (dash_arr[i] > 0.0) on_sum += dash_arr[i];
+                    }
+                    duty = on_sum / P;
+                }
+                eff_a *= (float)bp_clampd(duty, 0.0, 1.0);
+            } else {
+                return; /* a dashed zero-length segment produces no dabs */
+            }
+        }
+    }
+    if (eff_a <= 1e-6f) return;
+    double dx, dy;
+    bp_mat_apply(ctm, ux, uy, &dx, &dy);
+    if (rad < BP_DOT_MAX_RADIUS) {
+        if (!surf->rgba && !surf->rgba16 && !surf->premul && surf->rgba8_direct &&
+            surf->all_opaque && bm == BP_BM_NORMAL) {
+            bp_dot_push(surf, dx, dy, rad, r, g, b, eff_a, clip_mask, num_threads);
+            return;
+        }
+        if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
+        raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, dx, dy, rad, 0, surf->h, r, g, b, eff_a, bm);
+        return;
+    }
+    if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
+    raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, dx, dy, rad, 0, surf->h, r, g, b, eff_a, bm);
 }
 
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
@@ -5969,6 +6217,25 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     if (!path || path->sub_len == 0 || !surf || (!surf->rgba && !surf->rgba8_direct) ||
         surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
         return;
+    }
+
+    /* A lone degenerate subpath (zero-length line or closed single point). */
+    if (path->sub_len == 1) {
+        const bp_subpath *sub0 = &path->subs[0];
+        int cnt0 = BP_SUB_COUNT(sub0);
+        if (cnt0 == 2) {
+            const bp_pt *q = &path->pts[sub0->start];
+            if (q[0].x == q[1].x && q[0].y == q[1].y) {
+                bp_rast_dot_stroke(q[0].x, q[0].y, ctm, line_width, line_cap, dash_arr, dash_len,
+                                   r, g, b, a, bm, clip_mask, surf, num_threads);
+                return;
+            }
+        } else if (cnt0 == 1 && BP_SUB_CLOSED(sub0)) {
+            const bp_pt *q = &path->pts[sub0->start];
+            bp_rast_dot_stroke(q[0].x, q[0].y, ctm, line_width, line_cap, dash_arr, dash_len,
+                               r, g, b, a, bm, clip_mask, surf, num_threads);
+            return;
+        }
     }
 
     double scale = bp_mat_scale(ctm);
