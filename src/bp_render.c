@@ -6564,6 +6564,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     }
 }
 
+static bool bp_page_quad(const double *v, bp_mat m, int w, int h);
+
 static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t len) {
     if (!buf || len == 0) return;
     const uint8_t *p = buf;
@@ -6590,12 +6592,21 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
                     bp_clip_aa_destroy(ctx->aa);
                     ctx->aa = NULL;
                 }
-            } else if (rop == BP_OP1('f') || rop == BP_OP1('F') || rop == BP_OP2('f', '*')) {
+            } else if (!ctx->oc.skip && (rop == BP_OP1('f') || rop == BP_OP1('F') || rop == BP_OP2('f', '*'))) {
                 bool full = false;
-                if (ctx->rbatch.len == 1 && ctx->pending_clip == 0) {
-                    float rx0, ry0, rx1, ry1;
-                    bp_rect_batch_get(&ctx->rbatch, 0, &rx0, &ry0, &rx1, &ry1);
-                    full = rx0 <= 0 && ry0 <= 0 && rx1 >= ctx->surf->w && ry1 >= ctx->surf->h;
+                if (ctx->pending_clip == 0) {
+                    if (ctx->rbatch.len == 1 && !ctx->stag_n && !ctx->path.pt_len) {
+                        float rx0, ry0, rx1, ry1;
+                        bp_rect_batch_get(&ctx->rbatch, 0, &rx0, &ry0, &rx1, &ry1);
+                        full = rx0 <= 0 && ry0 <= 0 && rx1 >= ctx->surf->w && ry1 >= ctx->surf->h;
+                    } else if (!ctx->rbatch.len && !ctx->path.pt_len && ctx->stag_n == 4 && !ctx->stag_closed) {
+                        double qv[8];
+                        for (int q = 0; q < 4; q++) {
+                            qv[2*q] = ctx->stag_x[q];
+                            qv[2*q+1] = ctx->stag_y[q];
+                        }
+                        full = bp_page_quad(qv, rgs->ctm, ctx->surf->w, ctx->surf->h);
+                    }
                 }
                 if (!full) {
                     if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -6606,12 +6617,23 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
                                bx0 <= 0 && by0 <= 0 && bx1 >= ctx->surf->w && by1 >= ctx->surf->h;
                     }
                 }
-                if (full) {
+                if (full && rgs->fill_cs != BP_CS_PATTERN && rgs->fill_alpha >= 1.0f &&
+                    rgs->bm == BP_BM_NORMAL && !rgs->smask_dict) {
+                    /* An opaque full-page fill covers every live sample of the
+                     * clip run: record it as the live colour and drop the
+                     * redundant paint instead of rasterising it under the
+                     * binary clip mask (same contract as the parsed path). */
                     float cf[3] = { rgs->fill_rgb[0], rgs->fill_rgb[1], rgs->fill_rgb[2] };
                     bp_clip_aa_set_color(ctx->aa, cf);
-                } else {
-                    bp_pbin_aa_finish(ctx);
+                    ctx->rbatch.len = 0;
+                    ctx->stag_n = 0;
+                    ctx->stag_closed = false;
+                    bp_path_reset(&ctx->path);
+                    n_ops = 0;
+                    if (ctx->tb.str_len || ctx->tb.arr_len) bp_tok_buf_reset(&ctx->tb);
+                    continue;
                 }
+                bp_pbin_aa_finish(ctx);
             }
         }
         bp_pbin_exec_one_op(ctx, tok.op_code, ops, n_ops, &p, end);
@@ -7275,7 +7297,39 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             if (ad != 0) break;
             continue;
         } else if (c == '<') {
-            if (p[1] == '<') return 0; /* dict: bail cleanly to sequential */
+            if (p[1] == '<') {
+                /* Inline dictionary (e.g. BDC property lists): skip the
+                 * balanced << ... >> as one complex token; the operator that
+                 * consumes it becomes a RAW_SEQ and the rest of the chunk
+                 * still replays from the parsed command list. */
+                tmp_complex = true;
+                p += 2;
+                int dd = 1;
+                while (p < fast_end && dd > 0) {
+                    uint8_t ch = *p++;
+                    if (ch == '<') {
+                        if (p < fast_end && *p == '<') { dd++; p++; }
+                        else {
+                            while (p < fast_end && *p != '>') p++;
+                            if (p < fast_end) p++;
+                        }
+                    } else if (ch == '>') {
+                        if (p < fast_end && *p == '>') { dd--; p++; }
+                    } else if (ch == '(') {
+                        int dp = 1;
+                        while (p < fast_end && dp > 0) {
+                            uint8_t sc = *p++;
+                            if (sc == '\\') { if (p < fast_end) p++; }
+                            else if (sc == '(') dp++;
+                            else if (sc == ')') dp--;
+                        }
+                    } else if (ch == '%') {
+                        while (p < fast_end && *p != '\n' && *p != '\r') p++;
+                    }
+                }
+                if (dd != 0) break;
+                continue;
+            }
             tmp_complex = true;
             p++;
             while (p < fast_end && *p != '>') p++;
@@ -7467,11 +7521,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             /* An even-odd fill of a full-page quad is the same opaque paint as
              * f/F here (a quad has one winding whatever the fill rule), and it
              * must keep the pending clip run alive rather than flush it early. */
-            bool quad_staged = fstar && !ctx->rbatch.len &&
-                ((ctx->path.pt_len == 4 && !ctx->stag_n) ||
-                 (ctx->stag_n == 4 && !ctx->path.pt_len));
+            bool quad_staged = !ctx->rbatch.len &&
+                ((ctx->stag_n == 4 && !ctx->path.pt_len) ||
+                 (fstar && ctx->path.pt_len == 4 && !ctx->stag_n));
             bool empty_path = !ctx->stag_n && !ctx->path.pt_len;
-            if (rows && !ctx->pending_clip && gs->fill_cs != BP_CS_PATTERN &&
+            bool opaque_fill = gs->fill_alpha >= 1.0f && gs->bm == BP_BM_NORMAL && !gs->smask_dict;
+            if (rows && !ctx->pending_clip && gs->fill_cs != BP_CS_PATTERN && opaque_fill &&
                 (plain_fill || fstar) && (empty_path || quad_staged)) {
                 bool full = false;
                 if (simple && ctx->rbatch.len == 1) {
