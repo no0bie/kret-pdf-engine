@@ -48,6 +48,181 @@ whose versions are recorded in the report manifest too.
 `worker.py` and `metrics.py` are resolved as `run.py` siblings. Progress goes
 to stderr; stdout is reserved for `--plan-only` JSON and `--help`.
 
+## Paired Apple Silicon comparison (main vs feat/manuals)
+
+`mac_pair.py` is a one-command wrapper around the unchanged `run.py`, `worker.py`
+and `metrics.py` harness. It exports clean snapshots of two git refs with
+`git archive` (uncommitted files and the index are never read), builds each
+snapshot natively, runs the same unmodified harness against both libraries on
+the same cached corpus, and pairs the two raw reports page by page. It never
+downloads PDFs, never edits the repository or its git state, and never re-times
+a worker.
+
+Requirements on the Mac:
+
+- Native Apple Silicon macOS with an arm64 Python 3.10 or newer (the same
+  requirement as `run.py`). Use a native `python3` from `PATH`; for example
+  Homebrew's `/opt/homebrew/bin/python3` is arm64, while an Intel Homebrew
+  prefix is not.
+- Xcode Command Line Tools for `git`, `make`, `cc` and `ar`, and Poppler for
+  `pdfinfo`, `pdftoppm` and `pdftotext`: `xcode-select --install` and
+  `brew install poppler`.
+- The cached corpus already present at
+  `bench/manuals/corpus/{electronics,equipment,technical}` (from
+  `v2/fetch_v2.py --offline`, see `v2/README.md`), or explicit `--corpus DIR`
+  arguments. A missing or incomplete cached corpus is an error, never a
+  download.
+
+On the M3, from the repository root (on-device, offline, full 100-document and
+1000-page run; if a local ref is absent, pass an existing one such as
+`origin/main` with `--base-ref` or `--cand-ref`):
+
+```sh
+arch -arm64 python3 bench/manuals/mac_pair.py
+```
+
+`arch -arm64` keeps a universal launcher from falling back to Rosetta. The
+script checks the architecture itself before doing any work: it reads
+`hw.optional.arm64`, the process-local `sysctl.proc_translated`, `hw.memsize`
+and `machdep.cpu.brand_string` in-process through `sysctlbyname(3)` from
+`ctypes`, with a `sysctl` CLI fallback that never trusts a child process's
+translation flag, and it inspects the Mach-O slices of the running Python
+executable. It refuses Rosetta (`sysctl.proc_translated` is 1, or the reported
+machine is x86_64 on Apple Silicon, which also covers a missing flag), Intel
+Macs, and x86_64-only Python builds. A built library without an
+arm64 Mach-O slice is also refused. On Linux only `--smoke` is allowed.
+
+Check the whole pipeline quickly, on the Mac or on Linux:
+
+```sh
+python3 bench/manuals/mac_pair.py --smoke
+```
+
+`--smoke` uses a deterministic generated fixture instead of the cached corpus:
+two documents, five pages, still snapshotted from both git refs and built from
+each clean snapshot, still run through the unmodified harness. It is a pipeline
+check only. Its pages are synthetic and its timings, memory and quality numbers
+are not results for the M3 or for the real corpus; no M3 results are checked in
+with this tool.
+
+What a run does:
+
+- Default refs are `main` (baseline) and `feat/manuals` (candidate); override
+  with `--base-ref` and `--cand-ref`. Each ref is resolved to a commit and
+  exported with `git archive --format=tar <commit>` into
+  `<out>/work/snapshots/{baseline,candidate}`. Archive members are validated;
+  links and device nodes are rejected. The snapshot is what gets built and
+  measured, so dirty, staged or untracked working-tree files cannot leak in.
+- Each snapshot is built separately with `make` and its `shared` target. The
+  build environment drops `CC`, `CFLAGS`, `ARCH_FLAGS`, `LDFLAGS`,
+  `BUILD_DIR`, `MAKEFLAGS`, `MAKELEVEL`, `LD_PRELOAD` and `DYLD_*`, so both
+  sides use that snapshot Makefile's native defaults. The library is checked
+  to exist and, on macOS, to contain an arm64 slice. The benchmark run
+  environment drops `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`,
+  `DYLD_FORCE_FLAT_NAMESPACE` and `BP_MANUAL_RENDER_ONLY`.
+- Both runs use `run.py`, `worker.py` and `metrics.py` from the candidate clean
+  snapshot, unmodified. Each run gets its own freshly built library, the same
+  corpus roots in the same order, and the same options. Full defaults are
+  `--target-docs 100 --target-pages 1000 --seed 2026 --page-allocation even
+  --jobs 1 --metrics-jobs 4 --timeout 300 --kill-grace 5`; `--smoke` fixes 2
+  documents, 5 pages and 2 metrics jobs. `--jobs 1` is the default because
+  parallel workers share CPU and memory bandwidth and blur latency percentiles.
+  `--jobs`, `--metrics-jobs`, `--timeout`, `--kill-grace`, `--seed`,
+  `--target-docs`, `--target-pages`, `--page-allocation` and `--build-jobs` are
+  available; the smoke target sizes are fixed.
+- No network path is invoked. Only the existing cached corpus (or explicit
+  `--corpus` roots) is passed to the harness, and the library is a freshly
+  built snapshot library. The raw report of each run is kept under
+  `<out>/runs/{baseline,candidate}/report.json`; the wrapper checks its
+  recorded library hash and harness hashes against the snapshot before pairing.
+
+Outputs. `<out>` defaults to `bench/manuals/results-mac-pair`, or
+`bench/manuals/results-mac-pair-smoke` with `--smoke`; use `--out DIR` to
+choose another directory:
+
+- `summary.txt` (also printed to stdout): host and architecture facts, refs,
+  lib hashes and slices, paired latency, memory and quality summaries, one
+  `[PASS]`/`[FAIL]` line per gate with measured values, and the final result.
+- `comparison.json`: schema `bestpdf-manuals-mac-pair/v1`, containing the
+  summary data plus tree ids, archive and library hashes, build commands and
+  logs, exact harness command lines, report hashes, options, gate limits and
+  the full per-gate records.
+- `work/`: archives, clean snapshots, build logs. `runs/`: raw reports and
+  harness logs for both sides.
+
+Pairing and summary:
+
+- A planned page is paired only when it is ok on both sides. Latency phases
+  (`render`, `extract`, `search`, `repeat`) and quality metrics use only those
+  paired ok pages; `open` (document `open_ms`) and per-document worker peak
+  RSS (`peak_mib`) use paired documents with at least one paired ok page.
+  Quality uses the same paired both-ok pages only.
+- Counts, mean, p50 and p95 (plus max for memory) come from the harness's own
+  `distribution()`. The summary prints p50 and p95 with absolute and
+  percentage deltas, memory adds max, and search recall is
+  `ref_found / (ref_found + ref_missed)` summed over paired pages the same way
+  the harness computes it. Reference recall is reported with its evaluated
+  query count. Extract and search latency, open latency, mean and median RSS,
+  and max RSS are reported but not gated.
+- The two raw `report.json` files are the source of truth. The wrapper only
+  checks consistency, pairs values and applies the gates below.
+
+Gates (all must pass for exit code 0):
+
+| Gate | Passes when |
+| --- | --- |
+| `plan_identical` | Both selection plans are complete; `selection_sha256`, corpus `content_sha256`, shared harness config, selected document identities, planned page set and harness hashes match across the two reports. Only `output`, `lib` and `argv` may differ. |
+| `no_new_failures` | No page that is ok in baseline fails or is missing in candidate. Pages that fail on both sides are allowed and listed as `both_not_ok`; they are excluded from latency, memory and quality. |
+| `mae_non_regression` | Paired-page MAE mean and p95 increase by at most `--mae-tolerance` (default 0.05 absolute). |
+| `cer_non_regression` | Paired-page CER mean and p95 increase by at most `--cer-tolerance` (default 0.0005 absolute). |
+| `missing_glyphs_non_regression` | Total missing glyphs and number of affected pages increase by at most `--missing-glyphs-tolerance` (default 0). |
+| `search_recall_non_regression` | Paired-page reference recall drops by at most `--recall-tolerance` (default 0.0 absolute); fails when either side has no evaluated reference queries on paired pages. |
+| `render_p50_non_regression` | Paired-page render p50 increases by at most `--max-render-p50-regression` (default 0.10, i.e. 10 percent). |
+| `render_p95_non_regression` | Paired-page render p95 increases by at most `--max-render-p95-regression` (default 0.20, i.e. 20 percent). |
+| `peak_rss_p95_non_regression` | Paired-document worker peak RSS p95 increases by at most `--max-rss-p95-regression` (default 0.10, i.e. 10 percent). |
+
+Quality tolerances are absolute and inclusive. A missing measurement fails its
+gate instead of passing silently. The gated phases are render p50/p95 and peak
+RSS p95; see `--help` for all thresholds. The two runs are sequential in the
+same invocation so both see the same machine, corpus and thermal history; keep
+the machine otherwise idle for meaningful numbers.
+
+Exit codes: `0` every gate passed; `1` comparison written to `<out>` but at
+least one gate failed (read the `[FAIL]` lines); `2` configuration,
+architecture, corpus, snapshot, build or harness error before a comparison
+exists (message on stderr, logs under `<out>` if the run got that far).
+`--force` replaces a previous output created by `mac_pair.py`; a non-empty
+directory not created by this tool is never replaced, even with `--force`.
+
+On-device workflow without network:
+
+1. From the repository root on the Mac, run
+   `arch -arm64 python3 bench/manuals/mac_pair.py --smoke` and confirm it
+   reports native arm64, not Rosetta, and `result: PASS`. This exercises both
+   snapshot builds, the harness, Poppler and the gates on synthetic pages.
+2. Confirm the cached corpus is populated (for example
+   `ls bench/manuals/corpus/electronics bench/manuals/corpus/equipment
+   bench/manuals/corpus/technical`); if it already lives elsewhere, pass each
+   directory with `--corpus DIR`.
+3. Run `arch -arm64 python3 bench/manuals/mac_pair.py`. Read
+   `<out>/summary.txt` for the paired latency and memory numbers and gate
+   results, and `<out>/comparison.json` for hashes and commands. Report what
+   this run measured on the M3; the wrapper ships no M3 numbers.
+
+Tests: `python3 bench/manuals/test_mac_pair.py` uses standard-library
+`unittest`. It covers Mach-O and ELF header parsing, native Apple Silicon,
+Rosetta, Intel and x86_64-Python refusals (with fake binaries and injected
+`sysctl` readings, no real M3 required), the Linux smoke-only policy,
+environment scrubbing, clean archive snapshots including symlink rejection and
+dirty-worktree isolation, output ownership, cached and explicit corpus
+resolution, every gate and tolerance boundary, pairing of page failures,
+formatting and CLI errors. Its last test builds a scratch git repository from
+this project's committed tree, adds a harmless committed C change, dirties the
+worktree, and runs the real `mac_pair.py --smoke` through the Makefile, C
+compiler, harness and Poppler; it is skipped only when required tools are
+missing or the architecture policy refuses a smoke run on the current
+interpreter.
+
 ## CLI reference
 
 | Option | Default | Meaning |
@@ -422,7 +597,9 @@ The coordinator is tested in three layers. `test_metrics.py` and
 `test_search_recall.py` live next to the scripts and run with
 `python3 bench/manuals/test_metrics.py` and
 `python3 bench/manuals/test_search_recall.py` (standard library `unittest`;
-Poppler/Ghostscript cases skip when those tools are missing):
+Poppler/Ghostscript cases skip when those tools are missing). The paired
+Apple Silicon wrapper has its own suite: `python3 bench/manuals/test_mac_pair.py`.
+The coordinator tests:
 
 1. Unit tests of the pure functions: stratified page selection and all
    allocation/waterfall cases, plan determinism and doc sampling, percentile
