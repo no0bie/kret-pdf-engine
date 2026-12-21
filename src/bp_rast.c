@@ -36,6 +36,80 @@
 #pragma GCC diagnostic pop
 #endif
 
+/* ==================== Background Fill Helpers ==================== */
+
+/* Fill npx RGBA8888 pixels with the 32-bit colour c.  Wide stores handle the
+ * common page-sized clear at memory bandwidth instead of 4 bytes per pixel. */
+static void bp_fill_pixels(uint8_t *dst, size_t npx, uint32_t c) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    const __m256i v = _mm256_set1_epi32((int)c);
+    for (; i + 8u <= npx; i += 8u) {
+        _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u), v);
+    }
+#else
+    uint64_t pair = ((uint64_t)c << 32) | (uint64_t)c;
+    for (; i + 2u <= npx; i += 2u) memcpy(dst + i * 4u, &pair, 8u);
+#endif
+    for (; i < npx; i++) memcpy(dst + i * 4u, &c, 4u);
+}
+
+typedef struct {
+    uint8_t *dst;
+    size_t npx;
+    uint32_t color;
+} bp_fill_task;
+
+static void *bp_fill_worker(void *arg) {
+    const bp_fill_task *t = (const bp_fill_task *)arg;
+    bp_fill_pixels(t->dst, t->npx, t->color);
+    return NULL;
+}
+
+/* Materialize a page's initial background on the first paint that needs it.
+ * A painting op which overwrites the whole surface (the usual full-page
+ * backdrop rectangle) cancels the pending fill instead, since every pixel it
+ * would have produced is replaced. */
+void bp_surface_ensure_bg(bp_surface *surf) {
+    if (!surf || !surf->pending_bg) return;
+    surf->pending_bg = false;
+    if (surf->rgba8_direct && !surf->rgba && !surf->premul) {
+        int nt = surf->pending_bg_threads;
+        /* First touch of a fresh large output is dominated by zero-page faults;
+         * a few workers already saturate that path, while oversubscribing it
+         * only adds contention. */
+        if ((size_t)surf->w * (size_t)surf->h >= (8u << 20) && nt > 2) nt = 2;
+        bp_fill_pixels_parallel(surf->rgba8_direct, (size_t)surf->w * (size_t)surf->h,
+                                surf->pending_bg_px, nt);
+    }
+}
+
+/* Fill npx pixels, splitting buffers of 16 MiB and more across the worker
+ * pool so a 4000 px zoom clears in parallel.  Smaller pages stay on the
+ * calling thread: waking workers costs more than filling 2-4 MiB, and on
+ * large buffers a handful of writers already saturates memory bandwidth
+ * (16 writers measure slower than 8).  Chunk edges are multiples of 8 px. */
+void bp_fill_pixels_parallel(uint8_t *dst, size_t npx, uint32_t c, int num_threads) {
+    int nt = num_threads > 1 ? num_threads : 1;
+    if (nt > 8) nt = 8;
+    if (nt <= 1 || npx < (size_t)4u * 1024u * 1024u) {
+        bp_fill_pixels(dst, npx, c);
+        return;
+    }
+    bp_fill_task tasks[8];
+    size_t done = 0;
+    for (int i = 0; i < nt; i++) {
+        size_t end = (i == nt - 1) ? npx : (npx * (size_t)(i + 1) / (size_t)nt) & ~(size_t)7u;
+        if (end < done) end = done;
+        tasks[i].dst = dst + done * 4u;
+        tasks[i].npx = end - done;
+        tasks[i].color = c;
+        done = end;
+    }
+    bp_pool_run_range(nt, bp_fill_worker, tasks, sizeof(tasks[0]));
+}
+
+
 /* ============================================================================
  * 1. Path Builder
  * ============================================================================ */
@@ -1623,7 +1697,8 @@ typedef struct thin_fill_shared {
     const thin_tri *tris;
     const uint32_t *ypack;
     int num_tris;
-    float *area_buf;
+    float *area_buf;   /* centreline hairlines: probabilistic coverage */
+    float *exact_buf;  /* resolved cross-section slices: exact area, or NULL */
     bp_surface *surf;
     const uint8_t *clip_mask;
     float r, g, b, a;
@@ -2237,7 +2312,17 @@ static inline void thin_raster_tri(const thin_tri * restrict tri, float * restri
         thin_raster_tri_center(tri, abuf, w, y0, y1);
 }
 
-static void thin_composite_band(const float * restrict abuf, bp_surface *surf,
+/* A slice wider than THIN_SPREAD_MIN is placed by its exact cross-section,
+ * so the area it accumulates in a pixel is real geometric coverage that must
+ * add and saturate at 1 (a solid strip of pixels is solid, whatever its
+ * shape).  The centreline model is only a sub-pixel estimate; many crossing
+ * hairlines must keep the probabilistic 1 - exp(-area) coverage. */
+static inline bool thin_tri_resolved(const thin_tri *tr) {
+    return tr->twice_area > 0.0f && tr->inradius > THIN_SPREAD_MIN;
+}
+
+static void thin_composite_band(const float * restrict abuf, const float * restrict exact_buf,
+                                bp_surface *surf,
                                 const uint8_t *clip_mask, float r, float g, float b, float a,
                                 bp_blend_mode bm, int y0, int y1) {
     const int w = surf->w;
@@ -2249,8 +2334,11 @@ static void thin_composite_band(const float * restrict abuf, bp_surface *surf,
                 for (int x = 0; x < w; x++) {
                     size_t idx = row + (size_t)x;
                     float area = abuf[idx];
-                    if (area <= 1e-6f) continue;
-                    float cov = 1.0f - expf(-area);
+                    float exact = exact_buf ? exact_buf[idx] : 0.0f;
+                    if (exact < 0.0f) exact = 0.0f;
+                    if (exact > 1.0f) exact = 1.0f;
+                    float cov = area > 1e-6f ? 1.0f - expf(-area) : 0.0f;
+                    cov = exact + (1.0f - exact) * cov;
                     if (cov > 1e-6f) {
                         composite_straight_px(&rgba[idx * 4], r, g, b, a * cov, BP_BM_NORMAL);
                     }
@@ -2263,8 +2351,11 @@ static void thin_composite_band(const float * restrict abuf, bp_surface *surf,
                 for (int x = 0; x < w; x++) {
                     size_t idx = row + (size_t)x;
                     float area = abuf[idx];
-                    if (area <= 1e-6f) continue;
-                    float cov = 1.0f - expf(-area);
+                    float exact = exact_buf ? exact_buf[idx] : 0.0f;
+                    if (exact < 0.0f) exact = 0.0f;
+                    if (exact > 1.0f) exact = 1.0f;
+                    float cov = area > 1e-6f ? 1.0f - expf(-area) : 0.0f;
+                    cov = exact + (1.0f - exact) * cov;
                     if (cov > 1e-6f) {
                         composite_straight_px_u8(&rgba8[idx * 4], r, g, b, a * cov, BP_BM_NORMAL);
                     }
@@ -2277,17 +2368,19 @@ static void thin_composite_band(const float * restrict abuf, bp_surface *surf,
             for (int x = 0; x < w; x++) {
                 size_t idx = row + (size_t)x;
                 float area = abuf[idx];
-                if (area <= 1e-6f) continue;
+                float exact = exact_buf ? exact_buf[idx] : 0.0f;
+                if (exact < 0.0f) exact = 0.0f;
+                if (exact > 1.0f) exact = 1.0f;
+                float cov = area > 1e-6f ? 1.0f - expf(-area) : 0.0f;
+                cov = exact + (1.0f - exact) * cov;
+                if (cov <= 1e-6f) continue;
                 if (clip_mask && !clip_mask[idx]) continue;
-                float cov = 1.0f - expf(-area);
-                if (cov > 1e-6f) {
-                    if (!surf->premul && surf->rgba) {
-                        composite_straight_px(&surf->rgba[idx * 4], r, g, b, a * cov, bm);
-                    } else if (!surf->premul && surf->rgba8_direct) {
-                        composite_straight_px_u8(&surf->rgba8_direct[idx * 4], r, g, b, a * cov, bm);
-                    } else {
-                        bp_composite_pixel(surf, (int)idx, r, g, b, a * cov, bm);
-                    }
+                if (!surf->premul && surf->rgba) {
+                    composite_straight_px(&surf->rgba[idx * 4], r, g, b, a * cov, bm);
+                } else if (!surf->premul && surf->rgba8_direct) {
+                    composite_straight_px_u8(&surf->rgba8_direct[idx * 4], r, g, b, a * cov, bm);
+                } else {
+                    bp_composite_pixel(surf, (int)idx, r, g, b, a * cov, bm);
                 }
             }
         }
@@ -2299,6 +2392,7 @@ static void thin_fill_band(const thin_fill_shared *sh, int y0, int y1) {
     const uint32_t * restrict ypack = sh->ypack;
     const int n_tris = sh->num_tris;
     float * restrict abuf = sh->area_buf;
+    float * restrict exact_buf = sh->exact_buf;
     const int w = sh->surf->w;
     const int y1_m1 = y1 - 1;
 
@@ -2307,9 +2401,11 @@ static void thin_fill_band(const thin_fill_shared *sh, int y0, int y1) {
         int lo = (int)(yp & 0xFFFFu);
         int hi = (int)(yp >> 16);
         if (hi < y0 || lo > y1_m1) continue;
-        thin_raster_tri(&tris[ti], abuf, w, y0, y1);
+        thin_raster_tri(&tris[ti], (exact_buf && thin_tri_resolved(&tris[ti])) ? exact_buf : abuf,
+                        w, y0, y1);
     }
-    thin_composite_band(abuf, sh->surf, sh->clip_mask, sh->r, sh->g, sh->b, sh->a, sh->bm, y0, y1);
+    thin_composite_band(abuf, exact_buf, sh->surf, sh->clip_mask, sh->r, sh->g, sh->b, sh->a, sh->bm,
+                        y0, y1);
 }
 
 static void *thin_fill_worker(void *arg) {
@@ -2357,9 +2453,23 @@ static inline bool thin_tri_accepted(const thin_tri *tr) {
 
 typedef bool (*thin_emit_fn)(void *dst, const thin_tri *tr, int w, int h);
 
-static bool thin_emit_area(void *dst, const thin_tri *tr, int w, int h) {
+typedef struct thin_stream_dst {
+    float *area;
+    float *exact;
+} thin_stream_dst;
+
+static bool thin_emit_stream(void *dst, const thin_tri *tr, int w, int h) {
+    thin_stream_dst *d = (thin_stream_dst *)dst;
     if (!thin_tri_accepted(tr)) return false;
-    thin_raster_tri(tr, (float *)dst, w, 0, h);
+    float *buf = d->area;
+    if (thin_tri_resolved(tr)) {
+        if (!d->exact) {
+            d->exact = (float *)calloc((size_t)w * (size_t)h, sizeof(float));
+            if (!d->exact) return false;
+        }
+        buf = d->exact;
+    }
+    thin_raster_tri(tr, buf, w, 0, h);
     return true;
 }
 
@@ -2578,6 +2688,7 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
     if (nt == 1) {
         bp_pt *heap_pts = NULL;
         int heap_cap = 0;
+        thin_stream_dst stream = {area_buf, NULL};
         for (int si = 0; si < path->sub_len; si++) {
             const bp_subpath *sub = &path->subs[si];
             int cnt = BP_SUB_COUNT(sub);
@@ -2591,12 +2702,12 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                 bp_pt p2 = {ctm.a * sp2.x + ctm.c * sp2.y + ctm.e, ctm.b * sp2.x + ctm.d * sp2.y + ctm.f};
                 thin_tri tr;
                 build_thin_tri(p0, p1, p2, w, h, 0.0f, &tr);
-                if (!thin_tri_accepted(&tr)) {
+                if (!thin_emit_stream(&stream, &tr, w, h)) {
+                    free(stream.exact);
                     free(heap_pts);
                     free(area_buf);
                     return false;
                 }
-                thin_raster_tri(&tr, area_buf, w, 0, h);
             } else {
                 bp_pt *dpts = stack_pts;
                 if (cnt > 64) {
@@ -2620,13 +2731,14 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                 if (cnt == 3) {
                     thin_tri tr;
                     build_thin_tri(dpts[0], dpts[1], dpts[2], w, h, 0.0f, &tr);
-                    if (!thin_tri_accepted(&tr)) {
+                    if (!thin_emit_stream(&stream, &tr, w, h)) {
+                        free(stream.exact);
                         free(heap_pts);
                         free(area_buf);
                         return false;
                     }
-                    thin_raster_tri(&tr, area_buf, w, 0, h);
-                } else if (!thin_emit_subpath(dpts, cnt, w, h, thin_emit_area, area_buf)) {
+                } else if (!thin_emit_subpath(dpts, cnt, w, h, thin_emit_stream, &stream)) {
+                    free(stream.exact);
                     free(heap_pts);
                     free(area_buf);
                     return false;
@@ -2634,7 +2746,8 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
             }
         }
         free(heap_pts);
-        thin_composite_band(area_buf, surf, clip_mask, r, g, b, a, bm, 0, h);
+        thin_composite_band(area_buf, stream.exact, surf, clip_mask, r, g, b, a, bm, 0, h);
+        free(stream.exact);
         free(area_buf);
         return true;
     }
@@ -2733,16 +2846,31 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
         }
     }
 
+    float *exact_buf = NULL;
+    for (int ti = 0; ti < total_tris; ti++) {
+        if (thin_tri_resolved(&tris[ti])) {
+            exact_buf = (float *)calloc((size_t)w * (size_t)h, sizeof(float));
+            if (!exact_buf) {
+                free(area_buf);
+                free(ypack);
+                free(tris);
+                return false;
+            }
+            break;
+        }
+    }
+
     if (nt > h) nt = h;
     int nb = (nt == 1) ? 1 : (nt * 2);
     if (nb > h / 16) nb = h / 16;
     if (nb < 1) nb = 1;
-    thin_fill_shared sh = {tris, ypack, total_tris, area_buf, surf, clip_mask, r, g, b, a, bm, nb, 0};
+    thin_fill_shared sh = {tris, ypack, total_tris, area_buf, exact_buf, surf, clip_mask, r, g, b, a, bm, nb, 0};
     if (nt == 1) {
         thin_fill_band(&sh, 0, h);
     } else {
         bp_pool_run_same(nt, thin_fill_worker, &sh);
     }
+    free(exact_buf);
     free(area_buf);
     free(ypack);
     free(tris);
@@ -3762,6 +3890,10 @@ bool bp_clip_shrink(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mas
                     bp_surface *surf, bp_clip_row *rows, const uint8_t *previous,
                     int *act_y0, int *act_y1) {
     int w = surf->w, h = surf->h, ne = 0, y0 = 0, y1 = 0, *left = NULL;
+    /* Retiring pixels with `previous` writes rgba8_direct; a deferred page
+       background must be materialized first or those writes are overwritten
+       by the later backfill. */
+    if (previous) bp_surface_ensure_bg(surf);
     int A0 = *act_y0, A1 = *act_y1;
     if (A0 < 0) A0 = 0;
     if (A1 > h) A1 = h;

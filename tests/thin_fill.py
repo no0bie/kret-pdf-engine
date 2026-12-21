@@ -12,11 +12,10 @@ used as a reference.
     Two 20-triangle bridged chains (80-vertex subpaths, one subpath each) and
     128 hairline triangles (base 0.08 px, length 20 px) on a 256x256 page, so
     the thin-fill gate sees a thin average.  The expected coverage per pixel
-    is the exact area of the drawn triangles clipped to that pixel, turned
-    into ink by the fast path's 1 - exp(-area) coverage model.  Before the
-    per-triangle bound in the thin fill, fan triangulation of the bridged
-    subpath added the bridges' signed area as if it were solid, filling the
-    chain with spurious ink.
+    is the exact area of the drawn triangles clipped to that pixel, clamped
+    to 1.  Before the per-triangle bound in the thin fill, fan triangulation
+    of the bridged subpath added the bridges' signed area as if it were
+    solid, filling the chain with spurious ink.
 
   mixed_wide_and_long_thin
     Thirty-two long bridged thin chains, thirty-two genuinely wide triangles
@@ -26,6 +25,16 @@ used as a reference.
     out as ordinary antialiased geometry (clamped exact pixel coverage).  A
     slice-per-column thin rasterizer cannot distribute a wide triangle and
     left it heavily corrupted instead of declining the path.
+
+  resolved_strips_solid_and_striped
+    One path whose first subpaths are sub-pixel hairlines (so the gate sends
+    the whole path to the thin fill) followed by 80 one-pixel-wide strips
+    that touch column by column and 20 one-pixel strips every other column,
+    all pixel-aligned on a 160x128 page.  The touching strips must come out
+    solid and the striped ones at half coverage: cross-section-resolved
+    slices add their exact area and saturate at 1, while only the centreline
+    hairlines use the probabilistic 1 - exp(-area) model.  Applying that
+    model to the resolved slices gave 0.63 and 0.32 instead of 1 and 0.5.
 
 Exit status is 0 only when every check passes.
 """
@@ -276,7 +285,7 @@ def build_bridged_case():
                     continue
                 area += pixel_area(t, px, py)
             if area > 1e-9:
-                cov = 1.0 - math.exp(-area)
+                cov = 1.0 if area > 1.0 else area
                 expected[py * w + px] = tuple(expected_color(cov, INK))
     return pdf, w, h, expected
 
@@ -318,6 +327,47 @@ def build_mixed_case():
 
 
 # ----------------------------------------------------------------------------
+# Case 3: resolved one-pixel strips beside gate-dominating hairlines
+# ----------------------------------------------------------------------------
+
+STRIP_REGION = (6, 14, 146, 112)
+
+
+def build_resolved_strips_case():
+    w, h = 160, 128
+    # Hairlines first so the gate samples them and accepts the path as thin.
+    hairs = [tri(6.0 + (i % 24) * 5.0, 118.5 + (i // 24) * 3.0, 3.0, 0.02, 0.0)
+             for i in range(96)]
+    solid = [((x, 18.0), (x + 1.0, 18.0), (x + 1.0, 98.0), (x, 98.0)) for x in range(10, 90)]
+    striped = [((x, 18.0), (x + 1.0, 18.0), (x + 1.0, 98.0), (x, 98.0))
+               for x in range(100, 140, 2)]
+    content = "%.3f %.3f %.3f rg\n" % INK
+    content += "".join(path_tri(t) for t in hairs)
+    for quad in solid + striped:
+        content += "%.3f %.3f m %.3f %.3f l %.3f %.3f l %.3f %.3f l h\n" % (
+            quad[0][0], quad[0][1], quad[1][0], quad[1][1],
+            quad[2][0], quad[2][1], quad[3][0], quad[3][1])
+    content += "f\n"
+    pdf = make_pdf(content, w, h)
+
+    img_quads = [to_image(quad, h) for quad in solid + striped]
+    boxes = [(bbox(q), q) for q in img_quads]
+    x0, y0, x1, y1 = STRIP_REGION
+    expected = [(255, 255, 255)] * (w * h)
+    for py in range(y0, y1):
+        for px in range(x0, x1):
+            area = 0.0
+            for (bx0, by0, bx1, by1), q in boxes:
+                if px + 1 <= bx0 or px >= bx1 or py + 1 <= by0 or py >= by1:
+                    continue
+                area += pixel_area(q, px, py)
+            cov = 1.0 if area > 1.0 else area
+            if cov > 1e-9:
+                expected[py * w + px] = tuple(expected_color(cov, INK))
+    return pdf, w, h, expected
+
+
+# ----------------------------------------------------------------------------
 # Runner
 # ----------------------------------------------------------------------------
 
@@ -349,12 +399,20 @@ def main(argv=None):
     pdf, w, h, expected = build_mixed_case()
     run_mixed(engine, rep, "mixed_wide_and_long_thin", pdf, w, h, expected)
 
+    pdf, w, h, expected = build_resolved_strips_case()
+    run_region(engine, rep, "resolved_strips_solid_and_striped", pdf, w, h, expected,
+               STRIP_REGION)
+
     print("%d checks passed, %d failed" % (rep.passed, rep.failed))
     return 1 if rep.failed else 0
 
 
 def run_mixed(engine, rep, name, pdf, w, h, expected):
-    x0, y0, x1, y1 = 0, 94, 301, 229
+    run_region(engine, rep, name, pdf, w, h, expected, (0, 94, 301, 229))
+
+
+def run_region(engine, rep, name, pdf, w, h, expected, region):
+    x0, y0, x1, y1 = region
     for nt, tag in ((1, "serial"), (4, "threads=4")):
         raw = bytearray(engine.render_memory(pdf, w, h, num_threads=nt))
         exp = list(expected)

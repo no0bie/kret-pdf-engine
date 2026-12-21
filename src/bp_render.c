@@ -799,80 +799,7 @@ static bool bp_form_bbox_screen_bounds(bp_doc *doc, bp_arena *arena, const bp_va
 }
 
 
-/* ==================== Pixel Fill / Premultiply Helpers ==================== */
-
-/* Fill npx RGBA8888 pixels with the 32-bit colour c.  Wide stores handle the
- * common page-sized clear at memory bandwidth instead of 4 bytes per pixel. */
-static void bp_fill_pixels(uint8_t *dst, size_t npx, uint32_t c) {
-    size_t i = 0;
-#if defined(__AVX2__)
-    const __m256i v = _mm256_set1_epi32((int)c);
-    for (; i + 8u <= npx; i += 8u) {
-        _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u), v);
-    }
-#else
-    uint64_t pair = ((uint64_t)c << 32) | (uint64_t)c;
-    for (; i + 2u <= npx; i += 2u) memcpy(dst + i * 4u, &pair, 8u);
-#endif
-    for (; i < npx; i++) memcpy(dst + i * 4u, &c, 4u);
-}
-
-typedef struct {
-    uint8_t *dst;
-    size_t npx;
-    uint32_t color;
-} bp_fill_task;
-
-static void *bp_fill_worker(void *arg) {
-    const bp_fill_task *t = (const bp_fill_task *)arg;
-    bp_fill_pixels(t->dst, t->npx, t->color);
-    return NULL;
-}
-
-static void bp_fill_pixels_parallel(uint8_t *dst, size_t npx, uint32_t c, int num_threads);
-
-/* Materialize a page's initial background on the first paint that needs it.
- * A painting op which overwrites the whole surface (the usual full-page
- * backdrop rectangle) cancels the pending fill instead, since every pixel it
- * would have produced is replaced. */
-void bp_surface_ensure_bg(bp_surface *surf) {
-    if (!surf || !surf->pending_bg) return;
-    surf->pending_bg = false;
-    if (surf->rgba8_direct && !surf->rgba && !surf->premul) {
-        int nt = surf->pending_bg_threads;
-        /* First touch of a fresh large output is dominated by zero-page faults;
-         * a few workers already saturate that path, while oversubscribing it
-         * only adds contention. */
-        if ((size_t)surf->w * (size_t)surf->h >= (8u << 20) && nt > 2) nt = 2;
-        bp_fill_pixels_parallel(surf->rgba8_direct, (size_t)surf->w * (size_t)surf->h,
-                                surf->pending_bg_px, nt);
-    }
-}
-
-/* Fill npx pixels, splitting buffers of 16 MiB and more across the worker
- * pool so a 4000 px zoom clears in parallel.  Smaller pages stay on the
- * calling thread: waking workers costs more than filling 2-4 MiB, and on
- * large buffers a handful of writers already saturates memory bandwidth
- * (16 writers measure slower than 8).  Chunk edges are multiples of 8 px. */
-static void bp_fill_pixels_parallel(uint8_t *dst, size_t npx, uint32_t c, int num_threads) {
-    int nt = num_threads > 1 ? num_threads : 1;
-    if (nt > 8) nt = 8;
-    if (nt <= 1 || npx < (size_t)4u * 1024u * 1024u) {
-        bp_fill_pixels(dst, npx, c);
-        return;
-    }
-    bp_fill_task tasks[8];
-    size_t done = 0;
-    for (int i = 0; i < nt; i++) {
-        size_t end = (i == nt - 1) ? npx : (npx * (size_t)(i + 1) / (size_t)nt) & ~(size_t)7u;
-        if (end < done) end = done;
-        tasks[i].dst = dst + done * 4u;
-        tasks[i].npx = end - done;
-        tasks[i].color = c;
-        done = end;
-    }
-    bp_pool_run_range(nt, bp_fill_worker, tasks, sizeof(tasks[0]));
-}
+/* ==================== Pixel Premultiply Helpers ==================== */
 
 /* Premultiply cw*ch RGBA8888 pixels by alpha in place, rounding exactly like
  * (v * a + 127) / 255.  Fully opaque vectors are skipped a chunk of eight at
@@ -6663,7 +6590,7 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
                     bp_clip_aa_destroy(ctx->aa);
                     ctx->aa = NULL;
                 }
-            } else if (rop == BP_OP1('f') || rop == BP_OP1('F')) {
+            } else if (rop == BP_OP1('f') || rop == BP_OP1('F') || rop == BP_OP2('f', '*')) {
                 bool full = false;
                 if (ctx->rbatch.len == 1 && ctx->pending_clip == 0) {
                     float rx0, ry0, rx1, ry1;
@@ -7468,6 +7395,18 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 continue;
             }
             if (ctx->oc.skip > 0) continue;
+        } else {
+            uint32_t ocop = cmd->op_code;
+            /* /Name << /Lang (es) >> BDC reaches us as a raw sequence: it is
+             * marked content, not a paint, so execute it without retiring the
+             * pending clip run. */
+            if (ocop == BP_OP3('B', 'M', 'C') || ocop == BP_OP3('B', 'D', 'C') ||
+                ocop == BP_OP3('E', 'M', 'C')) {
+                bp_pbin_exec_raw_slice(ctx, raw + cmd->str_off, cmd->str_len);
+                BP_PBIN_REFRESH_GS();
+                continue;
+            }
+            if (ctx->oc.skip > 0) continue;
         }
         /* The 'n' fast path can intersect the clip mask in place: settle queued
          * zero-length strokes that reference the mask before it changes. */
@@ -7479,8 +7418,14 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bool safe = simple && (op == BP_OP1('m') || op == BP_OP1('l') || op == BP_OP1('c') ||
                 op == BP_OP1('v') || op == BP_OP1('y') || op == BP_OP1('h') || op == BP_OP1('W') ||
                 op == BP_OP2('W','*') || op == BP_OP2('r','e') || op == BP_OP2('r','g') || op == BP_OP1('g'));
-            safe |= (kind == BP_PBIN_NAME && op == BP_OP2('c','s')) ||
-                    (simple && (op == BP_OP2('s','c') || op == BP_OP3('s','c','n')));
+            safe |= (kind == BP_PBIN_NAME && (op == BP_OP2('c','s') || op == BP_OP2('r','i'))) ||
+                    (simple && (op == BP_OP2('s','c') || op == BP_OP3('s','c','n') ||
+                                op == BP_OP1('q') || op == BP_OP1('Q') || op == BP_OP2('c','m')));
+            /* Q restoring a different clip mask changes which pixels a pending
+             * clip run retires; only a neutral Q may stay inside the run. */
+            if (op == BP_OP1('Q') && (ctx->gs_top <= 0 ||
+                ctx->gs_stack[ctx->gs_top - 1].clip_mask != gs->clip_mask))
+                safe = false;
             if (simple && op == BP_OP1('n') && ctx->pending_clip && ctx->path.pt_len &&
                 !ctx->stag_n && !ctx->rbatch.len && gs->fill_alpha == 1 && !gs->smask_dict &&
                 gs->bm == BP_BM_NORMAL && sw_i > 1 && sh_i > 1 && sh_i <= 65536 &&
@@ -7517,8 +7462,17 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     continue;
                 }
             }
-            if (rows && !ctx->pending_clip && !ctx->stag_n && !ctx->path.pt_len &&
-                gs->fill_cs != BP_CS_PATTERN && (op == BP_OP1('f') || op == BP_OP1('F'))) {
+            bool fstar = (op == BP_OP2('f', '*'));
+            bool plain_fill = (op == BP_OP1('f') || op == BP_OP1('F'));
+            /* An even-odd fill of a full-page quad is the same opaque paint as
+             * f/F here (a quad has one winding whatever the fill rule), and it
+             * must keep the pending clip run alive rather than flush it early. */
+            bool quad_staged = fstar && !ctx->rbatch.len &&
+                ((ctx->path.pt_len == 4 && !ctx->stag_n) ||
+                 (ctx->stag_n == 4 && !ctx->path.pt_len));
+            bool empty_path = !ctx->stag_n && !ctx->path.pt_len;
+            if (rows && !ctx->pending_clip && gs->fill_cs != BP_CS_PATTERN &&
+                (plain_fill || fstar) && (empty_path || quad_staged)) {
                 bool full = false;
                 if (simple && ctx->rbatch.len == 1) {
                     float x0,y0,x1,y1;
@@ -7526,6 +7480,20 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     full = x0 <= 0 && y0 <= 0 && x1 >= sw_i && y1 >= sh_i;
                 } else if (kind == BP_PBIN_POLY_FILL && cmd->n_args == 4 && !ctx->rbatch.len) {
                     full = bp_page_quad(nums + cmd->arg_off, gs->ctm, sw_i, sh_i);
+                } else if (quad_staged) {
+                    double qv[8];
+                    if (ctx->path.pt_len == 4) {
+                        for (int q = 0; q < 4; q++) {
+                            qv[2*q] = ctx->path.pts[q].x;
+                            qv[2*q+1] = ctx->path.pts[q].y;
+                        }
+                    } else {
+                        for (int q = 0; q < 4; q++) {
+                            qv[2*q] = ctx->stag_x[q];
+                            qv[2*q+1] = ctx->stag_y[q];
+                        }
+                    }
+                    full = bp_page_quad(qv, gs->ctm, sw_i, sh_i);
                 }
                 if (full) {
                     if (!color[3] && ctx->surf->sbatch) bp_surface_flush_sbatch(ctx->surf, ctx->surf->sbatch_threads);
@@ -7535,13 +7503,16 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     }
                     color[3] = 255;
                     if (ctx->aa) bp_clip_aa_set_color(ctx->aa, color_f);
+                    bp_path_reset(&ctx->path);
+                    ctx->stag_n = 0;
+                    ctx->stag_closed = false;
                     ctx->rbatch.len = 0;
                     continue;
                 }
             }
             bool raw_full_paint = false;
             if (rows && !safe) {
-                if (ctx->aa && (op == BP_OP1('f') || op == BP_OP1('F')) &&
+                if (ctx->aa && (op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*')) &&
                     ctx->stag_n == 4 && ctx->path.pt_len == 0 && ctx->rbatch.len == 0) {
                     double qv[8];
                     for (int q = 0; q < 4; q++) { qv[2*q] = ctx->stag_x[q]; qv[2*q+1] = ctx->stag_y[q]; }
