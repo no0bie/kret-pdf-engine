@@ -2756,8 +2756,9 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     /* 64 KB sub-chunks keep the per-wave decode/scan buffers cache-friendly
      * and lower peak RSS without changing the parallel schedule. */
     if (sub_chunk < 64u * 1024u) sub_chunk = 64u * 1024u;
-    /* Thread 0 runs libz/zlib-ng Z_NO_FLUSH (~1.5x faster than speculative uint16 decode) */
-    size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
+    /* Thread 0 decodes the leading segment before the first boundary is known;
+     * 1.25x keeps it level with the other workers instead of being the straggler. */
+    size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 4u);
     size_t wave_comp_bytes = t0_chunk + (size_t)(n_chunks - 1) * sub_chunk;
     size_t wave_in_cap = wave_comp_bytes + PF_TAIL_BYTES + 256u * 1024u;
 

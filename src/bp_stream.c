@@ -2606,20 +2606,23 @@ static BP_NOINLINE void bp_accum_row_rgb8(const uint8_t * restrict row_ptr,
                 acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c2, m2), zero));
                 sx += 16; p += 48;
             }
-            if (sx + 8 <= n) {
-                __m128i c0 = _mm_loadu_si128((const __m128i *)(p + 0));
-                __m128i c1 = _mm_loadl_epi64((const __m128i *)(p + 16));
-                acc_r = _mm_add_epi64(acc_r, _mm_sad_epu8(_mm_shuffle_epi8(c0, m0), zero));
-                acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c0, m1), zero));
-                acc_b = _mm_add_epi64(acc_b, _mm_sad_epu8(_mm_shuffle_epi8(c0, m2), zero));
-                acc_r = _mm_add_epi64(acc_r, _mm_sad_epu8(_mm_shuffle_epi8(c1, h1), zero));
-                acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c1, h2), zero));
-                acc_b = _mm_add_epi64(acc_b, _mm_sad_epu8(_mm_shuffle_epi8(c1, h3), zero));
-                sx += 8; p += 24;
-            }
             sr64 = (uint64_t)_mm_cvtsi128_si64(acc_r) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc_r, acc_r));
             sg64 = (uint64_t)_mm_cvtsi128_si64(acc_g) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc_g, acc_g));
             sb64 = (uint64_t)_mm_cvtsi128_si64(acc_b) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc_b, acc_b));
+        }
+        if (sx + 8 <= n) {
+            __m128i c0 = _mm_loadu_si128((const __m128i *)(p + 0));
+            __m128i c1 = _mm_loadl_epi64((const __m128i *)(p + 16));
+            __m128i r8 = _mm_add_epi64(_mm_sad_epu8(_mm_shuffle_epi8(c0, m0), zero),
+                                       _mm_sad_epu8(_mm_shuffle_epi8(c1, h1), zero));
+            __m128i g8 = _mm_add_epi64(_mm_sad_epu8(_mm_shuffle_epi8(c0, m1), zero),
+                                       _mm_sad_epu8(_mm_shuffle_epi8(c1, h2), zero));
+            __m128i b8 = _mm_add_epi64(_mm_sad_epu8(_mm_shuffle_epi8(c0, m2), zero),
+                                       _mm_sad_epu8(_mm_shuffle_epi8(c1, h3), zero));
+            sr64 += (uint64_t)_mm_cvtsi128_si64(r8) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(r8, r8));
+            sg64 += (uint64_t)_mm_cvtsi128_si64(g8) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(g8, g8));
+            sb64 += (uint64_t)_mm_cvtsi128_si64(b8) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(b8, b8));
+            sx += 8; p += 24;
         }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
         if (n >= 8) {
@@ -3260,7 +3263,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         .file_off = off,
         .src_len = src_len,
         .use_pread = use_pread,
-        .work_steal = true,
+        .work_steal = false,
         .num_threads = nthreads,
         .chunk_comp_bytes = par_chunk,
         .stream_slice_align = row_bytes,
