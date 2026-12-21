@@ -756,6 +756,17 @@ typedef struct { int lo, hi; } bp_clip_row;
 bool bp_clip_shrink(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask,
                     bp_surface *surf, bp_clip_row *rows, const uint8_t *previous,
                     int *act_y0, int *act_y1);
+typedef struct bp_clip_aa bp_clip_aa;
+bp_clip_aa *bp_clip_aa_create(int w, int h);
+void bp_clip_aa_destroy(bp_clip_aa *aa);
+bool bp_clip_aa_shrink(const bp_path *path, bp_mat ctm, bool even_odd,
+                       bp_surface *surf, bp_clip_aa *aa);
+bool bp_clip_aa_shrink_rows(const bp_path *path, bp_mat ctm, bool even_odd,
+                            bp_surface *surf, bp_clip_aa *aa, uint8_t *mask,
+                            bp_clip_row *rows, const uint8_t *previous,
+                            int *act_y0, int *act_y1, bool *aa_ok);
+void bp_clip_aa_set_color(bp_clip_aa *aa, const float color[3]);
+void bp_clip_aa_finish(bp_clip_aa *aa, bp_surface *surf);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h);
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,

@@ -5303,7 +5303,14 @@ typedef struct bp_pbin_ctx {
     size_t seam_cap;
 
     bp_oc_state oc;
+    bp_clip_aa *aa;
 } bp_pbin_ctx;
+
+static void bp_pbin_aa_finish(bp_pbin_ctx *ctx) {
+    if (!ctx || !ctx->aa) return;
+    bp_clip_aa_finish(ctx->aa, ctx->surf);
+    ctx->aa = NULL;
+}
 
 static inline bool bp_pbin_ensure_cmd(bp_pbin_slot *s, size_t need) {
     if (s->cmds_len + need <= s->cmds_cap) return true;
@@ -5785,6 +5792,42 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
         if (tok.kind != TOK_OP) {
             if (n_ops < BP_MAX_OPS) ops[n_ops++] = tok;
             continue;
+        }
+        if (ctx->aa && ctx->gs_top >= 0) {
+            bp_gstate *rgs = &ctx->gs_stack[ctx->gs_top];
+            uint32_t rop = tok.op_code;
+            if (rop == BP_OP1('n') && ctx->pending_clip != 0) {
+                if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+                bp_pbin_flush_stag(ctx);
+                if (ctx->path.pt_len > 0 &&
+                    !bp_clip_aa_shrink(&ctx->path, rgs->ctm, ctx->pending_clip == 2,
+                                       ctx->surf, ctx->aa)) {
+                    bp_clip_aa_destroy(ctx->aa);
+                    ctx->aa = NULL;
+                }
+            } else if (rop == BP_OP1('f') || rop == BP_OP1('F')) {
+                bool full = false;
+                if (ctx->rbatch.len == 1 && ctx->pending_clip == 0) {
+                    float rx0, ry0, rx1, ry1;
+                    bp_rect_batch_get(&ctx->rbatch, 0, &rx0, &ry0, &rx1, &ry1);
+                    full = rx0 <= 0 && ry0 <= 0 && rx1 >= ctx->surf->w && ry1 >= ctx->surf->h;
+                }
+                if (!full) {
+                    if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+                    bp_pbin_flush_stag(ctx);
+                    if (ctx->pending_clip == 0 && ctx->path.pt_len > 0) {
+                        double bx0, by0, bx1, by1;
+                        full = bp_path_is_axis_rect_dev(&ctx->path, rgs->ctm, &bx0, &by0, &bx1, &by1) &&
+                               bx0 <= 0 && by0 <= 0 && bx1 >= ctx->surf->w && by1 >= ctx->surf->h;
+                    }
+                }
+                if (full) {
+                    float cf[3] = { rgs->fill_rgb[0], rgs->fill_rgb[1], rgs->fill_rgb[2] };
+                    bp_clip_aa_set_color(ctx->aa, cf);
+                } else {
+                    bp_pbin_aa_finish(ctx);
+                }
+            }
         }
         bp_pbin_exec_one_op(ctx, tok.op_code, ops, n_ops, &p, end);
         n_ops = 0;
@@ -6520,6 +6563,11 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_clip_row *rows = NULL;
     int rows_ay0 = 0, rows_ay1 = sh_i;
     uint8_t color[4] = {0};
+    float color_f[3] = {0};
+    if (ctx->aa && rgba8) {
+        rows = malloc(3u * (size_t)sh_i * sizeof(*rows));
+        if (rows) for (int y = 0; y < sh_i; y++) rows[y] = (bp_clip_row){0,sw_i};
+    }
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
         uint8_t kind = cmd->kind;
@@ -6550,9 +6598,29 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 bp_gstate_ensure_clip_owned(gs, sw_i, sh_i)) {
                 if (!rows) {
                     rows = malloc(3u * (size_t)sh_i * sizeof(*rows));
-                    if (rows) for (int y = 0; y < sh_i; y++) rows[y] = (bp_clip_row){0,sw_i};
+                    if (rows) {
+                        for (int y = 0; y < sh_i; y++) rows[y] = (bp_clip_row){0,sw_i};
+                        if (!ctx->aa) ctx->aa = bp_clip_aa_create(sw_i, sh_i);
+                    }
                 }
-                if (rows && bp_clip_shrink(&ctx->path, gs->ctm, ctx->pending_clip == 2,
+                if (rows && ctx->aa) {
+                    bool aa_ok = true;
+                    if (bp_clip_aa_shrink_rows(&ctx->path, gs->ctm, ctx->pending_clip == 2,
+                            ctx->surf, ctx->aa, gs->clip_mask, rows, color[3] ? color : NULL,
+                            &rows_ay0, &rows_ay1, &aa_ok)) {
+                        if (!aa_ok) {
+                            bp_clip_aa_destroy(ctx->aa);
+                            ctx->aa = NULL;
+                        }
+                        ctx->pending_clip = 0;
+                        bp_path_reset(&ctx->path);
+                        continue;
+                    }
+                    if (!aa_ok) {
+                        bp_clip_aa_destroy(ctx->aa);
+                        ctx->aa = NULL;
+                    }
+                } else if (rows && bp_clip_shrink(&ctx->path, gs->ctm, ctx->pending_clip == 2,
                         gs->clip_mask, ctx->surf, rows, color[3] ? color : NULL,
                         &rows_ay0, &rows_ay1)) {
                     ctx->pending_clip = 0;
@@ -6572,17 +6640,33 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 }
                 if (full) {
                     if (!color[3] && ctx->surf->sbatch) bp_surface_flush_sbatch(ctx->surf, ctx->surf->sbatch_threads);
-                    for (int j = 0; j < 3; j++) color[j] = bp_f32_to_u8(gs->fill_rgb[j]);
+                    for (int j = 0; j < 3; j++) {
+                        color[j] = bp_f32_to_u8(gs->fill_rgb[j]);
+                        color_f[j] = gs->fill_rgb[j];
+                    }
                     color[3] = 255;
+                    if (ctx->aa) bp_clip_aa_set_color(ctx->aa, color_f);
                     ctx->rbatch.len = 0;
                     continue;
                 }
             }
+            bool raw_full_paint = false;
             if (rows && !safe) {
+                if (ctx->aa && (op == BP_OP1('f') || op == BP_OP1('F')) &&
+                    ctx->stag_n == 4 && ctx->path.pt_len == 0 && ctx->rbatch.len == 0) {
+                    double qv[8];
+                    for (int q = 0; q < 4; q++) { qv[2*q] = ctx->stag_x[q]; qv[2*q+1] = ctx->stag_y[q]; }
+                    raw_full_paint = bp_page_quad(qv, gs->ctm, sw_i, sh_i);
+                }
                 bp_finish_clip_run(ctx->surf, gs, rows, color);
                 rows = NULL;
                 color[3] = 0;
+                if (raw_full_paint) {
+                    float cf[3] = { gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2] };
+                    bp_clip_aa_set_color(ctx->aa, cf);
+                }
             }
+            if (!rows && ctx->aa && !safe && !raw_full_paint) bp_pbin_aa_finish(ctx);
         }
         if (kind == BP_PBIN_TEXT_BLOCK) {
             const double *v = nums + cmd->arg_off;
@@ -7497,6 +7581,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
         bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
         ctx->seam_len = 0;
     }
+    bp_pbin_aa_finish(ctx);
 
     for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) {
         free(ctx->slots[t].cmds);
@@ -7567,6 +7652,7 @@ static void bp_exec_dlist_page(bp_doc *doc, bp_arena *arena, const bp_val *resou
     slot.tjs = bp_dlist_page_tj(page, NULL);
     slot.ok = true;
     bp_pbin_replay_slot(ctx, &slot);
+    bp_pbin_aa_finish(ctx);
 
     while (ctx->gs_top >= 0) {
         if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
