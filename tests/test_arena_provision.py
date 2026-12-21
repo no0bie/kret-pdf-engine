@@ -54,26 +54,48 @@ class TestProvision(unittest.TestCase):
         def fake_generate(cmd, cwd, **kwargs):
             if "generar.py" in cmd:
                 out = cwd / "out"
-                (out / "medidas").mkdir(parents=True)
-                (out / "singularidad_x.pdf").write_bytes(b"pdf")
-                (out / "medidas/referencia_x.ppm").write_bytes(b"ppm")
+                refs = out / "medidas" / "referencias" / str(provision.arena.SEED)
+                refs.mkdir(parents=True)
+                for i in range(14):
+                    (out / f"singularidad_{i:02d}.pdf").write_bytes(f"pdf{i}".encode())
+                (out / "rondas.json").write_text('{"rid": 186718383}', encoding="utf-8")
+                for i in range(9):
+                    (refs / f"referencia_r{i}.ppm").write_bytes(f"ppm{i}".encode())
                 (out / "other.pdf").touch()
+                (out / ".clave_ronda").write_bytes(b"secret")
 
         run.side_effect = fake_generate
         arena = provision.arena
-        manifest = (f"{arena.sha256_bytes(b'pdf')}  pdf-arena/out/singularidad_x.pdf\n"
-                    f"{arena.sha256_bytes(b'ppm')}  pdf-arena/out/medidas/referencia_x.ppm\n")
+        lines = [(arena.sha256_bytes(f"pdf{i}".encode()), f"pdf-arena/out/singularidad_{i:02d}.pdf")
+                 for i in range(14)]
+        lines.append((arena.sha256_bytes(b'{"rid": 186718383}'), "pdf-arena/out/rondas.json"))
+        lines.extend((arena.sha256_bytes(f"ppm{i}".encode()),
+                      f"pdf-arena/out/medidas/referencias/{arena.SEED}/referencia_r{i}.ppm")
+                     for i in range(9))
+        manifest = "".join(f"{h}  {rel}\n" for h, rel in lines)
         pin = arena.sha256_bytes(manifest.encode())
         local = ["--from-clone", str(self.clone)]
-        with self.assertRaises(arena.IntegrityError):
-            self.invoke(*local)  # synthetic files cannot match the production pin
-        self.assertFalse(self.target.exists())
-        with patch.object(provision, "INPUT_SHA256", pin):
-            commands = self.invoke(*local)
+        commands = self.invoke(*local)
         self.assertEqual((self.target / "MANIFEST.sha256").read_text(), manifest)
+        self.assertNotIn(".clave_ronda", manifest)
         self.assertEqual(commands, [[sys.executable, str(Path(arena.__file__).resolve()), action,
                                      "--inputs", str(self.target), "--expected-manifest-sha", pin]
                                     for action in ("verify", "run")])
+        # --expected-manifest-sha pins a previously recorded manifest; a mismatch leaves no target.
+        bad = self.clone / "bad inputs"
+        argv = ["arena_provision.py", "--inputs", str(bad), "--from-clone", str(self.clone),
+                "--expected-manifest-sha", "0" * 64]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(arena.IntegrityError):
+                provision.main()
+        self.assertFalse(bad.exists())
+        good = self.clone / "good inputs"
+        argv = ["arena_provision.py", "--inputs", str(good), "--from-clone", str(self.clone),
+                "--expected-manifest-sha", pin]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as out:
+            provision.main()
+        self.assertTrue((good / "MANIFEST.sha256").is_file())
+        self.assertIn("--expected-manifest-sha " + pin, out.getvalue())
 
 
 if __name__ == "__main__":

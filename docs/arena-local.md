@@ -25,8 +25,8 @@ Nothing is published. The upstream clone and its generated inputs are only read;
    FetchContent disconnected; checks the cache and the binary.
 4. Optionally builds a second AddressSanitizer + UBSan binary from the same snapshot.
 5. Makes a fresh `git archive` of the pinned harness in the output directory, copies the binaries into
-   `lectores/bin/` and `lectores/bin-asan/`, symlinks the read-only PDFs and reference answers, and
-   generates the conformance and hostile/fuzz corpora there.
+   `lectores/bin/` and `lectores/bin-asan/`, symlinks the read-only PDFs, `out/rondas.json` and
+   per-seed reference answers, and generates the conformance and hostile/fuzz corpora there.
 6. Runs the unmodified official modules (`arena.py medir`, `conformidad.py`, `interactividad.py`,
    `estabilidad.py`) with three in-memory patches for Linux (below) and the output redactor. By default
    `interactividad.py` runs once; `--interactivity-runs 3` runs it three independent times and scores the
@@ -36,13 +36,13 @@ Nothing is published. The upstream clone and its generated inputs are only read;
 
 ## Five axes
 
-The definitions mirror `docs/visor.js` of the pinned harness (`6787ccb`).
+The definitions mirror `docs/visor.js` of the pinned harness (`098ff1f`).
 
 | axis | official rule | local measurement |
 |---|---|---|
-| performance | a session counts when the page step is `ok` (`valor_paso`, including `veredictos.json`) | `arena.medir` on the 16 sessions, 300 s and 24 GB caps |
-| fidelity | mean of `max(0, 1 - dif/16)` over sessions with a calculable reference | mean absolute RGB difference against `referencia_*.ppm`, 9 sessions |
-| conformance | features whose solid page colour matches the known target (`clase == bien`) | `conformidad.medir` on the 33 generated tests |
+| performance | a session counts when the page step is `ok` after `valor_paso` (with `veredictos.json`) and `con_referencia` (N/A if more than 16 from the reference for the six thresholded monsters) | `arena.medir` on the 16 sessions, 300 s and 24 GB caps |
+| fidelity | mean of `max(0, 1 - dif/16)` over sessions with a calculable reference | mean absolute RGB difference against `out/medidas/referencias/186718383/referencia_*.ppm`, 9 sessions |
+| conformance | features whose solid page colour matches the known target (`clase == bien`) | `conformidad.medir` on the 52 generated tests |
 | interactivity | mean of four notes: scroll, jump, zoom, giant | `interactividad.medir` on `pergamino` + `abismo`; one official run by default, or `--interactivity-runs 3` for the median of three official run scores |
 | stability | cases where the normal run and the ASan run both end in `aguanta` with no sanitizer report | `estabilidad.medir` on the 26 hostile cases, normal + ASan, plus 150 fuzz files per pass |
 
@@ -56,28 +56,34 @@ libasan, and the pinned materials in `.tmp/latest-arena` (override with `--input
 
 | path | what |
 |---|---|
-| `.tmp/latest-arena/pdf-arena/` | read-only clone of `https://github.com/devruso-php-caca/pdf-arena` at `6787ccb` (tree `f35b767...`), tracked files clean, origin set to upstream |
-| `.tmp/latest-arena/MANIFEST.sha256` | sha256 of the generated inputs and reference answers (23 entries) |
-| `.tmp/latest-arena/pdf-arena/out/` | generated `singularidad_*.pdf` for seed 186718383 and `medidas/referencia_*.ppm` |
+| `.tmp/latest-arena/pdf-arena/` | read-only clone of `https://github.com/devruso-php-caca/pdf-arena` at `098ff1f` (tree `fc87225...`), tracked files clean, origin set to upstream |
+| `.tmp/latest-arena/MANIFEST.sha256` | sha256 of the generated inputs, round-id map and reference answers (24 entries) |
+| `.tmp/latest-arena/pdf-arena/out/` | generated `singularidad_*.pdf` for seed 186718383, `rondas.json` (maps each hidden `%ronda` id to the seed) and `medidas/referencias/186718383/referencia_*.ppm` |
 
 Those inputs come from the official generator at the round seed
 (`python3 generar.py todos --semilla 186718383`, `medir/referencia.py`), are several GB and are not in
-git. The arguments that can point elsewhere are `--repo`, `--inputs`, `--harness` and `--source-ref`.
-`verify` checks them without building anything and exits non-zero on any mismatch.
+git. The PDFs carry a hidden `%ronda` id (an HMAC made with the clone's private `out/.clave_ronda` key)
+instead of `%semilla`; `out/rondas.json` translates it and is part of the inputs manifest. The private
+key stays in the clone and is never listed in the manifest. The arguments that can point elsewhere are
+`--repo`, `--inputs`, `--harness` and `--source-ref`. `verify` checks them without building anything and
+exits non-zero on any mismatch.
 
 ## Provision fresh inputs
 
-With Git, Python 3.10+, NumPy and 4 GB free, choose **one** source:
+With Git, Python 3.10+, NumPy and 5 GB free, choose **one** source:
 
 ```sh
-python3 tools/arena_provision.py --from-clone /path/to/pdf-arena  # offline, must contain 6787ccb
+python3 tools/arena_provision.py --from-clone /path/to/pdf-arena  # offline, must contain 098ff1f
 python3 tools/arena_provision.py --fetch                          # explicitly allow GitHub access
 ```
 
 The helper creates `.tmp/arena-inputs` (override with `--inputs DIR`; must not exist).
-It checks the 14 PDFs (13 arena monsters plus pergamino) and 9 reference PPMs against the pinned
-23-file manifest. Its digest is also the evaluator default (`MANIFEST_SHA256`); the printed
-`verify` and `run` commands pass it explicitly so the same files verify from anywhere.
+It checks the 14 PDFs (13 arena monsters plus pergamino), `out/rondas.json` and the 9 reference PPMs
+against the 24-file manifest. Because a fresh clone creates its own private `out/.clave_ronda` key,
+the `%ronda` ids and therefore the manifest digest of a fresh provision are new; the helper verifies the
+new manifest and prints its digest in the `verify` and `run` commands. The evaluator's default
+`MANIFEST_SHA256` pins the delivered inputs; use `--expected-manifest-sha` to require a previously
+recorded digest.
 
 ## Options
 
@@ -152,7 +158,7 @@ those are results), `2` build or harness error, `3` integrity check failed.
 
 ## Integrity
 
-- **Harness pin**: `HEAD` equals `6787ccb...`, `HEAD^{tree}` equals `f35b767...`, tracked files clean,
+- **Harness pin**: `HEAD` equals `098ff1f...`, `HEAD^{tree}` equals `fc87225...`, tracked files clean,
   origin equals upstream, `docs/datos.js` digest equals the pinned one. On any mismatch the run stops.
 - **Inputs**: the MANIFEST's own sha256 must match the selected pin, then all listed files are hashed.
   Verified before the run and again after it.
@@ -193,15 +199,16 @@ written through the same redactor.
 
 When enabled, the report adds the published data for `kret-pdf-engine` read from the pinned clone
 (`docs/datos.js`, `docs/conformidad.js`, `docs/interactividad.js`, `docs/estabilidad.js` and the official
-rows tagged `arena-5f0974a`): per-session page, real, CPU, RSS and dif next to the local values, and each
-published axis ratio. The published round was measured on another machine with an older engine build, so
-the comparison is informative, not pass/fail. With `--no-official` the `official` block is `null`.
+rows tagged `arena-5f0974a` for the seed recorded in kret's lector entry, 3943216 in this round):
+per-session page, real, CPU, RSS and dif next to the local values, and each published axis ratio. The
+published round was measured on another machine with an older engine build, so the comparison is
+informative, not pass/fail. With `--no-official` the `official` block is `null`.
 
 ## Tests
 
 ```sh
 python3 tests/test_arena_provision.py -v        # provisioning, no downloads
-python3 tests/test_arena_local.py -v            # 46 tests, includes one real partial CLI run (about 35 s, one build)
+python3 tests/test_arena_local.py -v            # 48 tests, includes one real partial CLI run (about 35 s, one build)
 ARENA_LOCAL_SLOW=0 python3 tests/test_arena_local.py -v   # unit tests only (about 5 s)
 ```
 

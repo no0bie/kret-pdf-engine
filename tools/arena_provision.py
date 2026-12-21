@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Generate and verify local arena inputs (Python 3.10+, NumPy, git, 4 GB free).
+"""Generate and verify local arena inputs (Python 3.10+, NumPy, git, 5 GB free).
 
 Use --from-clone PATH offline or explicitly allow an upstream download with --fetch.
-Pin exactly the 14 PDFs (13 arena monsters plus pergamino) and 9 reference PPMs
-written by the official generators at the Dec 21 round commit, as a 23-file manifest.
-The evaluator's MANIFEST_SHA256 is the digest of this same manifest.
+Pin exactly the 14 PDFs (13 arena monsters plus pergamino), the out/rondas.json round-id
+map and the 9 reference PPMs under out/medidas/referencias/<seed>/, as a 24-file manifest.
+The PDFs carry a hidden %ronda id (HMAC with the clone's private out/.clave_ronda key),
+so a fresh clone writes a new key and its manifest digest is new; pass the printed digest
+to the evaluator, or --expected-manifest-sha to pin a previously recorded one.
 """
 import argparse
 import os
@@ -17,11 +19,12 @@ import tempfile
 import arena_local as arena
 
 
-# SHA-256 of the pinned 23-line manifest (14 singularidad PDFs + 9 referencia PPMs, path order).
-INPUT_SHA256 = "e1ec5f34d66be5609684aec90f0b37c382fa06da2870838dd0d742bcea69e564"
+# Optional SHA-256 pin for a previously recorded manifest. A fresh clone writes its own private
+# out/.clave_ronda key, so its %ronda ids and manifest digest are new unless the key is reused.
+INPUT_SHA256 = None
 
 
-def generate(root, source):
+def generate(root, source, expected_manifest_sha=None):
     harness = root / "pdf-arena"
     harness.mkdir()
     env = dict(os.environ, GIT_ALLOW_PROTOCOL="file" if source else "https")
@@ -39,11 +42,17 @@ def generate(root, source):
     subprocess.run([sys.executable, "-B", "medir/referencia.py"], cwd=harness, check=True)
     arena.verify_harness(harness)
     out = harness / "out"
-    files = sorted(out.glob("singularidad_*.pdf")) + sorted(out.glob("medidas/referencia_*.ppm"))
+    pdfs = sorted(out.glob("singularidad_*.pdf"))
+    refs = sorted((out / "medidas" / "referencias" / str(arena.SEED)).glob("referencia_*.ppm"))
+    rondas = out / "rondas.json"
+    if len(pdfs) != 14 or len(refs) != 9 or not rondas.is_file():
+        raise RuntimeError(f"incomplete generated inputs: {len(pdfs)} PDFs, {len(refs)} references, "
+                           f"rondas.json {'present' if rondas.is_file() else 'missing'}")
+    files = [*pdfs, rondas, *refs]
     with (root / "MANIFEST.sha256").open("x", encoding="utf-8") as manifest:
         for path in files:
             print(arena.sha256_file(path), path.relative_to(root), sep="  ", file=manifest)
-    arena.verify_inputs(root, INPUT_SHA256)
+    return arena.verify_inputs(root, expected_manifest_sha)["manifest_sha256"]
 
 
 def main():
@@ -53,6 +62,8 @@ def main():
     source.add_argument("--fetch", action="store_true", help="download the pinned commit from GitHub")
     parser.add_argument("--inputs", type=Path, default=Path(__file__).resolve().parents[1] / ".tmp/arena-inputs",
                         help="new input directory (default: .tmp/arena-inputs)")
+    parser.add_argument("--expected-manifest-sha", default=INPUT_SHA256,
+                        help="optional digest to require from the generated manifest")
     args = parser.parse_args()
     target = args.inputs.absolute()
     if os.path.lexists(target):
@@ -67,11 +78,12 @@ def main():
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         root = Path(tmp) / "inputs"
         root.mkdir()
-        generate(root, args.from_clone.resolve() if args.from_clone else None)
+        manifest_sha = generate(root, args.from_clone.resolve() if args.from_clone else None,
+                                args.expected_manifest_sha)
         root.rename(target)
     for command in ("verify", "run"):
         print(shlex.join([sys.executable, str(Path(arena.__file__).resolve()), command,
-                          "--inputs", str(target), "--expected-manifest-sha", INPUT_SHA256]))
+                          "--inputs", str(target), "--expected-manifest-sha", manifest_sha]))
 
 
 if __name__ == "__main__":

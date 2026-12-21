@@ -33,16 +33,16 @@ import time
 
 # --------------------------------------------------------------------------------------------- pin
 
-TOOL_VERSION = "1.2"
+TOOL_VERSION = "1.3"
 UPSTREAM = "https://github.com/devruso-php-caca/pdf-arena"
-PIN_COMMIT = "6787ccb8e485e0222e1bfbe7d3852544a40e1867"
-PIN_TREE = "f35b7676635511359b46e3eb12c37ece1d4d6272"
-MANIFEST_SHA256 = "e1ec5f34d66be5609684aec90f0b37c382fa06da2870838dd0d742bcea69e564"
-DATOS_JS_SHA256 = "98fd8dd96eb0280b060ea028c6523c3378ee558fab15b6534d1596e8730cfa79"
+PIN_COMMIT = "098ff1fc8b0d8ac914c3f197e9f429b7d7e06d6e"
+PIN_TREE = "fc872252e8c343592ec50a7203b58d26b23f0c81"
+MANIFEST_SHA256 = "6d5c002471c2271f575964e46cd171036314c401536cad69e3a254ee0a648a94"
+DATOS_JS_SHA256 = "0425e975070c5295cf736da7658a2188a3f2f56e7dd0b2b1e10e84268f7c2711"
 SEED = 186718383
 PERF_TOTAL = 16  # official sessions: 13 PDFS + infinito aleatoria/honda + babel zoom
 FID_TOTAL = 9  # sessions with a reference PPM (8 + helipuerto)
-CONF_TOTAL = 33
+CONF_TOTAL = 52
 STAB_TOTAL = 26  # hostile cases (normal + ASan each)
 READER = "kret-pdf-engine"
 OFFICIAL_REF = "arena-5f0974a"  # published kret build the official round measured
@@ -488,6 +488,39 @@ def extract_archive(harness, commit, dest):
         raise RuntimeError(f"git archive {commit} failed")
 
 
+def load_rondas(pdfs_dir):
+    """Read the optional out/rondas.json mapping hidden %ronda ids to their seed."""
+    path = os.path.join(pdfs_dir, "rondas.json")
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise IntegrityError(f"rondas.json is not valid JSON: {exc}")
+    if not isinstance(data, dict):
+        raise IntegrityError("rondas.json must be a JSON object")
+    return {str(k): v for k, v in data.items()}
+
+
+def pdf_seed_from_header(pdf_path, rondas):
+    """Return the seed named by a PDF's %semilla or %ronda header, or None if absent."""
+    with open(pdf_path, "rb") as f:
+        m = re.search(rb"^%(semilla|ronda) (\w+)$", f.read(256), re.M)
+    if not m:
+        return None
+    if m.group(1) == b"semilla":
+        return int(m.group(2))
+    rid = m.group(2).decode("ascii", "replace")
+    seed = rondas.get(rid)
+    if seed is None:
+        raise IntegrityError(f"{os.path.basename(pdf_path)}: round id {rid} is not in rondas.json")
+    try:
+        return int(seed)
+    except (TypeError, ValueError):
+        raise IntegrityError(f"rondas.json maps round id {rid} to a non-integer seed")
+
+
 def prepare_eval(harness, eval_dir, binaries, inputs_out=None, seed=SEED):
     """Fresh git archive of the pinned harness plus our binaries; inputs symlinked, never written."""
     extract_archive(harness, PIN_COMMIT, eval_dir)
@@ -496,18 +529,36 @@ def prepare_eval(harness, eval_dir, binaries, inputs_out=None, seed=SEED):
     medidas = os.path.join(out, "medidas")
     os.makedirs(medidas, exist_ok=True)
     pdfs_dir = os.path.join(inputs_out)
-    linked = {"pdfs": 0, "references": 0}
+    linked = {"pdfs": 0, "references": 0, "rondas": 0}
+    pdf_names = []
     for name in sorted(os.listdir(pdfs_dir)):
         if name.startswith("singularidad_") and name.endswith(".pdf"):
             os.symlink(os.path.join(pdfs_dir, name), os.path.join(out, name))
+            pdf_names.append(name)
             linked["pdfs"] += 1
-    ref_dir = os.path.join(pdfs_dir, "medidas")
-    for name in sorted(os.listdir(ref_dir)) if os.path.isdir(ref_dir) else []:
-        if name.startswith("referencia_") and name.endswith(".ppm"):
-            os.symlink(os.path.join(ref_dir, name), os.path.join(medidas, name))
-            linked["references"] += 1
     if linked["pdfs"] == 0:
         raise IntegrityError(f"no generated singularidad_*.pdf inputs in {pdfs_dir}")
+    rondas = load_rondas(pdfs_dir)
+    rondas_src = os.path.join(pdfs_dir, "rondas.json")
+    if os.path.isfile(rondas_src):
+        os.symlink(rondas_src, os.path.join(out, "rondas.json"))
+        linked["rondas"] = 1
+    # New layout: one reference answer set per seed under medidas/referencias/<seed>/.
+    ref_dir = os.path.join(pdfs_dir, "medidas", "referencias", str(seed))
+    if os.path.isdir(ref_dir):
+        dest_dir = os.path.join(medidas, "referencias", str(seed))
+        os.makedirs(dest_dir, exist_ok=True)
+        for name in sorted(os.listdir(ref_dir)):
+            if name.startswith("referencia_") and name.endswith(".ppm"):
+                os.symlink(os.path.join(ref_dir, name), os.path.join(dest_dir, name))
+                linked["references"] += 1
+    # Legacy flat reference layout.
+    flat_dir = os.path.join(pdfs_dir, "medidas")
+    if os.path.isdir(flat_dir):
+        for name in sorted(os.listdir(flat_dir)):
+            if name.startswith("referencia_") and name.endswith(".ppm"):
+                os.symlink(os.path.join(flat_dir, name), os.path.join(medidas, name))
+                linked["references"] += 1
     for rel, path in binaries.items():
         if path:
             dest = os.path.join(eval_dir, "lectores", rel, READER)
@@ -517,13 +568,11 @@ def prepare_eval(harness, eval_dir, binaries, inputs_out=None, seed=SEED):
     for name in ("resultados.jsonl", "conformidad.jsonl", "interactividad.jsonl", "estabilidad.jsonl"):
         with open(os.path.join(eval_dir, "medir", name), "w"):
             pass
-    # Seed headers of the read-only inputs must all equal the pinned seed (arena.medir checks again).
-    for name in sorted(os.listdir(pdfs_dir)):
-        if name.startswith("singularidad_") and name.endswith(".pdf"):
-            with open(os.path.join(pdfs_dir, name), "rb") as f:
-                m = re.search(rb"^%semilla (\d+)$", f.read(256), re.M)
-            if not m or int(m.group(1)) != seed:
-                raise IntegrityError(f"{name}: seed header missing or not {seed}")
+    # Seed headers (%semilla or hidden %ronda via out/rondas.json) must all equal the pinned seed.
+    for name in pdf_names:
+        actual = pdf_seed_from_header(os.path.join(pdfs_dir, name), rondas)
+        if actual != seed:
+            raise IntegrityError(f"{name}: seed header missing or not {seed}")
     return {"eval_dir": eval_dir, "out_dir": out, "linked": linked}
 
 
@@ -592,12 +641,14 @@ def load_official(harness, seed=SEED):
         return None
     try:
         datos = _read_js_assignment(datos_path, "window.ARENA")
+        lector = next((l for l in datos.get("lectores", []) if l.get("id") == READER), {})
+        official_seed = lector.get("semilla", seed)
         rows = {}
         for line in open(os.path.join(harness, "medir", "resultados.jsonl"), encoding="utf-8"):
             if not line.strip():
                 continue
             r = json.loads(line)
-            if r.get("lector") != READER or r.get("semilla") != seed:
+            if r.get("lector") != READER or r.get("semilla") != official_seed:
                 continue
             if OFFICIAL_REF in str((r.get("motor") or {}).get("version", "")):
                 rows[(r["pdf"], r["sesion"])] = r
@@ -652,9 +703,8 @@ def load_official(harness, seed=SEED):
             axes["stability"] = {"stable": stable, "total": len(casos),
                                  "ratio": stable / len(casos) if casos else None,
                                  "fuzz": est.get("fuzz", {}).get(READER)}
-        lector = next((l for l in datos.get("lectores", []) if l.get("id") == READER), {})
         return {"engine": lector.get("nombre"), "machine": datos.get("maquina"), "limit_s": datos.get("limite"),
-                "memory_gb": datos.get("memoria_gb"), "seed": datos.get("semilla"),
+                "memory_gb": datos.get("memoria_gb"), "seed": official_seed,
                 "updated": datos.get("actualizado"), "axes": axes, "sessions": sessions}
     except (OSError, ValueError, KeyError, IndexError):
         return None
@@ -745,9 +795,9 @@ def measure_performance(h, args, pdfs):
         n = paginas[0]
         clase, seg, motivo = arena.valor_paso(r, veredictos, "pagina", n)
         img = os.path.join(arena.IMAGENES, f"{READER}_{pdf}_p{n}.ppm")
-        ref = os.path.join(arena.IMAGENES, f"referencia_{pdf}_p{n}.ppm")
+        ref = arena.ruta_referencia(pdf, n, SEED)
         dif = iguales = None
-        if os.path.exists(img) and os.path.exists(ref):
+        if os.path.exists(img) and ref and os.path.exists(ref):
             import numpy as np
             a = arena.leer_ppm(img).astype(np.int16)
             b = arena.leer_ppm(ref).astype(np.int16)
@@ -755,6 +805,7 @@ def measure_performance(h, args, pdfs):
                 ad = np.abs(a - b)
                 dif = round(float(ad.mean()), 3)
                 iguales = round(float((ad.max(axis=2) == 0).mean()), 6)
+        clase, motivo = arena.con_referencia(clase, motivo, pdf, dif)
         pasos = {p.get("paso") + (str(p["n"]) if "n" in p else ""): p for p in r.get("pasos", [])}
         uniforme = any(p.get("uniforme") for p in r.get("pasos", []))
         sessions[f"{pdf}:{nombre}"] = {
@@ -763,7 +814,8 @@ def measure_performance(h, args, pdfs):
             "page_s": seg, "open_s": pasos.get("abrir", {}).get("s"), "real_s": r.get("real"),
             "cpu_s": r.get("cpu"), "rss_mb": r.get("rss_mb"), "uniform": uniforme,
             "engine": r.get("motor"), "dif": dif, "exact_pixel_fraction": iguales,
-            "has_reference": os.path.exists(ref), "ppm_sha256": sha256_file(img) if os.path.exists(img) else None,
+            "has_reference": bool(ref and os.path.exists(ref)),
+            "ppm_sha256": sha256_file(img) if os.path.exists(img) else None,
             "stderr": r.get("stderr"),
         }
     return sessions, elapsed

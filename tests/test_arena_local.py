@@ -27,6 +27,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "arena_local.py")
@@ -284,11 +285,62 @@ class TestManifest(unittest.TestCase):
                                       check=True).stdout.strip()
             self.assertEqual(al.snapshot_digest(d), expected)
 
+    def test_ronda_headers_and_seed_resolution(self):
+        with tempfile.TemporaryDirectory() as d:
+            rid = "a" * 20
+            pdf = os.path.join(d, "singularidad_x.pdf")
+            with open(pdf, "wb") as f:
+                f.write(b"%PDF-1.5\n%ronda " + rid.encode() + b"\n")
+            with self.assertRaises(al.IntegrityError):
+                al.pdf_seed_from_header(pdf, {})
+            self.assertEqual(al.pdf_seed_from_header(pdf, {rid: 186718383}), 186718383)
+            with open(pdf, "wb") as f:
+                f.write(b"%PDF-1.5\n%semilla 42\n")
+            self.assertEqual(al.pdf_seed_from_header(pdf, {}), 42)
+            with open(os.path.join(d, "rondas.json"), "w") as f:
+                json.dump({rid: 123}, f)
+            self.assertEqual(al.load_rondas(d), {rid: 123})
+            with open(os.path.join(d, "rondas.json"), "w") as f:
+                f.write("[]")
+            with self.assertRaises(al.IntegrityError):
+                al.load_rondas(d)
+
+    def test_prepare_eval_links_ronda_map_and_seed_reference_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            harness = make_repo(os.path.join(d, "harness"))
+            os.makedirs(os.path.join(harness, "medir"))
+            with open(os.path.join(harness, "medir", "resultados.jsonl"), "w") as f:
+                f.write("[]\n")
+            git(harness, "add", "medir/resultados.jsonl")
+            git(harness, "commit", "-q", "-m", "harness")
+            commit = subprocess.run(["git", "-C", harness, "rev-parse", "HEAD"], check=True,
+                                    stdout=subprocess.PIPE, text=True).stdout.strip()
+            inputs = os.path.join(d, "inputs")
+            out = os.path.join(inputs, "out")
+            refs = os.path.join(out, "medidas", "referencias", str(al.SEED))
+            os.makedirs(refs)
+            rid = "b" * 20
+            with open(os.path.join(out, "singularidad_x.pdf"), "wb") as f:
+                f.write(b"%PDF-1.5\n%ronda " + rid.encode() + b"\n")
+            with open(os.path.join(out, "rondas.json"), "w") as f:
+                json.dump({rid: al.SEED}, f)
+            with open(os.path.join(refs, "referencia_x_p1.ppm"), "wb") as f:
+                f.write(b"P6\n1 1\n255\n\x00\x00\x00")
+            eval_dir = os.path.join(d, "eval")
+            with mock.patch.object(al, "PIN_COMMIT", commit):
+                info = al.prepare_eval(harness, eval_dir, {}, inputs_out=out)
+            self.assertEqual(info["linked"], {"pdfs": 1, "references": 1, "rondas": 1})
+            self.assertTrue(os.path.islink(os.path.join(eval_dir, "out", "singularidad_x.pdf")))
+            self.assertTrue(os.path.islink(os.path.join(eval_dir, "out", "rondas.json")))
+            self.assertTrue(os.path.islink(os.path.join(eval_dir, "out", "medidas", "referencias",
+                                                         str(al.SEED), "referencia_x_p1.ppm")))
+            self.assertEqual(al.read_rows(os.path.join(eval_dir, "medir", "resultados.jsonl")), [])
+
     @needs_inputs
     def test_pinned_inputs_verify(self):
         info = al.verify_inputs(INPUTS)
         self.assertEqual(info["manifest_sha256"], al.MANIFEST_SHA256)
-        self.assertEqual(info["files"], 23)
+        self.assertEqual(info["files"], 24)
 
     @needs_inputs
     def test_harness_pin_and_cleanliness(self):
@@ -443,14 +495,14 @@ class TestScoring(unittest.TestCase):
                                  "cpu_s": 1.0, "rss_mb": 10.0, "dif": 0.0 if i < 9 else None,
                                  "exact_pixel_fraction": 1.0 if i < 9 else None, "has_reference": i < 9,
                                  "ppm_sha256": None, "uniform": False}
-        conformance = {f"t{i}": {"class": "bien"} for i in range(33)}
+        conformance = {f"t{i}": {"class": "bien"} for i in range(52)}
         interactivity = {"score": 0.5, "notes": {}, "ms": {}, "states": {}}
         stability = {f"c{i}": {"effective": {"stable": True}} for i in range(26)}
         axes, overall = al.build_axes(args, sessions, conformance, interactivity, stability, {}, True, True)
         self.assertEqual((axes["performance"]["ok"], axes["performance"]["total"]), (16, 16))
         self.assertEqual(axes["performance"]["ratio"], 1.0)
         self.assertEqual(axes["fidelity"]["ratio"], 1.0)
-        self.assertEqual((axes["conformance"]["passed"], axes["conformance"]["total"]), (33, 33))
+        self.assertEqual((axes["conformance"]["passed"], axes["conformance"]["total"]), (52, 52))
         self.assertEqual(axes["interactivity"]["ratio"], 0.5)
         self.assertEqual((axes["stability"]["stable"], axes["stability"]["total"]), (26, 26))
         self.assertTrue(overall["official"])
@@ -480,7 +532,8 @@ class TestScoring(unittest.TestCase):
         refs = [s for s in off["sessions"].values() if s["dif"] is not None]
         self.assertEqual(len(refs), 9)
         self.assertAlmostEqual(off["axes"]["fidelity"]["ratio"], al.fidelity_score([s["dif"] for s in refs]))
-        self.assertEqual(off["axes"]["conformance"]["total"], 33)
+        self.assertEqual(off["seed"], 3943216)
+        self.assertEqual(off["axes"]["conformance"]["total"], 52)
         self.assertEqual(off["axes"]["stability"]["total"], 26)
         self.assertGreater(off["axes"]["interactivity"]["score"], 0.0)
         self.assertGreater(off["axes"]["performance"]["ok"], 0)
@@ -843,7 +896,7 @@ class TestEndToEnd(unittest.TestCase):
                                 stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
         self.assertEqual(status, "")
         # inputs are still verified against the pinned manifest after the run
-        self.assertEqual(al.verify_inputs(INPUTS)["files"], 23)
+        self.assertEqual(al.verify_inputs(INPUTS)["files"], 24)
 
     def test_verify_subcommand(self):
         proc = subprocess.run([sys.executable, TOOL, "verify"], cwd=ROOT, stdout=subprocess.PIPE,
@@ -853,7 +906,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(data["harness"]["commit"], al.PIN_COMMIT)
         self.assertEqual(data["harness"]["tree"], al.PIN_TREE)
         self.assertEqual(data["inputs"]["manifest_sha256"], al.MANIFEST_SHA256)
-        self.assertEqual(data["inputs"]["files"], 23)
+        self.assertEqual(data["inputs"]["files"], 24)
 
     def test_unknown_axis_is_rejected(self):
         proc = subprocess.run([sys.executable, TOOL, "--axes", "nope", "--out", os.path.join(self.tmp, "bad")],
