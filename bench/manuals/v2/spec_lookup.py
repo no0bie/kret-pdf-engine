@@ -80,6 +80,8 @@ import unicodedata
 # Layout pipeline that turns glyph quads into word boxes.  Recorded word boxes
 # are only comparable while this stays the same (or is refreshed explicitly).
 LAYOUT = "words-v1"
+# Coordinate convention of every word box and evidence box returned here.
+COORDINATES = "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
 
 # Private-use codes a Symbol-like font maps to (observed in the v2 corpus via
 # bp_extract_char_quads) plus their standard Unicode equivalents.
@@ -493,13 +495,63 @@ def _looks_like_prose(line: dict) -> bool:
                for word in line["words"])
 
 
-def _empty_extraction(reason: str) -> dict:
+def _empty_evidence() -> dict:
+    """No-geometry evidence block for a failed lookup (stable JSON shape)."""
+    return {"header": None, "row": None, "cell": None, "unit": None}
+
+
+def _empty_extraction(reason: str, failure: str = "unknown") -> dict:
     return {
         "row_located": False, "header_located": False, "row_unique": False, "header_unique": False,
         "cell": "", "cell_kind": "none", "dash_cell": False,
         "unit_cell": "", "unit_from_merged_cell": False, "pairs": [],
-        "header_y": None, "row_y": None, "reasons": [reason],
+        "header_y": None, "row_y": None,
+        "header_candidates_with_content": 0,
+        "evidence": _empty_evidence(), "failure": failure,
+        "reasons": [reason],
     }
+
+
+def _union_box(words: list[dict]) -> list[float] | None:
+    """Union of word boxes as normalised top-down [x0, y0, x1, y1], or None."""
+    if not words:
+        return None
+    return [round(min(float(w["x0"]) for w in words), 6),
+            round(min(float(w["y0"]) for w in words), 6),
+            round(max(float(w["x1"]) for w in words), 6),
+            round(max(float(w["y1"]) for w in words), 6)]
+
+
+def _evidence_item(words: list[dict]) -> dict:
+    """Printed text plus its word boxes: the geometry behind one lookup step."""
+    return {
+        "text": " ".join(w["t"] for w in words),
+        "box": _union_box(words),
+        "words": [{"text": w["t"], "box": _union_box([w])} for w in words],
+    }
+
+
+def _cell_unit_words(cell_words: list[dict], pairs: list[list]) -> list[dict]:
+    """Cell words that carry a unit bound to one of the parsed quantities.
+
+    Covers a separate unit token ("200 MHz") and a unit attached to its number
+    ("0.02%", "5.5V").  Only words actually in the cell are considered.
+    """
+    units = {canonical_unit(str(unit)) for _, unit in pairs if unit}
+    if not units:
+        return []
+    matched = []
+    for word in cell_words:
+        token = clean_text(word["t"]).strip(",;:()")
+        if is_unit_token(token) and canonical_unit(token) in units:
+            matched.append(word)
+            continue
+        match = re.match(r"^[±]?[+-]?\d+(?:\.\d+)?(.*)$", token)
+        if match:
+            tail = match.group(1).strip(" \t,;:()")
+            if tail and is_unit_token(tail) and canonical_unit(tail) in units:
+                matched.append(word)
+    return matched
 
 
 def _line_word_height(line: dict) -> float:
@@ -561,6 +613,69 @@ def _wrapped_anchor_hits(lines: list[dict], start: int, end: int,
     return hits
 
 
+def _section_end(lines: list[dict], li: int, row_anchor: str, wanted_header: list[str]) -> int:
+    """Index of the next table header (or line repeating the column) below li."""
+    for lj in range(li + 1, len(lines)):
+        boundary = _looks_like_header(lines[lj])
+        if (not boundary and not _looks_like_prose(lines[lj])
+                and not _anchor_positions(_tokens(lines[lj]), row_anchor)):
+            boundary = bool(_sequence_positions(_tokens(lines[lj]), wanted_header))
+        if boundary:
+            return lj
+    return len(lines)
+
+
+def _candidate_info(lines: list[dict], li: int, first: int, last: int,
+                    tokens: list[tuple[int, str, dict]], hits: list[tuple[int, int]],
+                    section_end: int, row_anchor: str, wanted_row: list[str],
+                    header_anchor: str, require_complete: bool) -> tuple[dict, str | None]:
+    """Rows of the requested anchor under one header hit, with cell geometry."""
+    lo, hi = _band(tokens, first, last)
+    rows = []
+    for rj in range(li + 1, section_end):
+        row_line = lines[rj]
+        row_tokens = _tokens(row_line)
+        single_hits = _anchor_positions(row_tokens, row_anchor)
+        wrapped_hits = [] if single_hits else _wrapped_anchor_hits(
+            lines, rj, section_end, wanted_row)
+        if not single_hits and not wrapped_hits:
+            continue
+        row_height = _line_word_height(row_line)
+        complete_single = [
+            (s, e) for s, e in single_hits
+            if _match_is_complete(row_tokens, s, e, row_height)
+        ]
+        complete_wrapped = []
+        for hit in wrapped_hits:
+            if all(_match_is_complete(_tokens(lines[seg_li]), s, e,
+                                      _line_word_height(lines[seg_li]))
+                   for seg_li, s, e in hit["segments"]):
+                complete_wrapped.append(hit)
+        complete = bool(complete_single or complete_wrapped)
+        if complete:
+            single_hits, wrapped_hits = complete_single, complete_wrapped
+        cell_words = _words_in_band(row_line["words"], lo, hi)
+        kind = _cell_kind(cell_words)
+        rows.append({
+            "li": rj, "hits": single_hits, "wrapped_hits": wrapped_hits,
+            "complete": complete,
+            "cell_words": cell_words, "cell_kind": kind,
+            "content": kind in ("value", "dash"),
+        })
+    content_rows = [r for r in rows if r["content"]]
+    if require_complete:
+        content_rows = [r for r in content_rows if r["complete"]]
+    info = {"li": li, "first": first, "last": last, "lo": lo, "hi": hi,
+            "tokens": tokens, "rows": rows, "content_rows": content_rows,
+            "header_hits": hits, "section_end": section_end}
+    empty_reason = None
+    if require_complete and not content_rows:
+        if any(r["complete"] and r["cell_kind"] == "none" for r in rows):
+            empty_reason = (f"row anchor {row_anchor!r} matches an empty cell "
+                            f"below header {header_anchor!r}")
+    return info, empty_reason
+
+
 def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> dict:
     """Extract the cell at (row_anchor, column header_anchor) on one page.
 
@@ -572,6 +687,13 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
     when one of those lines carries the row anchor and numeric (or dash-only)
     content in its column band.  Among matching row lines the nearest below the
     header is used.
+
+    Besides the parsed quantities the result carries ``evidence``: the word
+    boxes of the matched header anchor, row anchor, cell and unit, each with
+    its union box ``[x0, y0, x1, y1]`` in normalised top-down page coordinates.
+    ``header_candidates_with_content`` counts every header candidate that
+    yields row content at the chosen match strength, so a caller can refuse a
+    page where the same question has more than one plausible table section.
     """
     lines = lines_from_words(words)
     header_candidates = []
@@ -583,11 +705,13 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
         if hits:
             header_candidates.append((li, hits, tokens))
     if not header_candidates:
-        return _empty_extraction(f"header anchor {header_anchor!r} not found on page")
+        return _empty_extraction(f"header anchor {header_anchor!r} not found on page",
+                                 "missing_header")
 
     wanted_row = _anchor_wanted(row_anchor)
     wanted_header = _anchor_wanted(header_anchor)
     best_header = None
+    chosen_require_complete = True
     # First pass accepts only rows whose anchor is the complete printed label;
     # a second pass falls back to substring matches when no complete label has
     # content in the column.  Both passes walk headers bottom-up and keep the
@@ -597,71 +721,41 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
             # The table section ends at the next printed header row.  This keeps
             # a row from a lower table from falling through to an upper table
             # whose column has the same name (PCA9685 Tables 13/14).
-            section_end = len(lines)
-            for lj in range(li + 1, len(lines)):
-                boundary = _looks_like_header(lines[lj])
-                if (not boundary and not _looks_like_prose(lines[lj])
-                        and not _anchor_positions(_tokens(lines[lj]), row_anchor)):
-                    boundary = bool(_sequence_positions(_tokens(lines[lj]), wanted_header))
-                if boundary:
-                    section_end = lj
-                    break
+            section_end = _section_end(lines, li, row_anchor, wanted_header)
             empty_complete_reason = None
             for first, last in hits:
-                lo, hi = _band(tokens, first, last)
-                rows = []
-                for rj in range(li + 1, section_end):
-                    row_line = lines[rj]
-                    row_tokens = _tokens(row_line)
-                    single_hits = _anchor_positions(row_tokens, row_anchor)
-                    wrapped_hits = [] if single_hits else _wrapped_anchor_hits(
-                        lines, rj, section_end, wanted_row)
-                    if not single_hits and not wrapped_hits:
-                        continue
-                    row_height = _line_word_height(row_line)
-                    complete_single = [
-                        (s, e) for s, e in single_hits
-                        if _match_is_complete(row_tokens, s, e, row_height)
-                    ]
-                    complete_wrapped = []
-                    for hit in wrapped_hits:
-                        if all(_match_is_complete(_tokens(lines[seg_li]), s, e,
-                                                  _line_word_height(lines[seg_li]))
-                               for seg_li, s, e in hit["segments"]):
-                            complete_wrapped.append(hit)
-                    complete = bool(complete_single or complete_wrapped)
-                    if complete:
-                        single_hits, wrapped_hits = complete_single, complete_wrapped
-                    cell_words = _words_in_band(row_line["words"], lo, hi)
-                    kind = _cell_kind(cell_words)
-                    rows.append({
-                        "li": rj, "hits": single_hits, "wrapped_hits": wrapped_hits,
-                        "complete": complete,
-                        "cell_words": cell_words, "cell_kind": kind,
-                        "content": kind in ("value", "dash"),
-                    })
-                content_rows = [r for r in rows if r["content"]]
-                if require_complete:
-                    content_rows = [r for r in content_rows if r["complete"]]
-                info = {"li": li, "first": first, "last": last, "lo": lo, "hi": hi,
-                        "tokens": tokens, "rows": rows, "content_rows": content_rows,
-                        "header_hits": hits, "section_end": section_end}
-                if content_rows:
+                info, empty_here = _candidate_info(
+                    lines, li, first, last, tokens, hits, section_end,
+                    row_anchor, wanted_row, header_anchor, require_complete)
+                if info["content_rows"]:
                     best_header = info
+                    chosen_require_complete = require_complete
                     break
-                if require_complete and empty_complete_reason is None:
-                    if any(r["complete"] and r["cell_kind"] == "none" for r in rows):
-                        empty_complete_reason = (f"row anchor {row_anchor!r} matches an empty cell "
-                                                 f"below header {header_anchor!r}")
+                if require_complete and empty_complete_reason is None and empty_here:
+                    empty_complete_reason = empty_here
             if best_header is not None:
                 break
             if empty_complete_reason is not None:
-                return _empty_extraction(empty_complete_reason)
+                return _empty_extraction(empty_complete_reason, "empty_cell")
         if best_header is not None:
             break
     if best_header is None:
         return _empty_extraction(f"row anchor {row_anchor!r} not found below header {header_anchor!r} "
-                                 "with numeric or dash content in that column")
+                                 "with numeric or dash content in that column", "missing_row")
+
+    # Count every table section on the page that answers the same question at
+    # the chosen match strength.  The selected answer is still the lowest one
+    # (unchanged benchmark behaviour); callers that need a single unambiguous
+    # answer can refuse when this is greater than one.
+    header_candidates_with_content = 0
+    for li, hits, tokens in header_candidates:
+        section_end = _section_end(lines, li, row_anchor, wanted_header)
+        for first, last in hits:
+            info, _ = _candidate_info(
+                lines, li, first, last, tokens, hits, section_end,
+                row_anchor, wanted_row, header_anchor, chosen_require_complete)
+            if info["content_rows"]:
+                header_candidates_with_content += 1
 
     header = best_header
     li = header["li"]
@@ -680,6 +774,8 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
             unit_band = _band(header["tokens"], ui, ui)
             break
     unit_cell = ""
+    unit_cell_words: list[dict] = []
+    unit_word: dict | None = None
     unit_from_merged = False
     if unit_band is not None:
         unit_cell_words = _words_in_band(row_line["words"], unit_band[0], unit_band[1])
@@ -704,17 +800,19 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
                 score = dy + (ROW_OWNERSHIP_PENALTY if other_populated else 0.0)
                 for word in _words_in_band(other["words"], unit_band[0], unit_band[1]):
                     if is_unit_token(word["t"]) and (best is None or score < best[0]):
-                        best = (score, word["t"])
+                        best = (score, word)
             if best is not None:
-                unit_cell = best[1]
+                unit_word = best[1]
+                unit_cell = unit_word["t"]
                 unit_from_merged = True
 
     pairs = [] if cell_kind == "dash" else parse_quantity_pairs(cell_text)
     # A unit kept in the row's unit column binds to the cell's numbers only
     # when the cell itself carries no unit (a range that prints its unit on
     # the upper bound already has one and is left as printed).
+    cell_has_own_unit = any(p[1] for p in pairs)
     unit_canon = canonical_unit(unit_cell) if unit_cell and is_unit_token(unit_cell) else None
-    if unit_canon and pairs and not any(p[1] for p in pairs):
+    if unit_canon and pairs and not cell_has_own_unit:
         for pair in pairs:
             pair[1] = unit_canon
 
@@ -729,11 +827,67 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
     elif row_hits > 1:
         reasons.append(f"row anchor {row_anchor!r} appears {row_hits} times on line "
                        f"y={row_line['y']:.3f}")
+
+    # Evidence: the printed words and normalised boxes behind each step.
+    header_words = [header["tokens"][i][2] for i in range(header["first"], header["last"] + 1)]
+    header_ev = _evidence_item(header_words)
+    header_ev["y"] = round(header_line["y"], 4)
+
+    row_tokens = _tokens(row_line)
+    row_anchor_words: list[dict] = []
+    row_lines_ev: list[dict] = []
+    for start, end in chosen_row["hits"]:
+        hit_words = [row_tokens[i][2] for i in range(start, end + 1)]
+        row_anchor_words.extend(hit_words)
+        line_ev = _evidence_item(hit_words)
+        line_ev["y"] = round(row_line["y"], 4)
+        row_lines_ev.append(line_ev)
+    for hit in chosen_row["wrapped_hits"]:
+        for seg_li, start, end in hit["segments"]:
+            seg_tokens = _tokens(lines[seg_li])
+            hit_words = [seg_tokens[i][2] for i in range(start, end + 1)]
+            row_anchor_words.extend(hit_words)
+            line_ev = _evidence_item(hit_words)
+            line_ev["y"] = round(lines[seg_li]["y"], 4)
+            row_lines_ev.append(line_ev)
+    row_ev = _evidence_item(row_anchor_words)
+    row_ev["y"] = round(row_line["y"], 4)
+    row_ev["lines"] = row_lines_ev
+
+    cell_ev = _evidence_item(cell_words)
+    cell_ev["y"] = round(row_line["y"], 4)
+
+    unit_source = None
+    evidence_unit_words: list[dict] = []
+    if pairs and cell_has_own_unit:
+        unit_source = "cell"
+        evidence_unit_words = _cell_unit_words(cell_words, pairs)
+    elif unit_canon and pairs and not cell_has_own_unit:
+        if unit_from_merged:
+            unit_source = "merged_unit_cell"
+            evidence_unit_words = [unit_word] if unit_word is not None else []
+        else:
+            unit_source = "unit_column"
+            evidence_unit_words = list(unit_cell_words)
+    unit_ev = _evidence_item(evidence_unit_words)
+    unit_ev["source"] = unit_source
+    if not unit_ev["text"] and unit_source == "cell":
+        bound = [str(unit) for _, unit in pairs if unit]
+        unit_ev["text"] = bound[0] if bound else ""
+    if evidence_unit_words:
+        unit_ev["y"] = round(sum(0.5 * (w["y0"] + w["y1"]) for w in evidence_unit_words)
+                             / len(evidence_unit_words), 4)
+
+    evidence = {
+        "header": header_ev, "row": row_ev, "cell": cell_ev, "unit": unit_ev,
+        "coordinates": COORDINATES,
+    }
     return {
         "row_located": True,
         "header_located": True,
         "row_unique": len(header["content_rows"]) == 1 and row_hits == 1,
         "header_unique": len(header["header_hits"]) == 1,
+        "header_candidates_with_content": header_candidates_with_content,
         "cell": cell_text,
         "cell_kind": cell_kind,
         "dash_cell": cell_kind == "dash",
@@ -742,12 +896,15 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
         "pairs": pairs,
         "header_y": round(header_line["y"], 4),
         "row_y": round(row_line["y"], 4),
+        "evidence": evidence,
+        "failure": None,
         "reasons": reasons,
     }
 
 
 __all__ = [
-    "LAYOUT", "LABEL_INLINE_GAP", "MERGED_UNIT_WINDOW", "ROW_OWNERSHIP_PENALTY", "WRAPPED_LABEL_X_TOL",
+    "LAYOUT", "COORDINATES", "LABEL_INLINE_GAP", "MERGED_UNIT_WINDOW", "ROW_OWNERSHIP_PENALTY",
+    "WRAPPED_LABEL_X_TOL",
     "clean_text", "fold_token", "canonical_unit", "is_unit_token",
     "normalize_numeric_text", "parse_quantity_pairs",
     "words_from_quads", "recorded_words_to_boxes", "words_to_recorded", "lines_from_words",

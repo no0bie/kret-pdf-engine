@@ -506,79 +506,13 @@ def report_metrics(report: dict) -> dict:
 # Live extraction through libkret_pdf_engine (ctypes)
 # ---------------------------------------------------------------------------
 
-class _CharQuad(ctypes.Structure):
-    _fields_ = [
-        ("x", ctypes.c_double * 4), ("y", ctypes.c_double * 4),
-        ("x0", ctypes.c_double), ("y0", ctypes.c_double),
-        ("x1", ctypes.c_double), ("y1", ctypes.c_double),
-        ("font_size", ctypes.c_double),
-        ("text_start", ctypes.c_uint32), ("text_len", ctypes.c_uint32),
-        ("codepoint_count", ctypes.c_uint32), ("flags", ctypes.c_uint32),
-        ("writing_mode", ctypes.c_uint8), ("reserved", ctypes.c_uint8 * 7),
-    ]
+# The ctypes bindings live in spec_pdf.py so the user-facing spec_query.py CLI
+# and this benchmark share one implementation.  The names stay importable
+# from here for existing callers of the benchmark module.
+import spec_pdf  # noqa: E402
 
-
-class _CharPage(ctypes.Structure):
-    _fields_ = [
-        ("text", ctypes.c_void_p), ("text_len", ctypes.c_size_t),
-        ("quads", ctypes.POINTER(_CharQuad)), ("quad_count", ctypes.c_int),
-    ]
-
-
-class _ExtractReport(ctypes.Structure):
-    _fields_ = [("status", ctypes.c_int), ("flags", ctypes.c_uint)]
-
-
-def load_engine(lib_path: str | os.PathLike):
-    """Open libkret_pdf_engine and bind the three symbols this benchmark uses."""
-    lib = ctypes.CDLL(str(lib_path))
-    lib.bp_open_file.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
-    lib.bp_open_file.restype = ctypes.c_void_p
-    lib.bp_close.argtypes = [ctypes.c_void_p]
-    lib.bp_close.restype = None
-    lib.bp_extract_char_quads.argtypes = [
-        ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(_CharPage)),
-        ctypes.POINTER(_ExtractReport),
-    ]
-    lib.bp_extract_char_quads.restype = ctypes.c_int
-    lib.bp_free_char_quads.argtypes = [ctypes.POINTER(_CharPage)]
-    lib.bp_free_char_quads.restype = None
-    return lib
-
-
-def extract_char_quads(lib, pdf_path: str | os.PathLike, page: int) -> list[dict]:
-    """Return the character clusters of one 1-based page as plain dicts."""
-    if page < 1:
-        raise ValueError("page numbers are 1-based")
-    error = ctypes.create_string_buffer(1024)
-    doc = lib.bp_open_file(os.fsencode(str(pdf_path)), error, len(error))
-    if not doc:
-        raise RuntimeError(f"cannot open {pdf_path}: {error.value.decode('utf-8', 'replace')}")
-    try:
-        char_page = ctypes.POINTER(_CharPage)()
-        report = _ExtractReport()
-        status = lib.bp_extract_char_quads(doc, page - 1, ctypes.byref(char_page), ctypes.byref(report))
-        quads: list[dict] = []
-        try:
-            if status not in (0, 1):  # OK or TRUNCATED (0/1); INVALID/ALLOC are negative
-                raise RuntimeError(f"bp_extract_char_quads status {status} on {pdf_path} p{page}")
-            if not char_page:
-                raise RuntimeError(f"bp_extract_char_quads returned no page for {pdf_path} p{page}")
-            cp = char_page.contents
-            buf = ctypes.string_at(cp.text, cp.text_len) if cp.text and cp.text_len else b""
-            for i in range(cp.quad_count):
-                q = cp.quads[i]
-                text = buf[q.text_start:q.text_start + q.text_len].decode("utf-8", "replace")
-                quads.append({
-                    "text": text, "x0": q.x0, "y0": q.y0, "x1": q.x1, "y1": q.y1,
-                    "fs": q.font_size, "wm": q.writing_mode, "flags": q.flags,
-                })
-        finally:
-            if char_page:
-                lib.bp_free_char_quads(char_page)
-        return quads
-    finally:
-        lib.bp_close(doc)
+load_engine = spec_pdf.load_engine
+extract_char_quads = spec_pdf.extract_char_quads
 
 
 def file_sha256(path: str | os.PathLike) -> str:

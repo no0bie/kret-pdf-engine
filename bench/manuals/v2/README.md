@@ -381,3 +381,144 @@ of consequence:
 Do not edit the v1 manifests, this overlay, or the v2 hashes in place. If an
 upstream publisher changes bytes again, add a new overlay version (v3) with
 its own pinned base and overrides, leaving v2 reproducible.
+
+## Querying a manual cell from the command line
+
+`spec_query.py` is the user-facing entry point for reading one printed
+specification cell out of an actual PDF. It takes a PDF path, a 1-based page
+number and the printed row and column anchors; it extracts that page live with
+`bp_extract_char_quads`, turns the glyph geometry into word boxes and calls the
+same reusable `spec_lookup.extract_quantity` the benchmark uses. It reads no
+ground truth, benchmark report or per-document table, so any text-based,
+unencrypted PDF works.
+
+```sh
+python3 bench/manuals/v2/spec_query.py MANUAL.pdf --page 4 \
+    --row "Operating Voltage Range (VS)" --column "Max"
+# .../adxl345_datasheet.pdf page 4: 'Operating Voltage Range (VS)' under 'Max' = 3.6 V
+#   cell '3.6'; unit 'V' from unit_column
+#   header 'Max' box [0.8265, 0.1188, 0.8480, 0.1308]
+#   row 'Operating Voltage Range (VS)' box [0.1019, 0.1927, 0.2491, 0.2063]
+#   cell '3.6' box [0.8265, 0.1927, 0.8418, 0.2046]
+#   unit 'V' box [0.8810, 0.1927, 0.8883, 0.2046]
+
+python3 bench/manuals/v2/spec_query.py MANUAL.pdf --page 4 \
+    --row "Operating Voltage Range (VS)" --column "Max" --json > answer.json
+```
+
+`--row` and `--column` are the words printed on the page (case and the
+engine's cleanup of ligatures/spacing apply through `spec_lookup` folding, not
+a thesaurus). `--column` also accepts `--header`. The PDF may be the positional
+argument or `--pdf PATH`. `--page` is required and is 1-based, like a page
+number in a viewer. `--lib PATH` selects the engine shared library; otherwise
+the CLI uses `$KRET_PDF_ENGINE_LIB` (or `$KRET_PDF_LIB`), then
+`build/libkret_pdf_engine.so` or `.dylib` under the repository root.
+
+`--json` with no value (or `-`) prints machine-readable JSON to stdout.
+`--json PATH` writes the same JSON document to `PATH` and prints nothing to
+stdout. JSON is emitted for answers, refusals and errors alike:
+
+```json
+{
+  "schema": "bestpdf-spec-query/v1",
+  "status": "ok",
+  "query": {"pdf": "MANUAL.pdf", "page": 4, "row": "Operating Voltage Range (VS)", "column": "Max"},
+  "result": {"value": 3.6, "unit": "V", "cell": "3.6", "pairs": [[3.6, "V"]], "unit_from_merged_cell": false},
+  "evidence": {
+    "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]",
+    "page": {"number": 4, "index": 3, "page_count": 36,
+             "crop_box": {"x0": 0.0, "y0": 0.0, "x1": 612.0, "y1": 792.0},
+             "crop_box_units": "PDF user units", "rotate": 0, "user_unit": 1.0},
+    "header": {"anchor": "Max", "text": "Max", "box": [0.8265, 0.1188, 0.8480, 0.1308], "words": [...], "y": 0.1248},
+    "row": {"anchor": "Operating Voltage Range (VS)", "text": "Operating Voltage Range (VS)", "box": [...], "words": [...], "lines": [...], "y": 0.1995},
+    "cell": {"text": "3.6", "box": [0.8265, 0.1927, 0.8418, 0.2046], "words": [...], "y": 0.1987, "kind": "value"},
+    "unit": {"text": "V", "canonical": "V", "printed_unit": "V", "source": "unit_column", "box": [0.8810, 0.1927, 0.8883, 0.2046], "words": [...], "y": 0.1987}
+  },
+  "reasons": [],
+  "extraction": {"status": "complete", "flags": 0, "clusters": 4701}
+}
+```
+
+What the fields mean:
+
+- `result.value` is the parsed number; `result.unit` is the unit bound to it,
+  canonicalised by `spec_lookup` (so `ºC` prints as `°C`, `%` attached to a
+  number stays `%`, and `bits` stays `bits`). `result.cell` is the exact
+  printed cell text. `result.pairs` has every quantity parsed in the cell;
+  an `ok` answer always has exactly one pair with a unit.
+- Every evidence item has the matched printed `text`, a union `box` and its
+  individual `words` with their boxes. `header.anchor`, `row.anchor` and
+  `cell.kind` describe what was matched. A row label wrapped over two printed
+  lines adds `row.lines` with one box per line.
+- `unit.source` says where the unit was found: `cell` (printed beside or
+  attached to the number, the unit box is the cell word carrying it),
+  `unit_column` (the row's cell under a `Unit`-type header), or
+  `merged_unit_cell` (a unit cell shared by rows, directly above the row).
+- Boxes are normalised top-down page coordinates `[x0, y0, x1, y1]` in
+  `[0, 1]`: x grows right, y grows down from the top of the page. They are
+  the engine's char-quad space, not PDF points. `evidence.page` carries the
+  1-based `number`, 0-based `index`, `page_count`, and the page CropBox and
+  rotation in PDF user units as metadata; the box coordinates themselves are
+  not converted to points because rotated pages would need an inverse page
+  transform.
+- `extraction` reports whether the page prefix was complete or truncated and
+  how many glyph clusters were extracted.
+
+Exit codes and refusals:
+
+| exit | `status` | meaning |
+| ---- | -------- | ------- |
+| 0 | `ok` | unique row, header and unit bound; value returned with evidence boxes |
+| 1 | `refused` | lookup ran but will not answer: `missing_header`, `missing_row`, `empty_cell`, `dash_cell`, `missing_unit`, `ambiguous_row`, `ambiguous_header`, `ambiguous_value` |
+| 2 | `error` | query could not run: bad arguments, `pdf_not_found`, `library_not_found`, `library_load_failed`, `pdf_open_failed`, `page_out_of_range`, `encrypted_pdf`, `truncated_extraction`, `extraction_failed` |
+
+A refusal has `"result": null`, a machine-readable `reason_code`, one or more
+human-readable `reasons`, and still includes the page/evidence blocks that
+were available (for `dash_cell`, the cell box; for an ambiguous cell,
+`candidate_pairs`). The CLI refuses rather than guessing in these cases:
+
+- **Ambiguous row:** two row lines under the chosen header both match the row
+  anchor with numeric or dash content in that column.
+- **Ambiguous header:** the header anchor appears more than once on its line,
+  or the same header anchor heads more than one table section on the page
+  whose rows match the requested row (`spec_lookup` still reports its
+  lowest-section choice for the benchmark; the CLI refuses it).
+- **Ambiguous value:** the cell prints more than one quantity (for example a
+  range `0 to 5 V`, or a row band that includes a neighbouring column's
+  numbers). `candidate_pairs` lists them; choose a more specific printed row
+  or column anchor.
+- **Missing or placeholder cell:** the selected cell is blank (`empty_cell`)
+  or only a dash/placeholder (`dash_cell`).
+- **Missing unit:** a number was found but no unit is printed beside it or in
+  a `Unit` column/merged unit cell, so a value+unit answer cannot be given.
+- **Missing anchor:** the printed row label or column header is not found on
+  that page (substring matching is a fallback only when no complete label
+  matches; `reasons` names which anchor failed).
+
+Limits, stated up front:
+
+- **Unencrypted PDFs only.** A trailer `/Encrypt` marker is refused with
+  `encrypted_pdf` before extraction (the engine has no decryption path);
+  files with owner restrictions and an empty user password are refused too.
+- **Text-based PDFs only.** There is no OCR: a scanned page with no text
+  layer will report missing anchors.
+- **One page, one cell per invocation.** Page selection is explicit, row and
+  column anchors must be printed on that page (wrapped two-line row labels
+  are supported; longer wraps and values on a later line are not).
+- **Truncated extraction is not answered.** If the engine reports a truncated
+  page prefix, the CLI returns `error`/`truncated_extraction` instead of
+  treating the prefix as the whole page.
+
+Tests for the CLI are in `tests/test_manuals_spec_query.py`:
+
+```sh
+python3 tests/test_manuals_spec_query.py
+```
+
+The synthetic suite runs without a library or PDFs and pins value+unit,
+evidence boxes, coordinate bounds, wrapped-label lines and every refusal code.
+When the engine library and v2 corpus are present, the live suite queries
+independent unencrypted manuals (NCP1117, STM32F103C8, ADS1115, ADXL345 and
+LM317; the last two are not in any ground truth), checks boxes and unit
+sources, checks the encrypted-MCP3008 refusal, and exercises `--json` on
+stdout and to a file.
