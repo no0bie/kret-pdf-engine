@@ -1215,6 +1215,28 @@ def test_order_lines_single_glyphs_are_not_sideways():
     assert _ordered_texts(symbols)[-1] == "Beta"
 
 
+def test_order_lines_keeps_degenerate_offpage_spans_in_place():
+    # A vertical run entirely off the page clamps to a zero-width span.  It is
+    # not a rotated word run and has no x position to sort by, so the sideways
+    # page ordering must leave it in its stream slot instead of putting it
+    # before the visible run (vertical_render V10 regression from e1b5845).
+    visible = ("HelloWorld", (0.04, 0.0, 0.12, 0.5904))
+    offpage = ("Hello", (0.0, 0.4904, 0.0, 0.8904))
+    assert _ordered_texts([visible, offpage]) == ["HelloWorld", "Hello"]
+    assert _ordered_texts([offpage, visible]) == ["Hello", "HelloWorld"]
+    # A zero-height span is equally unplaceable and keeps its slot.
+    flat = ("mark", (0.20, 0.50, 0.30, 0.50))
+    assert _ordered_texts([visible, flat, offpage]) == ["HelloWorld", "mark", "Hello"]
+
+    # On a genuinely rotated table the degenerate span stays at its original
+    # index while the rotated cells are still ordered by their geometry.
+    words = [["one", "two", "three"], ["four", "five", "six"], ["seven", "eight", "nine"]]
+    expected = [w for row in words for w in row]
+    body = _rotated_grid(words, 90)
+    stream = body[:4] + [offpage] + body[4:]
+    assert _ordered_texts(stream) == expected[:4] + ["Hello"] + expected[4:]
+
+
 def test_stream_is_column_major_detects_column_walk():
     specs = _column_walk_specs()
     _ss, arr = make_array(specs)

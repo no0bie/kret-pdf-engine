@@ -123,6 +123,38 @@ class TestArenaSuiteInvocation(unittest.TestCase):
                     self.assertEqual(tr["invocation"], "arena-unittest-suite-no-lib-arg")
                     self.assertTrue(tr["ok"])
 
+    def test_plain_unittest_suites_get_no_lib_argument(self):
+        # test_manuals_selection_ground_truth.py is a unittest module, not a
+        # shared-library script: a positional .so path makes unittest look it
+        # up as a test attribute and abort.  Invoke it properly, with
+        # KRET_PDF_LIB exported, and likewise any future plain unittest suite.
+        cfg = {"config": "make-all-on", "mode": "on"}
+        with tempfile.TemporaryDirectory() as d:
+            scratch = Path(d)
+            shared = scratch / "libkret_pdf_engine.so"
+            for suite in ("test_manuals_selection_ground_truth.py",):
+                script = TESTS / suite
+                self.assertTrue(script.is_file(), suite)
+                self.assertTrue(mm.is_unittest_suite(script), suite)
+                fake = {"cmd": [], "rc": 0, "stdout": "OK\n", "stderr": "",
+                        "duration_s": 0.01, "timed_out": False, "log": None}
+                with patch.object(mm, "run_cmd", return_value=fake) as run:
+                    tr = mm.run_script_test(
+                        script, cfg, shared, scratch=scratch, font_path=None,
+                        required=True, corpus_version="v2",
+                    )
+                cmd = run.call_args.args[0]
+                self.assertEqual(cmd, [sys.executable, str(script)])
+                self.assertNotIn(str(shared), cmd)
+                self.assertEqual(run.call_args.kwargs["env"]["KRET_PDF_LIB"], str(shared))
+                self.assertFalse(tr["lib_arg_passed"])
+                self.assertEqual(tr["invocation"], "unittest-suite-no-lib-arg")
+                self.assertTrue(tr["ok"])
+        # Ordinary feature scripts are still invoked with the shared library.
+        for name in ("manual_real.py", "layout.py", "vertical_render.py", "embedded_cff.py"):
+            self.assertFalse(mm.is_unittest_suite(TESTS / name), name)
+        self.assertTrue(mm.is_unittest_suite(TESTS / "test_manual_matrix.py"))
+
     def test_ordinary_script_still_receives_lib_and_corpus_version(self):
         cfg = {"config": "make-all-on", "mode": "on"}
         with tempfile.TemporaryDirectory() as d:

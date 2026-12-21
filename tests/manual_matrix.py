@@ -1443,10 +1443,34 @@ def encryption_failure_note(tr: dict) -> str:
 # shared-library path as a test name and aborts with AttributeError, so the
 # matrix invokes them without that argument (KRET_PDF_LIB is still exported).
 ARENA_UNITTEST_SUITES = frozenset({"test_arena_local.py", "test_arena_provision.py"})
+# Plain unittest suites under tests/ that do not consume the shared library.
+UNITTEST_SUITES = ARENA_UNITTEST_SUITES | frozenset({"test_manuals_selection_ground_truth.py"})
 
 
 def is_arena_unittest_suite(script: Path) -> bool:
     return script.name in ARENA_UNITTEST_SUITES
+
+
+def is_unittest_suite(script: Path) -> bool:
+    """True for a Python unittest suite that must be invoked without the
+    positional shared-library path.  unittest treats a positional path as a
+    test name and aborts with AttributeError.  KRET_PDF_LIB is still exported.
+    Known suites are listed, and any other plain unittest module that defines
+    TestCase classes, calls unittest.main() and does not build an argparse CLI
+    is recognised too, so a new suite cannot regress the same way."""
+    if script.suffix != ".py":
+        return False
+    if script.name in UNITTEST_SUITES:
+        return True
+    try:
+        text = script.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return (
+        "unittest.TestCase" in text
+        and re.search(r"unittest\.main\s*\(", text) is not None
+        and "ArgumentParser" not in text
+    )
 
 
 def discover_feature_tests(tests_dir: Path) -> tuple[list[Path], list[Path], list[str]]:
@@ -1559,7 +1583,8 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
     out_dir = scratch / "runs" / shared_cfg["config"] / name
     reset_dir(out_dir, scratch)
     log_path = scratch / "logs" / f"test-{tag}.log"
-    unittest_suite = is_arena_unittest_suite(script)
+    arena_unittest_suite = is_arena_unittest_suite(script)
+    unittest_suite = is_unittest_suite(script)
     pass_lib_arg = script_accepts_lib_arg(script) and not unittest_suite
     pass_stub_arg = script_accepts_stub(script) and shared_cfg["mode"] == "off"
     if script.suffix == ".sh":
@@ -1611,7 +1636,8 @@ def run_script_test(script: Path, shared_cfg, shared_path: Path, *, scratch: Pat
         "shared_lib": str(shared_path),
         "command": cmd,
         "invocation": (
-            "arena-unittest-suite-no-lib-arg" if unittest_suite
+            "arena-unittest-suite-no-lib-arg" if arena_unittest_suite
+            else "unittest-suite-no-lib-arg" if unittest_suite
             else ("shared-library-script" if pass_lib_arg else "script-no-lib-arg")
         ),
         "lib_arg_passed": pass_lib_arg,

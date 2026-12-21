@@ -2328,12 +2328,21 @@ static int bp_lg_order_sideways(SideItem *items, int count, int is270, int *out)
     SideItem *loose = (SideItem *)malloc((size_t)count * sizeof(SideItem));
     SideGroup *groups = (SideGroup *)malloc((size_t)(count + 1) * sizeof(SideGroup));
     int *gorder = (int *)malloc((size_t)(count + 1) * sizeof(int));
+    unsigned char *fixed = (unsigned char *)calloc((size_t)count, 1);
     int rc = -1;
-    if (!top || !bot || !lines || !loose || !groups || !gorder) goto done;
-    int nt = 0, nb = 0, nl = 0, nlo = 0;
+    if (!top || !bot || !lines || !loose || !groups || !gorder || !fixed) goto done;
+    int nt = 0, nb = 0, nl = 0, nlo = 0, nfixed = 0;
     for (int i = 0; i < count; i++) {
         const SideItem *it = &items[i];
-        if (!it->sideways && it->label && it->yc < sy0) top[nt++] = *it;
+        /* A span whose clamped box has no width or no height (for example a
+         * vertical run entirely off the page) has no position to sort by:
+         * keep it in its stream slot instead of forcing it into a rotated
+         * line, which would reorder it against the visible runs. */
+        if (!it->sideways && !it->label && (it->w <= 0.0 || it->h <= 0.0)) {
+            fixed[i] = 1;
+            nfixed++;
+        }
+        else if (!it->sideways && it->label && it->yc < sy0) top[nt++] = *it;
         else if (!it->sideways && it->label && it->yc > sy1) bot[nb++] = *it;
         else if (it->label) loose[nlo++] = *it;
         else lines[nl++] = *it;
@@ -2395,9 +2404,17 @@ static int bp_lg_order_sideways(SideItem *items, int count, int is270, int *out)
         }
     }
     for (int i = 0; i < nb; i++) out[no++] = bot[i].idx;
-    rc = (no == count) ? 0 : -1;
+    rc = (no == count - nfixed) ? 0 : -1;
+    if (rc == 0 && nfixed > 0) {
+        /* Merge the fixed positions back: each one stays at its own stream
+         * index while the ordered spans fill the remaining slots. */
+        int move = 0;
+        for (int i = 0; i < count; i++) gorder[i] = fixed[i] ? i : out[move++];
+        if (move != no) rc = -1;
+        else memcpy(out, gorder, (size_t)count * sizeof(int));
+    }
 done:
-    free(top); free(bot); free(lines); free(loose); free(groups); free(gorder);
+    free(top); free(bot); free(lines); free(loose); free(groups); free(gorder); free(fixed);
     return rc;
 }
 
