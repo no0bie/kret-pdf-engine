@@ -1129,12 +1129,15 @@ def _extract_quantity_base(words: list[dict], row_anchor: str, header_anchor: st
     }
 
 
-def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str,
-                     condition: str | None = None) -> dict:
-    """Extract a spec value, optionally requiring one unique condition match."""
+def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> dict:
+    """Extract a spec value using only the two printed table anchors."""
+    return _extract_quantity_base(words, row_anchor, header_anchor)
+
+
+def extract_quantity_conditioned(words: list[dict], row_anchor: str, header_anchor: str,
+                                 condition: str) -> dict:
+    """Extract a spec value associated with an explicit printed condition."""
     result = _extract_quantity_base(words, row_anchor, header_anchor)
-    if condition is None:
-        return result
     match = locate_condition(words, result.get("evidence", {}).get("row"), condition)
     result["condition"] = {"anchor": condition, "status": match["status"],
                            "matches": match["matches"]}
@@ -1250,5 +1253,5 @@ __all__ = [
     "clean_text", "fold_token", "canonical_unit", "is_unit_token",
     "normalize_numeric_text", "parse_quantity_pairs",
     "words_from_quads", "recorded_words_to_boxes", "words_to_recorded", "lines_from_words",
-    "extract_quantity",
+    "extract_quantity", "extract_quantity_conditioned",
 ]

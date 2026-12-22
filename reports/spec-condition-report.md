@@ -1,28 +1,22 @@
 # Explicit specification condition lookup verification
 
-**Base:** `f411bb82780a26569db32f9d61a04397267b22ad` (`feat/manuals`). The change below is a follow-up to that commit. **Scope committed:** `bench/manuals/v2/spec_lookup.py`, `tests/test_manuals_spec_query.py`, this report. No benchmark implementation, gold, fixture, or unrelated worktree changes are included.
+**Base:** `2a39000` (`feat/manuals`). The verified follow-up is limited to `bench/manuals/v2/spec_lookup.py`, `bench/manuals/v2/spec_query.py`, and this report. Unrelated worktree changes were preserved and are not included.
 
-## Correction and evidence
+## Condition API contract
 
-Condition lookup now obtains the unique matched line using the unrounded geometry, then binds the returned number and cell evidence to a numeric token in the selected column band. It clears the base row's pairs/evidence before looking for condition-specific data, so it cannot return a stale row value when a condition line prints a different-column number or no usable value. A single numeric candidate is required. The unit is inherited only from the selected row's already-supported unit binding. Row-wide condition labels without a numeric continuation may retain their row value; a numeric token outside the requested column cannot.
-
-The shipped ADS1115 PDF was inspected independently (Poppler layout and rendered p5, preserved from earlier verification). It prints 90 dB on the DC line and 105 under TYP on each 60 Hz and 50 Hz continuation line. The final live query evidence for the 60 Hz and 50 Hz results points to `105` on the matched continuation line, not the earlier `90` row token.
+`spec_lookup.extract_quantity(words, row_anchor, header_anchor)` remains a strict three-argument function for the geometry-only lookup. Condition-sensitive lookup is exposed separately as `extract_quantity_conditioned(words, row_anchor, header_anchor, condition)`. `spec_query` dispatches to the three-argument function when no condition is requested, and to the conditioned function otherwise. The conditioned function obtains a unique matched printed condition line, clears the base row's pairs/evidence, and binds the returned number and cell evidence to a numeric token in the selected column band. A numeric token outside the requested column cannot be returned as the conditioned value.
 
 ## Verification
 
-Clean archived engine source at `f411bb8` was extracted and built with `make shared` at `/tmp/kret-no0bie/-home-no0bie-.kret-projects-bestpdf/e70fea9b-71ae-40d8-b0d5-a6090342252a/verify-condition`. Build exit code was 0. `nm -D` verified exports `bp_open_file`, `bp_open_file_password`, and `bp_extract_char_quads`. Verification environment used `KRET_PDF_ENGINE_LIB` and `KRET_PDF_LIB` pointing to that shared library, and `KRET_MANUAL_CORPUS` pointing to the existing `bench/manuals/corpus`.
+The shared engine library was reused from `/tmp/kret-no0bie/-home-no0bie-.kret-projects-bestpdf/e70fea9b-71ae-40d8-b0d5-a6090342252a/verify-condition/build/libkret_pdf_engine.so`; the explicit corpus was `bench/manuals/corpus`.
 
-| Check | Result |
-|---|---|
-| `python3 -m unittest -v tests.test_manuals_spec_query` | PASS, 39 tests, including synthetic unique/absent/ambiguous/group-boundary cases, ADS1115 live positive, independent manuals, CLI JSON and encryption cases |
-| ADS1115 p5, CMRR TYP, `fCM = 60Hz` | PASS, `105 dB`, cell and evidence `105` |
-| ADS1115 p5, CMRR TYP, `fCM = 50Hz` | PASS, `105 dB`, cell and evidence `105` |
-| ADS1115 p5, CMRR TYP, condition `At DC` | PASS, `90 dB` |
-| ADS1115 condition requested under MIN | Correct refusal, exit 1, `missing_condition` (condition is not printed in that selected column's row group) |
-| CLI 60 Hz JSON query | PASS, exit 0; saved at `verify-condition/results/cli-60hz.json` |
-| Live v2 spec comparison | PASS, 49/49 associated, 49/49 wrong-row controls rejected, 44/44 wrong-header controls rejected, controls OK |
-| Live blind36 | Completed, raw results saved. **Not a pass:** 17/40 association-correct (42.5%); 1/20 wrong-header control falsely accepted, controls not OK. This is recorded as a pre-existing/observed weakness, not claimed fixed by this condition change. |
-| `tests.test_manuals_spec_benchmark` | 35 pass, 1 fail because an existing guard asserts `extract_quantity` has exactly three parameters; condition support intentionally adds the optional `condition` parameter. No benchmark test or benchmark source was edited. |
-| Requested prior 107-case live run | **Not run.** The available v2 comparison performed here is 49 cases, not a 107-case assay. |
+- `python3 -m unittest -v tests.test_manuals_spec_query tests.test_manuals_spec_benchmark tests.test_manuals_spec_hold15 tests.test_manuals_spec_blind18 tests.test_manuals_spec_blind36`: **100 tests passed**. This includes the benchmark guard that asserts the exact three-parameter signature.
+- ADS1115 p5 CMRR TYP live conditioned query `fCM = 60Hz`: **105 dB**, exit 0. Evidence cell is `105` on the unique matched condition line.
+- ADS1115 p5 CMRR TYP live baseline query: **90 dB**; the printed DC row gives 90 dB. The condition-specific 60 Hz and 50 Hz continuation rows each give 105 dB. (The printed DC text is integrated on the main row line, not a separate condition continuation accepted by the condition matcher.)
+- CLI query with explicit library and condition flags: **PASS**, exit 0, JSON at `verify-condition/cli-60hz-final.json`.
+- Live original suite: **49/49** value+unit and row/header associations. Wrong-row controls **49/49 rejected, 0 false accepts**; wrong-header controls **44/44 rejected, 0 false accepts**; controls OK.
+- Live hold15: **28/28** value+unit and associations. Wrong-row controls **28/28 rejected, 0 false accepts**; wrong-header controls **23/23 rejected, 0 false accepts**; controls OK.
+- Live blind18: **30/30** value+unit and associations. Wrong-row controls **30/30 rejected, 0 false accepts**; wrong-header controls **30/30 rejected, 0 false accepts**; controls OK. Wrong-row probe quantities were recovered for 24/30.
+- Live blind36: **17/40** value+unit and associations (42.5%). Wrong-row controls **39/39 rejected, 0 false accepts**; wrong-header controls **19/20 rejected, 1 false accept**; controls not OK. This is recorded as an observed limitation, not claimed fixed by this patch.
 
-Logs and reports are under `/tmp/kret-no0bie/-home-no0bie-.kret-projects-bestpdf/e70fea9b-71ae-40d8-b0d5-a6090342252a/verify-condition/`. No benchmark fixtures were modified. No push was made.
+Live JSON and logs are in `/tmp/kret-no0bie/-home-no0bie-.kret-projects-bestpdf/e70fea9b-71ae-40d8-b0d5-a6090342252a/verify-condition/`. No benchmark fixtures were modified. No push was made.

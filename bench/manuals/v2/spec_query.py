@@ -366,7 +366,10 @@ def query_page(words: list[dict], page: dict, row: str, column: str,
     ``spec_lookup.words_from_quads`` or ``recorded_words_to_boxes`` and
     ``page`` is the evidence page block (number, index, page_count...).
     """
-    ex = spec_lookup.extract_quantity(words, row, column, condition=condition)
+    if condition is None:
+        ex = spec_lookup.extract_quantity(words, row, column)
+    else:
+        ex = spec_lookup.extract_quantity_conditioned(words, row, column, condition)
     status, code, reasons, pairs = _classify(ex, row, column)
     condition_ev = ex.get("condition")
     if condition_ev is not None and condition_ev["status"] != "unique":
@@ -437,7 +440,10 @@ def query_pdf(lib, pdf_path: str, page: int, row: str, column: str,
                          "header": None, "row": None, "cell": None, "unit": None},
                         extraction), 2
     words = spec_lookup.words_from_quads(quads)
-    ex = spec_lookup.extract_quantity(words, row, column, condition=condition)
+    if condition is None:
+        ex = spec_lookup.extract_quantity(words, row, column)
+    else:
+        ex = spec_lookup.extract_quantity_conditioned(words, row, column, condition)
     klass, code, reasons, pairs = _classify(ex, row, column)
     condition_ev = ex.get("condition")
     if condition_ev is not None and condition_ev["status"] != "unique":
