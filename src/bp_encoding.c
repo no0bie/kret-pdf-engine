@@ -42,6 +42,79 @@ uint32_t bp_encoding_glyph_unicode(const char *name) {
 }
 
 /* ------------------------------------------------------------------------
+ * Decimal glyph-index names and the font-wide evidence for reading them.
+ *
+ * Some subset fonts (Microchip's MCP2515 and ATmega datasheets among the
+ * manuals) name glyphs with a decimal number: /g47, /g72, /g177.  There is
+ * no Unicode table for such names, and the number is often an unrelated
+ * glyph id, so a name alone is never evidence.  Poppler's Gfx8BitFont reads
+ * them as decimal code points only after a font-wide test of the /Differences
+ * array (parseNumericName / testForNumericNames): every entry is a numeric
+ * name and every sequence starts at a code from 0 to 5.  The same evidence
+ * is required here, plus that at least two thirds of the values are
+ * plausible printable text scalars, so that a run of small glyph ids
+ * (g0, g1, g2, ...) or a handful of names in an otherwise normal encoding
+ * stays unmapped.
+ *
+ * A name is read as Poppler's decimal parseNumericName reads it: up to two
+ * leading ASCII letters, a decimal integer, then only non-alphanumeric junk.
+ * "g47" and "g65." parse; "g47x", "g65.alt", "gA", negative or out-of-range
+ * values do not.  Hex-style names (Axx, xx) are not read here.
+ * ------------------------------------------------------------------------ */
+static int numeric_glyph_name(const char *s, uint32_t *cp) {
+    size_t i = 0;
+    while (i < 2 && ((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z'))) i++;
+    if (s[i] == '-') return 0;
+    if (s[i] == '+') i++;
+    size_t digits = i;
+    unsigned long v = 0;
+    while (s[i] >= '0' && s[i] <= '9') {
+        if (v <= 0x10fffful) v = v * 10 + (unsigned long)(s[i] - '0');
+        i++;
+    }
+    if (i == digits || v > 0x10fffful) return 0;
+    for (; s[i]; i++) {
+        char c = s[i];
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return 0;
+    }
+    if (cp) *cp = (uint32_t)v;
+    return 1;
+}
+
+static int numeric_text_scalar(uint32_t cp) {
+    return cp >= 0x20u && cp <= 0x10ffffu && !(cp >= 0x7fu && cp < 0xa0u) &&
+           !(cp >= 0xd800u && cp <= 0xdfffu) && (cp & 0xfffeu) != 0xfffeu &&
+           !(cp >= 0xfdd0u && cp <= 0xfdefu);
+}
+
+/* True when the font's /Differences array is a consistent, plausible decimal
+ * name encoding: every entry is a numeric name or a sequence start in 0..5,
+ * there is at least one name, and two thirds or more of the values are
+ * printable text.  An /Encoding that is not a dictionary with /Differences has
+ * no such evidence (built-in font encodings are never read this way). */
+static int numeric_name_encoding(bp_doc *doc, bp_arena *arena, bp_val *enc) {
+    if (!enc || enc->type != BP_VAL_DICT) return 0;
+    bp_val *diff = bp_dict_get_resolved(doc, arena, enc, "Differences");
+    if (!diff || diff->type != BP_VAL_ARRAY) return 0;
+    int names = 0, plausible = 0;
+    for (int i = 0; i < diff->u.arr.len; i++) {
+        bp_val *v = bp_resolve(doc, arena, diff->u.arr.items[i]);
+        if (!v) return 0;
+        if (v->type == BP_VAL_INT) {
+            if (v->u.i < 0 || v->u.i > 5) return 0;
+        } else if (v->type == BP_VAL_NAME) {
+            uint32_t cp = 0;
+            if (!numeric_glyph_name(v->u.str.s, &cp)) return 0;
+            names++;
+            if (numeric_text_scalar(cp)) plausible++;
+        } else {
+            return 0;
+        }
+    }
+    return names > 0 && plausible * 3 >= names * 2;
+}
+
+/* ------------------------------------------------------------------------
  * Built-in encoding of an embedded simple Type 1 font.
  *
  * PDF 32000-1 9.6.6.2: when a simple Type 1 font has no /Encoding (or an
@@ -445,7 +518,10 @@ static int embedded_builtin_encoding(bp_doc *doc, bp_arena *arena, bp_val *font,
 
 void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[256],
                       const char *names[256]) {
+    const char *local_names[256];
+    const char **gnames = names ? names : local_names;
     if (names) memset(names, 0, 256 * sizeof *names);
+    else memset(local_names, 0, sizeof local_names);
     bp_val *enc = bp_dict_get_resolved(doc, arena, font, "Encoding");
     bp_val *base = enc && enc->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, enc, "BaseEncoding") : enc;
     bp_val *bf = bp_dict_get_resolved(doc, arena, font, "BaseFont");
@@ -463,7 +539,7 @@ void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[2
     int no_base = !enc || enc->type == BP_VAL_NULL ||
                   (enc->type == BP_VAL_DICT && (!base || base->type != BP_VAL_NAME));
     if (no_base && !bp_dict_get_resolved(doc, arena, font, "ToUnicode"))
-        have = embedded_builtin_encoding(doc, arena, font, out, names);
+        have = embedded_builtin_encoding(doc, arena, font, out, gnames);
     if (!have) for (int i = 0; i < 256; i++) out[i] = table[i];
     if (!enc || enc->type != BP_VAL_DICT) return;
     bp_val *diff = bp_dict_get_resolved(doc, arena, enc, "Differences");
@@ -475,8 +551,17 @@ void bp_encoding_init(bp_doc *doc, bp_arena *arena, bp_val *font, uint32_t out[2
         if (v->type == BP_VAL_INT) code = v->u.i;
         else if (v->type == BP_VAL_NAME && code >= 0 && code < 256) {
             out[code] = bp_glyph_name_unicode(v->u.str.s);
-            if (names) names[code] = bp_arena_strdup(arena, v->u.str.s, strlen(v->u.str.s));
+            gnames[code] = bp_arena_strdup(arena, v->u.str.s, strlen(v->u.str.s));
             code++;
+        }
+    }
+    /* Decimal names are read only when the whole /Differences array is that
+     * kind of encoding.  Real names keep priority: a code the tables above
+     * already resolved is never overwritten. */
+    if (numeric_name_encoding(doc, arena, enc)) {
+        for (int i = 0; i < 256; i++) {
+            uint32_t cp = 0;
+            if (!out[i] && gnames[i] && numeric_glyph_name(gnames[i], &cp)) out[i] = cp;
         }
     }
 }

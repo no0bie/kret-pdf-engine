@@ -1543,6 +1543,330 @@ static void test_vertical_paint(int argc, char **argv) {
  * name (including non-AGL subset names such as C0043) before Unicode/raw code
  * lookup.  The Adobe Custom charmap of a font whose own encoding maps a code
  * the Unicode charmap does not cover is also reachable. */
+/* Type1C fixture shared by the glyph-name tests: custom CFF encoding names
+ * code 13 circlecopyrt, 20 epsilon1, 65 A and 66 degree. */
+static const uint8_t named_cff[] = {
+    0x01, 0x00, 0x04, 0x01, 0x00, 0x01, 0x01, 0x01, 0x05, 0x54, 0x65, 0x73, 0x74, 0x00, 0x01,
+    0x01, 0x01, 0x0d, 0x1c, 0x00, 0x48, 0x0f, 0x1c, 0x00, 0x51, 0x10, 0x1c, 0x00, 0x3a, 0x11,
+    0x00, 0x02, 0x01, 0x01, 0x0d, 0x15, 0x63, 0x69, 0x72, 0x63, 0x6c, 0x65, 0x63, 0x6f, 0x70,
+    0x79, 0x72, 0x74, 0x65, 0x70, 0x73, 0x69, 0x6c, 0x6f, 0x6e, 0x31, 0x00, 0x00, 0x00, 0x05,
+    0x01, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0e, 0x0e, 0x0e, 0x0e, 0x0e, 0x00, 0x00, 0x22,
+    0x01, 0x87, 0x01, 0x88, 0x00, 0xa1, 0x00, 0x04, 0x41, 0x0d, 0x14, 0x42};
+
+/* Decimal glyph-index names: subset Type1C charsets and the /Differences that
+ * select them name glyphs gNN (Microchip MCP2515 p80: g47, g72, g68, g71;
+ * MCP2515 p80 and ATmega328P use this).  The number is unrelated to Unicode
+ * on its own, so it is read as a code point only when the font's whole
+ * /Differences array is a consistent, plausible decimal-name encoding, the
+ * way the reference reader (Poppler) tests a font before reading numeric
+ * names.  Positive: such a font reads gNN as the scalar with that number
+ * after real names miss,
+ * real names (/degree), a base encoding (WinAnsiEncoding or the CFF built-in
+ * charset) and /ToUnicode keep priority, and extraction writes the UTF-8.
+ * Negative: a lone gNN, a mixed /Differences, a sequence start above 5, a
+ * non-decimal or out-of-range name, a run of small glyph ids, and gNN names
+ * in an embedded built-in encoding without /Differences are all left alone. */
+static void test_glyph_index_names(void) {
+    static const uint8_t content_nine[] =
+        "BT /F1 12 Tf 10 20 Td (\001\002\003\004\005\006\007\010\011) Tj ET\n";
+    static const uint8_t content_two[] = "BT /F1 12 Tf 10 20 Td (\001\002) Tj ET\n";
+    static const uint8_t content_base[] = "BT /F1 12 Tf 10 20 Td (\001\066\002) Tj ET\n";
+    static const uint8_t content_four[] = "BT /F1 12 Tf 10 20 Td (\001\002\003\004) Tj ET\n";
+    static const uint8_t content_names[] = "BT /F1 12 Tf 10 20 Td (\101\102\103\104) Tj ET\n";
+    static const char tu[] =
+        "/CIDInit /ProcSet findresource begin\n"
+        "12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Test-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "1 beginbfchar\n<01> <0058>\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+
+    /* A decimal name on its own is never guessed by the name lookup: the
+     * real-name tables still answer, and gNN, gNN.alt and C0043 stay 0. */
+    CHECK(bp_encoding_glyph_unicode("g47") == 0);
+    CHECK(bp_encoding_glyph_unicode("g72") == 0);
+    CHECK(bp_encoding_glyph_unicode("g177") == 0);
+    CHECK(bp_encoding_glyph_unicode("g65") == 0);
+    CHECK(bp_encoding_glyph_unicode("g0") == 0);
+    CHECK(bp_encoding_glyph_unicode("g3.alt") == 0);
+    CHECK(bp_encoding_glyph_unicode("g") == 'g');       /* one letter, not gNN */
+    CHECK(bp_encoding_glyph_unicode("A") == 'A');        /* AGL */
+    CHECK(bp_encoding_glyph_unicode("uni0042") == 'B');  /* uniXXXX */
+    CHECK(bp_encoding_glyph_unicode("u1F600") == 0x1F600);
+    CHECK(bp_encoding_glyph_unicode("fi") == 0xFB01);
+    CHECK(bp_encoding_glyph_unicode("degree") == 0xB0);
+    CHECK(bp_encoding_glyph_unicode("C0043") == 0);
+
+    /* Font-wide decimal encoding (the MCP2515 p80 shape): every /Differences
+     * entry is a decimal name and the sequence starts at code 1, with 7 of 9
+     * values printable (>= two thirds).  gNN maps to U+00NN after the real
+     * tables miss; codes outside /Differences keep the CFF charset value. */
+    {
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Test",
+                     "/Encoding << /Type /Encoding /Differences "
+                     "[1 /g65 /g47 /g177 /g128 /g66 /g72 /g68 /g71 /g0] >>",
+                     named_cff, sizeof named_cff, content_nine, sizeof content_nine - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        const char *names[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, names);
+        CHECK(names[2] && !strcmp(names[2], "g47"));
+        CHECK(names[9] && !strcmp(names[9], "g0"));
+        CHECK(enc[1] == 'A' && enc[2] == 0x2F && enc[3] == 0xB1 && enc[4] == 0x80);
+        CHECK(enc[5] == 'B' && enc[6] == 'H' && enc[7] == 'D' && enc[8] == 'G');
+        CHECK(enc[9] == 0);            /* g0: no scalar, stays unknown */
+        CHECK(enc[65] == 'A');         /* CFF charset A, not overridden */
+        CHECK(enc[66] == 0xB0);        /* CFF charset degree, not overridden */
+        char out[64];
+        double adv = 0;
+        const uint8_t codes[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+        size_t n = extract(&o, codes, sizeof codes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+        CHECK(n == 13);
+        CHECK(!memcmp(out, "A/\xC2\xB1\xC2\x80" "BHDG\xEF\xBF\xBD", 13));
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* /ToUnicode beats the encoding for the code it names (code 1 -> 'X'),
+     * and the decimal encoding still supplies a code /ToUnicode omits
+     * (code 2 -> '/').  Without /ToUnicode code 1 decodes as 'A'. */
+    {
+        pdf_t p = {0};
+        simple_pdf(&p,
+                   "/Encoding << /Type /Encoding /Differences [1 /g65 /g47 /g177 /g66 /g72] >>",
+                   tu, content_two, sizeof content_two - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, NULL);
+        CHECK(enc[1] == 'A' && enc[2] == 0x2F && enc[3] == 0xB1);
+        char out[16];
+        double adv = 0;
+        const uint8_t codes[] = {1, 2};
+        size_t n = extract(&o, codes, 2, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+        CHECK(n == 2 && out[0] == 'X' && out[1] == '/');
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        pdf_t p = {0};
+        simple_pdf(&p,
+                   "/Encoding << /Type /Encoding /Differences [1 /g65 /g47 /g177 /g66 /g72] >>",
+                   NULL, content_two, sizeof content_two - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        char out[16];
+        double adv = 0;
+        const uint8_t codes[] = {1, 2};
+        size_t n = extract(&o, codes, 2, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+        CHECK(n == 2 && out[0] == 'A' && out[1] == '/');
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* Explicit /BaseEncoding: decimal names override only the codes they
+     * name; code 66 stays WinAnsi 'B' (not the CFF charset 'degree'), and
+     * WinAnsi code 65 = 'A' is untouched. */
+    {
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Test",
+                     "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences "
+                     "[1 /g65 /g47 /g177 /g66 /g72] >>",
+                     named_cff, sizeof named_cff, content_base, sizeof content_base - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, NULL);
+        CHECK(enc[1] == 'A' && enc[2] == 0x2F && enc[3] == 0xB1);
+        CHECK(enc[65] == 'A' && enc[66] == 'B');
+        char out[32];
+        double adv = 0;
+        const uint8_t codes[] = {1, 66, 2};
+        size_t n = extract(&o, codes, 3, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+        CHECK(n == 3 && !memcmp(out, "AB/", 3));
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* Negative: gNN mixed with a real name (/degree) is not a decimal-name
+     * font.  The real name still maps through the AGL, the gNN names stay
+     * unknown, and extraction writes U+FFFD for them. */
+    {
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Test",
+                     "/Encoding << /Type /Encoding /Differences "
+                     "[1 /g65 /degree /g47 /g177] >>",
+                     named_cff, sizeof named_cff, content_four, sizeof content_four - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        const char *names[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, names);
+        CHECK(names[1] && !strcmp(names[1], "g65"));
+        CHECK(names[2] && !strcmp(names[2], "degree"));
+        CHECK(enc[1] == 0 && enc[2] == 0xB0 && enc[3] == 0 && enc[4] == 0);
+        char out[32];
+        double adv = 0;
+        const uint8_t codes[] = {1, 2, 3, 4};
+        size_t n = extract(&o, codes, sizeof codes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+        CHECK(n == 11);
+        CHECK(!memcmp(out, "\xEF\xBF\xBD\xC2\xB0\xEF\xBF\xBD\xEF\xBF\xBD", 11));
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* Negative: a decimal-name /Differences whose sequence starts above
+     * code 5 is not trusted (the reader's numeric-name test rejects it). */
+    {
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Test",
+                     "/Encoding << /Type /Encoding /Differences "
+                     "[7 /g65 /g47 /g177 /g72 /g68 /g71 /g66] >>",
+                     named_cff, sizeof named_cff, content_four, sizeof content_four - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        const char *names[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, names);
+        CHECK(names[7] && !strcmp(names[7], "g65"));
+        for (int c = 7; c <= 13; c++) CHECK(enc[c] == 0);
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* Negative: a run of small glyph ids (g0, g1, g2, ...) is not a text
+     * repertoire; fewer than two thirds printable values also fails. */
+    {
+        pdf_t p = {0};
+        simple_pdf(&p,
+                   "/Encoding << /Type /Encoding /Differences "
+                   "[1 /g1 /g2 /g3 /g4 /g5 /g6 /g7 /g8] >>",
+                   NULL, content_four, sizeof content_four - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, NULL);
+        for (int c = 1; c <= 8; c++) CHECK(enc[c] == 0);
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        pdf_t p = {0};
+        simple_pdf(&p,
+                   "/Encoding << /Type /Encoding /Differences "
+                   "[1 /g1 /g5 /g12 /g29 /g65 /g66] >>",
+                   NULL, content_four, sizeof content_four - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, NULL);
+        for (int c = 1; c <= 6; c++) CHECK(enc[c] == 0);
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+
+    /* Negative: one malformed, variant-suffixed, out-of-range or negative
+     * name anywhere in /Differences removes the font-wide evidence, so the
+     * well-formed gNN names beside it are not guessed either. */
+    {
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Test",
+                     "/Encoding << /Type /Encoding /Differences "
+                     "[1 /g65.alt /g47 /g177 /g66 /g72] >>",
+                     named_cff, sizeof named_cff, content_four, sizeof content_four - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, NULL);
+        CHECK(enc[1] == 0 && enc[2] == 0 && enc[3] == 0 && enc[4] == 0 && enc[5] == 0);
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    {
+        static const char *const bad[] = {
+            "/Encoding << /Type /Encoding /Differences [1 /g1114112 /g65 /g47 /g177 /g66] >>",
+            "/Encoding << /Type /Encoding /Differences [1 /g-1 /g65 /g47 /g177 /g66] >>",
+            "/Encoding << /Type /Encoding /Differences [1 /g65x /g47 /g177 /g66 /g72] >>",
+            "/Encoding << /Type /Encoding /Differences [1 /gA /g47 /g177 /g66 /g72] >>",
+        };
+        for (size_t b = 0; b < sizeof bad / sizeof bad[0]; b++) {
+            pdf_t p = {0};
+            simple_pdf(&p, bad[b], NULL, content_four, sizeof content_four - 1);
+            buf pdf = emit_pdf(&p);
+            opened o;
+            if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+            uint32_t enc[256];
+            bp_encoding_init(o.doc, &o.arena, o.f1, enc, NULL);
+            CHECK(enc[1] == 0 && enc[2] == 0 && enc[3] == 0 && enc[4] == 0 && enc[5] == 0);
+            close_font(&o);
+            free(pdf.p);
+            pdf_free(&p);
+        }
+    }
+
+    /* Negative: gNN names in the embedded Type 1 built-in encoding, with no
+     * /Encoding and so no /Differences, are not a decimal-name font; they
+     * stay unknown (U+FFFD) rather than becoming code points 65, 47, 177. */
+    {
+        static const char t1_g_prog[] =
+            "%!PS-AdobeFont-1.0: Test 001.000\n"
+            "/Encoding 256 array\n"
+            "0 1 255 {1 index exch /.notdef put} for\n"
+            "dup 65 /g65 put\n"
+            "dup 66 /g47 put\n"
+            "dup 67 /g177 put\n"
+            "dup 68 /g66 put\n"
+            "readonly def\n"
+            "currentdict end\n"
+            "currentfile eexec\n"
+            "0123456789abcdef\n";
+        pdf_t p = {0};
+        embedded_pdf(&p, "FontFile", "ABCDEF+Test", NULL, (const uint8_t *)t1_g_prog,
+                     sizeof t1_g_prog - 1, content_names, sizeof content_names - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        if (open_font(&o, &pdf) != 0) { free(pdf.p); pdf_free(&p); return; }
+        uint32_t enc[256];
+        const char *names[256];
+        bp_encoding_init(o.doc, &o.arena, o.f1, enc, names);
+        CHECK(names[65] && !strcmp(names[65], "g65"));
+        CHECK(names[66] && !strcmp(names[66], "g47"));
+        CHECK(names[67] && !strcmp(names[67], "g177"));
+        CHECK(names[68] && !strcmp(names[68], "g66"));
+        CHECK(enc[65] == 0 && enc[66] == 0 && enc[67] == 0 && enc[68] == 0);
+        char out[32];
+        double adv = 0;
+        const uint8_t codes[] = {65, 66, 67, 68};
+        size_t n = extract(&o, codes, sizeof codes, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+        CHECK(n == 12);
+        CHECK(!memcmp(out, "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD", 12));
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+}
+
 static void test_named_glyphs(void) {
     static const uint8_t content[] = CONTENT_TEXT;
     static const char t1_prog[] =
@@ -1555,13 +1879,6 @@ static void test_named_glyphs(void) {
         "currentdict end\n"
         "currentfile eexec\n"
         "0123456789abcdef\n";
-    static const uint8_t cff[] = {
-        0x01, 0x00, 0x04, 0x01, 0x00, 0x01, 0x01, 0x01, 0x05, 0x54, 0x65, 0x73, 0x74, 0x00, 0x01,
-        0x01, 0x01, 0x0d, 0x1c, 0x00, 0x48, 0x0f, 0x1c, 0x00, 0x51, 0x10, 0x1c, 0x00, 0x3a, 0x11,
-        0x00, 0x02, 0x01, 0x01, 0x0d, 0x15, 0x63, 0x69, 0x72, 0x63, 0x6c, 0x65, 0x63, 0x6f, 0x70,
-        0x79, 0x72, 0x74, 0x65, 0x70, 0x73, 0x69, 0x6c, 0x6f, 0x6e, 0x31, 0x00, 0x00, 0x00, 0x05,
-        0x01, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0e, 0x0e, 0x0e, 0x0e, 0x0e, 0x00, 0x00, 0x22,
-        0x01, 0x87, 0x01, 0x88, 0x00, 0xa1, 0x00, 0x04, 0x41, 0x0d, 0x14, 0x42};
     const bp_mat em = {0.01, 0, 0, -0.01, 0, 10};
 
     /* /Differences names reach the caller; codes without a name stay NULL and
@@ -1614,7 +1931,7 @@ static void test_named_glyphs(void) {
     /* Embedded Type1C built-in encoding: names from the CFF charset. */
     {
         pdf_t p = {0};
-        embedded_pdf(&p, "FontFile3", "ABCDEF+Symbol", NULL, cff, sizeof cff, content,
+        embedded_pdf(&p, "FontFile3", "ABCDEF+Symbol", NULL, named_cff, sizeof named_cff, content,
                      sizeof content - 1);
         buf pdf = emit_pdf(&p);
         opened o;
@@ -1636,7 +1953,7 @@ static void test_named_glyphs(void) {
      * names and NULL faces return 0, and the Adobe Custom charmap reaches a
      * code (13 = circlecopyrt) the Unicode charmap does not cover. */
     {
-        bp_embedded *f = bp_embedded_open(cff, sizeof cff);
+        bp_embedded *f = bp_embedded_open(named_cff, sizeof named_cff);
         if (!f) { FAILF("bp_embedded_open(cff) failed"); return; }
         CHECK(!bp_embedded_is_cid_keyed(f));
         int g = bp_embedded_named_gid(f, "circlecopyrt");
@@ -1658,8 +1975,8 @@ static void test_named_glyphs(void) {
      * instead of falling back; the same CFF answers raw code 13 through its
      * Adobe Custom encoding under the new name too. */
     {
-        uint8_t alt[sizeof cff];
-        memcpy(alt, cff, sizeof alt);
+        uint8_t alt[sizeof named_cff];
+        memcpy(alt, named_cff, sizeof alt);
         int renamed = 0;
         for (size_t i = 0; i + 12 <= sizeof alt; i++)
             if (!memcmp(alt + i, "circlecopyrt", 12)) {
@@ -1749,6 +2066,7 @@ int main(int argc, char **argv) {
     test_notdef_space_fallback();
     test_simple_builtin_encoding();
     test_tex_glyph_names();
+    test_glyph_index_names();
     test_simple_multi();
     test_cmap_values_and_ligatures();
     test_cid_widths_not_conflated();

@@ -11,6 +11,7 @@
 #endif
 #include <ctype.h>
 #include <limits.h>
+#include <stdatomic.h>
 
 /* ==================== Color Space Helpers ==================== */
 
@@ -4879,6 +4880,9 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
                 if (npx >= (8u << 20) && fill_nt > 2) fill_nt = 2;
             }
             bp_fill_pixels_parallel(surf->rgba8_direct, npx, px, fill_nt);
+            /* Every pixel now has alpha 255; the final background flatten
+             * has nothing left to do. */
+            surf->all_opaque = true;
             return true;
         }
     }
@@ -6025,6 +6029,14 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
 /* ==================== Parallel Content Stream Engine (Large FlateDecode) ==================== */
 
 #define BP_PBIN_MAX_SLOTS 64
+/* Two banks are enough to overlap wave N's replay with wave N+1's decode and
+ * bound what the pipeline may hold to one parsed wave plus one in replay. */
+#define BP_PBIN_REPLAY_BANKS 2
+/* Upper bound on the raw token bytes one bank may copy for the replay thread
+ * (so at most 2 x this is ever held by the pipeline). A wave that does not
+ * fit, or any copy that cannot be allocated, is painted synchronously by the
+ * coordinator instead of growing the bank. */
+#define BP_PBIN_BANK_RAW_CAP (12u * 1024u * 1024u)
 
 enum {
     BP_PBIN_NUMS       = 0,
@@ -6055,6 +6067,8 @@ typedef struct bp_pbin_slot {
     size_t nums_cap;
     const uint8_t *raw;
     size_t raw_len;
+    uint8_t *raw_own;      /* per-slot frozen copy of raw bytes (async replay) */
+    size_t raw_own_cap;
     size_t head_off;
     size_t tail_off;
     uint64_t global_off;
@@ -6085,8 +6099,29 @@ typedef struct bp_pbin_ctx {
     bp_res_cache rc;
     bp_func_cache fc;
 
-    bp_pbin_slot slots[BP_PBIN_MAX_SLOTS];
+    /* Double-buffered parsed slots: the inflate/parse pipeline fills one bank
+     * while a dedicated replay thread paints the other, so parsing overlaps
+     * the serial replay of the previous wave. Each bank is bounded: raw token
+     * copies are charged against bank_raw_cap and released as soon as their
+     * wave is painted; cmds/nums are trimmed back to small floors after every
+     * replay. When a wave cannot be copied into its bank (budget exhausted or
+     * allocation failure) it is replayed synchronously on the coordinator,
+     * which keeps bank lifetime and painting order identical to serial. */
+    bp_pbin_slot slots[BP_PBIN_REPLAY_BANKS][BP_PBIN_MAX_SLOTS];
     int n_slots;
+    _Atomic int slot_bank;
+    size_t bank_raw_cap;                               /* per-bank copy budget */
+    _Atomic size_t bank_raw_used[BP_PBIN_REPLAY_BANKS]; /* charged this wave */
+    _Atomic int bank_fallback[BP_PBIN_REPLAY_BANKS];   /* wave must replay inline */
+    pthread_t replay_tid;
+    pthread_mutex_t replay_mu;
+    pthread_cond_t replay_cv;
+    pthread_cond_t replay_free_cv;
+    int rq[BP_PBIN_REPLAY_BANKS];
+    int rq_head, rq_tail, rq_n;
+    bool replay_thread;
+    bool replay_stop;
+    int replay_err;
 
     uint8_t *seam_buf;
     size_t seam_len;
@@ -6104,7 +6139,7 @@ static void bp_pbin_aa_finish(bp_pbin_ctx *ctx) {
 
 static inline bool bp_pbin_ensure_cmd(bp_pbin_slot *s, size_t need) {
     if (s->cmds_len + need <= s->cmds_cap) return true;
-    size_t ncap = s->cmds_cap ? s->cmds_cap * 2u : 65536u;
+    size_t ncap = s->cmds_cap ? s->cmds_cap * 2u : 8192u;
     while (ncap < s->cmds_len + need) ncap *= 2u;
     bp_pbin_cmd *nc = (bp_pbin_cmd *)realloc(s->cmds, ncap * sizeof(bp_pbin_cmd));
     if (!nc) return false;
@@ -6115,7 +6150,7 @@ static inline bool bp_pbin_ensure_cmd(bp_pbin_slot *s, size_t need) {
 
 static inline bool bp_pbin_ensure_num(bp_pbin_slot *s, size_t need) {
     if (s->nums_len + need <= s->nums_cap) return true;
-    size_t ncap = s->nums_cap ? s->nums_cap * 2u : 131072u;
+    size_t ncap = s->nums_cap ? s->nums_cap * 2u : 32768u;
     while (ncap < s->nums_len + need) ncap *= 2u;
     double *nn = (double *)realloc(s->nums, ncap * sizeof(double));
     if (!nn) return false;
@@ -6655,7 +6690,28 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             const uint8_t *data, size_t len, void *vctx) {
     bp_pbin_ctx *ctx = (bp_pbin_ctx *)vctx;
     if (tid < 0 || tid >= BP_PBIN_MAX_SLOTS) return -1;
-    bp_pbin_slot *s = &ctx->slots[tid];
+    int bank = atomic_load_explicit(&ctx->slot_bank, memory_order_acquire);
+    bp_pbin_slot *s = &ctx->slots[bank][tid];
+    if (len > 0) {
+        bool copy = atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) == 0;
+        if (copy) {
+            size_t used = atomic_fetch_add_explicit(&ctx->bank_raw_used[bank], len, memory_order_relaxed);
+            if (len > ctx->bank_raw_cap || used > ctx->bank_raw_cap - len) copy = false;
+        }
+        uint8_t *nb = copy ? (uint8_t *)malloc(len) : NULL;
+        if (nb) {
+            memcpy(nb, data, len);
+            free(s->raw_own);
+            s->raw_own = nb;
+            s->raw_own_cap = len;
+            data = nb;
+        } else {
+            /* No room in the bank (budget or allocator). Keep the chunk
+             * buffer pointer: it stays valid until the next decode, and the
+             * coordinator replays this wave before that happens. */
+            atomic_store_explicit(&ctx->bank_fallback[bank], 1, memory_order_relaxed);
+        }
+    }
     s->raw = data;
     s->raw_len = len;
     s->global_off = global_off;
@@ -8335,11 +8391,9 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 }
 
 /* Coordinating-thread wave callback: verifies seams and replays all pre-parsed chunks in order. */
-static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
-    (void)total_out_so_far;
-    bp_pbin_ctx *ctx = (bp_pbin_ctx *)vctx;
+static int bp_pbin_replay_wave(bp_pbin_ctx *ctx, int bank) {
     for (int t = 0; t < ctx->n_slots; t++) {
-        bp_pbin_slot *s = &ctx->slots[t];
+        bp_pbin_slot *s = &ctx->slots[bank][t];
         if (!s->active) continue;
         s->active = false;
 
@@ -8358,9 +8412,9 @@ static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
                     ctx->seam_len = 0;
                 }
                 bp_pbin_replay_slot(ctx, s);
-                if (s->cmds_cap > 16384u) {
-                    bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, 16384u * sizeof(bp_pbin_cmd));
-                    if (sc) { s->cmds = sc; s->cmds_cap = 16384u; }
+                if (s->cmds_cap > 8192u) {
+                    bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, 8192u * sizeof(bp_pbin_cmd));
+                    if (sc) { s->cmds = sc; s->cmds_cap = 8192u; }
                 }
                 if (s->nums_cap > 32768u) {
                     double *sn = (double *)realloc(s->nums, 32768u * sizeof(double));
@@ -8372,7 +8426,7 @@ static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
                     memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
                     ctx->seam_len = tlen;
                 }
-                continue;
+                goto slot_done;
             }
             /* Seam was not clean (e.g. split inside string/comment/array): append remainder and execute sequentially */
             size_t rem_len = s->raw_len - s->head_off;
@@ -8397,7 +8451,131 @@ static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
             if (left > 0) memmove(ctx->seam_buf, ctx->seam_buf + safe_end, left);
             ctx->seam_len = left;
         }
+slot_done:;
+        /* The frozen raw copy is only needed until this slot is painted; free
+         * it now so an idle bank keeps no token bytes between waves. */
+        free(s->raw_own);
+        s->raw_own = NULL;
+        s->raw_own_cap = 0;
     }
+    return 0;
+}
+
+static void *bp_pbin_replay_main(void *arg) {
+    bp_pbin_ctx *ctx = (bp_pbin_ctx *)arg;
+    pthread_mutex_lock(&ctx->replay_mu);
+    for (;;) {
+        while (ctx->rq_n == 0 && !ctx->replay_stop) {
+            pthread_cond_wait(&ctx->replay_cv, &ctx->replay_mu);
+        }
+        if (ctx->rq_n == 0) break;
+        int bank = ctx->rq[ctx->rq_head];
+        ctx->rq_head = (ctx->rq_head + 1) % BP_PBIN_REPLAY_BANKS;
+        pthread_mutex_unlock(&ctx->replay_mu);
+        int wrc = bp_pbin_replay_wave(ctx, bank);
+        pthread_mutex_lock(&ctx->replay_mu);
+        if (wrc != 0) ctx->replay_err = -1;
+        ctx->rq_n--;
+        pthread_cond_broadcast(&ctx->replay_free_cv);
+    }
+    pthread_mutex_unlock(&ctx->replay_mu);
+    return NULL;
+}
+
+static bool bp_pbin_replay_start(bp_pbin_ctx *ctx) {
+    if (ctx->replay_thread) return true;
+    if (pthread_mutex_init(&ctx->replay_mu, NULL) != 0) return false;
+    if (pthread_cond_init(&ctx->replay_cv, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->replay_mu);
+        return false;
+    }
+    if (pthread_cond_init(&ctx->replay_free_cv, NULL) != 0) {
+        pthread_cond_destroy(&ctx->replay_cv);
+        pthread_mutex_destroy(&ctx->replay_mu);
+        return false;
+    }
+    ctx->rq_head = 0;
+    ctx->rq_tail = 0;
+    ctx->rq_n = 0;
+    ctx->replay_stop = false;
+    ctx->replay_err = 0;
+    atomic_store_explicit(&ctx->slot_bank, 0, memory_order_release);
+    if (pthread_create(&ctx->replay_tid, NULL, bp_pbin_replay_main, ctx) != 0) {
+        pthread_cond_destroy(&ctx->replay_free_cv);
+        pthread_cond_destroy(&ctx->replay_cv);
+        pthread_mutex_destroy(&ctx->replay_mu);
+        return false;
+    }
+    ctx->replay_thread = true;
+    return true;
+}
+
+static int bp_pbin_replay_drain(bp_pbin_ctx *ctx) {
+    if (!ctx->replay_thread) return 0;
+    pthread_mutex_lock(&ctx->replay_mu);
+    while (ctx->rq_n > 0) {
+        pthread_cond_wait(&ctx->replay_free_cv, &ctx->replay_mu);
+    }
+    int err = ctx->replay_err;
+    pthread_mutex_unlock(&ctx->replay_mu);
+    return err;
+}
+
+static void bp_pbin_replay_stop(bp_pbin_ctx *ctx) {
+    if (!ctx->replay_thread) return;
+    pthread_mutex_lock(&ctx->replay_mu);
+    ctx->replay_stop = true;
+    pthread_cond_broadcast(&ctx->replay_cv);
+    pthread_mutex_unlock(&ctx->replay_mu);
+    pthread_join(ctx->replay_tid, NULL);
+    pthread_cond_destroy(&ctx->replay_free_cv);
+    pthread_cond_destroy(&ctx->replay_cv);
+    pthread_mutex_destroy(&ctx->replay_mu);
+    ctx->replay_thread = false;
+}
+
+/* Called by bp_par_flate_run on the coordinator thread once a wave's slots are
+ * parsed. When every chunk was copied into the current bank the wave is queued
+ * and the call returns as soon as the other bank is free for the next decode,
+ * so the replay thread paints this wave while the workers parse the next one.
+ * When the wave could not be copied (bank budget exhausted or allocation
+ * failure) the pending replays are drained first, then this wave is painted
+ * here synchronously, exactly like the serial path: the raw pointers of the
+ * uncopied chunks still refer to the wave's chunk buffers, which stay intact
+ * until the next decode. The bank stays current so the next wave reuses it. */
+static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
+    (void)total_out_so_far;
+    bp_pbin_ctx *ctx = (bp_pbin_ctx *)vctx;
+    int bank = atomic_load_explicit(&ctx->slot_bank, memory_order_acquire);
+    if (!ctx->replay_thread ||
+        atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) != 0) {
+        if (ctx->replay_thread && bp_pbin_replay_drain(ctx) != 0) return -1;
+        int wrc = bp_pbin_replay_wave(ctx, bank);
+        atomic_store_explicit(&ctx->bank_raw_used[bank], 0, memory_order_relaxed);
+        atomic_store_explicit(&ctx->bank_fallback[bank], 0, memory_order_relaxed);
+        return wrc;
+    }
+    pthread_mutex_lock(&ctx->replay_mu);
+    while (ctx->rq_n >= BP_PBIN_REPLAY_BANKS) {
+        pthread_cond_wait(&ctx->replay_free_cv, &ctx->replay_mu);
+    }
+    ctx->rq[ctx->rq_tail] = bank;
+    ctx->rq_tail = (ctx->rq_tail + 1) % BP_PBIN_REPLAY_BANKS;
+    ctx->rq_n++;
+    pthread_cond_signal(&ctx->replay_cv);
+    /* Wait until this wave is the only one in flight: the other bank's replay
+     * has then completed and that bank can be handed to the next decode. */
+    while (ctx->rq_n >= BP_PBIN_REPLAY_BANKS) {
+        pthread_cond_wait(&ctx->replay_free_cv, &ctx->replay_mu);
+    }
+    int next = (bank + 1) % BP_PBIN_REPLAY_BANKS;
+    /* `next` is free (only `bank` is queued): start it with a clean budget.
+     * The release store below pairs with the acquire load in on_chunk; the
+     * pool's dispatch lock provides the happens-before edge to the workers. */
+    atomic_store_explicit(&ctx->bank_raw_used[next], 0, memory_order_relaxed);
+    atomic_store_explicit(&ctx->bank_fallback[next], 0, memory_order_relaxed);
+    pthread_mutex_unlock(&ctx->replay_mu);
+    atomic_store_explicit(&ctx->slot_bank, next, memory_order_release);
     return 0;
 }
 
@@ -8464,6 +8642,15 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
     ctx->num_threads = num_threads;
     ctx->depth = depth;
     ctx->n_slots = BP_PBIN_MAX_SLOTS;
+    /* Bank budget: 12 MiB of raw copies normally, or 1/32 of the document
+     * memory budget when that is tighter, so the async copies stay a minor
+     * share of RAM and oversized waves fall back to synchronous replay on
+     * their own. */
+    ctx->bank_raw_cap = BP_PBIN_BANK_RAW_CAP;
+    if (doc->mem_budget_bytes > 0) {
+        size_t share = doc->mem_budget_bytes / 32u;
+        if (share < ctx->bank_raw_cap) ctx->bank_raw_cap = share;
+    }
     bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
     bp_path_init(&ctx->path);
     ctx->rbatch.surf_h = surf->h;
@@ -8496,8 +8683,10 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
             o.on_wave = bp_pbin_on_wave;
             o.ctx = ctx;
 
+            if (!bp_pbin_replay_start(ctx)) { rc = 1; break; }
             uint64_t total_out = 0;
             int prc = bp_par_flate_run(&o, &total_out);
+            if (bp_pbin_replay_drain(ctx) != 0) prc = -1;
             if (prc == 0) {
                 ran_par = true;
             } else if (si == 0 && total_out == 0) {
@@ -8528,15 +8717,20 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
             free(dec);
         }
     }
+    (void)bp_pbin_replay_drain(ctx);
     if (rc == 0 && ctx->seam_len > 0) {
         bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
         ctx->seam_len = 0;
     }
     bp_pbin_aa_finish(ctx);
+    bp_pbin_replay_stop(ctx);
 
-    for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) {
-        free(ctx->slots[t].cmds);
-        free(ctx->slots[t].nums);
+    for (int b = 0; b < BP_PBIN_REPLAY_BANKS; b++) {
+        for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) {
+            free(ctx->slots[b][t].cmds);
+            free(ctx->slots[b][t].nums);
+            free(ctx->slots[b][t].raw_own);
+        }
     }
     free(ctx->seam_buf);
     if (ctx->surf->sbatch) bp_surface_flush_sbatch(ctx->surf, ctx->num_threads);
@@ -8694,9 +8888,22 @@ static void bp_render_annotations(bp_doc *doc, bp_arena *arena, const bp_page_re
         fit.e = rx0 - tx0 * fit.a;
         fit.f = ry0 - ty0 * fit.d;
         bp_mat annot_ctm = bp_mat_mul(fit, base_ctm);
+        /* The page canvas is cleared lazily: only an annotation that really
+         * paints needs it materialized before compositing. */
+        bp_surface_ensure_bg(surf);
         bp_render_form_xobject_ex(doc, arena, astm, page->resources, annot_ctm, NULL, NULL,
                                   1.0f, BP_BM_NORMAL, surf, num_threads, 0, true);
     }
+}
+
+/* True when the page dictionary carries a transparency group (/Group with
+ * /S /Transparency).  Only such pages composite against a transparent
+ * canvas with the render background flattened underneath at the end; ordinary
+ * pages keep the background as their initial backdrop. */
+static bool bp_page_has_transparency_group(bp_doc *doc, bp_arena *arena, const bp_val *page_dict) {
+    bp_val *g = bp_dict_get_resolved(doc, arena, page_dict, "Group");
+    if (!g) return false;
+    return bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency");
 }
 
 int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
@@ -8772,7 +8979,6 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
     };
     uint32_t bg32;
     memcpy(&bg32, bg8, 4);
-    size_t npx = (size_t)wpx * (size_t)hpx;
 
     /* Banded low-RAM rendering for extreme tight memory budgets (<= 40 MiB):
      * keeps nested group/SMask/clip buffers small while writing directly into rgba_out slices. */
@@ -8786,8 +8992,15 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
         }
     }
 
+    bool transparent_canvas = bp_page_has_transparency_group(doc, &arena, page.page_dict);
+    uint32_t canvas_bg = transparent_canvas ? 0u : bg32;
+    bool canvas_opaque = !transparent_canvas && bg8[3] == 255u;
+
     if (n_bands > 1) {
-        bp_fill_pixels_parallel(rgba_out, npx, bg32, doc->num_threads);
+        /* A page transparency group composites over a transparent canvas and
+         * gets the background flattened underneath at the end; an ordinary
+         * page starts on the background itself.  Either pending clear is
+         * materialized lazily by the usual first-paint rules. */
         bool use_stream_cr = !doc->encrypted && (total_raw > 512u * 1024u);
         size_t stream_len = 0;
         uint8_t *stream_data = use_stream_cr ? NULL : bp_load_page_contents(doc, &arena, page.page_dict, &stream_len);
@@ -8798,7 +9011,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
             if (bh <= 0) continue;
             bp_mat band_ctm = base_ctm;
             band_ctm.f -= (double)y0;
-            bp_surface bsurf = {wpx, bh, NULL, false, rgba_out + (size_t)y0 * (size_t)wpx * 4u, NULL, 0, bg8[3] == 255u, NULL, num_threads, 0u, 0, false};
+            bp_surface bsurf = {wpx, bh, NULL, false, rgba_out + (size_t)y0 * (size_t)wpx * 4u, NULL, 0, canvas_opaque, NULL, num_threads, canvas_bg, num_threads, true};
             bp_arena band_arena;
             bp_arena_init(&band_arena, 16 * 1024);
             if (use_stream_cr) {
@@ -8814,11 +9027,11 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
                                             page.resources, band_ctm, &bsurf, num_threads, 0,
                                             NULL, NULL, NULL);
             }
-            bp_surface_ensure_bg(&bsurf);
             if (bsurf.rgba16 || bsurf.sbatch) bp_surface_flush_rgba16(&bsurf);
             bp_render_annotations(doc, &band_arena, &page, band_ctm, &bsurf, num_threads);
             bp_surface_free_sbatch(&bsurf);
             bp_surface_flush_rgba16(&bsurf);
+            bp_surface_flatten_bg(&bsurf, bg32);
             bp_arena_free(&band_arena);
         }
         free(stream_data);
@@ -8830,8 +9043,11 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
         return 0;
     }
 
-    bp_surface surf = {wpx, hpx, NULL, false, rgba_out, NULL, 0, bg8[3] == 255u, NULL, num_threads,
-                       bg32, doc->num_threads, true};
+    /* Page transparency groups start transparent (all_opaque stays false) and
+     * get the background composited underneath once, after the page is
+     * complete; ordinary pages keep the background as their initial backdrop. */
+    bp_surface surf = {wpx, hpx, NULL, false, rgba_out, NULL, 0, canvas_opaque, NULL, num_threads,
+                       canvas_bg, doc->num_threads, true};
 
     /* Reusable page display list: first sight renders normally and remembers
      * the page; second sight decodes the content once, admits it and replays
@@ -8887,11 +9103,11 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
             free(stream_data);
         }
     }
-    bp_surface_ensure_bg(&surf);
     if (surf.rgba16 || surf.sbatch) bp_surface_flush_rgba16(&surf);
     bp_render_annotations(doc, &arena, &page, base_ctm, &surf, num_threads);
     bp_surface_free_sbatch(&surf);
     bp_surface_flush_rgba16(&surf);
+    bp_surface_flatten_bg(&surf, bg32);
     free(stm_heap);
 
     bp_arena_free(&arena);

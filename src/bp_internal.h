@@ -396,6 +396,7 @@ typedef struct bp_surface {
 } bp_surface;
 
 void bp_surface_ensure_bg(bp_surface *surf);
+void bp_surface_flatten_bg(bp_surface *surf, uint32_t bg_px);
 void bp_fill_pixels_parallel(uint8_t *dst, size_t npx, uint32_t c, int num_threads);
 /* Knockout transparency group state for the content interpreter: the group buffer,
  * its initial backdrop (NULL when isolated) and an optional shape mask. */

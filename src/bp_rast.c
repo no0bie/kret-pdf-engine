@@ -66,21 +66,59 @@ static void *bp_fill_worker(void *arg) {
     return NULL;
 }
 
-/* Materialize a page's initial background on the first paint that needs it.
- * A painting op which overwrites the whole surface (the usual full-page
- * backdrop rectangle) cancels the pending fill instead, since every pixel it
- * would have produced is replaced. */
+/* Materialize a page's initial canvas on the first paint that needs it.
+ * Ordinary pages fill it with pending_bg_px (the render background); pages
+ * that carry a transparency group fill it transparent and let
+ * bp_surface_flatten_bg put the background underneath at the end.  A painting
+ * op which overwrites the whole surface (the usual full-page opaque rectangle)
+ * cancels the pending fill instead, since every pixel it would have produced
+ * is replaced. */
 void bp_surface_ensure_bg(bp_surface *surf) {
     if (!surf || !surf->pending_bg) return;
     surf->pending_bg = false;
     if (surf->rgba8_direct && !surf->rgba && !surf->premul) {
         int nt = surf->pending_bg_threads;
-        /* First touch of a fresh large output is dominated by zero-page faults;
-         * a few workers already saturate that path, while oversubscribing it
-         * only adds contention. */
         if ((size_t)surf->w * (size_t)surf->h >= (8u << 20) && nt > 2) nt = 2;
         bp_fill_pixels_parallel(surf->rgba8_direct, (size_t)surf->w * (size_t)surf->h,
                                 surf->pending_bg_px, nt);
+    }
+}
+
+/* Composite the render background underneath the straight RGBA pixels of a
+ * page transparency group (out = src over bg).  It runs only when rendering
+ * is done, so blends and nested groups see the transparent page backdrop
+ * instead of an opaque sheet of paper.  Ordinary pages already carry the
+ * background, and an untouched canvas just becomes the background itself. */
+void bp_surface_flatten_bg(bp_surface *surf, uint32_t bg_px) {
+    if (!surf || !surf->rgba8_direct || surf->rgba || surf->premul) return;
+    if (surf->pending_bg) {
+        /* Nothing painted the canvas: it is entirely transparent, so the
+         * finished page is just the background. */
+        surf->pending_bg = false;
+        bp_fill_pixels_parallel(surf->rgba8_direct, (size_t)surf->w * (size_t)surf->h,
+                                bg_px, surf->pending_bg_threads);
+        return;
+    }
+    if (surf->all_opaque) return;
+    uint8_t bg8[4];
+    memcpy(bg8, &bg_px, 4);
+    uint8_t *d = surf->rgba8_direct;
+    size_t n = (size_t)surf->w * (size_t)surf->h;
+    unsigned ba = bg8[3];
+    for (size_t i = 0; i < n; i++) {
+        unsigned sa = d[i * 4u + 3u];
+        if (sa == 255u) continue;
+        if (sa == 0u) { memcpy(d + i * 4u, bg8, 4); continue; }
+        unsigned ia = 255u - sa;
+        for (int c = 0; c < 3; c++) {
+            unsigned num = (unsigned)d[i * 4u + c] * sa + (unsigned)bg8[c] * ia;
+            d[i * 4u + c] = (uint8_t)((num + 127u) / 255u);
+        }
+        if (ba == 255u) d[i * 4u + 3u] = 255u;
+        else {
+            unsigned oa = sa + (ba * ia + 127u) / 255u;
+            d[i * 4u + 3u] = (uint8_t)(oa > 255u ? 255u : oa);
+        }
     }
 }
 
@@ -4142,6 +4180,19 @@ static void bp_clip_aa_apply_color(bp_clip_aa *aa, bp_surface *surf, const float
     for (size_t i = 0; i < n; i++) {
         int cnt = __builtin_popcount((unsigned)aa->bits[i]);
         const float *s = aa->sum + i * 3u;
+        /* A pixel the clip run never touched keeps whatever was beneath it.
+         * A partly covered pixel with nothing retired under it is a
+         * translucent paint of this colour, not an opaque blend with the
+         * page background (the final background flatten supplies that). */
+        if (cnt == 0 && s[0] == 0.0f && s[1] == 0.0f && s[2] == 0.0f && dst[i * 4u + 3u] == 0u)
+            continue;
+        if (cnt < 16 && s[0] == 0.0f && s[1] == 0.0f && s[2] == 0.0f) {
+            dst[i * 4u + 0u] = bp_f32_to_u8(color[0]);
+            dst[i * 4u + 1u] = bp_f32_to_u8(color[1]);
+            dst[i * 4u + 2u] = bp_f32_to_u8(color[2]);
+            dst[i * 4u + 3u] = (uint8_t)(cnt * 16);
+            continue;
+        }
         float r = (s[0] + (float)cnt * color[0]) * (1.0f / 16.0f);
         float g = (s[1] + (float)cnt * color[1]) * (1.0f / 16.0f);
         float b = (s[2] + (float)cnt * color[2]) * (1.0f / 16.0f);
@@ -4226,7 +4277,17 @@ static inline void aa_retire(bp_clip_aa *aa, const bp_surface *surf,
     } else {
         const uint8_t *p = surf->rgba8_direct + idx * 4u;
         const float inv = 1.0f / 255.0f;
-        r = (float)p[0] * inv; g = (float)p[1] * inv; b = (float)p[2] * inv;
+        if (p[3] == 0u) {
+            /* Nothing painted here yet: the pixel is still the transparent
+             * page canvas, whose finished colour is the background that the
+             * final flatten supplies.  Surfaces without a page background
+             * carry 0 here, so their untouched pixels stay transparent. */
+            uint8_t bg8[4];
+            memcpy(bg8, &surf->pending_bg_px, 4);
+            r = (float)bg8[0] * inv; g = (float)bg8[1] * inv; b = (float)bg8[2] * inv;
+        } else {
+            r = (float)p[0] * inv; g = (float)p[1] * inv; b = (float)p[2] * inv;
+        }
     }
     float *s = aa->sum + idx * 3u;
     s[0] += (float)count * r;
