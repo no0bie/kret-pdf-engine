@@ -3290,8 +3290,12 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
     int mode = gs->render_mode;
     if (mode < 0 || mode > 7) mode = 0; /* out-of-range Tr behaves as fill */
     bool plain_mode = (mode == 0 || mode == 3);
+    /* Fill colour in /Pattern space: mode 0 must paint glyph outlines through
+     * bp_paint_fill so the tiling/shading pattern fills them; the solid-colour
+     * fast paths below only know gs->fill_rgb. */
+    bool pattern_fill = (mode == 0 && gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]);
     /* The subpixel skip is only safe for plain fill / invisible text. */
-    if (p_after && plain_mode && bp_text_skip_tiny(gs) && bp_next_op_is_ET(p_after, end_buf)) {
+    if (p_after && plain_mode && !pattern_fill && bp_text_skip_tiny(gs) && bp_next_op_is_ET(p_after, end_buf)) {
         return;
     }
     if (gs->type3_font) {
@@ -3331,7 +3335,7 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
      * vertical runs take the unculled path. Only plain fill is culled: a stroked
      * glyph can reach the page from outside its nominal box through the line
      * width. */
-    if (plain_mode && !vertical && p_after && bp_next_op_is_ET(p_after, end_buf)) {
+    if (plain_mode && !pattern_fill && !vertical && p_after && bp_next_op_is_ET(p_after, end_buf)) {
         double fs = fabs(gs->font_size);
         if (fs > 0.0 && fs < 1e6) {
             double uw = (double)len * (fs * 1.25 + fabs(gs->char_space) + fabs(gs->word_space)) + fs;
@@ -3353,12 +3357,13 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         }
     }
 
-    if (!plain_mode) {
+    if (!plain_mode || pattern_fill) {
         /* Text rendering modes 1, 2 (stroke; fill then stroke) and 4, 5, 6, 7
-         * (also add the glyphs to the text object's clip): embedded glyph
-         * outlines become ordinary user-space paths, painted with the current
-         * fill / stroke state (alpha, blend, soft mask, pattern, clip mask). */
-        bool do_fill = (mode == 2 || mode == 4 || mode == 6);
+         * (also add the glyphs to the text object's clip), and mode 0 with a
+         * /Pattern fill colour: embedded glyph outlines become ordinary
+         * user-space paths, painted with the current fill / stroke state
+         * (alpha, blend, soft mask, pattern, clip mask). */
+        bool do_fill = pattern_fill || (mode == 2 || mode == 4 || mode == 6);
         bool do_stroke = (mode == 1 || mode == 2 || mode == 5 || mode == 6);
         bool do_clip = (mode >= 4);
         bp_path gpath;
@@ -8619,6 +8624,81 @@ static void bp_exec_dlist_page(bp_doc *doc, bp_arena *arena, const bp_val *resou
 
 /* ==================== Public Render API ==================== */
 
+/* Paint annotations that carry a normal appearance stream (/AP /N), per
+ * ISO 32000-1 12.5.5 Algorithm 8.1: transform the appearance BBox by the
+ * form /Matrix, fit that box to the annotation /Rect, then paint the Form.
+ * Hidden (F bit 2) and NoView (F bit 5) annotations are not displayed. */
+static void bp_render_annotations(bp_doc *doc, bp_arena *arena, const bp_page_resolved *page,
+                                  bp_mat base_ctm, bp_surface *surf, int num_threads) {
+    bp_val *annots = bp_dict_get_resolved(doc, arena, page->page_dict, "Annots");
+    if (!annots || annots->type != BP_VAL_ARRAY) return;
+    for (int i = 0; i < annots->u.arr.len; i++) {
+        bp_val *ad = bp_resolve(doc, arena, annots->u.arr.items[i]);
+        if (!ad || ad->type != BP_VAL_DICT) continue;
+        bp_val *fv = bp_dict_get_resolved(doc, arena, ad, "F");
+        int64_t flags = (fv && (fv->type == BP_VAL_INT || fv->type == BP_VAL_REAL))
+                            ? bp_val_int(fv, 0) : 0;
+        if (flags & (int64_t)(2 | 32)) continue; /* Hidden or NoView */
+        double rect[4];
+        if (!bp_read_rect(doc, arena, bp_dict_get(ad, "Rect"), rect)) continue;
+        double rx0 = rect[0] < rect[2] ? rect[0] : rect[2];
+        double rx1 = rect[0] > rect[2] ? rect[0] : rect[2];
+        double ry0 = rect[1] < rect[3] ? rect[1] : rect[3];
+        double ry1 = rect[1] > rect[3] ? rect[1] : rect[3];
+        if (rx1 - rx0 <= 1e-9 || ry1 - ry0 <= 1e-9) continue;
+
+        bp_val *ap = bp_dict_get_resolved(doc, arena, ad, "AP");
+        if (!ap || ap->type != BP_VAL_DICT) continue;
+        bp_val *n = bp_dict_get_resolved(doc, arena, ap, "N");
+        bp_val *astm = NULL;
+        if (n && n->type == BP_VAL_STREAM) {
+            astm = n;
+        } else if (n && n->type == BP_VAL_DICT) {
+            /* Appearance state dictionary: pick /AS, or the sole entry. */
+            bp_val *as = bp_dict_get_resolved(doc, arena, ad, "AS");
+            if (as && as->type == BP_VAL_NAME) {
+                astm = bp_resolve(doc, arena, bp_dict_get(n, as->u.str.s));
+            }
+            if ((!astm || astm->type != BP_VAL_STREAM) && n->u.dict.len == 1) {
+                astm = bp_resolve(doc, arena, n->u.dict.kvs[0].val);
+            }
+        }
+        if (!astm || astm->type != BP_VAL_STREAM) continue;
+
+        double bbox[4];
+        if (!bp_read_rect(doc, arena, bp_dict_get(astm->u.stream.dict, "BBox"), bbox)) continue;
+        bp_mat am = bp_mat_identity();
+        bp_val *mv = bp_dict_get(astm->u.stream.dict, "Matrix");
+        if (mv) bp_read_matrix(doc, arena, mv, &am);
+
+        /* Upright bounding box of the appearance BBox after /Matrix. */
+        double cx[4], cy[4];
+        bp_mat_apply(am, bbox[0], bbox[1], &cx[0], &cy[0]);
+        bp_mat_apply(am, bbox[2], bbox[1], &cx[1], &cy[1]);
+        bp_mat_apply(am, bbox[0], bbox[3], &cx[2], &cy[2]);
+        bp_mat_apply(am, bbox[2], bbox[3], &cx[3], &cy[3]);
+        double tx0 = cx[0], tx1 = cx[0], ty0 = cy[0], ty1 = cy[0];
+        for (int k = 1; k < 4; k++) {
+            if (cx[k] < tx0) tx0 = cx[k];
+            if (cx[k] > tx1) tx1 = cx[k];
+            if (cy[k] < ty0) ty0 = cy[k];
+            if (cy[k] > ty1) ty1 = cy[k];
+        }
+        if (tx1 - tx0 <= 1e-9 || ty1 - ty0 <= 1e-9) continue;
+
+        bp_mat fit;
+        fit.a = (rx1 - rx0) / (tx1 - tx0);
+        fit.b = 0.0;
+        fit.c = 0.0;
+        fit.d = (ry1 - ry0) / (ty1 - ty0);
+        fit.e = rx0 - tx0 * fit.a;
+        fit.f = ry0 - ty0 * fit.d;
+        bp_mat annot_ctm = bp_mat_mul(fit, base_ctm);
+        bp_render_form_xobject_ex(doc, arena, astm, page->resources, annot_ctm, NULL, NULL,
+                                  1.0f, BP_BM_NORMAL, surf, num_threads, 0, true);
+    }
+}
+
 int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
                             const bp_render_opts *opts, uint8_t *rgba_out) {
     if (!doc || !rgba_out || wpx <= 0 || hpx <= 0) return -1;
@@ -8734,6 +8814,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
                                             page.resources, band_ctm, &bsurf, num_threads, 0,
                                             NULL, NULL, NULL);
             }
+            bp_render_annotations(doc, &band_arena, &page, band_ctm, &bsurf, num_threads);
             bp_surface_free_sbatch(&bsurf);
             bp_surface_flush_rgba16(&bsurf);
             bp_arena_free(&band_arena);
@@ -8804,6 +8885,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
             free(stream_data);
         }
     }
+    bp_render_annotations(doc, &arena, &page, base_ctm, &surf, num_threads);
     bp_surface_ensure_bg(&surf);
     bp_surface_free_sbatch(&surf);
     bp_surface_flush_rgba16(&surf);

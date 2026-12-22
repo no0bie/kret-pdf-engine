@@ -2,7 +2,7 @@
 """Tests for the user-facing specification cell query CLI.
 
 The CLI is ``bench/manuals/v2/spec_query.py``.  It answers one question on a
-real unencrypted PDF page, using only the reusable ``spec_lookup``:
+real PDF page, using only the reusable ``spec_lookup``:
 
     spec_query.py PDF --page N --row "printed row label" --column "printed header"
 
@@ -19,17 +19,29 @@ This suite covers:
     evidence, missing row/header, dash-only cell, missing unit, ambiguous row,
     ambiguous table section and multi-quantity cell refusals;
   * CLI argument and I/O errors without needing a library (missing PDF,
-    missing library, page < 1, empty anchors, `--json PATH` writing);
+    missing library, page < 1, empty anchors, `--json PATH` writing), the
+    password flags (no value taken, mutually exclusive), the stdin password
+    reader (line endings, preserved spaces, NUL rejection) and the
+    ``password_unsupported`` error before any prompt;
   * live queries through ``bp_extract_char_quads`` on independent unencrypted
     manuals (NCP1117, STM32F103, ADS1115, ADXL345 and LM317, the last two not in
     any ground truth), plus live refusals (dash cell, missing row), an
     encrypted PDF refused with ``encrypted_pdf``, a page out of range, and
     subprocess JSON output.  The live class is skipped when the engine library
-    or corpus is absent.
+    or corpus is absent;
+  * encrypted PDFs on the project's own ``tests/encryption/`` fixtures when
+    the engine exports ``bp_open_file_password``: legacy empty-password opens,
+    ``--password-stdin`` with the published user passwords only,
+    ``--ask-password`` through a pseudo-terminal, wrong-password and
+    no-terminal errors, and checks that the secret never reaches argv,
+    stdout, stderr or the terminal echo.  Skipped without the fixtures or the
+    password entry point.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -42,6 +54,8 @@ ROOT = Path(__file__).resolve().parents[1]
 V2 = ROOT / "bench" / "manuals" / "v2"
 CORPUS = ROOT / "bench" / "manuals" / "corpus"
 SCRIPT = V2 / "spec_query.py"
+ENCRYPTION_FIXTURES = ROOT / "tests" / "encryption"
+WRONG_PASSWORD = b"not-a-password-for-this-fixture"
 
 
 def _load(name: str):
@@ -280,6 +294,24 @@ class CliOfflineTests(unittest.TestCase):
         proc = self._run("whatever.pdf", "--page", "1", "--row", " ", "--column", "Y", "--json")
         self.assertEqual(json.loads(proc.stdout)["reason_code"], "empty_anchor")
 
+    def test_password_options_take_no_value_and_are_exclusive(self):
+        proc = self._run("whatever.pdf", "--page", "1", "--row", "X", "--column", "Y",
+                         "--ask-password", "--password-stdin")
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("not allowed with argument", proc.stderr)
+        helped = self._run("--help")
+        self.assertEqual(helped.returncode, 0)
+        self.assertIn("--ask-password", helped.stdout)
+        self.assertIn("--password-stdin", helped.stdout)
+        # There is deliberately no option that accepts a password value.
+        self.assertNotIn("--password ", helped.stdout)
+        self.assertNotIn("--password=", helped.stdout)
+        for line in helped.stdout.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("--password"):
+                self.assertEqual(stripped.split()[0], "--password-stdin")
+
     def test_pdf_flag_and_header_alias_reach_pdf_check(self):
         proc = self._run("--pdf", "/no/such/manual.pdf", "--page", "2", "--row", "X",
                          "--header", "Max", "--json")
@@ -424,6 +456,267 @@ class LivePdfQueryTests(unittest.TestCase):
         self.assertEqual(report["status"], "refused")
         self.assertEqual(report["reason_code"], "dash_cell")
         self.assertEqual(report["evidence"]["cell"]["box"], [0.805651, 0.712602, 0.813285, 0.723208])
+
+
+class PasswordInputTests(unittest.TestCase):
+    def test_stdin_password_reads_one_line_and_keeps_spaces(self):
+        self.assertEqual(QUERY.read_password_stdin(io.BytesIO(b"secret\n")), b"secret")
+        self.assertEqual(QUERY.read_password_stdin(io.BytesIO(b"secret\r\n")), b"secret")
+        self.assertEqual(QUERY.read_password_stdin(io.BytesIO(b"  pa ss  ")), b"  pa ss  ")
+        self.assertEqual(QUERY.read_password_stdin(io.BytesIO(b"first\nsecond\n")), b"first")
+        self.assertEqual(QUERY.read_password_stdin(io.BytesIO(b"\n")), b"")
+        self.assertEqual(QUERY.read_password_stdin(io.BytesIO(b"")), b"")
+        self.assertIsInstance(QUERY.read_password_stdin(io.BytesIO(b"x\n")), bytearray)
+
+    def test_stdin_password_rejects_nul_without_echoing_it(self):
+        with self.assertRaises(QUERY.PasswordError) as caught:
+            QUERY.read_password_stdin(io.BytesIO(b"abc\x00def\n"))
+        message = str(caught.exception)
+        self.assertIn("NUL", message)
+        self.assertNotIn("abc", message)
+        self.assertNotIn("def", message)
+
+    def test_password_mode_without_engine_symbol_fails_before_prompting(self):
+        original_loader = QUERY.spec_pdf.load_engine
+        original_reader = QUERY.read_password_tty
+        prompted = []
+
+        class FakeLib:
+            pass
+
+        QUERY.spec_pdf.load_engine = lambda path: FakeLib()
+        QUERY.read_password_tty = lambda *a, **k: prompted.append(True) or bytearray(b"x")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                pdf = Path(tmp) / "dummy.pdf"
+                pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+                lib = Path(tmp) / "legacy.so"
+                lib.write_bytes(b"not a shared library")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = QUERY.main([str(pdf), "--page", "1", "--row", "X", "--column", "Y",
+                                       "--lib", str(lib), "--ask-password", "--json"])
+            report = json.loads(out.getvalue())
+            self.assertEqual(code, 2)
+            self.assertEqual(report["status"], "error")
+            self.assertEqual(report["reason_code"], "password_unsupported")
+            self.assertEqual(prompted, [])
+        finally:
+            QUERY.spec_pdf.load_engine = original_loader
+            QUERY.read_password_tty = original_reader
+
+
+def _password_inputs():
+    manifest = ENCRYPTION_FIXTURES / "manifest.json"
+    lib = library_path()
+    if lib is None or not manifest.is_file():
+        return None, None, None
+    try:
+        fixtures = json.loads(manifest.read_text(encoding="utf-8")).get("fixtures")
+    except (OSError, ValueError):
+        return None, None, None
+    if not isinstance(fixtures, dict):
+        return None, None, None
+    return lib, ENCRYPTION_FIXTURES, fixtures
+
+
+PW_LIB, PW_FIXTURES, PW_FIXTURES_INFO = _password_inputs()
+
+
+@unittest.skipUnless(PW_LIB is not None, "encrypted fixtures or engine library not present")
+class EncryptedPdfCliTests(unittest.TestCase):
+    """CLI password modes on the project's published encrypted fixtures."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lib = PDF.load_engine(PW_LIB)
+        if not PDF.password_open_available(cls.lib):
+            raise unittest.SkipTest("engine library does not export bp_open_file_password")
+        cls.user_passwords = {
+            name: (info.get("user_password") or "").encode("utf-8")
+            for name, info in PW_FIXTURES_INFO.items()
+        }
+
+    def _cmd(self, name, *extra):
+        return [sys.executable, str(SCRIPT), str(PW_FIXTURES / name),
+                "--page", "1", "--row", "Quarterly report ENC25", "--column", "alpha",
+                "--lib", str(PW_LIB), *extra]
+
+    def _run(self, name, *extra, input_bytes=None):
+        return subprocess.run(self._cmd(name, *extra), input=input_bytes,
+                              capture_output=True, timeout=60)
+
+    def _report(self, proc):
+        return json.loads(proc.stdout.decode("utf-8"))
+
+    def _assert_secret_absent(self, secret, *blobs):
+        if not secret:
+            return
+        for blob in blobs:
+            self.assertNotIn(secret, blob)
+
+    def _assert_opened(self, report):
+        self.assertIn(report["status"], ("ok", "refused"), report.get("reasons"))
+        self.assertEqual(report["evidence"]["page"]["page_count"], 2)
+        self.assertEqual(report["extraction"]["status"], "complete")
+        self.assertEqual(report["extraction"]["flags"], 0)
+
+    def test_default_legacy_open_handles_clear_and_empty_password_fixtures(self):
+        for name in ("clear.pdf", "rc4_128_empty.pdf", "aes_128_empty.pdf"):
+            with self.subTest(name=name):
+                proc = self._run(name, "--json")
+                self.assertIn(proc.returncode, (0, 1), proc.stdout + proc.stderr)
+                self._assert_opened(self._report(proc))
+        for name in ("rc4_128_user.pdf", "aes_128_user.pdf"):
+            with self.subTest(name=name):
+                secret = self.user_passwords[name]
+                proc = self._run(name, "--json")
+                self.assertEqual(proc.returncode, 2)
+                report = self._report(proc)
+                self.assertEqual(report["status"], "error")
+                self.assertEqual(report["reason_code"], "encrypted_pdf")
+                hint = " ".join(report["reasons"])
+                self.assertIn("--ask-password", hint)
+                self.assertIn("--password-stdin", hint)
+                self._assert_secret_absent(secret, proc.stdout, proc.stderr)
+
+    def test_password_stdin_opens_user_fixtures_without_logging_the_secret(self):
+        endings = {"rc4_128_user.pdf": b"\n", "aes_128_user.pdf": b"\r\n"}
+        for name in ("rc4_128_user.pdf", "aes_128_user.pdf"):
+            secret = self.user_passwords[name]
+            self.assertTrue(secret, "manifest has no published user password for " + name)
+            with self.subTest(name=name):
+                cmd = self._cmd(name, "--password-stdin", "--json")
+                text_secret = secret.decode("utf-8")
+                for part in cmd:
+                    self.assertNotIn(text_secret, part)
+                proc = subprocess.run(cmd, input=secret + endings[name],
+                                      capture_output=True, timeout=60)
+                self.assertIn(proc.returncode, (0, 1), proc.stdout + proc.stderr)
+                report = self._report(proc)
+                self._assert_opened(report)
+                self.assertNotIn("password", report["query"])
+                self._assert_secret_absent(secret, proc.stdout, proc.stderr)
+
+    def test_password_stdin_empty_line_means_empty_password(self):
+        for name in ("rc4_128_empty.pdf", "aes_128_empty.pdf"):
+            with self.subTest(name=name):
+                proc = self._run(name, "--password-stdin", "--json", input_bytes=b"\n")
+                self.assertIn(proc.returncode, (0, 1), proc.stdout + proc.stderr)
+                self._assert_opened(self._report(proc))
+
+    def test_password_stdin_wrong_password_is_error_without_echo(self):
+        for name in ("rc4_128_user.pdf", "aes_128_user.pdf"):
+            with self.subTest(name=name):
+                proc = self._run(name, "--password-stdin", "--json",
+                                 input_bytes=WRONG_PASSWORD + b"\n")
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                report = self._report(proc)
+                self.assertEqual(report["status"], "error")
+                self.assertEqual(report["reason_code"], "pdf_open_failed")
+                self.assertIn("password", " ".join(report["reasons"]).lower())
+                self._assert_secret_absent(WRONG_PASSWORD, proc.stdout, proc.stderr)
+                self._assert_secret_absent(self.user_passwords[name], proc.stdout, proc.stderr)
+
+    def test_password_stdin_refuses_a_terminal(self):
+        import pty
+        master, slave = pty.openpty()
+        try:
+            proc = subprocess.run(
+                self._cmd("aes_128_user.pdf", "--password-stdin", "--json"),
+                stdin=slave, capture_output=True, timeout=60)
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stderr, b"")
+        report = self._report(proc)
+        self.assertEqual(report["reason_code"], "password_input_failed")
+        self.assertIn("--ask-password", " ".join(report["reasons"]))
+
+    def _run_ask_password(self, name, secret):
+        import fcntl
+        import pty
+        import select
+        import termios
+        import time
+        master, slave = pty.openpty()
+
+        def attach_controlling_terminal():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        proc = subprocess.Popen(
+            self._cmd(name, "--ask-password", "--json"), stdin=slave,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            preexec_fn=attach_controlling_terminal, close_fds=True)
+        os.close(slave)
+        tty = bytearray()
+        sent = False
+        deadline = time.monotonic() + 60
+        try:
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        chunk = b""
+                    if chunk:
+                        tty.extend(chunk)
+                        if not sent and b"password" in bytes(tty).lower():
+                            os.write(master, secret + b"\n")
+                            sent = True
+                        continue
+                if proc.poll() is not None:
+                    break
+            if proc.poll() is None:
+                proc.kill()
+            stdout, stderr = proc.communicate(timeout=30)
+        finally:
+            os.close(master)
+        return proc.returncode, bytes(tty), stdout, stderr
+
+    def test_ask_password_pty_opens_fixtures_without_echo(self):
+        for name in ("rc4_128_user.pdf", "aes_128_user.pdf"):
+            secret = self.user_passwords[name]
+            self.assertTrue(secret, "manifest has no published user password for " + name)
+            with self.subTest(name=name):
+                code, tty, stdout, stderr = self._run_ask_password(name, secret)
+                self.assertIn(code, (0, 1), stdout + stderr)
+                self.assertEqual(tty.count(b"PDF password"), 1)
+                self.assertNotIn(secret, tty)
+                self.assertEqual(stderr, b"")
+                report = json.loads(stdout.decode("utf-8"))
+                self.assertEqual(report["schema"], QUERY.SCHEMA)
+                self._assert_opened(report)
+                self._assert_secret_absent(secret, stdout, stderr)
+
+    def test_ask_password_pty_wrong_password_is_not_echoed(self):
+        name = "aes_128_user.pdf"
+        secret = self.user_passwords[name]
+        self.assertTrue(secret)
+        code, tty, stdout, stderr = self._run_ask_password(name, WRONG_PASSWORD)
+        self.assertEqual(code, 2, stdout + stderr)
+        report = json.loads(stdout.decode("utf-8"))
+        self.assertEqual(report["status"], "error")
+        self.assertEqual(report["reason_code"], "pdf_open_failed")
+        self.assertIn("password", " ".join(report["reasons"]).lower())
+        self.assertNotIn(WRONG_PASSWORD, tty)
+        self._assert_secret_absent(WRONG_PASSWORD, stdout, stderr)
+        self._assert_secret_absent(secret, tty, stdout, stderr)
+
+    def test_ask_password_without_a_terminal_fails_without_reading_stdin(self):
+        proc = subprocess.run(
+            self._cmd("aes_128_user.pdf", "--ask-password", "--json"),
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+            start_new_session=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stderr, b"")
+        report = self._report(proc)
+        self.assertEqual(report["status"], "error")
+        self.assertEqual(report["reason_code"], "password_input_failed")
+        self.assertIn("--password-stdin", " ".join(report["reasons"]))
 
 
 if __name__ == "__main__":

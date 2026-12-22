@@ -4739,7 +4739,27 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
     size_t pixels_len = decoded_len;
     bool free_stbi = false;
 
-    if (info.is_dct) {
+    if (info.is_dct && info.cs_type == BP_CS_CMYK && !info.is_mask) {
+        /* DeviceCMYK DCTDecode (Adobe CMYK / YCCK JPEG): keep four samples per
+         * pixel.  The codec must not invert the inks or composite them to RGB:
+         * it returns CMYK samples as stored (YCCK converted to C=255-R etc.),
+         * and the PDF /Decode array supplies any inversion (e.g. [1 0 ...]). */
+        int jw = 0, jh = 0, jch = 0;
+        stbi_uc *jpeg_cmyk = stbi_load_cmyk_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch);
+        free(decoded);
+        if (!jpeg_cmyk || jw <= 0 || jh <= 0 || jch != 4) {
+            if (jpeg_cmyk) stbi_image_free(jpeg_cmyk);
+            return -1;
+        }
+        info.img_w = jw;
+        info.img_h = jh;
+        info.bpc = 8;
+        info.comps = 4;
+        info.cs_type = BP_CS_CMYK;
+        pixels = jpeg_cmyk;
+        pixels_len = (size_t)jw * (size_t)jh * 4u;
+        free_stbi = true;
+    } else if (info.is_dct) {
         int jw = 0, jh = 0, jch = 0;
         stbi_uc *jpeg_rgb = stbi_load_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch, 3);
         free(decoded);

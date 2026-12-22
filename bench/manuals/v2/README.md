@@ -431,8 +431,8 @@ specification cell out of an actual PDF. It takes a PDF path, a 1-based page
 number and the printed row and column anchors; it extracts that page live with
 `bp_extract_char_quads`, turns the glyph geometry into word boxes and calls the
 same reusable `spec_lookup.extract_quantity` the benchmark uses. It reads no
-ground truth, benchmark report or per-document table, so any text-based,
-unencrypted PDF works.
+ground truth, benchmark report or per-document table, so any text-based PDF
+works, including encrypted ones opened with a password (see below).
 
 ```sh
 python3 bench/manuals/v2/spec_query.py MANUAL.pdf --page 4 \
@@ -455,6 +455,53 @@ argument or `--pdf PATH`. `--page` is required and is 1-based, like a page
 number in a viewer. `--lib PATH` selects the engine shared library; otherwise
 the CLI uses `$KRET_PDF_ENGINE_LIB` (or `$KRET_PDF_LIB`), then
 `build/libkret_pdf_engine.so` or `.dylib` under the repository root.
+
+### Encrypted PDFs and passwords
+
+With no password option the CLI uses the engine's historical `bp_open_file`
+entry point, which attempts the empty password. Unencrypted PDFs and encrypted
+PDFs whose user password is empty open normally; an encrypted PDF that needs a
+non-empty password is refused with `encrypted_pdf` and a reason that points at
+the two password options. An engine library that does not export
+`bp_open_file_password` has no decryption path, so in default mode any
+`/Encrypt` file is refused with `encrypted_pdf` before extraction, while
+unencrypted PDFs keep working.
+
+To open a password-protected PDF, use one of two flags. Neither takes a value,
+so the secret never enters argv or shell history:
+
+```sh
+# Interactive: prompts on the controlling terminal with echo disabled.
+python3 bench/manuals/v2/spec_query.py ENCRYPTED.pdf --page 3 \
+    --row "Dropout voltage" --column Max --ask-password
+
+# Non-interactive: one password line on stdin, from a pipe or a file.
+password-provider-command | python3 bench/manuals/v2/spec_query.py ENCRYPTED.pdf \
+    --page 3 --row "Dropout voltage" --column Max --password-stdin
+```
+
+- `--ask-password` opens `/dev/tty`, disables terminal echo, writes its prompt
+  to that terminal (not to stdout, so `--json` stays machine-readable), reads
+  one line and restores the terminal settings even on error or Ctrl-C. When
+  there is no controlling terminal it fails with `password_input_failed`; it
+  never falls back to reading an echoing stdin.
+- `--password-stdin` reads one line from standard input, removes a trailing
+  LF or CRLF (all other bytes, including spaces, are kept; an empty line means
+  the empty password) and refuses to run when stdin is a terminal, because the
+  terminal would echo the typing. Pipe the secret from a password manager or
+  redirect a protected file; do not write it literally in a command that ends
+  up in shell history.
+- `--ask-password` and `--password-stdin` are mutually exclusive. Both call
+  `bp_open_file_password(path, password, error, capacity)`; on a library that
+  does not export that symbol they fail with `password_unsupported` before
+  asking for anything.
+- The password is never an argument value, never placed in argv, never echoed,
+  never logged, and never written to stdout, stderr, JSON or the report. A
+  wrong password is reported as `pdf_open_failed` with the engine's own message
+  (which names "password" but does not echo the supplied or expected secret).
+  The CLI never guesses, brute-forces or recovers a password, and it uses only
+  password bytes read from the terminal or stdin; decryption itself happens in
+  the engine's memory, not in a temporary file written by the CLI.
 
 `--json` with no value (or `-`) prints machine-readable JSON to stdout.
 `--json PATH` writes the same JSON document to `PATH` and prints nothing to
@@ -512,7 +559,13 @@ Exit codes and refusals:
 | ---- | -------- | ------- |
 | 0 | `ok` | unique row, header and unit bound; value returned with evidence boxes |
 | 1 | `refused` | lookup ran but will not answer: `missing_header`, `missing_row`, `empty_cell`, `dash_cell`, `missing_unit`, `ambiguous_row`, `ambiguous_header`, `ambiguous_value` |
-| 2 | `error` | query could not run: bad arguments, `pdf_not_found`, `library_not_found`, `library_load_failed`, `pdf_open_failed`, `page_out_of_range`, `encrypted_pdf`, `truncated_extraction`, `extraction_failed` |
+| 2 | `error` | query could not run: bad arguments, `pdf_not_found`, `library_not_found`, `library_load_failed`, `pdf_open_failed`, `password_unsupported`, `password_input_failed`, `page_out_of_range`, `encrypted_pdf`, `truncated_extraction`, `extraction_failed` |
+
+`encrypted_pdf` is the default-mode error (no password option and the
+empty-password open failed on an encrypted file); with either password option
+a rejected password is `pdf_open_failed`. `password_unsupported` means the
+engine library lacks `bp_open_file_password`; `password_input_failed` means
+the terminal or stdin could not supply the password safely.
 
 A refusal has `"result": null`, a machine-readable `reason_code`, one or more
 human-readable `reasons`, and still includes the page/evidence blocks that
@@ -539,9 +592,16 @@ were available (for `dash_cell`, the cell box; for an ambiguous cell,
 
 Limits, stated up front:
 
-- **Unencrypted PDFs only.** A trailer `/Encrypt` marker is refused with
-  `encrypted_pdf` before extraction (the engine has no decryption path);
-  files with owner restrictions and an empty user password are refused too.
+- **Encrypted PDFs need engine support and the right password.** The two
+  password modes call `bp_open_file_password` (the engine's RC4-128 and
+  AES-128 Standard security handler support); without that symbol they return
+  `password_unsupported`, and a wrong or unsupported password fails the open
+  without guessing or recovery. Default mode keeps the legacy empty-password
+  open, so an encrypted PDF whose user password is non-empty is reported as
+  `encrypted_pdf` unless `--ask-password` or `--password-stdin` is given.
+  Encrypted PDFs with an empty user password open with the default empty
+  password when the engine supports decryption; an engine without
+  `bp_open_file_password` refuses every encrypted file before extraction.
 - **Text-based PDFs only.** There is no OCR: a scanned page with no text
   layer will report missing anchors.
 - **One page, one cell per invocation.** Page selection is explicit, row and
@@ -554,13 +614,20 @@ Limits, stated up front:
 Tests for the CLI are in `tests/test_manuals_spec_query.py`:
 
 ```sh
-python3 tests/test_manuals_spec_query.py
+KRET_PDF_ENGINE_LIB=build/libkret_pdf_engine.so python3 tests/test_manuals_spec_query.py
 ```
 
 The synthetic suite runs without a library or PDFs and pins value+unit,
-evidence boxes, coordinate bounds, wrapped-label lines and every refusal code.
+evidence boxes, coordinate bounds, wrapped-label lines, every refusal code and
+the stdin password reader (line endings, preserved spaces, NUL rejection).
 When the engine library and v2 corpus are present, the live suite queries
-independent unencrypted manuals (NCP1117, STM32F103C8, ADS1115, ADXL345 and
-LM317; the last two are not in any ground truth), checks boxes and unit
-sources, checks the encrypted-MCP3008 refusal, and exercises `--json` on
-stdout and to a file.
+independent manuals (NCP1117, STM32F103C8, ADS1115, ADXL345 and LM317; the last
+two are not in any ground truth), checks boxes and unit sources, checks the
+encrypted-MCP3008 default-mode refusal, and exercises `--json` on stdout and
+to a file. When the `tests/encryption/` fixtures are present and the library
+exports `bp_open_file_password`, the encrypted suite opens those PDFs with
+their published user passwords only: legacy empty-password opens for the clear
+and `_empty` files, `--ask-password` through a pseudo-terminal (the password
+must not be echoed and stdout JSON must stay clean), `--password-stdin` for
+the `_user` files, wrong-password and no-terminal failures, and no password in
+argv, stdout or stderr.

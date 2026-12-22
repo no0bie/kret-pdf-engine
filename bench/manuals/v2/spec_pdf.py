@@ -6,6 +6,11 @@ benchmark's live mode.  It opens a PDF, reports its page count and page boxes,
 and returns the character quad clusters of one 1-based page, which
 ``spec_lookup.words_from_quads`` turns into word boxes.  No PDF text is cached
 or recorded here, and nothing in this module knows about ground truth.
+
+By default ``Document`` opens through the historical ``bp_open_file`` entry
+point, which attempts the empty password.  ``Document(..., password=...)``
+uses ``bp_open_file_password`` when the engine exports it; the password is
+held only in the call and is never stored on the document, logged or reported.
 """
 
 from __future__ import annotations
@@ -54,6 +59,15 @@ def load_engine(lib_path: str | os.PathLike):
     lib = ctypes.CDLL(str(lib_path))
     lib.bp_open_file.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
     lib.bp_open_file.restype = ctypes.c_void_p
+    # Optional entry point: a library built without decryption does not export
+    # it, and the legacy empty-password open must keep working there.
+    password_open = getattr(lib, "bp_open_file_password", None)
+    if password_open is not None:
+        password_open.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        password_open.restype = ctypes.c_void_p
+    lib._bp_open_file_password = password_open
     lib.bp_close.argtypes = [ctypes.c_void_p]
     lib.bp_close.restype = None
     lib.bp_page_count.argtypes = [ctypes.c_void_p]
@@ -70,14 +84,42 @@ def load_engine(lib_path: str | os.PathLike):
     return lib
 
 
-class Document:
-    """One open PDF; use as a context manager so bp_close always runs."""
+def password_open_available(lib) -> bool:
+    """True when the loaded engine exports ``bp_open_file_password``."""
+    return getattr(lib, "_bp_open_file_password", None) is not None
 
-    def __init__(self, lib, pdf_path: str | os.PathLike):
+
+class Document:
+    """One open PDF; use as a context manager so bp_close always runs.
+
+    ``password`` is ``None`` for the legacy empty-password open (the default)
+    or a bytes-like secret passed only to ``bp_open_file_password``.
+    """
+
+    def __init__(self, lib, pdf_path: str | os.PathLike,
+                 password: bytes | bytearray | None = None):
         self.lib = lib
         self.pdf_path = os.fsencode(str(pdf_path))
         error = ctypes.create_string_buffer(1024)
-        self._doc = lib.bp_open_file(self.pdf_path, error, len(error))
+        if password is None:
+            # Default: legacy entry point, which attempts the empty password.
+            self._doc = lib.bp_open_file(self.pdf_path, error, len(error))
+        else:
+            opener = getattr(lib, "_bp_open_file_password", None)
+            if opener is None:
+                raise EngineError(
+                    "the engine library does not export bp_open_file_password; "
+                    "a build with encrypted-PDF support is required for a password")
+            # ctypes copies the secret into this NUL-terminated buffer; the
+            # buffer is wiped right after the engine checks the password.  The
+            # secret never appears in argv, output, reports or error text.
+            secret = ctypes.create_string_buffer(bytes(password))
+            try:
+                self._doc = opener(self.pdf_path,
+                                   ctypes.cast(secret, ctypes.c_char_p),
+                                   error, len(error))
+            finally:
+                ctypes.memset(secret, 0, len(secret))
         if not self._doc:
             detail = error.value.decode("utf-8", "replace") or "unknown error"
             raise EngineError(f"cannot open {os.fsdecode(self.pdf_path)}: {detail}")
@@ -146,4 +188,5 @@ def extract_char_quads(lib, pdf_path: str | os.PathLike, page: int) -> list[dict
         return doc.char_quads(page)["quads"]
 
 
-__all__ = ["EngineError", "Document", "load_engine", "extract_char_quads"]
+__all__ = ["EngineError", "Document", "load_engine", "extract_char_quads",
+           "password_open_available"]

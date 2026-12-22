@@ -1,13 +1,33 @@
 #!/usr/bin/env python3
-"""Query one printed specification cell of a real unencrypted PDF manual.
+"""Query one printed specification cell of a real PDF manual.
 
 Ask a PDF page a plain question: *what does row R print under column C?*  The
 page is read live through ``libkret_pdf_engine`` (``bp_extract_char_quads``),
 its glyph geometry is turned into word boxes by the reusable ``spec_lookup``
 module, and the answer is the printed value with its bound unit plus the word
 boxes that prove it.  Nothing here reads ground truth, benchmark cases or
-per-document tables: any unencrypted PDF and any printed row/column anchors
+per-document tables: any text-based PDF and any printed row/column anchors
 work.
+
+Encrypted PDFs
+--------------
+Without a password option the CLI keeps the legacy ``bp_open_file`` open,
+which attempts the empty password: unencrypted PDFs and encrypted PDFs whose
+user password is empty work normally, and any other encrypted PDF is refused
+with ``encrypted_pdf``.  An engine library that does not export
+``bp_open_file_password`` has no decryption path, so default mode refuses any
+encrypted file before extraction.  ``--ask-password`` prompts on the
+controlling terminal with echo disabled; ``--password-stdin`` reads one line
+from a pipe or file and refuses a terminal.  Both pass the secret only to
+``bp_open_file_password(path, password, error, capacity)`` and need an engine
+library that exports it (``password_unsupported`` otherwise).
+
+No option takes the password as an argument value: the secret is never placed
+in argv or shell history, is never echoed, and is never written to stdout,
+JSON, reports or error messages (the engine's own error names "password"
+without echoing the supplied or expected secret).  This tool never guesses,
+searches for or recovers a password; only a valid user or owner password of
+the document can open it.
 
 Coordinates are normalised top-down page coordinates ``[x0, y0, x1, y1]`` in
 ``[0, 1]`` (the engine's char-quad space); each evidence item lists its words
@@ -35,8 +55,9 @@ machine-readable ``reason_code`` and ``status: "refused"`` (exit 1):
 * ``missing_unit``: a value is printed but no unit can be bound to it.
 
 Usage errors (bad arguments, missing library or PDF, unreadable PDF, encrypted
-PDF, page out of range, truncated extraction) return ``status: "error"`` with
-exit 2.  ``--json`` prints the same JSON to stdout or writes it to a file.
+PDF without a usable password, missing password support, page out of range,
+truncated extraction) return ``status: "error"`` with exit 2.  ``--json``
+prints the same JSON to stdout or writes it to a file.
 
 Commands
 --------
@@ -46,9 +67,13 @@ Commands
       --column Resolution --json
   python3 bench/manuals/v2/spec_query.py PDF --page 38 --row "Supply voltage" \\
       --column Max --lib build/libkret_pdf_engine.so --json answer.json
+  python3 bench/manuals/v2/spec_query.py PDF --page 3 --row "Dropout voltage" \\
+      --column Max --ask-password
+  secret-source | python3 bench/manuals/v2/spec_query.py PDF --page 3 \\
+      --row "Dropout voltage" --column Max --password-stdin
 
 Exit codes: 0 answer found; 1 refused (missing, ambiguous, dash, no value or
-no unit); 2 usage, configuration, PDF, page or extraction error.
+no unit); 2 usage, configuration, PDF, password, page or extraction error.
 """
 
 from __future__ import annotations
@@ -111,6 +136,110 @@ def encryption_marker(pdf_path: str | os.PathLike) -> bool:
         finally:
             handle.close()
     return bool(_ENCRYPT_RE.search(chunk))
+
+
+class PasswordError(RuntimeError):
+    """A password could not be read securely; the message never holds it."""
+
+
+def _validated_password(secret: bytearray) -> bytearray:
+    """Reject NUL (the C API takes a NUL-terminated string); keep spaces."""
+    if b"\x00" in secret:
+        secret[:] = b"\x00" * len(secret)
+        raise PasswordError("the password contains a NUL byte, which the engine cannot accept")
+    return secret
+
+
+def read_password_tty(prompt: str = "PDF password (not echoed): ") -> bytearray:
+    """Read one password line from the controlling terminal without echo.
+
+    The prompt is written to /dev/tty, never to stdout, so ``--json`` stays
+    clean.  There is no fallback to a plain stdin read: without a terminal
+    this raises PasswordError and the caller should use --password-stdin.
+    """
+    try:
+        import termios
+    except ImportError as exc:  # non-POSIX platform
+        raise PasswordError("--ask-password needs a POSIX terminal; use --password-stdin "
+                            "to read the password from a pipe or file") from exc
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | getattr(os, "O_NOCTTY", 0))
+    except OSError as exc:
+        raise PasswordError("--ask-password found no controlling terminal; use "
+                            "--password-stdin to read the password from a pipe or file") from exc
+    try:
+        try:
+            restore = termios.tcgetattr(fd)
+            quiet = list(restore)
+            quiet[3] &= ~(termios.ECHO | getattr(termios, "ECHONL", 0))
+            termios.tcsetattr(fd, termios.TCSAFLUSH, quiet)
+        except termios.error as exc:
+            raise PasswordError("--ask-password cannot configure the terminal; use "
+                                "--password-stdin to read the password from a pipe or file") from exc
+        secret = bytearray()
+        shown = False
+        try:
+            os.write(fd, prompt.encode("utf-8", "replace"))
+            shown = True
+            while True:
+                char = os.read(fd, 1)
+                if not char:
+                    raise PasswordError("end of input while reading the password from the "
+                                        "terminal; nothing was opened")
+                if char in (b"\n", b"\r"):
+                    break
+                secret.extend(char)
+        except OSError as exc:
+            secret[:] = b"\x00" * len(secret)
+            raise PasswordError("cannot read the password from the terminal: "
+                                f"{exc.strerror or 'I/O error'}") from exc
+        except BaseException:
+            secret[:] = b"\x00" * len(secret)
+            raise
+        finally:
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, restore)
+            except termios.error:
+                pass
+            if shown:
+                try:
+                    os.write(fd, b"\n")
+                except OSError:
+                    pass
+        return _validated_password(secret)
+    finally:
+        os.close(fd)
+
+
+def read_password_stdin(stream=None) -> bytearray:
+    """Read one password line from stdin without echoing or logging it.
+
+    Only the first line is consumed; a trailing LF or CRLF is removed and all
+    other bytes (including spaces) are kept.  A terminal is refused because it
+    would echo typed input: use --ask-password there instead.
+    """
+    if stream is None:
+        stdin = sys.stdin
+        try:
+            interactive = stdin is None or stdin.isatty()
+        except (AttributeError, ValueError):
+            interactive = True
+        if interactive:
+            raise PasswordError("--password-stdin reads the password from a pipe or file, "
+                                "not a terminal; use --ask-password so it is not echoed")
+        stream = getattr(stdin, "buffer", stdin)
+    try:
+        raw = stream.readline()
+    except OSError as exc:
+        raise PasswordError("cannot read the password from stdin: "
+                            f"{exc.strerror or 'I/O error'}") from exc
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8")
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+        if raw.endswith(b"\r"):
+            raw = raw[:-1]
+    return _validated_password(bytearray(raw))
 
 
 def _query_block(pdf: str, page: int, row: str, column: str) -> dict:
@@ -235,11 +364,17 @@ def query_page(words: list[dict], page: dict, row: str, column: str,
     return report
 
 
-def query_pdf(lib, pdf_path: str, page: int, row: str, column: str) -> tuple[dict, int]:
-    """Run one live PDF query; return (report, exit_code)."""
+def query_pdf(lib, pdf_path: str, page: int, row: str, column: str,
+              password: bytes | bytearray | None = None) -> tuple[dict, int]:
+    """Run one live PDF query; return (report, exit_code).
+
+    ``password`` is ``None`` for the legacy empty-password open (the default)
+    or a bytes-like secret passed only to ``bp_open_file_password``.  It is
+    never copied into the query block, report, reasons or error text.
+    """
     query = _query_block(pdf_path, page, row, column)
     try:
-        doc = spec_pdf.Document(lib, pdf_path)
+        doc = spec_pdf.Document(lib, pdf_path, password=password)
     except (spec_pdf.EngineError, OSError) as exc:
         return _error(query, "pdf_open_failed", str(exc)), 2
     with doc:
@@ -345,13 +480,16 @@ def emit(report: dict, json_dest: str | None) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Query one printed specification cell (value+unit with evidence boxes) "
-                    "of an unencrypted PDF manual by page, row label and column header.",
+                    "of a PDF manual by page, row label and column header.",
         epilog="Exit 0: answer found. Exit 1: refused (missing anchor/cell/value/unit or "
-               "ambiguous row/header/value). Exit 2: usage, PDF, library, page or extraction "
-               "error. Use PDF as the positional argument or --pdf; --column may also be "
-               "written --header. Coordinates in the output are normalised top-down "
+               "ambiguous row/header/value). Exit 2: usage, PDF, library, password, page or "
+               "extraction error. Use PDF as the positional argument or --pdf; --column may "
+               "also be written --header. Encrypted PDFs open with the empty password by "
+               "default; --ask-password prompts with echo disabled and --password-stdin "
+               "reads one line from a pipe or file. No option accepts the password as an "
+               "argument value. Coordinates in the output are normalised top-down "
                "[x0, y0, x1, y1] in [0, 1].")
-    parser.add_argument("pdf", nargs="?", help="path to an unencrypted PDF manual")
+    parser.add_argument("pdf", nargs="?", help="path to a PDF manual")
     parser.add_argument("--pdf", dest="pdf_opt", default=None, help="PDF path (instead of positional)")
     parser.add_argument("--page", type=int, required=True, help="1-based page number")
     parser.add_argument("--row", required=True, help="printed row label (anchor) to match")
@@ -362,6 +500,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", nargs="?", const="-", default=None, metavar="PATH",
                         help="print machine-readable JSON to stdout (no PATH or PATH '-') "
                              "or write it to PATH")
+    password_mode = parser.add_mutually_exclusive_group()
+    password_mode.add_argument("--ask-password", action="store_true",
+                               help="prompt on the terminal for the PDF password without "
+                                    "echoing it (the password is never an argument value)")
+    password_mode.add_argument("--password-stdin", action="store_true",
+                               help="read the PDF password as one line from stdin (pipe or "
+                                    "file, not a terminal); it is neither echoed nor logged")
     args = parser.parse_args(argv)
 
     pdf_arg = args.pdf_opt if args.pdf_opt is not None else args.pdf
@@ -389,21 +534,60 @@ def main(argv: list[str] | None = None) -> int:
                         f"looked in {ROOT / 'build'})")
         return finish(_error(query, "library_not_found", message), 2)
     try:
-        marker = encryption_marker(pdf_path)
-    except OSError as exc:
-        return finish(_error(query, "pdf_unreadable", f"cannot read {pdf_arg}: {exc}"), 2)
-    if marker:
-        return finish(_error(query, "encrypted_pdf",
-                             "the PDF is encrypted; this query supports unencrypted PDFs only"), 2)
-    try:
         lib = spec_pdf.load_engine(lib_path)
     except OSError as exc:
         return finish(_error(query, "library_load_failed",
                              f"cannot load {lib_path}: {exc}"), 2)
+    supports_password = bool(spec_pdf.password_open_available(lib))
+    wants_password = bool(args.ask_password or args.password_stdin)
+    password: bytearray | None = None
+    if wants_password:
+        if not supports_password:
+            return finish(_error(query, "password_unsupported",
+                                 f"{lib_path} does not export bp_open_file_password; "
+                                 "password-protected PDFs need an engine built with "
+                                 "encryption support"), 2)
+        try:
+            password = (read_password_tty() if args.ask_password
+                        else read_password_stdin())
+        except PasswordError as exc:
+            return finish(_error(query, "password_input_failed", str(exc)), 2)
+        except KeyboardInterrupt:
+            return finish(_error(query, "password_input_failed",
+                                 "password entry was cancelled"), 2)
+    elif not supports_password:
+        # A legacy engine has no decryption path at all, so opening an
+        # encrypted file would only extract ciphertext: refuse it up front.
+        try:
+            marker = encryption_marker(pdf_path)
+        except OSError as exc:
+            return finish(_error(query, "pdf_unreadable", f"cannot read {pdf_arg}: {exc}"), 2)
+        if marker:
+            return finish(_error(query, "encrypted_pdf",
+                                 "the PDF is encrypted and the engine library does not export "
+                                 "bp_open_file_password, so it has no decryption support; use a "
+                                 "library built with encrypted-PDF support"), 2)
     try:
-        report, code = query_pdf(lib, pdf_arg, args.page, args.row, args.column)
-    except (spec_pdf.EngineError, OSError, ValueError) as exc:
-        report, code = _error(query, "query_failed", str(exc)), 2
+        try:
+            report, code = query_pdf(lib, pdf_arg, args.page, args.row, args.column,
+                                     password=password)
+        except (spec_pdf.EngineError, OSError, ValueError) as exc:
+            report, code = _error(query, "query_failed", str(exc)), 2
+    finally:
+        # Best-effort wipe of our copy; the query call has already returned.
+        if password is not None:
+            password[:] = b"\x00" * len(password)
+    if password is None and report.get("reason_code") == "pdf_open_failed":
+        try:
+            marker = encryption_marker(pdf_path)
+        except OSError:
+            marker = False
+        if marker:
+            report["reason_code"] = "encrypted_pdf"
+            report["reasons"] = list(report.get("reasons") or []) + [
+                "the PDF is encrypted and did not open with the empty user password; "
+                "use --ask-password for a hidden prompt or --password-stdin to read "
+                "the password from a pipe or file"]
     return finish(report, code)
 
 
