@@ -897,7 +897,7 @@ def _candidate_info(lines: list[dict], li: int, first: int, last: int,
     return info, empty_reason
 
 
-def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> dict:
+def _extract_quantity_base(words: list[dict], row_anchor: str, header_anchor: str) -> dict:
     """Extract the cell at (row_anchor, column header_anchor) on one page.
 
     The arguments are only the word boxes and the two printed anchors; the
@@ -1127,6 +1127,66 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str) -> 
         "failure": None,
         "reasons": reasons,
     }
+
+
+def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str,
+                     condition: str | None = None) -> dict:
+    """Extract a spec value, optionally requiring one unique condition match."""
+    result = _extract_quantity_base(words, row_anchor, header_anchor)
+    if condition is None:
+        return result
+    match = locate_condition(words, result.get("evidence", {}).get("row"), condition)
+    result["condition"] = {"anchor": condition, "status": match["status"],
+                           "matches": match["matches"]}
+    if match["status"] != "unique":
+        result["failure"] = ("missing_condition" if match["status"] == "absent"
+                             else "ambiguous_condition")
+        result["reasons"] = [f"condition {condition!r} has {match['status']} association "
+                             "within the selected parameter group"]
+    return result
+
+
+def locate_condition(words: list[dict], row_evidence: dict | None, condition: str) -> dict:
+    """Locate a unique printed condition within the selected parameter group.
+
+    The condition is matched as a contiguous folded-token phrase to the right
+    of the selected row label. Its group starts at that row and ends at the
+    next printed label farther left. Only printed geometry and text are used.
+    """
+    lines = lines_from_words(words)
+    row_box = (row_evidence or {}).get("box")
+    if not row_box:
+        return {"status": "absent", "matches": []}
+    row_y = float(row_evidence.get("y", row_box[1]))
+    row_x = float(row_box[0])
+    row_end_x = float(row_box[2])
+    if not _anchor_wanted(condition):
+        return {"status": "absent", "matches": []}
+    start = next((i for i, line in enumerate(lines) if line["y"] >= row_y - 1e-6), None)
+    if start is None:
+        return {"status": "absent", "matches": []}
+    end = len(lines)
+    row_is_wrapped = len(row_evidence.get("lines", [])) > 1
+    for i in range(start + 1, len(lines)):
+        left_words = [w for w in lines[i]["words"] if w["x0"] <= row_x + 0.03]
+        if not left_words:
+            continue
+        label_edge = max(w["x1"] for w in left_words)
+        starts_at_row_label = abs(min(w["x0"] for w in left_words) - row_x) <= 0.03
+        if row_is_wrapped and starts_at_row_label and label_edge <= row_end_x + 0.035:
+            continue  # wrapped continuation of this parameter label
+        end = i
+        break
+    matches = []
+    for line in lines[start:end]:
+        tokens = _tokens(line)
+        for first, last in _anchor_positions(tokens, condition, line):
+            found = [tokens[i][2] for i in range(first, last + 1)]
+            if min(w["x0"] for w in found) < row_x - 0.035:
+                continue
+            matches.append(_evidence_item(found) | {"y": round(line["y"], 4)})
+    status = "unique" if len(matches) == 1 else ("ambiguous" if matches else "absent")
+    return {"status": status, "matches": matches}
 
 
 __all__ = [

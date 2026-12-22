@@ -264,6 +264,31 @@ class SyntheticLookupTests(unittest.TestCase):
         report = ask(rows, "Output voltage", "Max")
         self.assertEqual(report["reason_code"], "ambiguous_header")
 
+    def test_condition_unique_absent_ambiguous_and_group_boundary(self):
+        rows = table(0.15, [("Common mode rejection", {"Min": "80", "Unit": "dB"})])
+        rows += _phrase(0.36, 0.245, 0.58, "fCM = 60Hz")
+        ok = QUERY.query_page(LOOKUP.recorded_words_to_boxes(rows), PAGE,
+                              "Common mode rejection", "Min", condition="fCM = 60Hz")
+        self.assertEqual(ok["status"], "ok")
+        self.assertEqual(ok["result"]["value"], 80.0)
+        self.assertEqual(ok["evidence"]["condition"]["status"], "unique")
+
+        absent = QUERY.query_page(LOOKUP.recorded_words_to_boxes(rows), PAGE,
+                                  "Common mode rejection", "Min", condition="fCM = 50Hz")
+        self.assertEqual(absent["reason_code"], "missing_condition")
+        rows_ambig = rows + _phrase(0.36, 0.270, 0.58, "fCM = 60Hz")
+        ambig = QUERY.query_page(LOOKUP.recorded_words_to_boxes(rows_ambig), PAGE,
+                                 "Common mode rejection", "Min", condition="fCM = 60Hz")
+        self.assertEqual(ambig["reason_code"], "ambiguous_condition")
+
+        # A later parameter label closes the association group.
+        rows_boundary = table(0.15, [("Common mode rejection", {"Max": "90", "Unit": "dB"})])
+        rows_boundary += _phrase(0.04, 0.27, 0.30, "Next parameter")
+        rows_boundary += _phrase(0.36, 0.30, 0.58, "fCM = 60Hz")
+        boundary = QUERY.query_page(LOOKUP.recorded_words_to_boxes(rows_boundary), PAGE,
+                                    "Common mode rejection", "Max", condition="fCM = 60Hz")
+        self.assertEqual(boundary["reason_code"], "missing_condition")
+
     def test_cell_with_two_quantities_is_ambiguous_value(self):
         rows = table(0.15, [("Output voltage", {"Max": "0 to 5 V"})])
         report = ask(rows, "Output voltage", "Max")
@@ -321,6 +346,7 @@ class CliOfflineTests(unittest.TestCase):
         self.assertEqual(helped.returncode, 0)
         self.assertIn("--ask-password", helped.stdout)
         self.assertIn("--password-stdin", helped.stdout)
+        self.assertIn("--condition", helped.stdout)
         # There is deliberately no option that accepts a password value.
         self.assertNotIn("--password ", helped.stdout)
         self.assertNotIn("--password=", helped.stdout)

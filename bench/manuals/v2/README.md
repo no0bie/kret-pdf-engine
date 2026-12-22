@@ -448,6 +448,18 @@ python3 bench/manuals/v2/spec_query.py MANUAL.pdf --page 4 \
     --row "Operating Voltage Range (VS)" --column "Max" --json > answer.json
 ```
 
+Optional `--condition TEXT` requires one unique contiguous printed condition
+in the geometry group for the selected parameter, from that row through the
+next parameter label. It refuses with `missing_condition` or
+`ambiguous_condition` if absent or repeated; lookup is based only on page text
+and geometry, never gold answers. For example, on ADS1115 page 5:
+
+```sh
+python3 bench/manuals/v2/spec_query.py bench/manuals/corpus/electronics/texas-instruments_ads1115_datasheet.pdf \
+    --page 5 --row "Common-mode rejection ratio" --column MIN \
+    --condition "fCM = 60Hz" --json
+```
+
 `--row` and `--column` are the words printed on the page (case and the
 engine's cleanup of ligatures/spacing apply through `spec_lookup` folding, not
 a thesaurus). `--column` also accepts `--header`. The PDF may be the positional

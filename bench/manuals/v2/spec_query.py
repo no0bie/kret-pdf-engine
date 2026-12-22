@@ -33,6 +33,12 @@ open included) whose ``/P`` flags withhold copying or extracting text (bit 5
 and bit 2 both clear) is not extracted; the query returns
 ``extraction_failed`` (exit 2) with no result, evidence or page text.
 
+Optional ``--condition TEXT`` requires a unique, contiguous printed test
+condition in the selected parameter's geometry group (from that parameter row
+to the next parameter row). Missing or repeated matches are refused as
+``missing_condition`` or ``ambiguous_condition``. No answer or reference data
+is used to pick a condition.
+
 Coordinates are normalised top-down page coordinates ``[x0, y0, x1, y1]`` in
 ``[0, 1]`` (the engine's char-quad space); each evidence item lists its words
 with their boxes and a union ``box``.  The evidence carries the matched header
@@ -68,6 +74,8 @@ Commands
 --------
   python3 bench/manuals/v2/spec_query.py PDF --page 3 --row "Dropout voltage" \\
       --column Max
+  python3 bench/manuals/v2/spec_query.py PDF --page 5 --row "Common-mode rejection ratio" \\
+      --column MIN --condition "fCM = 60Hz"
   python3 bench/manuals/v2/spec_query.py PDF --page 46 --row "600.0 mV" \\
       --column Resolution --json
   python3 bench/manuals/v2/spec_query.py PDF --page 38 --row "Supply voltage" \\
@@ -250,8 +258,12 @@ def read_password_stdin(stream=None) -> bytearray:
     return _validated_password(bytearray(raw))
 
 
-def _query_block(pdf: str, page: int, row: str, column: str) -> dict:
-    return {"pdf": pdf, "page": page, "row": row, "column": column}
+def _query_block(pdf: str, page: int, row: str, column: str,
+                 condition: str | None = None) -> dict:
+    query = {"pdf": pdf, "page": page, "row": row, "column": column}
+    if condition is not None:
+        query["condition"] = condition
+    return query
 
 
 def _error(query: dict, code: str, message: str, **extra) -> dict:
@@ -346,19 +358,33 @@ def _classify(ex: dict, row: str, column: str) -> tuple[str, str, list[str], lis
 
 
 def query_page(words: list[dict], page: dict, row: str, column: str,
-               ex_evidence: dict | None = None) -> dict:
+               ex_evidence: dict | None = None,
+               condition: str | None = None) -> dict:
     """Answer one lookup on already-extracted page word boxes (no PDF needed).
 
     This is the pure entry point: ``words`` are word boxes from
     ``spec_lookup.words_from_quads`` or ``recorded_words_to_boxes`` and
     ``page`` is the evidence page block (number, index, page_count...).
     """
-    ex = spec_lookup.extract_quantity(words, row, column)
+    ex = spec_lookup.extract_quantity(words, row, column, condition=condition)
     status, code, reasons, pairs = _classify(ex, row, column)
+    condition_ev = ex.get("condition")
+    if condition_ev is not None and condition_ev["status"] != "unique":
+        status = "refused"
+        code = "missing_condition" if condition_ev["status"] == "absent" else "ambiguous_condition"
+        reasons = [f"condition {condition!r} has {condition_ev['status']} association "
+                   "within the selected parameter group"]
+    if condition is not None and not ex.get("row_located"):
+        condition_ev = {"anchor": condition, "status": "absent", "matches": []}
+        status, code = "refused", "missing_condition"
+        reasons = [f"condition {condition!r} cannot be associated without a located parameter row"]
     unit = pairs[0][1] if status == "ok" else None
     evidence = _evidence(ex, page, row, column, unit, ex_evidence)
     base = {"schema": SCHEMA, "status": status, "query": {
         "pdf": page.get("pdf"), "page": page.get("number"), "row": row, "column": column}}
+    if condition is not None:
+        base["query"]["condition"] = condition
+        evidence["condition"] = condition_ev
     if status == "ok":
         return {
             "schema": SCHEMA, "status": "ok", "query": base["query"],
@@ -373,14 +399,15 @@ def query_page(words: list[dict], page: dict, row: str, column: str,
 
 
 def query_pdf(lib, pdf_path: str, page: int, row: str, column: str,
-              password: bytes | bytearray | None = None) -> tuple[dict, int]:
+              password: bytes | bytearray | None = None,
+              condition: str | None = None) -> tuple[dict, int]:
     """Run one live PDF query; return (report, exit_code).
 
     ``password`` is ``None`` for the legacy empty-password open (the default)
     or a bytes-like secret passed only to ``bp_open_file_password``.  It is
     never copied into the query block, report, reasons or error text.
     """
-    query = _query_block(pdf_path, page, row, column)
+    query = _query_block(pdf_path, page, row, column, condition)
     try:
         doc = spec_pdf.Document(lib, pdf_path, password=password)
     except (spec_pdf.EngineError, OSError) as exc:
@@ -410,10 +437,22 @@ def query_pdf(lib, pdf_path: str, page: int, row: str, column: str,
                          "header": None, "row": None, "cell": None, "unit": None},
                         extraction), 2
     words = spec_lookup.words_from_quads(quads)
-    ex = spec_lookup.extract_quantity(words, row, column)
+    ex = spec_lookup.extract_quantity(words, row, column, condition=condition)
     klass, code, reasons, pairs = _classify(ex, row, column)
+    condition_ev = ex.get("condition")
+    if condition_ev is not None and condition_ev["status"] != "unique":
+        klass = "refused"
+        code = "missing_condition" if condition_ev["status"] == "absent" else "ambiguous_condition"
+        reasons = [f"condition {condition!r} has {condition_ev['status']} association "
+                   "within the selected parameter group"]
+    if condition is not None and not ex.get("row_located"):
+        condition_ev = {"anchor": condition, "status": "absent", "matches": []}
+        klass, code = "refused", "missing_condition"
+        reasons = [f"condition {condition!r} cannot be associated without a located parameter row"]
     unit = pairs[0][1] if klass == "ok" else None
     evidence = _evidence(ex, page_meta, row, column, unit)
+    if condition_ev is not None:
+        evidence["condition"] = condition_ev
     report: dict = {"schema": SCHEMA, "status": klass, "query": query}
     if klass == "ok":
         report["result"] = {"value": pairs[0][0], "unit": pairs[0][1],
@@ -503,6 +542,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--row", required=True, help="printed row label (anchor) to match")
     parser.add_argument("--column", "--header", dest="column", required=True,
                         help="printed column header (anchor) to match")
+    parser.add_argument("--condition", default=None,
+                        help="require one uniquely associated printed test condition")
     parser.add_argument("--lib", default=None,
                         help=f"libkret_pdf_engine shared library (default: ${ENV_LIB} or build/)")
     parser.add_argument("--json", nargs="?", const="-", default=None, metavar="PATH",
@@ -520,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     pdf_arg = args.pdf_opt if args.pdf_opt is not None else args.pdf
     if args.pdf and args.pdf_opt and args.pdf != args.pdf_opt:
         parser.error("give the PDF either positionally or with --pdf, not two different paths")
-    query = _query_block(pdf_arg or "", args.page, args.row, args.column)
+    query = _query_block(pdf_arg or "", args.page, args.row, args.column, args.condition)
 
     def finish(report: dict, code: int) -> int:
         emit(report, args.json)
@@ -530,8 +571,8 @@ def main(argv: list[str] | None = None) -> int:
         return finish(_error(query, "missing_pdf", "no PDF path given"), 2)
     if args.page < 1:
         return finish(_error(query, "invalid_page", "page numbers are 1-based"), 2)
-    if not args.row.strip() or not args.column.strip():
-        return finish(_error(query, "empty_anchor", "--row and --column must not be empty"), 2)
+    if not args.row.strip() or not args.column.strip() or (args.condition is not None and not args.condition.strip()):
+        return finish(_error(query, "empty_anchor", "--row, --column and --condition (when supplied) must not be empty"), 2)
     pdf_path = Path(pdf_arg)
     if not pdf_path.is_file():
         return finish(_error(query, "pdf_not_found", f"PDF not found: {pdf_arg}"), 2)
@@ -578,7 +619,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         try:
             report, code = query_pdf(lib, pdf_arg, args.page, args.row, args.column,
-                                     password=password)
+                                     password=password, condition=args.condition)
         except (spec_pdf.EngineError, OSError, ValueError) as exc:
             report, code = _error(query, "query_failed", str(exc)), 2
     finally:
