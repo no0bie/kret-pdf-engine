@@ -1143,6 +1143,57 @@ def extract_quantity(words: list[dict], row_anchor: str, header_anchor: str,
                              else "ambiguous_condition")
         result["reasons"] = [f"condition {condition!r} has {match['status']} association "
                              "within the selected parameter group"]
+    elif result.get("failure") is None and match["matches"]:
+        lines = lines_from_words(words)
+        condition_y = match["matches"][0]["y"]
+        c_lines = [line for line in lines if abs(line["y"] - condition_y) < 0.00006]
+        cell_box = result.get("evidence", {}).get("cell", {}).get("box")
+        # A condition-specific answer must not retain the base row value if
+        # the matched condition line has no defensible value in this column.
+        inherited_pairs = result.get("pairs", [])
+        inherited_cell = result.get("cell", "")
+        inherited_cell_evidence = result.get("evidence", {}).get("cell")
+        inherited_unit = next((unit for _, unit in inherited_pairs if unit), None)
+        result["pairs"] = []
+        result["value"] = None
+        result["cell"] = ""
+        if result.get("evidence"):
+            result["evidence"]["cell"] = None
+        if result.get("unit_from_merged_cell"):
+            result["unit_from_merged_cell"] = False
+        candidates = []
+        if c_lines and cell_box:
+            center = 0.5 * (cell_box[0] + cell_box[2])
+            half_width = 0.5 * (cell_box[2] - cell_box[0]) + 0.02
+            for word in c_lines[0]["words"]:
+                word_center = 0.5 * (word["x0"] + word["x1"])
+                if abs(word_center - center) <= half_width:
+                    pairs = parse_quantity_pairs(word["t"])
+                    if pairs:
+                        candidates.append((word, pairs))
+        if len(candidates) == 1 and len(candidates[0][1]) == 1:
+            word, pairs = candidates[0]
+            if inherited_unit and pairs[0][1] is None:
+                pairs[0][1] = inherited_unit
+            result["pairs"] = pairs
+            result["cell"] = word["t"]
+            result["evidence"]["cell"] = _evidence_item([word])
+            result["value"] = pairs[0][0]
+        elif c_lines and not any(
+                parse_quantity_pairs(w["t"])
+                for w in c_lines[0]["words"]
+                if w["x0"] > match["matches"][0]["box"][2] + 0.005):
+            # A row-wide condition with no numeric value after the condition
+            # phrase qualifies the selected row value. Numeric text elsewhere
+            # on that line is not silently treated as an answer.
+            if inherited_pairs:
+                result["pairs"] = inherited_pairs
+                result["value"] = inherited_pairs[0][0]
+                result["cell"] = inherited_cell
+                result["evidence"]["cell"] = inherited_cell_evidence
+        else:
+            result["failure"] = "ambiguous_value" if candidates else "missing_value"
+            result["reasons"] = ["condition line has no unique numeric value in selected column"]
     return result
 
 
@@ -1162,8 +1213,12 @@ def locate_condition(words: list[dict], row_evidence: dict | None, condition: st
     row_end_x = float(row_box[2])
     if not _anchor_wanted(condition):
         return {"status": "absent", "matches": []}
-    start = next((i for i, line in enumerate(lines) if line["y"] >= row_y - 1e-6), None)
-    if start is None:
+    # Row evidence stores a rounded line y. Choose the nearest geometry line
+    # rather than the next line below it, otherwise a condition printed on
+    # the row's own baseline (or a line fractionally above due to rounding)
+    # can be silently skipped.
+    start = min(range(len(lines)), key=lambda i: abs(lines[i]["y"] - row_y)) if lines else None
+    if start is None or abs(lines[start]["y"] - row_y) > 0.02:
         return {"status": "absent", "matches": []}
     end = len(lines)
     row_is_wrapped = len(row_evidence.get("lines", [])) > 1

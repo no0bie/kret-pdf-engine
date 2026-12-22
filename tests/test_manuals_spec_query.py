@@ -289,6 +289,16 @@ class SyntheticLookupTests(unittest.TestCase):
                                     "Common mode rejection", "Max", condition="fCM = 60Hz")
         self.assertEqual(boundary["reason_code"], "missing_condition")
 
+    def test_condition_line_numeric_binding_is_exact(self):
+        rows = table(0.15, [("Response", {"Typ": "90", "Unit": "dB"})])
+        rows += _phrase(0.36, 0.245, 0.54, "fCM = 60Hz")
+        rows += _phrase(0.60, 0.245, 0.65, "120")
+        report = QUERY.query_page(LOOKUP.recorded_words_to_boxes(rows), PAGE,
+                                  "Response", "Typ", condition="fCM = 60Hz")
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["result"]["value"], 120.0)
+        self.assertEqual(report["evidence"]["cell"]["text"], "120")
+
     def test_cell_with_two_quantities_is_ambiguous_value(self):
         rows = table(0.15, [("Output voltage", {"Max": "0 to 5 V"})])
         report = ask(rows, "Output voltage", "Max")
@@ -426,6 +436,17 @@ class LivePdfQueryTests(unittest.TestCase):
                 # Cell box lies to the right of the row label and below header.
                 self.assertGreater(ev["cell"]["box"][0], ev["row"]["box"][2])
                 self.assertGreater(ev["cell"]["box"][1], ev["header"]["box"][3])
+
+    def test_ads1115_60hz_exact_value_on_condition_line(self):
+        pdf = CORPUS / "electronics/texas-instruments_ads1115_datasheet.pdf"
+        report, code = QUERY.query_pdf(self.lib, str(pdf), 5,
+                                       "Common-mode rejection ratio", "TYP",
+                                       condition="fCM = 60Hz")
+        self.assertEqual(code, 0, report.get("reasons"))
+        self.assertEqual(report["result"]["value"], 105.0)
+        self.assertEqual(report["result"]["unit"], "dB")
+        self.assertEqual(report["result"]["cell"], "105")
+        self.assertEqual(report["evidence"]["cell"]["text"], "105")
 
     def test_live_refusals_dash_missing_row_and_page_range(self):
         doc = "electronics/onsemi_lm317_datasheet.pdf"
