@@ -213,6 +213,15 @@ def score(ground_truth: dict, pages: dict[tuple[str, int], list[dict]]) -> dict:
     and overall accuracy, and the list of uncovered failures.
     """
     case_reports = []
+    # For fully blinded cohorts with no authored probes, pair each case with
+    # another independently transcribed cell from the same page. Controls only
+    # use printed anchors and never influence the lookup result.
+    cases_by_page: dict[tuple[str, int], list[dict]] = {}
+    derive_controls = not any(c.get("wrong_row") or c.get("wrong_header")
+                              for c in ground_truth["cases"])
+    for candidate in ground_truth["cases"]:
+        page_key = (candidate["doc"], int(candidate["page"]))
+        cases_by_page.setdefault(page_key, []).append(candidate)
     totals = {
         "cases": 0, "row_located": 0, "header_located": 0, "value_correct": 0,
         "unit_correct": 0, "value_unit_correct": 0, "association_correct": 0,
@@ -232,8 +241,21 @@ def score(ground_truth: dict, pages: dict[tuple[str, int], list[dict]]) -> dict:
                                    case["unit"], float(case["abs_tol"]), float(case["rel_tol"]))
         controls = {}
         reasons = list(result["reasons"])
-        if case.get("wrong_row"):
-            control = evaluate_control(words, case["wrong_row"], case)
+        wrong_row = case.get("wrong_row")
+        if wrong_row is None and derive_controls:
+            alternatives = [c for c in cases_by_page[key]
+                            if c["row"] != case["row"] and c["header"] == case["header"]
+                            and not _pairs_match([[float(c["value"]), canonical_unit(c["unit"])]],
+                                                 float(case["value"]), str(case["unit"]),
+                                                 float(case["abs_tol"]), float(case["rel_tol"]))]
+            alternatives.sort(key=lambda c: c["row"])
+            if alternatives:
+                partner = alternatives[0]
+                wrong_row = {"row": partner["row"], "header": case["header"],
+                             "value": partner["value"], "unit": partner["unit"]}
+        if wrong_row:
+            control = evaluate_control(words, wrong_row, case)
+            control["probe_source"] = "explicit" if case.get("wrong_row") else "cohort_anchor"
             controls["wrong_row"] = control
             totals["wrong_row_controls"] += 1
             totals["wrong_row_rejected"] += int(control["rejected"])
@@ -241,9 +263,22 @@ def score(ground_truth: dict, pages: dict[tuple[str, int], list[dict]]) -> dict:
             totals["wrong_row_probe_recovered"] += int(bool(control["probe_recovered"]))
             if control["false_accept"]:
                 reasons.append(f"wrong-row control falsely accepted: "
-                               f"{case['wrong_row'].get('row')!r} returned the original quantity")
-        if case.get("wrong_header"):
-            control = evaluate_control(words, case["wrong_header"], case)
+                               f"{wrong_row.get('row')!r} returned the original quantity")
+        wrong_header = case.get("wrong_header")
+        if wrong_header is None and derive_controls:
+            alternatives = [c for c in cases_by_page[key]
+                            if c["row"] == case["row"] and c["header"] != case["header"]
+                            and not _pairs_match([[float(c["value"]), canonical_unit(c["unit"])]],
+                                                 float(case["value"]), str(case["unit"]),
+                                                 float(case["abs_tol"]), float(case["rel_tol"]))]
+            alternatives.sort(key=lambda c: c["header"])
+            if alternatives:
+                partner = alternatives[0]
+                wrong_header = {"row": case["row"], "header": partner["header"],
+                                "value": partner["value"], "unit": partner["unit"]}
+        if wrong_header:
+            control = evaluate_control(words, wrong_header, case)
+            control["probe_source"] = "explicit" if case.get("wrong_header") else "cohort_anchor"
             controls["wrong_header"] = control
             totals["wrong_header_controls"] += 1
             totals["wrong_header_rejected"] += int(control["rejected"])
@@ -251,7 +286,7 @@ def score(ground_truth: dict, pages: dict[tuple[str, int], list[dict]]) -> dict:
             totals["wrong_header_probe_recovered"] += int(bool(control["probe_recovered"]))
             if control["false_accept"]:
                 reasons.append(f"wrong-header control falsely accepted: "
-                               f"{case['wrong_header'].get('header')!r} returned the original quantity")
+                               f"{wrong_header.get('header')!r} returned the original quantity")
         ok = result["association_correct"] and not reasons
         totals["cases"] += 1
         for name in ("row_located", "header_located"):

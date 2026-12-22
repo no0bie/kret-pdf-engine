@@ -50,6 +50,23 @@ class Blind36(unittest.TestCase):
         self.assertEqual(report['source'],'live bp_extract_char_quads, libkret_pdf_engine.so')
         self.assertEqual(load_benchmark().report_metrics(report)['mismatches'],{})
 
+    def test_generic_unit_and_header_geometry_regressions(self):
+        lookup=load_benchmark().spec_lookup
+        self.assertEqual(lookup.parse_quantity_pairs('0.7 VDD'),[[0.7,'VDD']])
+        # A rail designator binds as attached context, not as the physical V unit.
+        self.assertFalse(any(unit=='V' for _,unit in lookup.parse_quantity_pairs('0.7 VDD')))
+        # Multi-level grouped headers end the prior section even though they
+        # contain no familiar Min/Typ/Max vocabulary.
+        words=[]
+        for text,x0,x1,y in [('FAST',.2,.24,.2),('MODE',.245,.28,.2),
+                            ('HIGH-SPEED',.5,.58,.2),('MODE',.585,.62,.2),
+                            ('MIN',.53,.56,.22),('MAX',.60,.63,.22),
+                            ('1',.53,.54,.24)]:
+            words.append({'t':text,'x0':x0,'x1':x1,'y0':y,'y1':y+.01})
+        lines=lookup.lines_from_words(words)
+        self.assertTrue(lookup._looks_like_header(lines[0]))
+        self.assertTrue(lookup._looks_like_header(lines[1]))
+
     def test_offline_runner_replays_raw_result(self):
         with tempfile.TemporaryDirectory() as td:
             out=Path(td)/'replay.json'
@@ -58,5 +75,11 @@ class Blind36(unittest.TestCase):
             report=json.loads(out.read_text(encoding='utf-8'))
             self.assertEqual(report['metrics']['cases'],40)
             self.assertEqual(report['metrics']['association_correct'],17)
+            self.assertEqual(report['metrics']['wrong_row_controls'],39)
+            self.assertEqual(report['metrics']['wrong_header_controls'],20)
+            self.assertEqual(report['metrics']['wrong_header_false_accepts'],1)
+            self.assertIn('controls_ok',report['metrics'])
+            self.assertTrue(all('probe_source' in c for case in report['cases']
+                                for c in case['controls'].values()))
 
 if __name__=='__main__': unittest.main(verbosity=2)
