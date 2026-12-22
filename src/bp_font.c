@@ -34,10 +34,13 @@ struct bp_pdf_font {
     bp_widths *widths;
     bp_cmap *unicode;  /* /ToUnicode, NULL when absent or unreadable */
     bp_cidmap *cidmap; /* custom /Encoding CMap; NULL for simple and Identity */
-    bp_cmap *cid_unicode; /* standard <Registry>-<Ordering>-UCS2 map for a declared
-                           * non-Identity CID collection, NULL when none */
+    bp_cmap *cid_unicode; /* system <Registry>-<Ordering>-UCS2 map for a declared
+                           * non-Identity CID collection other than Adobe-GB1,
+                           * NULL when none */
     bool cid_collection; /* /CIDSystemInfo names a non-Identity collection: a raw
                           * CID is not its Unicode scalar */
+    bool cid_gb1;      /* Adobe-GB1: resolve CIDs with the embedded standard
+                        * Adobe-GB1-UCS2 table, never with a system CMap */
     uint32_t encoding[256];
     const char *glyph_names[256]; /* per-code PDF glyph name from /Differences or the
                                    * embedded built-in encoding, NULL when unnamed */
@@ -392,11 +395,13 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     if (buf && n && n <= 4194304) f->unicode = bp_cmap_parse(buf, n);
     free(buf);
     /* A composite font's CIDs belong to the character collection named by its
-     * /CIDSystemInfo. For a registered Adobe collection (Adobe-GB1, ...) a CID
-     * is not a Unicode scalar, so resolve it with the collection's standard
-     * "<Registry>-<Ordering>-UCS2" CMap when installed rather than inventing
-     * text from the CID number. Ordering (Identity) keeps the historical raw
-     * CID fallback. If the collection map is missing the extraction fallback
+     * /CIDSystemInfo. For a registered Adobe collection a CID is not a Unicode
+     * scalar, so it is resolved with the collection's standard
+     * "<Registry>-<Ordering>-UCS2" map rather than invented from the CID
+     * number. Adobe-GB1 uses the copy embedded in the engine (the standard
+     * Adobe-GB1-UCS2 resource, no system CMap needed); other collections load
+     * their map from the system when installed. Ordering (Identity) keeps the
+     * historical raw CID fallback. If no map exists the extraction fallback
      * emits U+FFFD, not the CID as if it were Unicode. */
     if (cid) {
         bp_val *si = bp_dict_get_resolved(doc, arena, font, "CIDSystemInfo");
@@ -409,8 +414,11 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
         if (have_reg && have_ord && !(ord->u.str.len == 8 &&
                                       !memcmp(ord->u.str.s, "Identity", 8))) {
             f->cid_collection = true;
-            f->cid_unicode = bp_cidmap_collection_unicode(reg->u.str.s, reg->u.str.len,
-                                                          ord->u.str.s, ord->u.str.len);
+            if (bp_cidmap_is_gb1(reg->u.str.s, reg->u.str.len, ord->u.str.s, ord->u.str.len))
+                f->cid_gb1 = true;
+            else
+                f->cid_unicode = bp_cidmap_collection_unicode(reg->u.str.s, reg->u.str.len,
+                                                              ord->u.str.s, ord->u.str.len);
         }
     }
     if (render) font_load_face(doc, arena, f);
@@ -473,8 +481,9 @@ static inline uint32_t font_fallback_cp(const bp_pdf_font *f, uint32_t code, uns
  * glyph selectors, so without ToUnicode there is no Unicode to recover and
  * U+FFFD is emitted per code. The same holds for an Identity CID font whose
  * /CIDSystemInfo declares a non-Identity collection (Adobe-GB1, ...): the
- * collection's standard UCS2 map is tried first (font_cid_unicode_seq); when
- * that map is unavailable the CID number is not emitted as Unicode.
+ * collection's standard UCS2 map is tried first (font_cid_unicode_seq),
+ * embedded for Adobe-GB1 and loaded from the system for other collections;
+ * when no map covers the CID the CID number is not emitted as Unicode.
  * Returns 1, or 2 or 3 for a ligature. */
 static size_t font_fallback_seq(const bp_pdf_font *f, uint32_t code, unsigned cid,
                                 uint32_t out[4]) {
@@ -517,10 +526,13 @@ static size_t font_unicode_seq(const bp_pdf_font *f, uint32_t code, size_t step,
 }
 
 /* Extraction-only fallback: the declared CID collection's standard Unicode
- * map, keyed by the 2-byte CID. Returns 0 when the font has no collection map
- * or the CID is outside it (the caller then uses the ordinary fallback). */
+ * map, keyed by the 2-byte CID. Adobe-GB1 reads the embedded standard
+ * resource; another collection reads its system CMap. This runs only when
+ * ToUnicode has no mapping for the code. Returns 0 when the font has no
+ * collection map or the CID is outside it (the caller then emits U+FFFD). */
 static size_t font_cid_unicode_seq(const bp_pdf_font *f, unsigned cid,
                                    uint32_t *out, size_t cap) {
+    if (f->cid_gb1) return bp_cidmap_gb1_unicode(cid, out, cap);
     if (!f->cid_unicode) return 0;
     return bp_cmap_sequence(f->cid_unicode, cid, 2, out, cap);
 }

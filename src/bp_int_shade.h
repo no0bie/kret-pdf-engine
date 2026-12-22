@@ -32,6 +32,25 @@ static inline __m128i ps_sse2_div_est(__m128i t, __m128i inv) {
 }
 #endif
 
+#if defined(__SSE2__) && !defined(__AVX2__)
+#if defined(__SSE4_1__)
+#define PS_SSE2_BLENDV(a,b,m) _mm_blendv_epi8((a),(b),(m))
+#else
+static inline __m128i ps_sse2_blendv(__m128i a, __m128i b, __m128i m) {
+    return _mm_or_si128(_mm_and_si128(m,b), _mm_andnot_si128(m,a));
+}
+#define PS_SSE2_BLENDV(a,b,m) ps_sse2_blendv((a),(b),(m))
+#endif
+#endif
+
+/* One exact scalar recurrence step: b*b for a quadratic step (coef < 0),
+ * otherwise coef*b.  Both products stay exact in int64. */
+static inline void ps_int_scalar_step(int *pa, int *pb, int bias, int coef, int d) {
+    int a=*pa, b=*pb; int64_t bb=b;
+    int64_t t=(coef<0) ? (int64_t)a+bb*bb+bias : (int64_t)a+(int64_t)coef*bb+bias;
+    *pa=b; *pb=(int)(t%d);
+}
+
 static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc) {
     const bp_ps_func *fn=ctx->funcs[0]; const bp_ps_prog *p=fn->u.t4.prog;
     if (fn->n_in!=2 || fn->n_out!=nc || nc>4) return 0;
@@ -42,7 +61,8 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
     bool lazy = (d>=2 && p->steps_bmin>=0 && p->steps_bmax<d &&
                  (int64_t)4*(int64_t)d*(int64_t)d + 2*(int64_t)d + p->steps_bmax + 32768 < 0x7fffffffLL &&
                  32767LL + 32767LL*32767LL + (int64_t)d < 0x7fffffffLL);
-    int G = lazy ? 40 : 32;
+    /* Mixed kernels keep 4 AVX2 or 8 SSE2 vector pairs live (32 pixels). */
+    int G = lazy ? (p->has_linear ? 32 : 40) : 32;
     while (x<w) {
         /* Final block may hold 1..3 pixels; unused lanes are zero padded. */
         int a[64], b[64], n=w-x<G?w-x:G;
@@ -58,6 +78,7 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
             }
         }
 #if defined(__aarch64__)
+        if (!p->has_linear) {
         {
             for(int j=n;j<G;j++) a[j]=b[j]=0;
             if (lazy) {
@@ -117,8 +138,12 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
                 for(int j=0;j<8;j++){vst1q_s32(a+j*4,ax[j]);vst1q_s32(b+j*4,by[j]);}
             }
         }
+        } else {
+            for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++)
+                ps_int_scalar_step(&a[j],&b[j],p->bias[i],p->coef[i],d);
+        }
 #elif defined(__AVX2__)
-        if (lazy) {
+        if (lazy && !p->has_linear) {
             int i=0;
             const __m256i inv=_mm256_set1_epi32((int)(2147483648u/(unsigned)d));
             const __m256i mod=_mm256_set1_epi32(d);
@@ -157,13 +182,59 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
                     a[j]=b[j]; b[j]=(int)(t%d);
                 }
             }
-        } else {
-            for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++) {
-                int t=(a[j]+b[j]*b[j]+p->bias[i])%d; a[j]=b[j]; b[j]=t;
+        } else if (lazy) {
+            /* Mixed quadratic/linear steps: a mask picks b for quadratic
+             * steps and the constant multiplier for linear ones, so the
+             * inner loop stays branchless.  The mask is all ones exactly
+             * when coef == -1. */
+            int i=0;
+            const __m256i inv=_mm256_set1_epi32((int)(2147483648u/(unsigned)d));
+            const __m256i mod=_mm256_set1_epi32(d);
+            const __m256i neg1=_mm256_set1_epi32(-1);
+            for(int j=n;j<G;j++) a[j]=b[j]=0;
+            __m256i ax[4], by[4];
+            for(int j=0;j<4;j++) {
+                ax[j]=_mm256_loadu_si256((const __m256i *)(a+j*8));
+                by[j]=_mm256_loadu_si256((const __m256i *)(b+j*8));
             }
+            const int *bias=p->bias, *coef=p->coef;
+            for(; i+1<p->steps; i+=2) {
+                const __m256i c1=_mm256_set1_epi32(bias[i]);
+                const __m256i c2=_mm256_set1_epi32(bias[i+1]);
+                const __m256i k1=_mm256_set1_epi32(coef[i]);
+                const __m256i k2=_mm256_set1_epi32(coef[i+1]);
+                const __m256i sq1=_mm256_cmpeq_epi32(k1,neg1);
+                const __m256i sq2=_mm256_cmpeq_epi32(k2,neg1);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 4
+#endif
+                for(int j=0;j<4;j++) {
+                    __m256i f1=_mm256_blendv_epi8(k1,by[j],sq1);
+                    __m256i t=_mm256_add_epi32(_mm256_add_epi32(ax[j],c1),_mm256_mullo_epi32(by[j],f1));
+                    __m256i n1=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_est(t,inv),mod));
+                    __m256i f2=_mm256_blendv_epi8(k2,n1,sq2);
+                    t=_mm256_add_epi32(_mm256_add_epi32(by[j],c2),_mm256_mullo_epi32(n1,f2));
+                    by[j]=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_est(t,inv),mod));
+                    ax[j]=n1;
+                }
+            }
+            for(int j=0;j<4;j++) {
+                _mm256_storeu_si256((__m256i *)(a+j*8),ax[j]);
+                _mm256_storeu_si256((__m256i *)(b+j*8),by[j]);
+            }
+            for(int j=0;j<n;j++){ if(a[j]>=d) a[j]-=d; if(b[j]>=d) b[j]-=d; }
+            if (i<p->steps) {
+                int c=bias[i], k=coef[i];
+                for(int j=0;j<n;j++) ps_int_scalar_step(&a[j],&b[j],c,k,d);
+            }
+        } else {
+            for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++)
+                ps_int_scalar_step(&a[j],&b[j],p->bias[i],p->coef[i],d);
         }
 #elif defined(__SSE2__)
-        if (lazy) {
+        if (lazy && !p->has_linear) {
             int i=0;
             const __m128i inv=_mm_set1_epi32((int)(2147483648u/(unsigned)d));
             const __m128i mod=_mm_set1_epi32(d);
@@ -202,16 +273,58 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
                     a[j]=b[j]; b[j]=(int)(t%d);
                 }
             }
-        } else {
-            for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++) {
-                int t=(a[j]+b[j]*b[j]+p->bias[i])%d; a[j]=b[j]; b[j]=t;
+        } else if (lazy) {
+            /* Mixed quadratic/linear steps, branchless mask as in AVX2. */
+            int i=0;
+            const __m128i inv=_mm_set1_epi32((int)(2147483648u/(unsigned)d));
+            const __m128i mod=_mm_set1_epi32(d);
+            const __m128i neg1=_mm_set1_epi32(-1);
+            for(int j=n;j<G;j++) a[j]=b[j]=0;
+            __m128i ax[8], by[8];
+            for(int j=0;j<8;j++) {
+                ax[j]=_mm_loadu_si128((const __m128i *)(a+j*4));
+                by[j]=_mm_loadu_si128((const __m128i *)(b+j*4));
             }
+            const int *bias=p->bias, *coef=p->coef;
+            for(; i+1<p->steps; i+=2) {
+                const __m128i c1=_mm_set1_epi32(bias[i]);
+                const __m128i c2=_mm_set1_epi32(bias[i+1]);
+                const __m128i k1=_mm_set1_epi32(coef[i]);
+                const __m128i k2=_mm_set1_epi32(coef[i+1]);
+                const __m128i sq1=_mm_cmpeq_epi32(k1,neg1);
+                const __m128i sq2=_mm_cmpeq_epi32(k2,neg1);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 8
+#endif
+                for(int j=0;j<8;j++) {
+                    __m128i f1=PS_SSE2_BLENDV(k1,by[j],sq1);
+                    __m128i t=_mm_add_epi32(_mm_add_epi32(ax[j],c1),ps_sse2_mullo(by[j],f1));
+                    __m128i n1=_mm_sub_epi32(t,ps_sse2_mullo(ps_sse2_div_est(t,inv),mod));
+                    __m128i f2=PS_SSE2_BLENDV(k2,n1,sq2);
+                    t=_mm_add_epi32(_mm_add_epi32(by[j],c2),ps_sse2_mullo(n1,f2));
+                    by[j]=_mm_sub_epi32(t,ps_sse2_mullo(ps_sse2_div_est(t,inv),mod));
+                    ax[j]=n1;
+                }
+            }
+            for(int j=0;j<8;j++) {
+                _mm_storeu_si128((__m128i *)(a+j*4),ax[j]);
+                _mm_storeu_si128((__m128i *)(b+j*4),by[j]);
+            }
+            for(int j=0;j<n;j++){ if(a[j]>=d) a[j]-=d; if(b[j]>=d) b[j]-=d; }
+            if (i<p->steps) {
+                int c=bias[i], k=coef[i];
+                for(int j=0;j<n;j++) ps_int_scalar_step(&a[j],&b[j],c,k,d);
+            }
+        } else {
+            for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++)
+                ps_int_scalar_step(&a[j],&b[j],p->bias[i],p->coef[i],d);
         }
 #else
         (void)lazy;
-        for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++) {
-            int t=(a[j]+b[j]*b[j]+p->bias[i])%d; a[j]=b[j]; b[j]=t;
-        }
+        for(int i=0;i<p->steps;i++) for(int j=0;j<n;j++)
+            ps_int_scalar_step(&a[j],&b[j],p->bias[i],p->coef[i],d);
 #endif
         for(int j=0;j<n;j++) {
             double stack[BP_PS_STACK_MAX], comp[4]={0}; uint8_t types[BP_PS_STACK_MAX];

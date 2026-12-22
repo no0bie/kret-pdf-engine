@@ -1470,14 +1470,15 @@ struct bp_ps_prog {
     repeat_if_info *repeats;
     int repeats_len;
     int repeats_cap;
-    int *bias, steps, divisor, resume;
-    int steps_bmin, steps_bmax;
+    int *bias, *coef, steps, divisor, resume;
+    int steps_bmin, steps_bmax, has_linear;
     void *psf;                  /* cached fast-path plan (bp_ps_fast.h) */
 };
 
 static void ps_prog_free(bp_ps_prog *p) {
     if (!p) return;
     free(p->bias);
+    free(p->coef);
     free(p->psf);
     free(p->code);
     for (int i = 0; i < p->repeats_len; i++) {

@@ -226,9 +226,9 @@ static void cid_collection_pdf(pdf_t *p, const char *registry, const char *order
     bstr(objp(p, 1), "<< /Type /Catalog /Pages 2 0 R >>");
     bstr(objp(p, 2), "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
     bstr(objp(p, 3), "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
-                     "/Resources << /Font << /F1 4 0 R >> >> /Contents 9 0 R >>");
+                     "/Resources << /Font << /F1 4 0 R >> >> /Contents 8 0 R >>");
     bfmt(objp(p, 4), "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H "
-                     "/DescendantFonts [5 0 R]%s >>", bf ? " /ToUnicode 8 0 R" : "");
+                     "/DescendantFonts [5 0 R]%s >>", bf ? " /ToUnicode 7 0 R" : "");
     bfmt(objp(p, 5),
          "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Test "
          "/CIDSystemInfo << /Registry (%s) /Ordering (%s) /Supplement 5 >> "
@@ -237,7 +237,6 @@ static void cid_collection_pdf(pdf_t *p, const char *registry, const char *order
     bstr(objp(p, 6), "<< /Type /FontDescriptor /FontName /Test /Flags 32 "
                      "/FontBBox [-500 -500 1500 1500] /ItalicAngle 0 /Ascent 900 "
                      "/Descent -300 /CapHeight 700 /StemV 80 >>");
-    bstr(objp(p, 7), "null");
     if (bf) put_stream(p, tu, bf, strlen(bf));
     else bstr(objp(p, tu), "null");
     put_stream(p, cont, content, clen);
@@ -1056,34 +1055,77 @@ static void test_identity_fallback(void) {
 /* Font-layer CID collection resolution and the unrelated-font negative case.
  *
  * FandolSong in the Espressif datasheets is Identity-H, has no ToUnicode and
- * declares /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >>.  Its CID
- * 0x26B6 is U+2013 EN DASH in Adobe-GB1-UCS2; the engine resolves it from
- * that standard collection map, so extraction yields a normal en dash.
+ * declares /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >>.  The engine
+ * carries the standard Adobe-GB1-UCS2 resource itself, so no system CMap is
+ * needed: its CID 0x26B6 is U+2013 EN DASH, CID 0x1000 is U+708E, CID 0x5620
+ * is the supplementary scalar U+20087, CID 0x560F is U+90CE followed by
+ * U+FE00, and CIDs past the resource (0x764C) abstain with U+FFFD.  ToUnicode
+ * still wins for a GB1 font, including for a CID the resource does not know.
  * An unrelated font (here a simple Type1 with its own ToUnicode) that maps a
  * glyph to the real symbol U+26B6 keeps U+26B6 byte for byte.  A declared
- * collection with no installed map abstains with U+FFFD, never the raw CID. */
+ * collection with no map at all abstains with U+FFFD, never the raw CID. */
 static void test_cid_collection_and_real_u26b6(void) {
     static const uint8_t content[] = CONTENT_TEXT;
-    /* Identity-H code 0x26B6 = Adobe-GB1 CID 0x26B6, no ToUnicode. */
-    static const uint8_t gb1_bytes[] = {0x26, 0xB6};
-    bp_cmap *probe = bp_cidmap_collection_unicode("Adobe", 5, "GB1", 3);
-    if (!probe) {
-        printf("SKIP Adobe-GB1-UCS2 collection map not installed\n");
-    } else {
-        bp_cmap_free(probe);
+    /* Identity-H codes = Adobe-GB1 CIDs, no ToUnicode.  Each entry is one
+     * 2-byte CID: space, MIDDLE DOT, EN DASH, U+708E, U+20087, U+90CE+FE00,
+     * then the unknown CID 0x764C. */
+    static const uint8_t gb1_bytes[] = {
+        0x00, 0x01, 0x00, 0x63, 0x26, 0xB6, 0x10, 0x00,
+        0x56, 0x20, 0x56, 0x0F, 0x76, 0x4C,
+    };
+    static const char gb1_expected[] =
+        " \xC2\xB7\xE2\x80\x93\xE7\x82\x8E\xF0\xA0\x82\x87\xE9\x83\x8E\xEF\xB8\x80\xEF\xBF\xBD";
+    {
         pdf_t p = {0};
         cid_collection_pdf(&p, "Adobe", "GB1", NULL, content, sizeof content - 1);
         buf pdf = emit_pdf(&p);
         opened o;
-        if (open_font(&o, &pdf) == 0) {
-            char out[64] = {0};
-            double adv = 0;
-            size_t n = extract(&o, gb1_bytes, sizeof gb1_bytes, 12.0, 0.0, 0.0,
-                               out, sizeof out - 1, &adv);
-            CHECK(n == 3); /* U+2013 EN DASH, not CID 0x26B6 as text */
-            CHECK_STR(out, "\xE2\x80\x93");
-            close_font(&o);
+        CHECK(open_font(&o, &pdf) == 0);
+        char out[64] = {0};
+        double adv = 0;
+        size_t n = extract(&o, gb1_bytes, sizeof gb1_bytes, 12.0, 0.0, 0.0,
+                           out, sizeof out - 1, &adv);
+        CHECK(n == sizeof gb1_expected - 1);
+        CHECK_STR(out, gb1_expected);
+        /* An unknown CID alone is U+FFFD, never 0x764C written as text; the
+         * resource's own CID 0 (U+FFFD) is also a placeholder, not NUL. */
+        static const uint8_t unknown[] = {0x76, 0x4C};
+        static const uint8_t zero[] = {0x00, 0x00};
+        static const uint8_t none[] = {0xFF, 0xFF};
+        const uint8_t *one[] = {unknown, zero, none};
+        for (size_t i = 0; i < 3; i++) {
+            memset(out, 0, sizeof out);
+            n = extract(&o, one[i], 2, 12.0, 0.0, 0.0, out, sizeof out - 1, &adv);
+            CHECK(n == 3);
+            CHECK_STR(out, "\xEF\xBF\xBD");
         }
+        close_font(&o);
+        free(pdf.p);
+        pdf_free(&p);
+    }
+    /* ToUnicode precedes the collection map: CID 0x26B6 becomes '-' and the
+     * unknown CID 0x764C becomes 'X', instead of EN DASH and U+FFFD. */
+    {
+        static const char bf[] =
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+            "/CMapName /GB1-Override-UCS def\n/CMapType 2 def\n"
+            "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            "2 beginbfchar\n<26B6> <002D>\n<764C> <0058>\nendbfchar\nendcmap\n"
+            "CMapName currentdict /CMap defineresource pop\nend\nend\n";
+        static const uint8_t codes[] = {0x26, 0xB6, 0x76, 0x4C};
+        pdf_t p = {0};
+        cid_collection_pdf(&p, "Adobe", "GB1", bf, content, sizeof content - 1);
+        buf pdf = emit_pdf(&p);
+        opened o;
+        CHECK(open_font(&o, &pdf) == 0);
+        char out[64] = {0};
+        double adv = 0;
+        size_t n = extract(&o, codes, sizeof codes, 12.0, 0.0, 0.0,
+                           out, sizeof out - 1, &adv);
+        CHECK(n == 2);
+        CHECK_STR(out, "-X");
+        close_font(&o);
         free(pdf.p);
         pdf_free(&p);
     }

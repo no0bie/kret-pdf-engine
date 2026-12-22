@@ -59,23 +59,48 @@ bool bp_cidmap_vertical(const bp_cidmap *map);
 /* Release a map. NULL is a no-op. */
 void bp_cidmap_free(bp_cidmap *map);
 
-/* Standard Unicode map for a registered CID character collection.
+/* System Unicode map for a registered CID character collection.
  *
  * Loads the Adobe collection CMap "<Registry>-<Ordering>-UCS2" (for example
- * Adobe-GB1-UCS2 for Registry (Adobe), Ordering (GB1)) from the same system
- * CMap directories as predefined encoding CMaps, and parses its bfchar /
- * bfrange mappings into a ToUnicode-style bp_cmap keyed by the 2-byte CID.
- * This is an independent, standard mapping selected by the font's own
- * /CIDSystemInfo, not a table of particular glyphs: it tells the engine what
- * a CID means for that collection (Adobe-GB1 CID 0x26B6 is U+2013 EN DASH).
+ * Adobe-Japan1-UCS2 for Registry (Adobe), Ordering (Japan1)) from the same
+ * system CMap directories as predefined encoding CMaps, and parses its
+ * bfchar / bfrange mappings into a ToUnicode-style bp_cmap keyed by the
+ * 2-byte CID. This is an independent, standard mapping selected by the
+ * font's own /CIDSystemInfo, not a table of particular glyphs: it tells the
+ * engine what a CID means for that collection. Adobe-GB1 does not come from
+ * here: it is embedded (bp_cidmap_is_gb1, bp_cidmap_gb1_unicode) and works
+ * with no system CMap installed.
  *
  * Returns NULL when either name is empty or not a safe CMap file name, when
  * Ordering is (Identity) (CIDs of that ordering are chosen by the producer,
- * so no collection map exists), when the CMap file is not installed or
- * unreadable, or when it has no usable mapping. `registry` and `ordering`
- * point to `registry_len` / `ordering_len` bytes and need not be NUL
- * terminated. The caller releases the map with bp_cmap_free. */
+ * so no collection map exists), for Adobe-GB1 (never read from disk here, so
+ * a system copy cannot shadow the embedded resource), when the CMap file is
+ * not installed or unreadable, or when it has no usable mapping. `registry`
+ * and `ordering` point to `registry_len` / `ordering_len` bytes and need not
+ * be NUL terminated. The caller releases the map with bp_cmap_free. */
 bp_cmap *bp_cidmap_collection_unicode(const char *registry, size_t registry_len,
                                       const char *ordering, size_t ordering_len);
+
+/* True when /CIDSystemInfo names exactly the Adobe-GB1 collection: Registry
+ * "Adobe" and Ordering "GB1" (case sensitive, exact lengths, no path syntax).
+ * Adobe-GB1 has an embedded standard Unicode map; it is never read from the
+ * system, so a system Adobe-GB1-UCS2 file can neither be needed nor shadow it.
+ * bp_cidmap_collection_unicode() returns NULL for this collection. */
+bool bp_cidmap_is_gb1(const char *registry, size_t registry_len,
+                      const char *ordering, size_t ordering_len);
+
+/* Unicode scalar sequence for Adobe-GB1 CID `cid` from the embedded standard
+ * Adobe-GB1-UCS2 resource (CMapVersion 9.000, Supplement 5, BSD-3-Clause;
+ * provenance, licence and encoding in bp_gb1_ucs2_data.h). This needs no
+ * system CMap file and no allocation. Most CIDs yield one scalar; CIDs
+ * 0x560F, 0x5610, 0x5616 and 0x5618 yield their ideograph followed by U+FE00,
+ * and CID 0x0000 yields U+FFFD as the resource defines. Supplementary scalars
+ * (for example CID 0x5620 -> U+20087) are returned as single scalars.
+ *
+ * Writes up to `cap` scalars to `out` (a prefix when `cap` is smaller) and
+ * returns how many were written. Returns 0 for a CID above 0x764B (outside
+ * the resource), for a NULL `out`, or for a zero `cap`; the caller then
+ * treats the CID as unknown (U+FFFD), never as a raw CID scalar. */
+size_t bp_cidmap_gb1_unicode(unsigned cid, uint32_t *out, size_t cap);
 
 #endif /* BP_CIDMAP_H */
