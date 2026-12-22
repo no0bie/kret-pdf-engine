@@ -175,3 +175,20 @@ the fixtures contain no other secrets.
 Expected result on a baseline without the feature: the clear-control cases
 pass, and the encrypted cases fail (missing symbols, or wrong pixels / a
 user-password document opened by the legacy entry point).
+
+## Legacy revision 2 fixtures
+
+`tests/encryption_legacy_r2.py` covers the 40-bit RC4 Standard handler
+(`/V 1 /R 2`). Its own fixtures live in `tests/encryption/legacy_r2_fixtures.py`
+as base64 text generated with pikepdf 10.0.2 (libqpdf), so applying the patch
+needs no binary diff or third-party package. Run it with the built library:
+
+    python3 tests/encryption_legacy_r2.py build/libkret_pdf_engine.so
+
+It exercises empty and explicit user/owner passwords, rejection of wrong
+passwords without fallback to the empty password, `/P` copy enforcement
+(bit 2 all-permissions and owner sessions exempt), rejection of a tampered
+`/P`, `/Length` omitted or stray, signed and unsigned `/P` literals, and the
+public empty-user `attiny25_45_85` and `mcp3004_mcp3008` datasheets when the
+corpus is present (`KRET_PDF_CORPUS` may point at their directory or at the
+repository root).

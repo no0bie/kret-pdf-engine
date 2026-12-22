@@ -64,13 +64,20 @@ const char *bp_version(void);
  * "password".
  *
  * The _password variants authorize Standard security handler documents
- * (revision 3 RC4-128 and revision 4 RC4-128/AES-128 crypt filters) using the
- * caller-supplied password. NULL or "" means the empty password. A valid user
- * or owner password opens the document; a missing, incorrect or unsupported
- * password returns NULL, fills err_buf when err_buf/err_cap are non-NULL/nonzero
- * (the message mentions "password" and never echoes the supplied secret), and
- * leaks no document handle. Decryption happens only in memory; no plaintext
- * temporary file is written. Unencrypted PDFs ignore the password.
+ * (revision 2 RC4-40 /V 1, revision 3 RC4-128 and revision 4 RC4-128/AES-128
+ * crypt filters) using the caller-supplied password. NULL or "" means the
+ * empty password. A valid user or owner password opens the document; a
+ * missing, incorrect or unsupported password returns NULL, fills err_buf when
+ * err_buf/err_cap are non-NULL/nonzero (the message mentions "password" and
+ * never echoes the supplied secret), and leaks no document handle.
+ *
+ * A user-password session honors the encryption dictionary's /P flags:
+ * ISO 32000-1 Table 24 bit 2 (enable all permissions) or bit 5 (copy or
+ * extract text and graphics) is required for text extraction and search;
+ * otherwise those calls fail and return no spans or hits. Rendering and
+ * owner-password sessions are not restricted by the copy bit. Decryption
+ * happens only in memory; no plaintext temporary file is written.
+ * Unencrypted PDFs ignore the password.
  */
 bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap);
 bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t err_cap);
@@ -94,9 +101,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
  * bp_extract_text() keeps its historical return contract: 0 for every
  * readable page, including one whose extraction stopped at an internal
  * budget or hit an allocation failure (the returned spans are then empty or
- * a valid prefix), -1 for invalid arguments/page. A budget-limited result is
- * a valid prefix, not the whole page. Use bp_extract_text_ex() when that
- * distinction matters. */
+ * a valid prefix), -1 for invalid arguments/page or for a user-password
+ * session whose /P flags withhold copying (bit 5 and bit 2 both clear). A
+ * budget-limited result is a valid prefix, not the whole page. Use
+ * bp_extract_text_ex() when that distinction matters. */
 int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count);
 void bp_free_text_spans(bp_text_span *spans, int count);
 
@@ -250,7 +258,8 @@ void bp_free_char_quads(bp_char_page *page);
  * second search served from cache cannot lose a truncation status.
  *
  * Status codes: 0 every page was scanned and extracted, -1 invalid
- * arguments, -2 valid but incomplete because a page failed extraction, -3
+ * arguments or a user-password session whose /P flags withhold copying,
+ * -2 valid but incomplete because a page failed extraction, -3
  * allocation failure (hits returned so far remain valid). The per-page
  * reasons are in bp_layout_search_report and bp_extract_report.
  *

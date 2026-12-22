@@ -5599,8 +5599,10 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     node->inv_ystep = 1.0 / ystep;
     node->cell_x1 = bbox[0] + xstep;
     node->cell_y1 = bbox[1] + ystep;
-    /* Nyquist pre-filter cutoff: switch to analytical cell mean once a screen pixel spans >= 0.5 pattern periods */
-    node->cutoff_pstep = 0.5 * (xstep < ystep ? xstep : ystep);
+    /* Switch to the analytical cell mean only once a screen pixel spans six pattern
+     * periods.  The 16x16 sub-pixel grid can resolve periods down to 2/16 pixel
+     * (eight periods per pixel), so six keeps a margin below its Nyquist limit. */
+    node->cutoff_pstep = 6.0 * (xstep < ystep ? xstep : ystep);
     node->matrix = mat;
     node->has_inv = bp_mat_invert(mat, &node->inv_matrix);
     node->all_rects = true;
@@ -6494,7 +6496,10 @@ static void *bp_pat_worker(void *arg) {
         return NULL;
     }
 
-    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
+    static const double sub_off[16] = {
+        0.03125, 0.09375, 0.15625, 0.21875, 0.28125, 0.34375, 0.40625, 0.46875,
+        0.53125, 0.59375, 0.65625, 0.71875, 0.78125, 0.84375, 0.90625, 0.96875
+    };
     const double scx = j->scx, scy = j->scy;
     const double wx = j->wx, wy = j->wy;
     const double ux = j->ux, uy = j->uy, vx = j->vx, vy = j->vy;
@@ -6502,9 +6507,9 @@ static void *bp_pat_worker(void *arg) {
     const double root_pstep = 0.5 * (sqrt(ux * ux + uy * uy) + sqrt(vx * vx + vy * vy));
 
     if (cur_pat->sim_tree) {
-        const double px_hx0 = 0.3751 * (fabs(ux) + fabs(vx));
-        const double px_hy0 = 0.3751 * (fabs(uy) + fabs(vy));
-        const double px_rad = 0.5304 * root_pstep;
+        const double px_hx0 = 0.468850 * (fabs(ux) + fabs(vx));
+        const double px_hy0 = 0.468850 * (fabs(uy) + fabs(vy));
+        const double px_rad = 0.663054 * root_pstep;
         for (int py = j->y0; py < j->y1; py++) {
             const double cy_d = (double)py + 0.5 - scy;
             const double row_u = wx + cy_d * vx;
@@ -6537,9 +6542,12 @@ static void *bp_pat_worker(void *arg) {
                         continue;
                     }
 
-                    static const double s_rel[4] = {-0.375, -0.125, 0.125, 0.375};
-                    double pu_ext = 0.3751 * (fabs(dux) + fabs(dvx));
-                    double pv_ext = 0.3751 * (fabs(duy) + fabs(dvy));
+                    static const double s_rel[16] = {
+                        -0.46875, -0.40625, -0.34375, -0.28125, -0.21875, -0.15625, -0.09375, -0.03125,
+                         0.03125,  0.09375,  0.15625,  0.21875,  0.28125,  0.34375,  0.40625,  0.46875
+                    };
+                    double pu_ext = 0.468850 * (fabs(dux) + fabs(dvx));
+                    double pv_ext = 0.468850 * (fabs(duy) + fabs(dvy));
                     double u0 = du - pu_ext, u1 = du + pu_ext;
                     double v0 = dv - pv_ext, v1 = dv + pv_ext;
                     bool dp_nowrap = (u0 >= dp->bx0 && u1 < dp->cell_x1 &&
@@ -6568,11 +6576,11 @@ static void *bp_pat_worker(void *arg) {
 
                     double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, sum_a = 0.0;
                     if (use_act) {
-                        for (int sj = 0; sj < 4; sj++) {
+                        for (int sj = 0; sj < 16; sj++) {
                             double dy = s_rel[sj];
                             double base_u = du + dy * dvx;
                             double base_v = dv + dy * dvy;
-                            for (int si = 0; si < 4; si++) {
+                            for (int si = 0; si < 16; si++) {
                                 double dx = s_rel[si];
                                 float spm[3], ssa;
                                 bp_pat_eval_sim_rects_nowrap_act(dp, base_u + dx * dux, base_v + dx * duy,
@@ -6584,11 +6592,11 @@ static void *bp_pat_worker(void *arg) {
                             }
                         }
                     } else {
-                        for (int sj = 0; sj < 4; sj++) {
+                        for (int sj = 0; sj < 16; sj++) {
                             double dy = s_rel[sj];
                             double base_u = du + dy * dvx;
                             double base_v = dv + dy * dvy;
-                            for (int si = 0; si < 4; si++) {
+                            for (int si = 0; si < 16; si++) {
                                 double dx = s_rel[si];
                                 float spm[3], ssa;
                                 bp_pat_eval_sim_rects(dp, base_u + dx * dux, base_v + dx * duy,
@@ -6601,7 +6609,7 @@ static void *bp_pat_worker(void *arg) {
                         }
                     }
                     if (sum_a <= 1e-6) continue;
-                    float cov_a = (float)(sum_a * (1.0 / 16.0));
+                    float cov_a = (float)(sum_a * (1.0 / 256.0));
                     double inv_sa = 1.0 / sum_a;
                     bp_pat_write_px(surf, idx,
                                     bp_clampf((float)(sum_r * inv_sa), 0.0f, 1.0f),
@@ -6611,13 +6619,13 @@ static void *bp_pat_worker(void *arg) {
                 } else {
                     float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f, sum_a = 0.0f;
                     int hits = 0;
-                    for (int sj = 0; sj < 4; sj++) {
+                    for (int sj = 0; sj < 16; sj++) {
                         double sy = (double)py + sub_off[sj];
                         if (sy < j->ry0 || sy > j->ry1) continue;
                         double dy = sy - scy;
                         double base_u = wx + dy * vx;
                         double base_v = wy + dy * vy;
-                        for (int si = 0; si < 4; si++) {
+                        for (int si = 0; si < 16; si++) {
                             double sx = (double)px + sub_off[si];
                             if (sx < j->rx0 || sx > j->rx1) continue;
                             hits++;
@@ -6632,7 +6640,7 @@ static void *bp_pat_worker(void *arg) {
                         }
                     }
                     if (hits == 0 || sum_a <= 1e-6f) continue;
-                    float cov_a = sum_a * (1.0f / 16.0f);
+                    float cov_a = sum_a * (1.0f / 256.0f);
                     float inv_sa = 1.0f / sum_a;
                     bp_pat_write_px(surf, idx,
                                     bp_clampf(sum_r * inv_sa, 0.0f, 1.0f),
@@ -6645,8 +6653,8 @@ static void *bp_pat_worker(void *arg) {
         return NULL;
     }
 
-    const double px_hx = 0.3751 * (fabs(ux) + fabs(vx));
-    const double px_hy = 0.3751 * (fabs(uy) + fabs(vy));
+    const double px_hx = 0.468850 * (fabs(ux) + fabs(vx));
+    const double px_hy = 0.468850 * (fabs(uy) + fabs(vy));
     const bool try_uniform = cur_pat->ops_within_cell;
 
     for (int py = j->y0; py < j->y1; py++) {
@@ -6682,14 +6690,14 @@ static void *bp_pat_worker(void *arg) {
 
             double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, sum_a = 0.0;
             int hits = 0;
-            for (int sj = 0; sj < 4; sj++) {
+            for (int sj = 0; sj < 16; sj++) {
                 double sy = (double)py + sub_off[sj];
                 if (!j->exact_int_rect && (sy < j->ry0 || sy > j->ry1)) continue;
                 double dy = sy - scy;
                 double base_u = wx + dy * vx;
                 double base_v = wy + dy * vy;
 
-                for (int si = 0; si < 4; si++) {
+                for (int si = 0; si < 16; si++) {
                     double sx = (double)px + sub_off[si];
                     if (!j->exact_int_rect && (sx < j->rx0 || sx > j->rx1)) continue;
                     hits++;
@@ -6705,7 +6713,7 @@ static void *bp_pat_worker(void *arg) {
             }
 
             if (hits == 0 || sum_a <= 1e-6) continue;
-            float cov_a = (float)(sum_a * (1.0 / 16.0));
+            float cov_a = (float)(sum_a * (1.0 / 256.0));
             double inv_sa = 1.0 / sum_a;
             float sr = bp_clampf((float)(sum_r * inv_sa), 0.0f, 1.0f);
             float sg = bp_clampf((float)(sum_g * inv_sa), 0.0f, 1.0f);

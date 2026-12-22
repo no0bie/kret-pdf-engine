@@ -2,11 +2,12 @@
 /*
  * Standard security handler password authentication and object decryption.
  *
- * Supported algorithms are the 128-bit RC4 and AES-128 (V2/AESV2 crypt
- * filters) revisions of the PDF Standard security handler (R3/V2 and R4/V4).
- * All cryptography goes through OpenSSL's EVP interfaces; the legacy provider
- * is loaded only into a private library context so RC4 is available without
- * changing the process-wide provider configuration. Plaintext exists only in
+ * Supported algorithms are the 40-bit RC4 of the PDF Standard security
+ * handler revision 2 (V1/R2) and the 128-bit RC4 and AES-128 (V2/AESV2
+ * crypt filters) revisions (R3/V2 and R4/V4). All cryptography goes through
+ * OpenSSL's EVP interfaces; the legacy provider is loaded only into a
+ * private library context so RC4 is available without changing the
+ * process-wide provider configuration. Plaintext exists only in
  * the caller's memory: file-backed documents are decrypted after mmap/read
  * into library-managed buffers, never through temporary files.
  */
@@ -23,12 +24,13 @@
 #include <openssl/core_names.h>
 #include <openssl/provider.h>
 
-#define BP_CRYPT_KEY_LEN 16
+#define BP_CRYPT_KEY_LEN 16            /* largest file/object key supported */
+#define BP_CRYPT_RC4_40_KEY_LEN 5      /* ISO 32000-1, revision 2 (40 bits) */
 #define BP_CRYPT_MAX_ID_LEN 4096
 #define BP_CRYPT_STR_DEPTH 256
 
 #define BP_CRYPT_ERR_UNSUPPORTED \
-    "Unsupported encrypted PDF password security: only RC4-128 and AES-128 are supported"
+    "Unsupported encrypted PDF password security: only RC4-40 (V1/R2), RC4-128 and AES-128 are supported"
 #define BP_CRYPT_ERR_MALFORMED "Invalid encrypted PDF password security dictionary"
 #define BP_CRYPT_ERR_MISSING "PDF is encrypted; a valid password is required"
 #define BP_CRYPT_ERR_WRONG "Incorrect PDF password"
@@ -112,7 +114,7 @@ static bool bp_crypt_md5(const uint8_t *data, size_t len, uint8_t out[16]) {
 
 /* RC4 is symmetric. EVP output is staged in a small scratch buffer so the
  * call never relies on in-place EVP stream-cipher behaviour. */
-static bool bp_crypt_rc4_apply(const uint8_t key[BP_CRYPT_KEY_LEN], int key_len,
+static bool bp_crypt_rc4_apply(const uint8_t *key, int key_len,
                                uint8_t *buf, size_t len) {
     EVP_CIPHER *cipher = bp_crypt_evp.rc4;
     if (!cipher || key_len <= 0 || key_len > BP_CRYPT_KEY_LEN) return false;
@@ -215,9 +217,15 @@ static bool bp_crypt_aes128_decrypt(const uint8_t key[BP_CRYPT_KEY_LEN],
     return true;
 }
 
-/* Object key from ISO 32000-1 Algorithm 1. AESV2 appends the "sAlT" salt. */
+/* Object key from ISO 32000-1 Algorithm 1. AESV2 appends the "sAlT" salt.
+ * The object key is min(n + 5, 16) bytes: 10 bytes for a 40-bit file key
+ * (revision 2) and 16 bytes for the 128-bit revisions. */
 static bool bp_crypt_object_key(const bp_doc *doc, bp_crypt_alg alg,
-                                int obj_num, int gen_num, uint8_t key[BP_CRYPT_KEY_LEN]) {
+                                int obj_num, int gen_num, uint8_t key[BP_CRYPT_KEY_LEN],
+                                int *key_len_out) {
+    if (!key_len_out || doc->encrypt_key_len <= 0 ||
+        doc->encrypt_key_len > BP_CRYPT_KEY_LEN)
+        return false;
     uint8_t suffix[9];
     size_t suffix_len = 0;
     uint32_t onum = (uint32_t)obj_num;
@@ -235,11 +243,18 @@ static bool bp_crypt_object_key(const bp_doc *doc, bp_crypt_alg alg,
     }
     const uint8_t *parts[2] = {doc->encrypt_key, suffix};
     size_t lens[2] = {(size_t)doc->encrypt_key_len, suffix_len};
-    return bp_crypt_md5_parts(parts, lens, 2, key);
+    uint8_t digest[16];
+    if (!bp_crypt_md5_parts(parts, lens, 2, digest)) return false;
+    int key_len = doc->encrypt_key_len + 5;
+    if (key_len > BP_CRYPT_KEY_LEN) key_len = BP_CRYPT_KEY_LEN;
+    memcpy(key, digest, (size_t)key_len);
+    OPENSSL_cleanse(digest, sizeof(digest));
+    *key_len_out = key_len;
+    return true;
 }
 
 static bool bp_decrypt_one_string(const uint8_t obj_key[BP_CRYPT_KEY_LEN],
-                                  bp_crypt_alg alg, bp_arena *arena,
+                                  int obj_key_len, bp_crypt_alg alg, bp_arena *arena,
                                   bp_val *val) {
     const uint8_t *src = (const uint8_t *)val->u.str.s;
     size_t src_len = val->u.str.len;
@@ -249,12 +264,14 @@ static bool bp_decrypt_one_string(const uint8_t obj_key[BP_CRYPT_KEY_LEN],
         if (!dst) return false;
         if (src_len > 0) memcpy(dst, src, src_len);
         dst[src_len] = '\0';
-        if (!bp_crypt_rc4_apply(obj_key, BP_CRYPT_KEY_LEN, (uint8_t *)dst, src_len))
+        if (src_len > 0 && !bp_crypt_rc4_apply(obj_key, obj_key_len,
+                                                 (uint8_t *)dst, src_len))
             return false;
         val->u.str.s = dst;
         return true;
     }
     if (alg == BP_CRYPT_ALG_AES128) {
+        if (obj_key_len != BP_CRYPT_KEY_LEN) return false;
         uint8_t *plain = NULL;
         size_t plain_len = 0;
         if (!bp_crypt_aes128_decrypt(obj_key, src, src_len, &plain, &plain_len))
@@ -277,28 +294,30 @@ static bool bp_decrypt_one_string(const uint8_t obj_key[BP_CRYPT_KEY_LEN],
 }
 
 static bool bp_decrypt_strings_rec(const uint8_t obj_key[BP_CRYPT_KEY_LEN],
-                                   bp_crypt_alg alg, bp_arena *arena,
+                                   int obj_key_len, bp_crypt_alg alg, bp_arena *arena,
                                    bp_val *val, int depth) {
     if (!val) return true;
     if (depth > BP_CRYPT_STR_DEPTH) return false;
     switch (val->type) {
         case BP_VAL_STR:
-            return bp_decrypt_one_string(obj_key, alg, arena, val);
+            return bp_decrypt_one_string(obj_key, obj_key_len, alg, arena, val);
         case BP_VAL_ARRAY:
             for (int i = 0; i < val->u.arr.len; i++) {
-                if (!bp_decrypt_strings_rec(obj_key, alg, arena, val->u.arr.items[i], depth + 1))
+                if (!bp_decrypt_strings_rec(obj_key, obj_key_len, alg, arena,
+                                            val->u.arr.items[i], depth + 1))
                     return false;
             }
             return true;
         case BP_VAL_DICT:
             for (int i = 0; i < val->u.dict.len; i++) {
-                if (!bp_decrypt_strings_rec(obj_key, alg, arena,
+                if (!bp_decrypt_strings_rec(obj_key, obj_key_len, alg, arena,
                                             val->u.dict.kvs[i].val, depth + 1))
                     return false;
             }
             return true;
         case BP_VAL_STREAM:
-            return bp_decrypt_strings_rec(obj_key, alg, arena, val->u.stream.dict, depth + 1);
+            return bp_decrypt_strings_rec(obj_key, obj_key_len, alg, arena,
+                                          val->u.stream.dict, depth + 1);
         default:
             return true;
     }
@@ -309,9 +328,12 @@ bool bp_crypt_decrypt_strings(bp_doc *doc, bp_arena *arena, bp_val *val,
     if (!doc || !doc->encrypted || !val || doc->encrypt_str_alg == BP_CRYPT_ALG_NONE)
         return true;
     uint8_t obj_key[BP_CRYPT_KEY_LEN];
-    if (!bp_crypt_object_key(doc, doc->encrypt_str_alg, obj_num, gen_num, obj_key))
+    int obj_key_len = 0;
+    if (!bp_crypt_object_key(doc, doc->encrypt_str_alg, obj_num, gen_num, obj_key,
+                             &obj_key_len))
         return false;
-    bool ok = bp_decrypt_strings_rec(obj_key, doc->encrypt_str_alg, arena, val, 0);
+    bool ok = bp_decrypt_strings_rec(obj_key, obj_key_len, doc->encrypt_str_alg,
+                                     arena, val, 0);
     OPENSSL_cleanse(obj_key, sizeof(obj_key));
     return ok;
 }
@@ -356,11 +378,17 @@ bool bp_crypt_decrypt_stream_data(bp_doc *doc, bp_arena *arena, const bp_val *st
 
     bp_crypt_alg alg = doc->encrypt_stm_alg;
     uint8_t obj_key[BP_CRYPT_KEY_LEN];
-    if (!bp_crypt_object_key(doc, alg, obj_num, gen_num, obj_key)) return false;
+    int obj_key_len = 0;
+    if (!bp_crypt_object_key(doc, alg, obj_num, gen_num, obj_key, &obj_key_len))
+        return false;
     bool ok = false;
     if (alg == BP_CRYPT_ALG_RC4) {
-        ok = bp_crypt_rc4_apply(obj_key, BP_CRYPT_KEY_LEN, *data_io, *len_io);
+        ok = bp_crypt_rc4_apply(obj_key, obj_key_len, *data_io, *len_io);
     } else if (alg == BP_CRYPT_ALG_AES128) {
+        if (obj_key_len != BP_CRYPT_KEY_LEN) {
+            OPENSSL_cleanse(obj_key, sizeof(obj_key));
+            return false;
+        }
         uint8_t *plain = NULL;
         size_t plain_len = 0;
         if (bp_crypt_aes128_decrypt(obj_key, *data_io, *len_io, &plain, &plain_len)) {
@@ -385,75 +413,96 @@ static void bp_crypt_pad_password(const char *password, uint8_t out[32]) {
     if (n < 32) memcpy(out + n, bp_crypt_padding, 32 - n);
 }
 
-/* Algorithm 2: hash a 32-byte padded password into the 16-byte file key. */
-static bool bp_crypt_hash_password(const uint8_t padded[32], uint8_t out[16]) {
+/* Algorithm 3 (owner key): MD5 of the padded password, 50 extra MD5 rounds
+ * for revision 3 or greater, then the first key_len bytes. Revision 2 uses
+ * no extra rounds and a 5-byte key. */
+static bool bp_crypt_hash_password(const uint8_t padded[32], int rev,
+                                   uint8_t out[16], int key_len) {
+    if (key_len <= 0 || key_len > BP_CRYPT_KEY_LEN) return false;
     uint8_t digest[16];
     if (!bp_crypt_md5(padded, 32, digest)) return false;
-    for (int round = 0; round < 50; round++) {
-        uint8_t next[16];
-        if (!bp_crypt_md5(digest, BP_CRYPT_KEY_LEN, next)) return false;
-        memcpy(digest, next, 16);
-        OPENSSL_cleanse(next, sizeof(next));
+    if (rev >= 3) {
+        for (int round = 0; round < 50; round++) {
+            uint8_t next[16];
+            if (!bp_crypt_md5(digest, sizeof(digest), next)) return false;
+            memcpy(digest, next, sizeof(digest));
+            OPENSSL_cleanse(next, sizeof(next));
+        }
     }
-    memcpy(out, digest, BP_CRYPT_KEY_LEN);
+    memcpy(out, digest, (size_t)key_len);
     OPENSSL_cleanse(digest, sizeof(digest));
     return true;
 }
 
 static bool bp_crypt_file_key(const uint8_t user_padded[32], const uint8_t stored_o[32],
-                              int32_t permissions, const uint8_t id0[BP_CRYPT_MAX_ID_LEN],
-                              size_t id0_len, bool encrypt_metadata, uint8_t key[16]);
+                              uint32_t permissions, const uint8_t id0[BP_CRYPT_MAX_ID_LEN],
+                              size_t id0_len, int rev, int key_len, bool encrypt_metadata,
+                              uint8_t key[16]);
 
 /* Algorithms 4/5/6: derive the file key for a padded user-password candidate
- * (Algorithm 2), compute /U from that file key and compare its first 16 bytes.
- * On success file_key_out receives the document encryption key. */
+ * (Algorithm 2), compute /U from that file key and compare it with /U.
+ * Revision 2 encrypts the 32-byte padding string with RC4 and compares all
+ * 32 bytes; revision 3 or greater hashes padding + ID[0], encrypts the
+ * 16-byte digest for 20 RC4 rounds and compares the first 16 bytes. */
 static bool bp_crypt_check_user(const uint8_t user_padded[32],
-                                const uint8_t stored_o[32], int32_t permissions,
+                                const uint8_t stored_o[32], uint32_t permissions,
                                 const uint8_t id0[BP_CRYPT_MAX_ID_LEN], size_t id0_len,
-                                bool encrypt_metadata, const uint8_t stored_u[32],
-                                uint8_t file_key_out[16]) {
-    uint8_t key[16], ucalc[16];
+                                int rev, int key_len, bool encrypt_metadata,
+                                const uint8_t stored_u[32], uint8_t file_key_out[16]) {
+    uint8_t key[16], ucalc[32];
     memset(key, 0, sizeof(key));
     memset(ucalc, 0, sizeof(ucalc));
     bool ok = bp_crypt_file_key(user_padded, stored_o, permissions, id0, id0_len,
-                                encrypt_metadata, key);
-    const uint8_t *parts[2] = {bp_crypt_padding, id0};
-    size_t lens[2] = {32, id0_len};
-    if (ok) ok = bp_crypt_md5_parts(parts, lens, 2, ucalc);
-    if (ok) ok = bp_crypt_rc4_apply(key, BP_CRYPT_KEY_LEN, ucalc, sizeof(ucalc));
-    for (int round = 1; ok && round <= 19; round++) {
-        uint8_t round_key[16];
-        for (int i = 0; i < 16; i++) round_key[i] = key[i] ^ (uint8_t)round;
-        ok = bp_crypt_rc4_apply(round_key, BP_CRYPT_KEY_LEN, ucalc, sizeof(ucalc));
-        OPENSSL_cleanse(round_key, sizeof(round_key));
+                                rev, key_len, encrypt_metadata, key);
+    if (ok && rev <= 2) {
+        memcpy(ucalc, bp_crypt_padding, sizeof(bp_crypt_padding));
+        ok = bp_crypt_rc4_apply(key, key_len, ucalc, sizeof(ucalc));
+        if (ok) ok = CRYPTO_memcmp(ucalc, stored_u, sizeof(ucalc)) == 0;
+    } else if (ok) {
+        const uint8_t *parts[2] = {bp_crypt_padding, id0};
+        size_t lens[2] = {32, id0_len};
+        ok = bp_crypt_md5_parts(parts, lens, 2, ucalc);
+        if (ok) ok = bp_crypt_rc4_apply(key, key_len, ucalc, 16);
+        for (int round = 1; ok && round <= 19; round++) {
+            uint8_t round_key[16];
+            for (int i = 0; i < key_len; i++) round_key[i] = key[i] ^ (uint8_t)round;
+            ok = bp_crypt_rc4_apply(round_key, key_len, ucalc, 16);
+            OPENSSL_cleanse(round_key, sizeof(round_key));
+        }
+        if (ok) ok = CRYPTO_memcmp(ucalc, stored_u, 16) == 0;
     }
-    if (ok) ok = CRYPTO_memcmp(ucalc, stored_u, 16) == 0;
-    if (ok) memcpy(file_key_out, key, 16);
+    if (ok) memcpy(file_key_out, key, (size_t)key_len);
     OPENSSL_cleanse(key, sizeof(key));
     OPENSSL_cleanse(ucalc, sizeof(ucalc));
     return ok;
 }
 
 /* Algorithm 3 reversed and Algorithm 7: recover the padded user password from
- * /O using a candidate owner password, then authenticate and key it as user. */
+ * /O using a candidate owner password, then authenticate and key it as user.
+ * Revision 2 decrypts /O once with its 5-byte key; revision 3 or greater
+ * decrypts for 20 RC4 rounds in reverse. */
 static bool bp_crypt_recover_user(const uint8_t owner_padded[32], const uint8_t stored_o[32],
-                                  int32_t permissions, const uint8_t id0[BP_CRYPT_MAX_ID_LEN],
-                                  size_t id0_len, bool encrypt_metadata,
-                                  const uint8_t stored_u[32], uint8_t user_padded[32],
-                                  uint8_t file_key_out[16]) {
+                                  uint32_t permissions, const uint8_t id0[BP_CRYPT_MAX_ID_LEN],
+                                  size_t id0_len, int rev, int key_len,
+                                  bool encrypt_metadata, const uint8_t stored_u[32],
+                                  uint8_t user_padded[32], uint8_t file_key_out[16]) {
     uint8_t okey[16];
-    if (!bp_crypt_hash_password(owner_padded, okey)) return false;
+    if (!bp_crypt_hash_password(owner_padded, rev, okey, key_len)) return false;
     memcpy(user_padded, stored_o, 32);
     bool ok = true;
-    for (int round = 19; ok && round >= 0; round--) {
-        uint8_t round_key[16];
-        for (int i = 0; i < 16; i++) round_key[i] = okey[i] ^ (uint8_t)round;
-        ok = bp_crypt_rc4_apply(round_key, BP_CRYPT_KEY_LEN, user_padded, 32);
-        OPENSSL_cleanse(round_key, sizeof(round_key));
+    if (rev <= 2) {
+        ok = bp_crypt_rc4_apply(okey, key_len, user_padded, 32);
+    } else {
+        for (int round = 19; ok && round >= 0; round--) {
+            uint8_t round_key[16];
+            for (int i = 0; i < key_len; i++) round_key[i] = okey[i] ^ (uint8_t)round;
+            ok = bp_crypt_rc4_apply(round_key, key_len, user_padded, 32);
+            OPENSSL_cleanse(round_key, sizeof(round_key));
+        }
     }
     OPENSSL_cleanse(okey, sizeof(okey));
     if (ok) ok = bp_crypt_check_user(user_padded, stored_o, permissions, id0, id0_len,
-                                     encrypt_metadata, stored_u, file_key_out);
+                                     rev, key_len, encrypt_metadata, stored_u, file_key_out);
     if (!ok) {
         OPENSSL_cleanse(user_padded, 32);
         return false;
@@ -461,13 +510,16 @@ static bool bp_crypt_recover_user(const uint8_t owner_padded[32], const uint8_t 
     return true;
 }
 
-/* Algorithm 2 (file key): padded user password + /O + /P + /ID[0], with the
- * EncryptMetadata=false marker for R4. */
+/* Algorithm 2 (file key): padded user password + /O + /P + /ID[0]. The
+ * EncryptMetadata=false marker is defined for revision 4 or greater only;
+ * revision 2 always uses the 5-byte key and no 50-round stretch. */
 static bool bp_crypt_file_key(const uint8_t user_padded[32], const uint8_t stored_o[32],
-                              int32_t permissions, const uint8_t id0[BP_CRYPT_MAX_ID_LEN],
-                              size_t id0_len, bool encrypt_metadata, uint8_t key[16]) {
+                              uint32_t permissions, const uint8_t id0[BP_CRYPT_MAX_ID_LEN],
+                              size_t id0_len, int rev, int key_len, bool encrypt_metadata,
+                              uint8_t key[16]) {
+    if (key_len <= 0 || key_len > BP_CRYPT_KEY_LEN) return false;
     uint8_t pbytes[4];
-    uint32_t p = (uint32_t)permissions;
+    uint32_t p = permissions;
     pbytes[0] = (uint8_t)(p & 0xFFu);
     pbytes[1] = (uint8_t)((p >> 8) & 0xFFu);
     pbytes[2] = (uint8_t)((p >> 16) & 0xFFu);
@@ -475,16 +527,19 @@ static bool bp_crypt_file_key(const uint8_t user_padded[32], const uint8_t store
     static const uint8_t no_metadata[4] = {0xFF, 0xFF, 0xFF, 0xFF};
 
     const uint8_t *parts[5] = {user_padded, stored_o, pbytes, id0, no_metadata};
-    size_t lens[5] = {32, 32, 4, id0_len, encrypt_metadata ? 0u : 4u};
+    size_t lens[5] = {32, 32, 4, id0_len,
+                      (rev >= 4 && !encrypt_metadata) ? 4u : 0u};
     uint8_t digest[16];
     if (!bp_crypt_md5_parts(parts, lens, 5, digest)) return false;
-    for (int round = 0; round < 50; round++) {
-        uint8_t next[16];
-        if (!bp_crypt_md5(digest, BP_CRYPT_KEY_LEN, next)) return false;
-        memcpy(digest, next, 16);
-        OPENSSL_cleanse(next, sizeof(next));
+    if (rev >= 3) {
+        for (int round = 0; round < 50; round++) {
+            uint8_t next[16];
+            if (!bp_crypt_md5(digest, (size_t)key_len, next)) return false;
+            memcpy(digest, next, sizeof(digest));
+            OPENSSL_cleanse(next, sizeof(next));
+        }
     }
-    memcpy(key, digest, BP_CRYPT_KEY_LEN);
+    memcpy(key, digest, (size_t)key_len);
     OPENSSL_cleanse(digest, sizeof(digest));
     return true;
 }
@@ -549,13 +604,22 @@ bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
     int64_t r = bp_val_int(r_val, -1);
     bp_crypt_alg stm_alg = BP_CRYPT_ALG_NONE;
     bp_crypt_alg str_alg = BP_CRYPT_ALG_NONE;
+    int key_len = 0;
 
-    if (v == 2 && r == 3) {
+    if (v == 1 && r == 2) {
+        /* Legacy 40-bit RC4. Table 20 defines /Length only for V 2 or 3, so
+         * a stray /Length on a V1 dictionary is ignored just as qpdf does:
+         * the revision-2 key is always five bytes and there are no filters. */
+        key_len = BP_CRYPT_RC4_40_KEY_LEN;
+        stm_alg = BP_CRYPT_ALG_RC4;
+        str_alg = BP_CRYPT_ALG_RC4;
+    } else if (v == 2 && r == 3) {
         /* Revision 3 uses direct RC4 and its /Length is in bits. */
         if (bp_val_int(bp_dict_get(enc, "Length"), 40) != 128) {
             bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_UNSUPPORTED);
             return false;
         }
+        key_len = BP_CRYPT_KEY_LEN;
         stm_alg = BP_CRYPT_ALG_RC4;
         str_alg = BP_CRYPT_ALG_RC4;
     } else if (v == 4 && r == 4) {
@@ -587,6 +651,7 @@ bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
             bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_UNSUPPORTED);
             return false;
         }
+        key_len = BP_CRYPT_KEY_LEN;
     } else {
         bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_UNSUPPORTED);
         return false;
@@ -607,21 +672,29 @@ bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
         bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_MALFORMED);
         return false;
     }
+    /* ISO 32000-1 Table 24: /P is an unsigned 32-bit flag word. Writers
+     * normally store its two's-complement negative form (-12, -1028), but a
+     * positive unsigned literal such as 4294967284 is equally valid. */
     int64_t p_wide = bp_val_int(p_val, 0);
-    if (p_wide < INT32_MIN || p_wide > INT32_MAX) {
+    if (p_wide < INT32_MIN || p_wide > (int64_t)UINT32_MAX) {
         bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_MALFORMED);
         return false;
     }
-    int32_t permissions = (int32_t)p_wide;
+    uint32_t permissions = (uint32_t)p_wide;
 
+    /* /EncryptMetadata is defined for revision 4 and later; earlier
+     * revisions always encrypt metadata, as do writers of revision 4+ that
+     * leave the entry out. */
     bool encrypt_metadata = true;
-    bp_val *em = bp_dict_get(enc, "EncryptMetadata");
-    if (em) {
-        if (em->type != BP_VAL_BOOL) {
-            bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_MALFORMED);
-            return false;
+    if (v >= 4) {
+        bp_val *em = bp_dict_get(enc, "EncryptMetadata");
+        if (em) {
+            if (em->type != BP_VAL_BOOL) {
+                bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_MALFORMED);
+                return false;
+            }
+            encrypt_metadata = em->u.b != 0;
         }
-        encrypt_metadata = em->u.b != 0;
     }
 
     if (!doc->trailer_id0 || doc->trailer_id0_len == 0 ||
@@ -637,15 +710,21 @@ bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
 
     bool authenticated = bp_crypt_check_user(padded, stored_o, permissions,
                                              doc->trailer_id0, doc->trailer_id0_len,
-                                             encrypt_metadata, stored_u, file_key);
+                                             (int)r, key_len, encrypt_metadata,
+                                             stored_u, file_key);
+    bool owner_authenticated = false;
     if (authenticated) {
         memcpy(candidate, padded, 32);
     } else {
         memset(file_key, 0, sizeof(file_key));
         authenticated = bp_crypt_recover_user(padded, stored_o, permissions,
                                               doc->trailer_id0, doc->trailer_id0_len,
-                                              encrypt_metadata, stored_u, recovered, file_key);
-        if (authenticated) memcpy(candidate, recovered, 32);
+                                              (int)r, key_len, encrypt_metadata,
+                                              stored_u, recovered, file_key);
+        if (authenticated) {
+            owner_authenticated = true;
+            memcpy(candidate, recovered, 32);
+        }
     }
 
     bool ok = false;
@@ -654,11 +733,13 @@ bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
                          (password && password[0]) ? BP_CRYPT_ERR_WRONG
                                                    : BP_CRYPT_ERR_MISSING);
     } else {
-        memcpy(doc->encrypt_key, file_key, BP_CRYPT_KEY_LEN);
-        doc->encrypt_key_len = BP_CRYPT_KEY_LEN;
+        memcpy(doc->encrypt_key, file_key, (size_t)key_len);
+        doc->encrypt_key_len = key_len;
         doc->encrypt_stm_alg = stm_alg;
         doc->encrypt_str_alg = str_alg;
         doc->encrypt_metadata = encrypt_metadata;
+        doc->encrypt_permissions = (uint32_t)permissions;
+        doc->encrypt_owner = owner_authenticated;
         doc->encrypted = true;
         ok = true;
     }
@@ -684,6 +765,8 @@ void bp_crypt_clear(bp_doc *doc) {
     doc->encrypt_stm_alg = BP_CRYPT_ALG_NONE;
     doc->encrypt_str_alg = BP_CRYPT_ALG_NONE;
     doc->encrypt_metadata = true;
+    doc->encrypt_permissions = 0;
+    doc->encrypt_owner = false;
     doc->encrypted = false;
     doc->encrypt_obj_num = 0;
     if (doc->trailer_id0) {

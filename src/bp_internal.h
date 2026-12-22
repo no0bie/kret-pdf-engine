@@ -556,9 +556,21 @@ struct bp_doc {
     bp_crypt_alg encrypt_stm_alg;
     bp_crypt_alg encrypt_str_alg;
     bool encrypt_metadata;
+    uint32_t encrypt_permissions; /* /P flags when opened with the user password */
+    bool encrypt_owner;           /* authenticated with the owner password: no /P limits */
     uint8_t *trailer_id0;      /* owned copy of trailer /ID[0] until authentication */
     size_t trailer_id0_len;
 };
+
+/* Copy/extract authorization. An unencrypted document and an owner-password
+ * session allow every operation. For a user-password session, ISO 32000-1
+ * Table 24 says /P bit 2 (value 2) enables all other permissions, and bit 5
+ * (value 16) permits copying or otherwise extracting text and graphics.
+ * Rendering is viewing, not extracting, and stays available. */
+static inline bool bp_doc_may_extract(const bp_doc *doc) {
+    if (!doc || !doc->encrypted || doc->encrypt_owner) return true;
+    return (doc->encrypt_permissions & 0x12u) != 0;
+}
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {
     pthread_attr_t attr;

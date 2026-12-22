@@ -36,7 +36,8 @@ extern "C" {
  *   returns:
  *     0   max_hits hits were collected (the caller's request is satisfied), or
  *         every page was scanned and every extraction succeeded
- *     -1  invalid arguments
+ *     -1  invalid arguments, or a user-password session whose /P flags
+ *         withhold copying (bit 5 and bit 2 both clear)
  *     -2  results are valid but incomplete: at least one scanned page failed
  *         text extraction before the search finished
  *     -3  allocation failure; any hits returned so far are still valid
@@ -84,7 +85,8 @@ int bp_layout_search(bp_doc *doc, const char *query, bp_search_hit **out_hits,
  *   (-1) and filled on every other return.
  * Return codes:
  *   0  search ran; inspect out_report (incomplete, stop_reason, pages_failed)
- *  -1  invalid arguments
+ *  -1  invalid arguments, or a user-password session whose /P flags withhold
+ *      copying (out_report is zeroed and no page is scanned)
  *  -3  allocation failure (out_hits/out_count still hold any valid hits found)
  * A time/page budget stop is not an error: the report says which pages were
  * left unexamined (pages_remaining, incomplete = 1).

@@ -458,7 +458,10 @@ void bp_embedded_close(bp_embedded *f) {
  * incomplete) and an Adobe Custom charmap addresses its glyphs by character
  * code in the latter: TeX's CMEX10, for example, has no Unicode charmap entries
  * for its bracket pieces (U+23A1..U+23A6) but code 0x32..0x37 reaches them
- * through Adobe Custom. */
+ * through Adobe Custom.  Code 0 is a real character code too: CMEX10 reaches
+ * parenleftbig/parenrightbig and CMSY10 reaches minus through code 0, often
+ * with a /ToUnicode placeholder (U+FFFD) that makes the Unicode lookup miss,
+ * so the raw-code step must not skip it. */
 static FT_UInt embedded_lookup(bp_embedded *f, uint32_t unicode, unsigned code) {
     FT_Face face = f->face;
     FT_UInt gi = 0;
@@ -467,14 +470,12 @@ static FT_UInt embedded_lookup(bp_embedded *f, uint32_t unicode, unsigned code) 
         gi = FT_Get_Char_Index(face, (FT_ULong)unicode);
         if (gi) return gi;
     }
-    if (code != 0) {
+    gi = FT_Get_Char_Index(face, (FT_ULong)code);
+    if (gi) return gi;
+    if (f->custom_cmap) {
+        if (face->charmap != f->custom_cmap) FT_Set_Charmap(face, f->custom_cmap);
         gi = FT_Get_Char_Index(face, (FT_ULong)code);
         if (gi) return gi;
-        if (f->custom_cmap) {
-            if (face->charmap != f->custom_cmap) FT_Set_Charmap(face, f->custom_cmap);
-            gi = FT_Get_Char_Index(face, (FT_ULong)code);
-            if (gi) return gi;
-        }
     }
     if (f->symbol_cmap && code <= 0xFFu) {
         if (face->charmap != f->symbol_cmap) FT_Set_Charmap(face, f->symbol_cmap);
@@ -1422,7 +1423,7 @@ static int stbf_lookup(const bp_embedded *f, uint32_t unicode, unsigned code) {
     int gi = 0;
     if (unicode != 0 && unicode <= 0x10FFFFu)
         gi = stbtt_FindGlyphIndex(&f->info, (int)unicode);
-    if (!gi && code != 0) {
+    if (!gi) {
         gi = stbtt_FindGlyphIndex(&f->info, (int)code);
         if (!gi && code <= 0xFFu)
             gi = stbtt_FindGlyphIndex(&f->info, 0xF000 + (int)code);

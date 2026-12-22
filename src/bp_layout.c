@@ -4535,6 +4535,7 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
     if (!doc || !query || !*query || !out_hits || !out_count || max_hits <= 0 || max_pages < 0 ||
         !(time_budget_seconds == time_budget_seconds) || time_budget_seconds < 0.0)
         return -1;
+    if (!bp_doc_may_extract(doc)) return -1;
 
     int total = doc->page_count;
     if (total < 0) total = 0;

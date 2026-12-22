@@ -10374,6 +10374,8 @@ static int bp_extract_core(bp_doc *doc, int page_idx, bool want_chars,
     if (!doc || (want_chars ? !out_chars : (!out_spans || !out_count))) {
         return BP_EXTRACT_STATUS_INVALID;
     }
+    /* A user-password session may not copy text when /P clears bit 5 and bit 2. */
+    if (!bp_doc_may_extract(doc)) return BP_EXTRACT_STATUS_INVALID;
     if (page_idx < 0 || page_idx >= doc->page_count) return BP_EXTRACT_STATUS_INVALID;
 
     bp_arena arena;
@@ -10538,7 +10540,8 @@ void bp_free_text_spans(bp_text_span *spans, int count) {
  * only distinguish success from bad arguments:
  *   0   complete: every page was scanned and extracted (hits may still be
  *       capped by max_hits)
- *  -1   invalid arguments (the legacy code for this function)
+ *  -1   invalid arguments, or a user-password session whose /P flags
+ *       withhold copying (the legacy code for this function)
  *  -2   valid, incomplete: some page failed text extraction; *out_hits and
  *       *out_count still hold everything found on the pages that worked
  *  -3   allocation failure; any hits returned so far are still valid
