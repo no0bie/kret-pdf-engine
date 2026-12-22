@@ -772,6 +772,7 @@ typedef struct comp_surf_task {
     bp_surface *dst;
     const bp_surface *src;
     const float *smask_lum;
+    const uint8_t *clip8; /* 8-bit mask; mutually exclusive with smask_lum */
     float group_alpha;
     bp_blend_mode bm;
     int dx0, dy0;
@@ -780,18 +781,20 @@ typedef struct comp_surf_task {
 
 static inline void comp_surf_u8_smask_spec(uint8_t * restrict dst_u8, int dst_w,
                                            const uint8_t * restrict src_u8, int src_w,
-                                           const float * restrict smask_lum, float group_alpha,
+                                           const float * restrict smask_lum, const uint8_t * restrict clip8,
+                                           float group_alpha,
                                            bp_blend_mode bm, int dx0, int dy0, int w, int y0, int y1) {
     const float inv255 = 1.0f / 255.0f;
     for (int y = y0; y < y1; y++) {
         size_t row_off = (size_t)(dy0 + y) * (size_t)dst_w + (size_t)dx0;
         const uint8_t * restrict sp = src_u8 + (size_t)y * (size_t)src_w * 4u;
         uint8_t * restrict dp = dst_u8 + row_off * 4u;
-        const float * restrict sm = smask_lum + row_off;
+        const float * restrict sm = clip8 ? NULL : smask_lum + row_off;
+        const uint8_t * restrict cm = clip8 ? clip8 + row_off : NULL;
         for (int x = 0; x < w; x++, sp += 4, dp += 4) {
             uint8_t sa8 = sp[3];
             if (sa8 == 0u) continue;
-            float m = sm[x];
+            float m = cm ? (float)cm[x] * inv255 : sm[x];
             if (m <= 1e-7f) continue;
             if (m > 1.0f) m = 1.0f;
             float sa = (sa8 == 255u ? group_alpha : ((float)sa8 * inv255 * group_alpha)) * m;
@@ -828,7 +831,7 @@ static void *comp_surf_worker(void *arg) {
     const float inv255 = 1.0f / 255.0f;
 
     /* Fast path 1: straight/premul u8 -> straight u8, Normal, alpha=1, no smask */
-    if (src_u8 && dst_u8 && !dst_premul && !t->smask_lum &&
+    if (src_u8 && dst_u8 && !dst_premul && !t->smask_lum && !t->clip8 &&
         t->bm == BP_BM_NORMAL && t->group_alpha >= 0.9999f) {
         const uint8_t * restrict sbase = t->src->rgba8_direct;
         uint8_t * restrict dbase = t->dst->rgba8_direct;
@@ -913,16 +916,16 @@ static void *comp_surf_worker(void *arg) {
         }
     }
 
-    /* Fast path 2: straight u8 -> straight u8 with smask (compile-time blend mode specialization) */
-    if (src_u8 && dst_u8 && !src_premul && !dst_premul && t->smask_lum) {
+    /* Fast path 2: straight u8 -> straight u8 with smask or 8-bit clip (compile-time blend mode specialization) */
+    if (src_u8 && dst_u8 && !src_premul && !dst_premul && (t->smask_lum || t->clip8)) {
         switch (t->bm) {
-        case BP_BM_NORMAL:     comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->group_alpha, BP_BM_NORMAL, dx0, dy0, w, t->y0, t->y1); return NULL;
-        case BP_BM_MULTIPLY:   comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->group_alpha, BP_BM_MULTIPLY, dx0, dy0, w, t->y0, t->y1); return NULL;
-        case BP_BM_SCREEN:     comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->group_alpha, BP_BM_SCREEN, dx0, dy0, w, t->y0, t->y1); return NULL;
-        case BP_BM_DIFFERENCE: comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->group_alpha, BP_BM_DIFFERENCE, dx0, dy0, w, t->y0, t->y1); return NULL;
-        case BP_BM_HUE:        comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->group_alpha, BP_BM_HUE, dx0, dy0, w, t->y0, t->y1); return NULL;
-        case BP_BM_LUMINOSITY: comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->group_alpha, BP_BM_LUMINOSITY, dx0, dy0, w, t->y0, t->y1); return NULL;
-        default:               comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->group_alpha, t->bm, dx0, dy0, w, t->y0, t->y1); return NULL;
+        case BP_BM_NORMAL:     comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, BP_BM_NORMAL, dx0, dy0, w, t->y0, t->y1); return NULL;
+        case BP_BM_MULTIPLY:   comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, BP_BM_MULTIPLY, dx0, dy0, w, t->y0, t->y1); return NULL;
+        case BP_BM_SCREEN:     comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, BP_BM_SCREEN, dx0, dy0, w, t->y0, t->y1); return NULL;
+        case BP_BM_DIFFERENCE: comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, BP_BM_DIFFERENCE, dx0, dy0, w, t->y0, t->y1); return NULL;
+        case BP_BM_HUE:        comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, BP_BM_HUE, dx0, dy0, w, t->y0, t->y1); return NULL;
+        case BP_BM_LUMINOSITY: comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, BP_BM_LUMINOSITY, dx0, dy0, w, t->y0, t->y1); return NULL;
+        default:               comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, t->bm, dx0, dy0, w, t->y0, t->y1); return NULL;
         }
     }
 
@@ -960,6 +963,8 @@ static void *comp_surf_worker(void *arg) {
             sa *= t->group_alpha;
             if (t->smask_lum) {
                 sa *= bp_clampf(t->smask_lum[di], 0.0f, 1.0f);
+            } else if (t->clip8) {
+                sa *= bp_clampf((float)t->clip8[di] * inv255, 0.0f, 1.0f);
             }
             if (sa <= 1e-7f) continue;
             if (!dst_premul) {
@@ -976,9 +981,9 @@ static void *comp_surf_worker(void *arg) {
     return NULL;
 }
 
-void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
-                                 const float *smask_lum, float group_alpha,
-                                 bp_blend_mode bm, int num_threads) {
+static void bp_composite_surface_offset_mask(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
+                                             const float *smask_lum, const uint8_t *clip8, float group_alpha,
+                                             bp_blend_mode bm, int num_threads) {
     if (!dst || !src || (!dst->rgba && !dst->rgba8_direct) || (!src->rgba && !src->rgba8_direct) || group_alpha <= 1e-7f) return;
     bp_surface_ensure_bg(dst);
     if (dst->sbatch) bp_surface_flush_sbatch(dst, num_threads);
@@ -995,7 +1000,7 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
     if (h < 64 || (size_t)w * h < 16384) nt = 1;
 
     if (nt == 1) {
-        comp_surf_task t = {dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h};
+        comp_surf_task t = {dst, src, smask_lum, clip8, group_alpha, bm, dx0, dy0, w, 0, h};
         comp_surf_worker(&t);
         return;
     }
@@ -1005,14 +1010,33 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
     for (int i = 0; i < nt; i++) {
         int y0 = (int)((int64_t)h * i / nt);
         int y1 = (int)((int64_t)h * (i + 1) / nt);
-        tasks[i] = (comp_surf_task){dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, y0, y1};
+        tasks[i] = (comp_surf_task){dst, src, smask_lum, clip8, group_alpha, bm, dx0, dy0, w, y0, y1};
     }
     bp_pool_run_range(nt, comp_surf_worker, tasks, sizeof(tasks[0]));
 }
 
+void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
+                                 const float *smask_lum, float group_alpha,
+                                 bp_blend_mode bm, int num_threads) {
+    bp_composite_surface_offset_mask(dst, src, dx0, dy0, smask_lum, NULL, group_alpha, bm, num_threads);
+}
+
+void bp_composite_surface_clip8(bp_surface *dst, const bp_surface *src, const uint8_t *clip_mask,
+                                float group_alpha, bp_blend_mode bm, int num_threads) {
+    if (!clip_mask) return;
+    bp_composite_surface_offset_mask(dst, src, 0, 0, NULL, clip_mask, group_alpha, bm, num_threads);
+}
+
+void bp_composite_surface_offset_clip8(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
+                                       const uint8_t *clip_mask, float group_alpha,
+                                       bp_blend_mode bm, int num_threads) {
+    if (!clip_mask) return;
+    bp_composite_surface_offset_mask(dst, src, dx0, dy0, NULL, clip_mask, group_alpha, bm, num_threads);
+}
+
 void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *smask_lum,
                           float group_alpha, bp_blend_mode bm, int num_threads) {
-    bp_composite_surface_offset(dst, src, 0, 0, smask_lum, group_alpha, bm, num_threads);
+    bp_composite_surface_offset_mask(dst, src, 0, 0, smask_lum, NULL, group_alpha, bm, num_threads);
 }
 
 void bp_surface_read_straight(bp_surface *s, float *out) {
@@ -7996,7 +8020,7 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
                 int dst_x0 = (int)llround(gx_dev) + xoff;
                 /* Poppler anchors substitute glyphs at floor(baseline); rounding
                  * to nearest dropped most upright text one pixel below it. */
-                int dst_y0 = (int)(floor_baseline ? floor(gy_dev) : llround(gy_dev)) + yoff;
+                int dst_y0 = (int)(floor_baseline ? floor(gy_dev + 1e-4) : llround(gy_dev)) + yoff;
                 int cx0 = dst_x0 < 0 ? 0 : dst_x0;
                 int cy0 = dst_y0 < 0 ? 0 : dst_y0;
                 int cx1 = (dst_x0 + gw) > surf->w ? surf->w : (dst_x0 + gw);

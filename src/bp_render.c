@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #define _POSIX_C_SOURCE 200809L
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE /* MAP_ANONYMOUS on glibc releases that hide it behind __USE_MISC */
+#endif
 #include "bp_internal.h"
 #include "bp_font.h"
 #include "bp_layout.h"
@@ -12,6 +15,54 @@
 #include <ctype.h>
 #include <limits.h>
 #include <stdatomic.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
+#if defined(__linux__) && !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+
+/* Large, short-lived RGBA scratch surfaces are mapped directly on Linux.
+ * A freed heap block of several megabytes can stay resident in the process
+ * after release, so peak RSS exceeds the live bytes; an anonymous mapping
+ * is returned to the kernel the moment it is released and is zero-filled
+ * like calloc.  Other platforms simply use calloc. */
+typedef struct bp_scratch_buf {
+    uint8_t *p;
+    size_t map_len; /* 0 when the block came from calloc */
+} bp_scratch_buf;
+
+static uint8_t *bp_scratch_calloc(size_t sz, bp_scratch_buf *out) {
+    out->p = NULL;
+    out->map_len = 0;
+#if defined(__linux__) && defined(MAP_ANONYMOUS)
+    if (sz >= 1024u * 1024u) {
+        size_t ml = (sz + 4095u) & ~(size_t)4095u;
+        void *m = mmap(NULL, ml, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m != MAP_FAILED) {
+            out->p = (uint8_t *)m;
+            out->map_len = ml;
+            return out->p;
+        }
+    }
+#endif
+    out->p = (uint8_t *)calloc(sz, 1u);
+    return out->p;
+}
+
+static void bp_scratch_free(bp_scratch_buf *b) {
+    if (!b->p) return;
+#if defined(__linux__) && defined(MAP_ANONYMOUS)
+    if (b->map_len > 0) {
+        munmap(b->p, b->map_len);
+        b->p = NULL;
+        b->map_len = 0;
+        return;
+    }
+#endif
+    free(b->p);
+    b->p = NULL;
+}
 
 /* ==================== Color Space Helpers ==================== */
 
@@ -843,6 +894,122 @@ static bool bp_form_group_props(bp_doc *doc, bp_arena *arena, const bp_val *fdic
 static bool bp_form_content_ctx_dep(bp_doc *doc, bp_arena *arena, const uint8_t *data, size_t len,
                                     const bp_val *resources, int depth,
                                     int *visited, int *nvis, int vcap);
+
+static bool bp_scan_is_ws(uint8_t c);
+static bool bp_scan_is_delim(uint8_t c);
+
+/* ---- Text-bearing transparency groups ----------------------------------------
+ * Supersampling a group whose content is text was measured slightly worse than
+ * rasterising the group directly: the 4x texture snaps glyph bitmaps on a
+ * 4x grid and the 4x4 filter then blurs edges that direct glyph coverage
+ * already antialiases.  Vector/image groups keep the supersampled path. */
+static bool bp_form_content_has_text(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+                                     const bp_val *resources, int depth,
+                                     int *visited, int *nvis, int vcap) {
+    if (!form_stm || form_stm->type != BP_VAL_STREAM || depth > 24) return false;
+    size_t len = 0;
+    uint8_t *data = bp_decode_stream(doc, arena, form_stm, &len);
+    if (!data || len == 0) { free(data); return false; }
+    bp_val *xod = bp_dict_get_resolved(doc, arena, resources, "XObject");
+    bool found = false;
+    size_t i = 0;
+    const uint8_t *last_name = NULL;
+    size_t last_len = 0;
+    bool have_name = false;
+    while (i < len && !found) {
+        uint8_t c = data[i];
+        if (bp_scan_is_ws(c)) { i++; continue; }
+        if (c == '%') { while (i < len && data[i] != '\n' && data[i] != '\r') i++; continue; }
+        if (c == '(') {
+            int nest = 1;
+            i++;
+            while (i < len && nest > 0) {
+                if (data[i] == '\\') { i += 2; continue; }
+                if (data[i] == '(') nest++;
+                else if (data[i] == ')') nest--;
+                i++;
+            }
+            have_name = false;
+            continue;
+        }
+        if (c == '<') {
+            if (i + 1 < len && data[i + 1] == '<') { i += 2; }
+            else {
+                i++;
+                while (i < len && data[i] != '>') i++;
+                if (i < len) i++;
+            }
+            have_name = false;
+            continue;
+        }
+        if (c == '>') {
+            if (i + 1 < len && data[i + 1] == '>') i += 2; else i++;
+            have_name = false;
+            continue;
+        }
+        if (c == '[' || c == ']' || c == '{' || c == '}') { i++; have_name = false; continue; }
+        if (c == '/') {
+            size_t s0 = ++i;
+            while (i < len && !bp_scan_is_delim(data[i])) i++;
+            last_name = data + s0;
+            last_len = i - s0;
+            have_name = true;
+            continue;
+        }
+        if (bp_scan_is_delim(c)) { i++; have_name = false; continue; }
+        size_t s0 = i;
+        while (i < len && !bp_scan_is_delim(data[i])) i++;
+        size_t tl = i - s0;
+        if ((tl == 2 && data[s0] == 'T' && (data[s0 + 1] == 'j' || data[s0 + 1] == 'J')) ||
+            (tl == 1 && (data[s0] == '\'' || data[s0] == '"'))) {
+            found = true;
+            break;
+        }
+        if (tl == 2 && data[s0] == 'D' && data[s0 + 1] == 'o') {
+            if (have_name && last_len > 0 && last_len < 120 && xod && xod->type == BP_VAL_DICT) {
+                char key[128];
+                memcpy(key, last_name, last_len);
+                key[last_len] = '\0';
+                bp_val *xo = bp_dict_get_resolved(doc, arena, xod, key);
+                if (xo && xo->type == BP_VAL_STREAM) {
+                    bp_val *xd = xo->u.stream.dict;
+                    bp_val *sub = bp_dict_get_resolved(doc, arena, xd, "Subtype");
+                    if (bp_val_is_name(sub, "Form")) {
+                        const bp_val *fres = bp_dict_get_resolved(doc, arena, xd, "Resources");
+                        if (!fres || fres->type != BP_VAL_DICT) fres = resources;
+                        int objn = xo->u.stream.obj_num;
+                        bool seen = false;
+                        for (int v = 0; v < *nvis; v++) if (visited[v] == objn) { seen = true; break; }
+                        if (!seen && objn > 0 && *nvis < vcap) {
+                            visited[(*nvis)++] = objn;
+                            if (bp_form_content_has_text(doc, arena, xo, fres, depth + 1,
+                                                         visited, nvis, vcap)) found = true;
+                        }
+                    }
+                }
+            }
+            have_name = false;
+            continue;
+        }
+        if (tl == 2 && data[s0] == 'B' && data[s0 + 1] == 'I') {
+            i = s0 + 2;
+            while (i + 2 < len) {
+                if (bp_scan_is_ws(data[i]) && data[i + 1] == 'E' && data[i + 2] == 'I' &&
+                    (i + 3 >= len || bp_scan_is_delim(data[i + 3]) || bp_scan_is_ws(data[i + 3]))) {
+                    i += 3;
+                    break;
+                }
+                i++;
+            }
+            have_name = false;
+            continue;
+        }
+        have_name = false;
+    }
+    free(data);
+    return found;
+}
+
 static bool bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                  const bp_val *form_res, bp_mat form_ctm,
                                  double bx0, double by0, double bx1, double by1,
@@ -1012,6 +1179,19 @@ static void bp_aa_cache_consider(bp_doc *doc, int obj_num, int src_w, int src_h,
     pthread_mutex_unlock(&doc->cache_mu);
 }
 
+/* Materialize an all-clip coverage mask as float luminance.  Only needed by
+ * compositors that predate the direct uint8 mask path; callers defer it until
+ * the form's content has finished rendering so it does not overlap scratch
+ * buffers used inside the form. */
+static float *bp_clip8_to_lum(const uint8_t *clip_mask, size_t n) {
+    if (!clip_mask || n == 0) return NULL;
+    float *lum = (float *)malloc(n * sizeof(float));
+    if (!lum) return NULL;
+    const float inv255 = 1.0f / 255.0f;
+    for (size_t i = 0; i < n; i++) lum[i] = (float)clip_mask[i] * inv255;
+    return lum;
+}
+
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
                                       const float *smask_lum, const uint8_t *clip_mask,
@@ -1064,25 +1244,32 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const bp_val *form_res = bp_dict_get_resolved(doc, arena, fdict, "Resources");
     if (!form_res || form_res->type != BP_VAL_DICT) form_res = parent_res;
 
-    /* Combine smask_lum and clip_mask if clip_mask is active */
+    /* Combine smask_lum and clip_mask when both are active.  A clip mask on
+     * its own stays an 8-bit plane (eff_clip) and is consumed directly by the
+     * compositor where possible; only paths without uint8 mask support need
+     * the float copy, materialized after the form has rendered. */
     float *combined_lum = NULL;
     const float *eff_lum = smask_lum;
-    if (clip_mask) {
-        size_t n = (size_t)surf->w * (size_t)surf->h;
-        combined_lum = (float *)malloc(n * sizeof(float));
+    const uint8_t *eff_clip = NULL;
+    size_t mask_npx = (size_t)surf->w * (size_t)surf->h;
+    if (clip_mask && smask_lum) {
+        combined_lum = (float *)malloc(mask_npx * sizeof(float));
         if (combined_lum) {
-            if (smask_lum) {
-                for (size_t i = 0; i < n; i++) {
-                    combined_lum[i] = smask_lum[i] * ((float)clip_mask[i] * (1.0f / 255.0f));
-                }
-            } else {
-                for (size_t i = 0; i < n; i++) {
-                    combined_lum[i] = (float)clip_mask[i] * (1.0f / 255.0f);
-                }
+            for (size_t i = 0; i < mask_npx; i++) {
+                combined_lum[i] = smask_lum[i] * ((float)clip_mask[i] * (1.0f / 255.0f));
             }
             eff_lum = combined_lum;
         }
+    } else if (clip_mask) {
+        eff_lum = NULL;
+        eff_clip = clip_mask;
     }
+#define BP_MATERIALIZE_EFF_CLIP() do { \
+        if (eff_clip && !combined_lum) { \
+            combined_lum = bp_clip8_to_lum(eff_clip, mask_npx); \
+            if (combined_lum) { eff_lum = combined_lum; eff_clip = NULL; } \
+        } \
+    } while (0)
 
     /* Transparency groups (ISO 32000-2 11.4.6): non-isolated and knockout groups depend
      * on the current backdrop, and so does any plain form that (transitively) invokes
@@ -1113,6 +1300,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         /* true: the float-plane group path handled the form.  false: its
          * bounded workspace did not fit (or a buffer was unavailable), leave
          * needs_group_path and render through the bounded offscreen path. */
+        BP_MATERIALIZE_EFF_CLIP();
         if (bp_render_form_group(doc, arena, form_stm, form_res, form_ctm, bx0, by0, bx1, by1,
                                  is_group, g_iso, g_ko, !is_group, eff_lum, alpha, bm,
                                  surf, num_threads, depth)) {
@@ -1156,7 +1344,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         int th = iy1 - iy0;
         if (tw > 0 && th > 0) {
             size_t sz = (size_t)tw * (size_t)th * 4u;
-            uint8_t *tmp_rgba = (uint8_t *)calloc(sz, 1u);
+            bp_scratch_buf tmpbuf;
+            uint8_t *tmp_rgba = bp_scratch_calloc(sz, &tmpbuf);
             if (tmp_rgba) {
                 bp_surface tmp = {tw, th, NULL, false, tmp_rgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
                 bp_mat sub_ctm = form_ctm;
@@ -1169,8 +1358,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                                            sub_ctm, &tmp, num_threads, depth + 1);
                 }
                 free(fdata);
-                bp_composite_surface_offset(surf, &tmp, ix0, iy0, eff_lum, alpha, bm, num_threads);
-                free(tmp_rgba);
+                if (eff_clip) bp_composite_surface_offset_clip8(surf, &tmp, ix0, iy0, eff_clip, alpha, bm, num_threads);
+                else bp_composite_surface_offset(surf, &tmp, ix0, iy0, eff_lum, alpha, bm, num_threads);
+                bp_scratch_free(&tmpbuf);
             }
         }
         free(combined_lum);
@@ -1186,6 +1376,14 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     int aa_scale = 0;
     if (surf->page_target && is_group) {
         aa_scale = bp_aa_choose_scale(doc, edge_w, edge_h, &cw, &ch);
+        if (aa_scale > 0) {
+            int visited[64];
+            int nvis = 0;
+            if (form_stm->u.stream.obj_num > 0) visited[nvis++] = form_stm->u.stream.obj_num;
+            if (bp_form_content_has_text(doc, arena, form_stm, form_res, 0,
+                                         visited, &nvis, 64))
+                aa_scale = 0;
+        }
     }
     if (aa_scale == 0) {
         if (fabs(edge_w - (double)surf->w) <= 1.5 && fabs(edge_h - (double)surf->h) <= 1.5) {
@@ -1237,6 +1435,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (aa_scale > 0 && surf->page_target) {
         if (bp_aa_window(surf, cw, ch, src_to_dst, &aa_d2s, aa_win)) {
             aa_have_win = true;
+            BP_MATERIALIZE_EFF_CLIP();
             if (allow_cache && obj_num > 0) {
                 float *aa_hit = bp_aa_cache_lookup(doc, obj_num, cw, ch, aa_scale, src_to_dst, aa_win);
                 if (aa_hit) {
@@ -1287,7 +1486,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     }
 
     bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+    if (eff_clip && !is_identity) BP_MATERIALIZE_EFF_CLIP();
     if (aa_scale > 0 && aa_have_win) {
+        BP_MATERIALIZE_EFF_CLIP();
         size_t scratch_budget = bp_aa_budget_share(doc, BP_AA_SCRATCH_CAP_BYTES, 16u);
         float *aa_pre = bp_aa_presample_window(surf, &cached_surf, src_to_dst, aa_win,
                                                scratch_budget, num_threads);
@@ -1302,11 +1503,13 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             bp_composite_surface_affine_aa(surf, &cached_surf, src_to_dst, eff_lum, alpha, bm, num_threads);
         }
     } else if (is_identity) {
-        bp_composite_surface(surf, &cached_surf, eff_lum, alpha, bm, num_threads);
+        if (eff_clip) bp_composite_surface_clip8(surf, &cached_surf, eff_clip, alpha, bm, num_threads);
+        else bp_composite_surface(surf, &cached_surf, eff_lum, alpha, bm, num_threads);
     } else {
         bp_composite_surface_affine(surf, &cached_surf, src_to_dst, eff_lum, alpha, bm, num_threads);
     }
 
+#undef BP_MATERIALIZE_EFF_CLIP
     if (owns_u8) free(cached_u8);
     free(temp_f32);
     free(combined_lum);
@@ -1519,8 +1722,11 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                             bp_exec_content_stream(doc, arena, fdata, flen, fres,
                                                    form_ctm, &msurf, num_threads, depth + 2);
                         }
-                        lum = (float *)malloc(npx * sizeof(float));
-                        if (lum) {
+                        /* RGBA8 and one float per pixel are both 4 bytes, so
+                         * convert the rendered mask in place: no second
+                         * full-size luminance buffer alongside it. */
+                        lum = (float *)mrgba;
+                        {
                             const float inv255 = 1.0f / 255.0f;
                             if (is_alpha) {
                                 for (size_t i = 0; i < npx; i++) lum[i] = (float)mrgba[i * 4u + 3u] * inv255;
@@ -1534,7 +1740,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                                 }
                             }
                         }
-                        free(mrgba);
+                        mrgba = NULL;
                     }
                     free(fdata);
                 }
@@ -1546,10 +1752,13 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         int nb = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u && h >= 256) ? 4 : 1;
         int max_bh = (h + nb - 1) / nb;
         uint8_t *mrgba = (uint8_t *)malloc((size_t)w * (size_t)max_bh * 4u);
-        lum = (float *)malloc(npx * sizeof(float));
+        /* A single band fills the whole mask, and one float is again the
+         * same 4 bytes as one RGBA8 pixel: use the band buffer itself as
+         * the luminance output and skip a second full-size allocation. */
+        lum = (nb == 1) ? (float *)mrgba : (float *)malloc(npx * sizeof(float));
         if (!mrgba || !lum) {
             free(mrgba);
-            free(lum);
+            if (lum != (float *)mrgba) free(lum);
             return NULL;
         }
         uint8_t bc8[4] = { bp_f32_to_u8(bc_rgb[0]), bp_f32_to_u8(bc_rgb[1]), bp_f32_to_u8(bc_rgb[2]), 255u };
@@ -1591,7 +1800,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                 }
             }
         }
-        free(mrgba);
+        if (nb > 1) free(mrgba);
     }
 
     /* Optional transfer function /TR */
@@ -3943,17 +4152,22 @@ static void bp_paint_inline_stream(bp_doc *doc, bp_arena *arena, bp_func_cache *
     bp_surface_ensure_bg(surf);
     if (gs->clip_mask || gs->smask_dict) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
-        uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
+        bp_scratch_buf irbuf;
+        uint8_t *irgba = bp_scratch_calloc(npx * 4u, &irbuf);
         if (!irgba) return;
         bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
         bp_render_image_xobject_fill(doc, arena, stm, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                      gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
-        float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                         gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
-                                         num_threads, depth);
-        bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
-        free(lum);
-        free(irgba);
+        if (gs->smask_dict) {
+            float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
+                                             gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
+                                             num_threads, depth);
+            bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
+            free(lum);
+        } else {
+            bp_composite_surface_clip8(surf, &isurf, gs->clip_mask, gs->fill_alpha, gs->bm, num_threads);
+        }
+        bp_scratch_free(&irbuf);
     } else {
         bp_render_image_xobject_fill(doc, arena, stm, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
                                      gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
@@ -4679,17 +4893,22 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 if (bp_val_is_name(sub, "Image")) {
                     if (gs->clip_mask || gs->smask_dict) {
                         size_t npx = (size_t)surf->w * (size_t)surf->h;
-                        uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
+                        bp_scratch_buf irbuf;
+                        uint8_t *irgba = bp_scratch_calloc(npx * 4u, &irbuf);
                         if (irgba) {
                             bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
                             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                                          gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
-                            float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                                             gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
-                                                             num_threads, depth);
-                            bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
-                            free(lum);
-                            free(irgba);
+                            if (gs->smask_dict) {
+                                float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
+                                                                 gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
+                                                                 num_threads, depth);
+                                bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
+                                free(lum);
+                            } else {
+                                bp_composite_surface_clip8(surf, &isurf, gs->clip_mask, gs->fill_alpha, gs->bm, num_threads);
+                            }
+                            bp_scratch_free(&irbuf);
                         }
                     } else {
                         bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,

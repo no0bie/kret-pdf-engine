@@ -841,6 +841,13 @@ void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *s
 void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
                                  const float *smask_lum, float group_alpha,
                                  bp_blend_mode bm, int num_threads);
+/* Same straight-surface composite with a uint8 clip coverage mask, applied
+ * without materializing an intermediate float luminance plane. */
+void bp_composite_surface_clip8(bp_surface *dst, const bp_surface *src, const uint8_t *clip_mask,
+                                float group_alpha, bp_blend_mode bm, int num_threads);
+void bp_composite_surface_offset_clip8(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
+                                       const uint8_t *clip_mask, float group_alpha,
+                                       bp_blend_mode bm, int num_threads);
 void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
                                  bp_mat src_to_dst, const float *smask_lum,
                                  float alpha, bp_blend_mode bm, int num_threads);
