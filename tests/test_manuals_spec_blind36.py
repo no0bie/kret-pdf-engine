@@ -55,8 +55,8 @@ class Blind36(unittest.TestCase):
         self.assertEqual(lookup.parse_quantity_pairs('0.7 VDD'),[[0.7,'VDD']])
         # A rail designator binds as attached context, not as the physical V unit.
         self.assertFalse(any(unit=='V' for _,unit in lookup.parse_quantity_pairs('0.7 VDD')))
-        # Multi-level grouped headers end the prior section even though they
-        # contain no familiar Min/Typ/Max vocabulary.
+        # Multi-level grouped headers with two disjoint labels and a
+        # hyphenated mode end the prior section without familiar vocabulary.
         words=[]
         for text,x0,x1,y in [('FAST',.2,.24,.2),('MODE',.245,.28,.2),
                             ('HIGH-SPEED',.5,.58,.2),('MODE',.585,.62,.2),

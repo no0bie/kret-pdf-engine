@@ -939,6 +939,24 @@ class SpecLookupModule(unittest.TestCase):
         self.assertAlmostEqual(ex["row_y"], 0.306, places=3)
         self.assertFalse(ex["row_unique"])
 
+    def test_repeated_grouped_geometry_header_bounds_lower_table(self):
+        # Two grouped sub-tables repeat the same Min/Max headers. The repeated
+        # token geometry is sufficient to identify the second header boundary.
+        page = [
+            *_row(0.15, [("Parameter", 0.10, 0.17), ("Low", 0.50, 0.53),
+                         ("High", 0.58, 0.61), ("Unit", 0.90, 0.925)]),
+            *_row(0.30, [("Output", 0.12, 0.17), ("4.0", 0.50, 0.53)]),
+            *_row(0.55, [("Low", 0.50, 0.53), ("High", 0.58, 0.61),
+                         ("Low", 0.76, 0.79), ("High", 0.84, 0.87)]),
+            *_row(0.70, [("Output", 0.12, 0.17), ("9.0", 0.50, 0.53),
+                         ("10.0", 0.58, 0.61), ("11.0", 0.76, 0.79),
+                         ("12.0", 0.84, 0.87)]),
+        ]
+        ex = LOOKUP.extract_quantity(page, "Output", "Low")
+        self.assertTrue(ex["header_located"])
+        self.assertAlmostEqual(ex["header_y"], 0.556, places=3)
+        self.assertEqual(ex["pairs"], [[9.0, None]])
+
     def test_fresh_geometry_header_bounds_unfamiliar_lower_table(self):
         # The lower table's header uses only unfamiliar labels (none in the
         # generic column vocabulary).  It is still a printed header row from

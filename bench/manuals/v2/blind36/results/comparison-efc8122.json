@@ -1,0 +1,11 @@
+{
+  "schema": "bestpdf-spec-blind36-comparison/v1",
+  "suite": "blind36",
+  "comparison": "frozen first score versus live score after efc8122 and proposed grouped-header geometry change",
+  "gold": {"path": "bench/manuals/v2/blind36/spec-ground-truth-blind36.json", "preserved": true, "cases": 40},
+  "first_score": {"path": "bench/manuals/v2/blind36/results/first-score.json", "preserved": true, "association_correct": 17, "value_unit_correct": 17, "failures": 23, "wrong_row_controls": 0, "wrong_header_controls": 0},
+  "live_after_efc8122": {"association_correct": 17, "value_unit_correct": 17, "failures": 23, "wrong_row_controls": 39, "wrong_row_false_accepts": 0, "wrong_header_controls": 20, "wrong_header_false_accepts": 1, "grouped_header_geometry_change_improvement": 0},
+  "requested_49_case_suite": {"cleanroot_recorded_association_correct": 49, "efc8122_recorded_association_correct": 49, "live_after_efc8122_association_correct": 49, "controls_ok": true, "wrong_row_rejected": "49/49", "wrong_header_rejected": "44/44"},
+  "other_live_suites": {"hold15": {"association_correct": 28, "cases": 28, "frozen_regression": "PASS"}, "blind18": {"association_correct": 26, "cases": 30, "frozen_expectation": "MATCH", "note": "Four font-provenance U+26B6 values abstain in current live evidence."}},
+  "decision": "Revert only efc8122's _looks_like_geometry_header two-group expansion. It did not improve blind36 and its live score remains 17/40. A candidate two-group repeated-header generalization also did not improve blind36 and was not retained. The independent cleanroot and current original suite both measured 49/49, so the reported 47/49 clean-tree issue was not reproducible from the provided cleanroot snapshot."
+}

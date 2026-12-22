@@ -596,13 +596,14 @@ def _looks_like_geometry_header(line: dict) -> bool:
             groups.append([word])
         else:
             groups[-1].append(word)
-    # Multi-level grouped headings can have only two column groups, for
-    # example FAST MODE | HIGH-SPEED MODE. Require at least four short words
-    # in that shape so ordinary two-column prose/data labels are not treated
-    # as a new section boundary.
+    # Multi-level grouped headings can have two column groups with repeated
+    # subcolumn labels (MIN MAX | MIN MAX) or named modes (FAST MODE |
+    # HIGH-SPEED MODE). Require four short words plus a repeated token or a
+    # hyphenated label, avoiding ordinary two-column prose/data rows.
+    repeated = len({token for _, token, _ in tokens}) < len(tokens)
+    hyphenated = any("-" in clean_text(word["t"]) for word in words)
     return ((len(groups) >= 3 or
-             (len(groups) == 2 and len(words) >= 4 and
-              any("-" in clean_text(word["t"]) for word in words)))
+             (len(groups) == 2 and len(words) >= 4 and (repeated or hyphenated)))
             and all(len(group) <= 2 for group in groups))
 
 
