@@ -871,6 +871,54 @@ def test_search_trademark_fold_and_dehyphen_alignment():
     expect_none(table, "Y  Y  -lowercase")
 
 
+def test_search_dehyphenation_rounded_left_edge():
+    # The continuation can round a hair right of the carrier line's left edge.
+    # A margin label on the continuation's visual line starts further left, so
+    # "first span on the line" tests alone cannot see the join; the alignment
+    # tolerance must accept this small right-hand offset too.
+    rounded = [
+        ("The measure-", (0.2401, 0.7203, 0.9174, 0.7327)),
+        ("Operation", (0.1703, 0.7409, 0.2233, 0.7499)),
+        ("ment has been completed.", (0.24012, 0.7370, 0.9174, 0.7494)),
+    ]
+    h = expect_one(rounded, "measurement")
+    assert snip(h) == "The measure-ment has been completed."
+    check_box(h, 0.2401, 0.7203, 0.9174, 0.7494)
+    # The margin label is neither part of the phrase nor the hit box.
+    expect_none(rounded, "measurement operation")
+    expect_none(rounded, "operation measurement")
+    # A query on the hyphenated fragment still covers only its own line.
+    h = expect_one(rounded, "measure-")
+    assert snip(h) == "The measure-"
+    check_box(h, 0.2401, 0.7203, 0.9174, 0.7327)
+
+    # Negative control: a continuation indented beyond the small right-hand
+    # rounding allowance (though by less than one line height) is a different
+    # block and must not be glued to the hyphenated line above.
+    indented = [
+        ("The measure-", (0.2401, 0.7203, 0.9174, 0.7327)),
+        ("Operation", (0.1703, 0.7409, 0.2233, 0.7499)),
+        ("ment has been completed.", (0.2450, 0.7370, 0.9174, 0.7494)),
+    ]
+    expect_none(indented, "measurement")
+    expect_one(indented, "The measure-")
+    expect_one(indented, "ment has been completed")
+
+    # Negative control: a right-margin carrier must not grab the word directly
+    # below it at the right margin and push away its real continuation, which
+    # is already next in stream order here.
+    right_margin = [
+        ("Left margin text", (0.156, 0.279, 0.650, 0.290)),
+        ("Sig-", (0.827, 0.279, 0.859, 0.290)),
+        ("nal,' as follows", (0.112, 0.300, 0.500, 0.310)),
+        ("stop", (0.8278, 0.299, 0.8599, 0.3095)),
+    ]
+    h = expect_one(right_margin, "signal")
+    assert snip(h) == "Sig-nal,' as follows"
+    check_box(h, 0.112, 0.279, 0.859, 0.310)
+    expect_none(right_margin, "sigstop")
+
+
 def test_search_whitespace_and_zero_width():
     box = (0.1, 0.1, 0.9, 0.12)
     s = [("  Hello \t\n  world  ", box)]

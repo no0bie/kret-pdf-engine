@@ -1300,6 +1300,316 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
     }
 }
 
+/* Supersampled form compositing: each destination pixel averages 16 premultiplied
+ * bilinear taps at the 4x4 coverage positions.  This is what turns a form rendered
+ * at the coverage-scaled texture size into the same area average as a vector paint. */
+static inline void fetch_premul_bilinear(const bp_surface *src, double sx, double sy,
+                                         float out[4]) {
+    int sw = src->w, sh = src->h;
+    if (sx < 0.0 || sx >= (double)sw || sy < 0.0 || sy >= (double)sh) {
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+    double fx = sx - 0.5, fy = sy - 0.5;
+    int ix0 = (int)floor(fx), iy0 = (int)floor(fy);
+    float tx = (float)(fx - (double)ix0), ty = (float)(fy - (double)iy0);
+    float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
+    float w01 = (1.0f - tx) * ty, w11 = tx * ty;
+    if (src->rgba8_direct && !src->rgba) {
+        const uint8_t *u = src->rgba8_direct;
+        const float inv255 = 1.0f / 255.0f;
+        float p00[4], p10[4], p01[4], p11[4];
+        int xs[2] = {ix0, ix0 + 1}, ys[2] = {iy0, iy0 + 1};
+        float (*pp[4])[4] = {&p00, &p10, &p01, &p11};
+        int ks[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+        for (int k = 0; k < 4; k++) {
+            int xx = xs[ks[k][0]], yy = ys[ks[k][1]];
+            if (xx < 0 || xx >= sw || yy < 0 || yy >= sh) {
+                (*pp[k])[0] = (*pp[k])[1] = (*pp[k])[2] = (*pp[k])[3] = 0.0f;
+                continue;
+            }
+            const uint8_t *q = u + ((size_t)yy * (size_t)sw + (size_t)xx) * 4u;
+            if (src->premul) {
+                (*pp[k])[0] = (float)q[0] * inv255; (*pp[k])[1] = (float)q[1] * inv255;
+                (*pp[k])[2] = (float)q[2] * inv255; (*pp[k])[3] = (float)q[3] * inv255;
+            } else {
+                float a = (float)q[3] * inv255;
+                (*pp[k])[0] = (float)q[0] * inv255 * a; (*pp[k])[1] = (float)q[1] * inv255 * a;
+                (*pp[k])[2] = (float)q[2] * inv255 * a; (*pp[k])[3] = a;
+            }
+        }
+        for (int c = 0; c < 4; c++)
+            out[c] = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
+        return;
+    }
+    float p00[4], p10[4], p01[4], p11[4];
+    int xs[2] = {ix0, ix0 + 1}, ys[2] = {iy0, iy0 + 1};
+    float (*pp[4])[4] = {&p00, &p10, &p01, &p11};
+    int ks[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+    for (int k = 0; k < 4; k++) {
+        int xx = xs[ks[k][0]], yy = ys[ks[k][1]];
+        if (xx < 0 || xx >= sw || yy < 0 || yy >= sh) {
+            (*pp[k])[0] = (*pp[k])[1] = (*pp[k])[2] = (*pp[k])[3] = 0.0f;
+        } else {
+            fetch_premul_tap(src, xx, yy, *pp[k]);
+        }
+    }
+    for (int c = 0; c < 4; c++)
+        out[c] = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
+}
+
+/* ==================== Supersampled form texture compositing ==================== */
+
+/* inf32 averaged a 4x4 grid of coverage samples per destination pixel, each a
+ * bilinear tap on the supersampled form texture, while blending inline.
+ * inf33 keeps the same 4x4 grid but splits the work into two parallel passes:
+ * first presample the destination window into a page-resolution straight RGBA
+ * buffer (alpha = coverage), then blend that buffer into the destination.
+ * Sampling and blending are therefore independent row-parallel jobs, each
+ * pixel is blended only once, and the presampled buffer can be cached by the
+ * caller for repeated draws.  bp_composite_surface_affine_aa() is the fused
+ * fallback used when no scratch buffer fits the memory budget. */
+
+#define AA_MODE_PRESAMPLE 0
+#define AA_MODE_BLEND     1
+#define AA_MODE_FUSED     2
+
+typedef struct aa_band_task {
+    const bp_surface *src;
+    bp_surface *dst;
+    bp_mat m;                 /* destination pixel -> source texel */
+    const float *smask_lum;
+    float alpha;
+    bp_blend_mode bm;
+    float *pre;               /* straight RGBA + coverage alpha [y0,y1) x [x0,x1) */
+    int x0, x1, y0, y1, bw;
+    int wy0;                  /* top row of the presampled window (buffer origin) */
+    bool axis;                /* m.b and m.c are zero: rows can hoist sy */
+    int mode;
+} aa_band_task;
+
+static inline void aa_acc_to_straight(const float acc[4], float out[4]) {
+    float pa = acc[3] * (1.0f / 16.0f);
+    if (pa <= 1e-7f) {
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+    float inv = (1.0f / 16.0f) / pa;
+    out[0] = bp_clampf(acc[0] * inv, 0.0f, 1.0f);
+    out[1] = bp_clampf(acc[1] * inv, 0.0f, 1.0f);
+    out[2] = bp_clampf(acc[2] * inv, 0.0f, 1.0f);
+    out[3] = bp_clampf(pa, 0.0f, 1.0f);
+}
+
+/* Reference 4x4 sampler kept for the fused fallback when a row buffer cannot
+ * be allocated.  Works for arbitrary affine maps. */
+static void comp_affine_aa_row_ref(const bp_surface *src, bp_mat m, int py, int x0, int x1,
+                                   float *out) {
+    for (int px = x0; px < x1; px++) {
+        float acc[4] = {0, 0, 0, 0};
+        for (int syi = 0; syi < 4; syi++) {
+            double cy = (double)py + (syi + 0.5) * 0.25;
+            double sx_row = m.c * cy + m.e;
+            double sy_row = m.d * cy + m.f;
+            for (int sxi = 0; sxi < 4; sxi++) {
+                double cx = (double)px + (sxi + 0.5) * 0.25;
+                float s[4];
+                fetch_premul_bilinear(src, m.a * cx + sx_row, m.b * cx + sy_row, s);
+                acc[0] += s[0]; acc[1] += s[1]; acc[2] += s[2]; acc[3] += s[3];
+            }
+        }
+        aa_acc_to_straight(acc, out + (size_t)(px - x0) * 4u);
+    }
+}
+
+/* Axis-aligned sampler: the four sub-row source y coordinates are computed
+ * once per row instead of once per pixel and sub-sample. */
+static void aa_sample_row_axis(const bp_surface *src, bp_mat m, int py, int x0, int x1,
+                               float *out) {
+    size_t n = (size_t)(x1 - x0);
+    memset(out, 0, n * 4u * sizeof(float));
+    double bx[4];
+    for (int sxi = 0; sxi < 4; sxi++) bx[sxi] = m.e + m.a * (sxi + 0.5) * 0.25;
+    for (int syi = 0; syi < 4; syi++) {
+        double cy = (double)py + (syi + 0.5) * 0.25;
+        double sy = m.d * cy + m.f;
+        for (int px = x0; px < x1; px++) {
+            float *a = out + (size_t)(px - x0) * 4u;
+            double xbase = m.a * (double)px;
+            for (int sxi = 0; sxi < 4; sxi++) {
+                float s[4];
+                fetch_premul_bilinear(src, xbase + bx[sxi], sy, s);
+                a[0] += s[0]; a[1] += s[1]; a[2] += s[2]; a[3] += s[3];
+            }
+        }
+    }
+    for (size_t i = 0; i < n; i++) {
+        float acc[4];
+        memcpy(acc, out + i * 4u, sizeof(acc));
+        aa_acc_to_straight(acc, out + i * 4u);
+    }
+}
+
+static void aa_sample_row(const bp_surface *src, bp_mat m, int py, int x0, int x1,
+                          float *out, bool axis) {
+    if (axis) aa_sample_row_axis(src, m, py, x0, x1, out);
+    else comp_affine_aa_row_ref(src, m, py, x0, x1, out);
+}
+
+static inline void aa_blend_row(bp_surface *dst, const float *row, const float *smask_lum,
+                                float alpha, bp_blend_mode bm, int py, int x0, int x1) {
+    int dw = dst->w;
+    float *dst_rgba = dst->rgba;
+    uint8_t *dst_u8 = (!dst_rgba) ? dst->rgba8_direct : NULL;
+    size_t row_di = (size_t)py * (size_t)dw;
+    for (int px = x0; px < x1; px++) {
+        const float *s = row + (size_t)(px - x0) * 4u;
+        float pa = s[3];
+        if (pa <= 1e-7f) continue;
+        size_t di = row_di + (size_t)px;
+        float sa = bp_clampf(pa, 0.0f, 1.0f) * alpha;
+        if (smask_lum) sa *= bp_clampf(smask_lum[di], 0.0f, 1.0f);
+        if (sa <= 1e-7f) continue;
+        if (!dst->premul) {
+            if (dst_rgba) composite_straight_px(&dst_rgba[di * 4], s[0], s[1], s[2], sa, bm);
+            else composite_straight_px_u8(&dst_u8[di * 4], s[0], s[1], s[2], sa, bm);
+        } else {
+            bp_composite_pixel(dst, (int)di, s[0], s[1], s[2], sa, bm);
+        }
+    }
+}
+
+static void *aa_band_worker(void *arg) {
+    aa_band_task *t = (aa_band_task *)arg;
+    size_t stride = (size_t)t->bw * 4u;
+    if (t->mode == AA_MODE_PRESAMPLE) {
+        for (int py = t->y0; py < t->y1; py++)
+            aa_sample_row(t->src, t->m, py, t->x0, t->x1,
+                          t->pre + (size_t)(py - t->wy0) * stride, t->axis);
+        return NULL;
+    }
+    if (t->mode == AA_MODE_BLEND) {
+        for (int py = t->y0; py < t->y1; py++)
+            aa_blend_row(t->dst, t->pre + (size_t)(py - t->wy0) * stride,
+                         t->smask_lum, t->alpha, t->bm, py, t->x0, t->x1);
+        return NULL;
+    }
+    /* Fused fallback: one row scratch per worker. */
+    float *row = (float *)malloc(stride * sizeof(float));
+    if (!row) {
+        float chunk[64 * 4];
+        for (int py = t->y0; py < t->y1; py++) {
+            for (int cx = t->x0; cx < t->x1; cx += 64) {
+                int ce = cx + 64 < t->x1 ? cx + 64 : t->x1;
+                aa_sample_row(t->src, t->m, py, cx, ce, chunk, t->axis);
+                aa_blend_row(t->dst, chunk, t->smask_lum, t->alpha, t->bm, py, cx, ce);
+            }
+        }
+        return NULL;
+    }
+    for (int py = t->y0; py < t->y1; py++) {
+        aa_sample_row(t->src, t->m, py, t->x0, t->x1, row, t->axis);
+        aa_blend_row(t->dst, row, t->smask_lum, t->alpha, t->bm, py, t->x0, t->x1);
+    }
+    free(row);
+    return NULL;
+}
+
+static void aa_run_bands(aa_band_task *proto, int bw, int bh, int num_threads) {
+    int nt = num_threads > 1 ? num_threads : 1;
+    if (nt > bh) nt = bh;
+    if (bh < 64 || (size_t)bw * (size_t)bh < 65536) nt = 1;
+    if (nt > 64) nt = 64;
+    if (nt <= 1) {
+        (void)aa_band_worker(proto);
+        return;
+    }
+    aa_band_task tasks[64];
+    int y0 = proto->y0, y1 = proto->y1;
+    for (int i = 0; i < nt; i++) {
+        tasks[i] = *proto;
+        tasks[i].y0 = y0 + (int)((int64_t)(y1 - y0) * i / nt);
+        tasks[i].y1 = y0 + (int)((int64_t)(y1 - y0) * (i + 1) / nt);
+    }
+    bp_pool_run_range(nt, aa_band_worker, tasks, sizeof(tasks[0]));
+}
+
+static inline bool aa_is_axis_aligned(bp_mat m) {
+    return fabs(m.b) < 1e-12 && fabs(m.c) < 1e-12;
+}
+
+bool bp_aa_window(const bp_surface *dst, int src_w, int src_h, bp_mat src_to_dst,
+                  bp_mat *dst_to_src_out, int win[4]) {
+    if (!dst || !win || src_w <= 0 || src_h <= 0 || dst->w <= 0 || dst->h <= 0) return false;
+    bp_mat d2s;
+    if (!bp_mat_invert(src_to_dst, &d2s)) return false;
+    double corners[4][2] = {{0.0, 0.0}, {(double)src_w, 0.0}, {0.0, (double)src_h},
+                            {(double)src_w, (double)src_h}};
+    double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+    for (int i = 0; i < 4; i++) {
+        double dx, dy;
+        bp_mat_apply(src_to_dst, corners[i][0], corners[i][1], &dx, &dy);
+        if (dx < minx) minx = dx;
+        if (dx > maxx) maxx = dx;
+        if (dy < miny) miny = dy;
+        if (dy > maxy) maxy = dy;
+    }
+    int x0 = (int)floor(minx) - 1, y0 = (int)floor(miny) - 1;
+    int x1 = (int)ceil(maxx) + 1, y1 = (int)ceil(maxy) + 1;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > dst->w) x1 = dst->w;
+    if (y1 > dst->h) y1 = dst->h;
+    if (x0 >= x1 || y0 >= y1) return false;
+    win[0] = x0; win[1] = y0; win[2] = x1; win[3] = y1;
+    if (dst_to_src_out) *dst_to_src_out = d2s;
+    return true;
+}
+
+/* Presample the destination window into a page-resolution buffer of straight
+ * RGBA with coverage in alpha.  Returns NULL when the window is empty, the
+ * buffer would exceed scratch_limit bytes, or allocation fails. */
+float *bp_aa_presample_window(bp_surface *dst, const bp_surface *src, bp_mat src_to_dst,
+                              const int win[4], size_t scratch_limit, int num_threads) {
+    if (!dst || !src || (!dst->rgba && !dst->rgba8_direct) ||
+        (!src->rgba && !src->rgba8_direct) || src->w <= 0 || src->h <= 0) return NULL;
+    int x0 = win[0], y0 = win[1], x1 = win[2], y1 = win[3];
+    if (x0 < 0 || y0 < 0 || x1 > dst->w || y1 > dst->h || x0 >= x1 || y0 >= y1) return NULL;
+    bp_mat d2s;
+    if (!bp_mat_invert(src_to_dst, &d2s)) return NULL;
+    int bw = x1 - x0, bh = y1 - y0;
+    size_t bytes = (size_t)bw * (size_t)bh * 4u * sizeof(float);
+    if (scratch_limit && bytes > scratch_limit) return NULL;
+    if (src->sbatch) bp_surface_flush_sbatch((bp_surface *)(uintptr_t)src, num_threads);
+    float *pre = (float *)malloc(bytes);
+    if (!pre) return NULL;
+    aa_band_task t;
+    memset(&t, 0, sizeof(t));
+    t.src = src; t.m = d2s; t.pre = pre;
+    t.x0 = x0; t.x1 = x1; t.y0 = y0; t.y1 = y1; t.wy0 = y0; t.bw = bw;
+    t.axis = aa_is_axis_aligned(d2s);
+    t.mode = AA_MODE_PRESAMPLE;
+    aa_run_bands(&t, bw, bh, num_threads);
+    return pre;
+}
+
+void bp_aa_blend_window(bp_surface *dst, const float *pre, const int win[4],
+                        const float *smask_lum, float alpha, bp_blend_mode bm, int num_threads) {
+    if (!dst || !pre || alpha <= 1e-7f) return;
+    int x0 = win[0], y0 = win[1], x1 = win[2], y1 = win[3];
+    if (x0 < 0 || y0 < 0 || x1 > dst->w || y1 > dst->h || x0 >= x1 || y0 >= y1) return;
+    bp_surface_ensure_bg(dst);
+    if (dst->sbatch) bp_surface_flush_sbatch(dst, num_threads);
+    int bw = x1 - x0, bh = y1 - y0;
+    aa_band_task t;
+    memset(&t, 0, sizeof(t));
+    t.dst = dst; t.pre = (float *)(uintptr_t)pre; t.smask_lum = smask_lum;
+    t.alpha = alpha; t.bm = bm;
+    t.x0 = x0; t.x1 = x1; t.y0 = y0; t.y1 = y1; t.wy0 = y0; t.bw = bw;
+    t.mode = AA_MODE_BLEND;
+    aa_run_bands(&t, bw, bh, num_threads);
+}
+
 static void comp_affine_loop(bp_surface *dst, const bp_surface *src,
                              bp_mat m, const float *smask_lum,
                              float alpha, bp_blend_mode bm,
@@ -1634,6 +1944,31 @@ static void *comp_affine_worker(void *arg) {
     comp_affine_loop(dst, src, m, smask, alpha, bm, t->x0, t->x1, t->y0, t->y1,
                      src_premul, dst_premul, has_smask);
     return NULL;
+}
+
+/* Fused 4x4 supersampling + blend with no page-sized scratch buffer. */
+void bp_composite_surface_affine_aa(bp_surface *dst, const bp_surface *src,
+                                    bp_mat src_to_dst, const float *smask_lum,
+                                    float alpha, bp_blend_mode bm, int num_threads) {
+    if (!dst || !src || (!dst->rgba && !dst->rgba8_direct) || (!src->rgba && !src->rgba8_direct) ||
+        src->w <= 0 || src->h <= 0 || dst->w <= 0 || dst->h <= 0 || alpha <= 1e-7f) {
+        return;
+    }
+    bp_surface_ensure_bg(dst);
+    if (dst->sbatch) bp_surface_flush_sbatch(dst, num_threads);
+    if (src->sbatch) bp_surface_flush_sbatch((bp_surface *)(uintptr_t)src, num_threads);
+    bp_mat d2s;
+    int win[4];
+    if (!bp_aa_window(dst, src->w, src->h, src_to_dst, &d2s, win)) return;
+    int bw = win[2] - win[0], bh = win[3] - win[1];
+    aa_band_task t;
+    memset(&t, 0, sizeof(t));
+    t.src = src; t.dst = dst; t.m = d2s; t.smask_lum = smask_lum;
+    t.alpha = alpha; t.bm = bm;
+    t.x0 = win[0]; t.x1 = win[2]; t.y0 = win[1]; t.y1 = win[3]; t.wy0 = win[1]; t.bw = bw;
+    t.axis = aa_is_axis_aligned(d2s);
+    t.mode = AA_MODE_FUSED;
+    aa_run_bands(&t, bw, bh, num_threads);
 }
 
 void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
@@ -4136,6 +4471,7 @@ typedef struct bp_clip_aa {
     float *sum;          /* 3 floats per pixel: sum of frozen sample colours */
     uint8_t *bare;       /* per pixel: samples retired with nothing painted under them */
     int *lo, *hi;        /* rows that still have at least one live sample */
+    uint8_t *rowstate;   /* per row: 0 pristine, 1 ledgered, 2 pristine row dropped whole */
     float color[3];      /* last paint applied to the live samples */
     bool have_color;
 } bp_clip_aa;
@@ -4151,8 +4487,10 @@ bp_clip_aa *bp_clip_aa_create(int w, int h) {
     aa->bare = (uint8_t *)calloc(n, sizeof(*aa->bare));
     aa->lo = (int *)malloc((size_t)h * sizeof(*aa->lo));
     aa->hi = (int *)malloc((size_t)h * sizeof(*aa->hi));
-    if (!aa->bits || !aa->sum || !aa->bare || !aa->lo || !aa->hi) {
+    aa->rowstate = (uint8_t *)calloc((size_t)h, sizeof(*aa->rowstate));
+    if (!aa->bits || !aa->sum || !aa->bare || !aa->lo || !aa->hi || !aa->rowstate) {
         free(aa->bits); free(aa->sum); free(aa->bare); free(aa->lo); free(aa->hi);
+        free(aa->rowstate);
         free(aa);
         return NULL;
     }
@@ -4164,6 +4502,7 @@ bp_clip_aa *bp_clip_aa_create(int w, int h) {
 void bp_clip_aa_destroy(bp_clip_aa *aa) {
     if (!aa) return;
     free(aa->bits); free(aa->sum); free(aa->bare); free(aa->lo); free(aa->hi);
+    free(aa->rowstate);
     free(aa);
 }
 
@@ -4177,38 +4516,53 @@ void bp_clip_aa_set_color(bp_clip_aa *aa, const float color[3]) {
 
 static void bp_clip_aa_apply_color(bp_clip_aa *aa, bp_surface *surf, const float color[3]) {
     if (!aa || !surf || !surf->rgba8_direct) return;
-    size_t n = (size_t)surf->w * (size_t)surf->h;
+    int w = aa->w, h = aa->h;
     uint8_t *dst = surf->rgba8_direct;
-    for (size_t i = 0; i < n; i++) {
-        int cnt = __builtin_popcount((unsigned)aa->bits[i]);
-        const float *s = aa->sum + i * 3u;
-        int bare = aa->bare[i];
-        /* Samples retired before anything painted the transparent page canvas
-         * carry no colour and no coverage.  Every other retired sample is
-         * opaque, even when its frozen colour is black and its colour sum is
-         * zero, so coverage is decided by the retirement ledger and never by
-         * the sum.  Live samples plus opaque retired samples make the pixel;
-         * a pixel with only bare retired samples stays untouched. */
-        int opaque = 16 - bare;
-        if (opaque <= 0) continue;
-        if (bare == 0) {
-            float r = (s[0] + (float)cnt * color[0]) * (1.0f / 16.0f);
-            float g = (s[1] + (float)cnt * color[1]) * (1.0f / 16.0f);
-            float b = (s[2] + (float)cnt * color[2]) * (1.0f / 16.0f);
+    const uint8_t *rs = aa->rowstate;
+    for (int y = 0; y < h; y++) {
+        size_t rowbase = (size_t)y * (size_t)w;
+        if (rs[y] == 2) {
+            /* Row dropped from the clip while its ledger was still empty: all
+             * 16 samples were retired at the pixel's own colour (or bare over
+             * a transparent canvas), so opaque pixels only settle their alpha
+             * and transparent ones stay untouched. */
+            for (int x = 0; x < w; x++) {
+                uint8_t *p = dst + (rowbase + (size_t)x) * 4u;
+                if (p[3] != 0u) p[3] = 255u;
+            }
+            continue;
+        }
+        for (size_t i = rowbase; i < rowbase + (size_t)w; i++) {
+            int cnt = __builtin_popcount((unsigned)aa->bits[i]);
+            const float *s = aa->sum + i * 3u;
+            int bare = aa->bare[i];
+            /* Samples retired before anything painted the transparent page canvas
+             * carry no colour and no coverage.  Every other retired sample is
+             * opaque, even when its frozen colour is black and its colour sum is
+             * zero, so coverage is decided by the retirement ledger and never by
+             * the sum.  Live samples plus opaque retired samples make the pixel;
+             * a pixel with only bare retired samples stays untouched. */
+            int opaque = 16 - bare;
+            if (opaque <= 0) continue;
+            if (bare == 0) {
+                float r = (s[0] + (float)cnt * color[0]) * (1.0f / 16.0f);
+                float g = (s[1] + (float)cnt * color[1]) * (1.0f / 16.0f);
+                float b = (s[2] + (float)cnt * color[2]) * (1.0f / 16.0f);
+                dst[i * 4u + 0u] = bp_f32_to_u8(r);
+                dst[i * 4u + 1u] = bp_f32_to_u8(g);
+                dst[i * 4u + 2u] = bp_f32_to_u8(b);
+                dst[i * 4u + 3u] = 255u;
+                continue;
+            }
+            float inv = 1.0f / (float)opaque;
+            float r = (s[0] + (float)cnt * color[0]) * inv;
+            float g = (s[1] + (float)cnt * color[1]) * inv;
+            float b = (s[2] + (float)cnt * color[2]) * inv;
             dst[i * 4u + 0u] = bp_f32_to_u8(r);
             dst[i * 4u + 1u] = bp_f32_to_u8(g);
             dst[i * 4u + 2u] = bp_f32_to_u8(b);
-            dst[i * 4u + 3u] = 255u;
-            continue;
+            dst[i * 4u + 3u] = (uint8_t)(opaque * 16);
         }
-        float inv = 1.0f / (float)opaque;
-        float r = (s[0] + (float)cnt * color[0]) * inv;
-        float g = (s[1] + (float)cnt * color[1]) * inv;
-        float b = (s[2] + (float)cnt * color[2]) * inv;
-        dst[i * 4u + 0u] = bp_f32_to_u8(r);
-        dst[i * 4u + 1u] = bp_f32_to_u8(g);
-        dst[i * 4u + 2u] = bp_f32_to_u8(b);
-        dst[i * 4u + 3u] = (uint8_t)(opaque * 16);
     }
 }
 
@@ -4534,8 +4888,20 @@ bool bp_clip_aa_shrink(const bp_path *path, bp_mat ctm, bool even_odd,
     int scan1 = aa->ay1 < y1 ? aa->ay1 : y1;
     if (scan0 > scan1) scan0 = scan1;
     bool ok = true;
-    for (int y = aa->ay0; y < scan0; y++) aa_clear_row(aa, surf, w, y);
-    for (int y = scan1; y < aa->ay1; y++) aa_clear_row(aa, surf, w, y);
+    /* Pristine rows dropped outside the path band need no ledger: their 16
+     * samples would only freeze the surface's own colour, which apply_color
+     * reproduces from row state 2.  Rows inside the band are ledgered as
+     * usual (state 1); touched rows keep the full per-pixel accounting. */
+    uint8_t *rs = aa->rowstate;
+    for (int y = aa->ay0; y < scan0; y++) {
+        if (rs[y] == 0) { rs[y] = 2; aa->lo[y] = aa->hi[y] = 0; }
+        else aa_clear_row(aa, surf, w, y);
+    }
+    for (int y = scan1; y < aa->ay1; y++) {
+        if (rs[y] == 0) { rs[y] = 2; aa->lo[y] = aa->hi[y] = 0; }
+        else aa_clear_row(aa, surf, w, y);
+    }
+    for (int y = scan0; y < scan1; y++) if (rs[y] == 0) rs[y] = 1;
     if (scan0 < scan1) {
         int active[16], n = 0, ei = 0;
         while (ei < ne && edges[ei].ymin < (float)scan0) {
@@ -4832,15 +5198,23 @@ bool bp_clip_aa_shrink_rows(const bp_path *path, bp_mat ctm, bool even_odd,
     if (scan0 > scan1) scan0 = scan1;
     bp_clip_row *dirty = rows + h;
     int ndirty = 0;
-    /* Outside the path's vertical band both states shrink to empty. */
+    /* Outside the path's vertical band both states shrink to empty.  A row
+     * still pristine here (no sample retired, no binary step taken yet) only
+     * gets its extent dropped: apply_color treats row state 2 as the snapshot
+     * its empty ledger would have held, without touching the 20 bytes a pixel
+     * the ledger would fill in.  Rows in the band are ledgered as usual. */
+    uint8_t *rs = aa->rowstate;
     for (int y = aa->ay0; y < scan0; y++) {
-        if (aa->lo[y] < aa->hi[y]) aa_clear_row(aa, surf, w, y);
+        if (rs[y] == 0) { rs[y] = 2; aa->lo[y] = aa->hi[y] = 0; }
+        else if (aa->lo[y] < aa->hi[y]) aa_clear_row(aa, surf, w, y);
         if (rows[y].lo < rows[y].hi) stage_binary_row(rows, dirty, &ndirty, y, rows[y].lo, rows[y].lo);
     }
     for (int y = scan1; y < aa->ay1; y++) {
-        if (aa->lo[y] < aa->hi[y]) aa_clear_row(aa, surf, w, y);
+        if (rs[y] == 0) { rs[y] = 2; aa->lo[y] = aa->hi[y] = 0; }
+        else if (aa->lo[y] < aa->hi[y]) aa_clear_row(aa, surf, w, y);
         if (rows[y].lo < rows[y].hi) stage_binary_row(rows, dirty, &ndirty, y, rows[y].lo, rows[y].lo);
     }
+    for (int y = scan0; y < scan1; y++) if (rs[y] == 0) rs[y] = 1;
     bool ok = true;
     if (scan0 < scan1) {
         int active[16], n = 0, ei = 0;
@@ -6023,7 +6397,7 @@ static void bp_sbatch_raster_item_tile(float * restrict tile, int w, int ty0, in
     const bool hard_butt = (line_cap == 0 && half_w >= 1.0 && len2 >= 1e-18);
 
     if (!hard_butt) {
-        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, 0u, 0, false};
+        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, 0u, 0, false, false};
         bp_pt s0 = {p0.x, p0.y - (double)ty0};
         bp_pt s1 = {p1.x, p1.y - (double)ty0};
         raster_aa_segment(&tsurf, NULL, NULL, 0, 0, 0, s0, s1, half_w, line_cap,
@@ -6157,7 +6531,7 @@ static void bp_sbatch_raster_item_tile(float * restrict tile, int w, int ty0, in
             }
         }
     } else {
-        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, 0u, 0, false};
+        bp_surface tsurf = {w, ty1 - ty0, tile, false, NULL, NULL, 0, true, NULL, 1, 0u, 0, false, false};
         bp_pt s0 = {p0.x, p0.y - (double)ty0};
         bp_pt s1 = {p1.x, p1.y - (double)ty0};
         raster_aa_segment(&tsurf, NULL, NULL, 0, 0, 0, s0, s1, half_w, line_cap,
@@ -7476,13 +7850,17 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
                        bp_mat text_to_dev, double font_size,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf,
-                       double *advance_out) {
+                       double *advance_out, bool floor_baseline) {
     if (advance_out) *advance_out = 0.0;
     if (!fc || !bytes || len == 0 || font_size <= 0.0) return;
     bp_surface_ensure_bg(surf);
 
     int font_id = select_font_id(fc, base_font);
     if (font_id < 0) return;
+    /* The monospace substitute is taller than Courier; rounding its baseline
+     * to nearest already matches Poppler better than flooring it. */
+    if (font_id == BP_FONT_MONO || font_id == BP_FONT_MONO_BOLD)
+        floor_baseline = false;
     bp_font_face *face = &fc->faces[font_id];
 
     bool utf16be = (len >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF);
@@ -7616,7 +7994,9 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
         if (bmp && gw > 0 && gh > 0) {
             if (upright_axis_aligned) {
                 int dst_x0 = (int)llround(gx_dev) + xoff;
-                int dst_y0 = (int)llround(gy_dev) + yoff;
+                /* Poppler anchors substitute glyphs at floor(baseline); rounding
+                 * to nearest dropped most upright text one pixel below it. */
+                int dst_y0 = (int)(floor_baseline ? floor(gy_dev) : llround(gy_dev)) + yoff;
                 int cx0 = dst_x0 < 0 ? 0 : dst_x0;
                 int cy0 = dst_y0 < 0 ? 0 : dst_y0;
                 int cx1 = (dst_x0 + gw) > surf->w ? surf->w : (dst_x0 + gw);

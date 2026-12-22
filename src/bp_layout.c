@@ -3211,9 +3211,13 @@ static int bp_dh_continuation(const DhSpan *d, int n, int k, double left) {
         bp_dh_line_extent(d, n, j, &jx0, &jx1);
         (void)jx0;
         double score = 1e300;
-        /* A: original alignment to the run's left edge */
+        /* A: original alignment to the run's left edge.  Only a run that
+         * starts at the visual line's left margin may round 0.1 h to the
+         * right; a right-margin or column run must not pair straight down. */
         double dx = fabs(x - left);
-        if (dx <= BP_DH_COL_TOL * hk + BP_LG_GAP_EPS && x <= cx + BP_LG_GAP_EPS) score = dx;
+        double right_tol = run_is_only ? 0.1 * hk : 0.0;
+        if (dx <= BP_DH_COL_TOL * hk + BP_LG_GAP_EPS &&
+            x <= cx + right_tol + BP_LG_GAP_EPS) score = dx;
         /* B1: small right rounding offset, carrier line polluted on its left */
         double ddx = x - cx;
         if (newok && first && left < cx - BP_LG_GAP_EPS &&

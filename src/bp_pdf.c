@@ -2664,6 +2664,13 @@ void bp_trim_caches(bp_doc *doc) {
     }
     doc->form_cache_len = 0;
     doc->form_cache_bytes = 0;
+    for (int i = 0; i < doc->aa_cache_len; i++) {
+        free(doc->aa_cache[i].rgba);
+    }
+    doc->aa_cache_len = 0;
+    doc->aa_cache_bytes = 0;
+    doc->aa_seen_len = 0;
+    doc->aa_seen_next = 0;
     for (int i = 0; i < doc->sh_cache_len; i++) {
         free(doc->sh_cache[i].rgba);
     }
@@ -2736,6 +2743,11 @@ void bp_close(bp_doc *doc) {
         free(doc->form_cache[i].rgba);
     }
     free(doc->form_cache);
+
+    for (int i = 0; i < doc->aa_cache_len; i++) {
+        free(doc->aa_cache[i].rgba);
+    }
+    free(doc->aa_cache);
 
     for (int i = 0; i < doc->sh_cache_len; i++) {
         free(doc->sh_cache[i].rgba);

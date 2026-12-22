@@ -850,6 +850,168 @@ static bool bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *for
                                  const float *eff_lum, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int num_threads, int depth);
 
+/* ==================== Supersampled transparency-group policy ==================== */
+
+/* A transparency group painted straight onto the page is rasterised into a
+ * texture at 3x or 4x the destination size and composited with a 4x4 coverage
+ * grid (16 samples per output pixel).  The texture is by far the largest
+ * object of the path, so its size adapts to three limits:
+ *   - work/latency: the 4x tier is only used while the texture stays small
+ *     (<= 5M texels, 20 MB RGBA8); larger groups drop to the 3x tier (<= 12M
+ *     texels) and, for very large groups, to 2x (<= 24M texels);
+ *   - memory: the texture must fit in min(64 MiB, mem_budget/8), so a tight
+ *     budget lowers the tier or skips supersampling instead of over-allocating;
+ *   - dimensions: exact ceil(scale * edge) sizes (no power-of-two rounding, so
+ *     a 533 px edge costs 2130 px, not 4096 px) capped at 8192 px.
+ * Pages that are too large for even the 2x tier use the ordinary form path. */
+#define BP_AA_TEXEL_LIMIT_4X 5000000.0
+#define BP_AA_TEXEL_LIMIT_3X 12000000.0
+#define BP_AA_TEXEL_LIMIT_2X 24000000.0
+#define BP_AA_TEX_CAP_BYTES (64u * 1024u * 1024u)
+#define BP_AA_TEX_MAX_DIM 8192
+#define BP_AA_SCRATCH_CAP_BYTES (32u * 1024u * 1024u)
+#define BP_AA_CACHE_CAP_BYTES (32u * 1024u * 1024u)
+
+static size_t bp_aa_budget_share(const bp_doc *doc, size_t cap, unsigned divisor) {
+    size_t budget = cap;
+    if (doc && doc->mem_budget_bytes > 0) {
+        size_t share = doc->mem_budget_bytes / (size_t)divisor;
+        if (share < budget) budget = share;
+    }
+    return budget;
+}
+
+static int bp_aa_choose_scale(const bp_doc *doc, double ew, double eh, int *cw_out, int *ch_out) {
+    if (!doc || !cw_out || !ch_out || !(ew > 0.0) || !(eh > 0.0)) return 0;
+    double area = ew * eh;
+    if (!(area > 0.0) || area > 1e12) return 0;
+    size_t budget = bp_aa_budget_share(doc, BP_AA_TEX_CAP_BYTES, 8u);
+    static const int scales[3] = {4, 3, 2};
+    static const double limits[3] = {BP_AA_TEXEL_LIMIT_4X, BP_AA_TEXEL_LIMIT_3X, BP_AA_TEXEL_LIMIT_2X};
+    for (int k = 0; k < 3; k++) {
+        int s = scales[k];
+        if (area * (double)(s * s) > limits[k]) continue;
+        double few = ew * (double)s, feh = eh * (double)s;
+        if (few > (double)BP_AA_TEX_MAX_DIM || feh > (double)BP_AA_TEX_MAX_DIM) continue;
+        int cw = (int)ceil(few), ch = (int)ceil(feh);
+        if (cw < 1) cw = 1;
+        if (ch < 1) ch = 1;
+        size_t bytes = (size_t)cw * (size_t)ch * 4u;
+        if (bytes > budget) continue;
+        *cw_out = cw;
+        *ch_out = ch;
+        return s;
+    }
+    return 0;
+}
+
+/* ---- Adaptive cache of presampled AA windows ---------------------------------
+ * Key: form object, texture size, tier, src_to_dst matrix and destination window.
+ * Policy: a first draw only records the cheap key (no pixel memory is kept).
+ * When the same key is seen again the presampled buffer is admitted; it is kept
+ * if it fits in min(32 MiB, mem_budget/16), evicting oldest entries otherwise.
+ * A later draw with the same key blends the cached buffer directly, skipping
+ * both the supersized texture render and the 4x4 sampling. */
+static size_t bp_aa_cache_limit(const bp_doc *doc) {
+    return bp_aa_budget_share(doc, BP_AA_CACHE_CAP_BYTES, 16u);
+}
+
+static bool bp_aa_key_equal(int obj_num, int src_w, int src_h, int tex_scale, bp_mat m,
+                            const int win[4], int e_obj, int e_w, int e_h, int e_scale,
+                            const double e_m[6], int ex0, int ey0, int ex1, int ey1) {
+    return obj_num == e_obj && src_w == e_w && src_h == e_h && tex_scale == e_scale &&
+           win[0] == ex0 && win[1] == ey0 && win[2] == ex1 && win[3] == ey1 &&
+           memcmp(&m, e_m, sizeof(double) * 6u) == 0;
+}
+
+static float *bp_aa_cache_lookup(bp_doc *doc, int obj_num, int src_w, int src_h, int tex_scale,
+                                 bp_mat src_to_dst, const int win[4]) {
+    if (!doc || obj_num <= 0) return NULL;
+    float *hit = NULL;
+    pthread_mutex_lock(&doc->cache_mu);
+    for (int i = 0; i < doc->aa_cache_len; i++) {
+        bp_aa_cache_entry *e = &doc->aa_cache[i];
+        if (bp_aa_key_equal(obj_num, src_w, src_h, tex_scale, src_to_dst, win,
+                            e->obj_num, e->src_w, e->src_h, e->tex_scale, e->m,
+                            e->x0, e->y0, e->x1, e->y1)) {
+            hit = e->rgba;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    return hit;
+}
+
+/* Takes ownership of pre (always freed or cached). */
+static void bp_aa_cache_consider(bp_doc *doc, int obj_num, int src_w, int src_h, int tex_scale,
+                                 bp_mat src_to_dst, const int win[4], float *pre) {
+    if (!doc || obj_num <= 0 || !pre) {
+        free(pre);
+        return;
+    }
+    size_t bytes = (size_t)(win[2] - win[0]) * (size_t)(win[3] - win[1]) * 4u * sizeof(float);
+    size_t limit = bp_aa_cache_limit(doc);
+    if (bytes == 0 || bytes > limit) {
+        free(pre);
+        return;
+    }
+    pthread_mutex_lock(&doc->cache_mu);
+    int seen = -1;
+    for (int i = 0; i < doc->aa_seen_len; i++) {
+        bp_aa_seen_key *k = &doc->aa_seen[i];
+        if (bp_aa_key_equal(obj_num, src_w, src_h, tex_scale, src_to_dst, win,
+                            k->obj_num, k->src_w, k->src_h, k->tex_scale, k->m,
+                            k->x0, k->y0, k->x1, k->y1)) {
+            seen = i;
+            break;
+        }
+    }
+    if (seen < 0) {
+        /* First sighting: remember the key only, keep no pixels. */
+        int slot;
+        if (doc->aa_seen_len < BP_AA_SEEN_SLOTS) slot = doc->aa_seen_len++;
+        else { slot = doc->aa_seen_next; doc->aa_seen_next = (doc->aa_seen_next + 1) % BP_AA_SEEN_SLOTS; }
+        bp_aa_seen_key *k = &doc->aa_seen[slot];
+        k->obj_num = obj_num; k->src_w = src_w; k->src_h = src_h; k->tex_scale = tex_scale;
+        k->x0 = win[0]; k->y0 = win[1]; k->x1 = win[2]; k->y1 = win[3];
+        memcpy(k->m, &src_to_dst, sizeof(double) * 6u);
+        pthread_mutex_unlock(&doc->cache_mu);
+        free(pre);
+        return;
+    }
+    doc->aa_seen[seen] = doc->aa_seen[doc->aa_seen_len - 1];
+    doc->aa_seen_len--;
+    /* Second sighting: admit, evicting oldest entries to stay inside the limit. */
+    while (doc->aa_cache_len > 0 && doc->aa_cache_bytes + bytes > limit) {
+        size_t ev_b = (size_t)(doc->aa_cache[0].x1 - doc->aa_cache[0].x0) *
+                      (size_t)(doc->aa_cache[0].y1 - doc->aa_cache[0].y0) * 4u * sizeof(float);
+        free(doc->aa_cache[0].rgba);
+        doc->aa_cache_bytes = (doc->aa_cache_bytes > ev_b) ? (doc->aa_cache_bytes - ev_b) : 0u;
+        memmove(&doc->aa_cache[0], &doc->aa_cache[1],
+                (size_t)(doc->aa_cache_len - 1) * sizeof(bp_aa_cache_entry));
+        doc->aa_cache_len--;
+    }
+    if (doc->aa_cache_len >= doc->aa_cache_cap) {
+        int new_cap = doc->aa_cache_cap ? doc->aa_cache_cap * 2 : 4;
+        bp_aa_cache_entry *na = (bp_aa_cache_entry *)realloc(
+            doc->aa_cache, (size_t)new_cap * sizeof(bp_aa_cache_entry));
+        if (!na) {
+            pthread_mutex_unlock(&doc->cache_mu);
+            free(pre);
+            return;
+        }
+        doc->aa_cache = na;
+        doc->aa_cache_cap = new_cap;
+    }
+    bp_aa_cache_entry *e = &doc->aa_cache[doc->aa_cache_len++];
+    e->obj_num = obj_num; e->src_w = src_w; e->src_h = src_h; e->tex_scale = tex_scale;
+    e->x0 = win[0]; e->y0 = win[1]; e->x1 = win[2]; e->y1 = win[3];
+    memcpy(e->m, &src_to_dst, sizeof(double) * 6u);
+    e->rgba = pre;
+    doc->aa_cache_bytes += bytes;
+    pthread_mutex_unlock(&doc->cache_mu);
+}
+
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
                                       const float *smask_lum, const uint8_t *clip_mask,
@@ -996,7 +1158,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             size_t sz = (size_t)tw * (size_t)th * 4u;
             uint8_t *tmp_rgba = (uint8_t *)calloc(sz, 1u);
             if (tmp_rgba) {
-                bp_surface tmp = {tw, th, NULL, false, tmp_rgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+                bp_surface tmp = {tw, th, NULL, false, tmp_rgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
                 bp_mat sub_ctm = form_ctm;
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
@@ -1015,28 +1177,39 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         return;
     }
 
-    /* Quantize cache size (cw, ch) preserving aspect ratio, >= 64 on major axis */
-    int cw, ch;
-    if (fabs(edge_w - (double)surf->w) <= 1.5 && fabs(edge_h - (double)surf->h) <= 1.5) {
-        cw = surf->w;
-        ch = surf->h;
-    } else {
-        double major = edge_w >= edge_h ? edge_w : edge_h;
-        int B;
-        if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 96u * 1024u * 1024u && major > 512.0) {
-            B = (int)ceil(major);
+    /* Transparency groups painted straight onto the page are supersampled with
+     * a 4x4 coverage grid; bp_aa_choose_scale() picks the texture tier (exact
+     * dimensions, work and memory caps). Nested groups inherit the scale
+     * through form_ctm and keep ordinary bucket sizes, so only the outermost
+     * group uses the larger texture. */
+    int cw = 0, ch = 0;
+    int aa_scale = 0;
+    if (surf->page_target && is_group) {
+        aa_scale = bp_aa_choose_scale(doc, edge_w, edge_h, &cw, &ch);
+    }
+    if (aa_scale == 0) {
+        if (fabs(edge_w - (double)surf->w) <= 1.5 && fabs(edge_h - (double)surf->h) <= 1.5) {
+            cw = surf->w;
+            ch = surf->h;
+        } else {
+            double major = edge_w >= edge_h ? edge_w : edge_h;
+            int B;
+            if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 96u * 1024u * 1024u && major > 512.0) {
+                B = (int)ceil(major);
+                if (B > max_dim) B = max_dim;
+            } else {
+                B = bp_quantize_bucket(major, max_dim);
+            }
             if (B > max_dim) B = max_dim;
-        } else {
-            B = bp_quantize_bucket(major, max_dim);
-        }
-        if (edge_w >= edge_h) {
-            cw = B;
-            ch = (int)(B * (edge_h / edge_w) + 0.5);
-            if (ch < 1) ch = 1;
-        } else {
-            ch = B;
-            cw = (int)(B * (edge_w / edge_h) + 0.5);
-            if (cw < 1) cw = 1;
+            if (edge_w >= edge_h) {
+                cw = B;
+                ch = (int)(B * (edge_h / edge_w) + 0.5);
+                if (ch < 1) ch = 1;
+            } else {
+                ch = B;
+                cw = (int)(B * (edge_w / edge_h) + 0.5);
+                if (cw < 1) cw = 1;
+            }
         }
     }
 
@@ -1058,6 +1231,23 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     bool owns_u8 = false;
     bool is_premul = true;
 
+    int aa_win[4];
+    bp_mat aa_d2s;
+    bool aa_have_win = false;
+    if (aa_scale > 0 && surf->page_target) {
+        if (bp_aa_window(surf, cw, ch, src_to_dst, &aa_d2s, aa_win)) {
+            aa_have_win = true;
+            if (allow_cache && obj_num > 0) {
+                float *aa_hit = bp_aa_cache_lookup(doc, obj_num, cw, ch, aa_scale, src_to_dst, aa_win);
+                if (aa_hit) {
+                    bp_aa_blend_window(surf, aa_hit, aa_win, eff_lum, alpha, bm, num_threads);
+                    free(combined_lum);
+                    return;
+                }
+            }
+        }
+    }
+
     if (!cached_u8) {
         size_t fpx = (size_t)cw * (size_t)ch;
         size_t u8_bytes = fpx * 4u;
@@ -1066,7 +1256,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             free(combined_lum);
             return;
         }
-        bp_surface fsurf = {cw, ch, NULL, false, frgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+        bp_surface fsurf = {cw, ch, NULL, false, frgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
         bp_mat f_base = {
             (double)cw / bw, 0.0,
             0.0, -(double)ch / bh,
@@ -1096,8 +1286,22 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         }
     }
 
-    bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, NULL, 0, false, NULL, 1, 0u, 0, false};
-    if (is_identity) {
+    bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+    if (aa_scale > 0 && aa_have_win) {
+        size_t scratch_budget = bp_aa_budget_share(doc, BP_AA_SCRATCH_CAP_BYTES, 16u);
+        float *aa_pre = bp_aa_presample_window(surf, &cached_surf, src_to_dst, aa_win,
+                                               scratch_budget, num_threads);
+        if (aa_pre) {
+            bp_aa_blend_window(surf, aa_pre, aa_win, eff_lum, alpha, bm, num_threads);
+            if (allow_cache && obj_num > 0)
+                bp_aa_cache_consider(doc, obj_num, cw, ch, aa_scale, src_to_dst, aa_win, aa_pre);
+            else
+                free(aa_pre);
+        } else {
+            /* No scratch budget or allocation failure: fused sampling + blend. */
+            bp_composite_surface_affine_aa(surf, &cached_surf, src_to_dst, eff_lum, alpha, bm, num_threads);
+        }
+    } else if (is_identity) {
         bp_composite_surface(surf, &cached_surf, eff_lum, alpha, bm, num_threads);
     } else {
         bp_composite_surface_affine(surf, &cached_surf, src_to_dst, eff_lum, alpha, bm, num_threads);
@@ -1310,7 +1514,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                     if (!lum) {
                         uint8_t *mrgba = (uint8_t *)calloc(npx * 4u, 1u);
                         if (!mrgba) { free(fdata); return NULL; }
-                        bp_surface msurf = {w, h, NULL, false, mrgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+                        bp_surface msurf = {w, h, NULL, false, mrgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
                         if (fdata && flen > 0) {
                             bp_exec_content_stream(doc, arena, fdata, flen, fres,
                                                    form_ctm, &msurf, num_threads, depth + 2);
@@ -1365,7 +1569,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             }
             bp_mat bctm = smask_ctm;
             bctm.f -= (double)by0;
-            bp_surface msurf = {w, bh, NULL, false, mrgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+            bp_surface msurf = {w, bh, NULL, false, mrgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
             bp_render_form_xobject_ex(doc, arena, g_stm, parent_res, bctm,
                                       NULL, NULL, 1.0f, BP_BM_NORMAL, &msurf, num_threads, depth + 1,
                                       bpx <= 256u * 256u);
@@ -1454,7 +1658,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                 owns = true;
             }
         }
-        bp_surface ts = {surf->w, surf->h, NULL, false, cached, NULL, 0, false, NULL, 1, 0u, 0, false};
+        bp_surface ts = {surf->w, surf->h, NULL, false, cached, NULL, 0, false, NULL, 1, 0u, 0, false, false};
         bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
         free(lum);
         if (owns) free(cached);
@@ -1465,7 +1669,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
         if (sh_type == 1) {
             bp_render_shading_type1(doc, arena, sh_dict, ctm, NULL, surf->w, surf->h,
                                     1.0f, BP_BM_NORMAL, &ts, num_threads);
@@ -3068,7 +3272,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                         if (bg8) {
                             /* bg8 already receives the painted /Background, so the
                                surface has no deferred background of its own. */
-                            bp_surface ts = {surf->w, surf->h, NULL, false, bg8, NULL, 0, false, NULL, 1, 0u, 0, false};
+                            bp_surface ts = {surf->w, surf->h, NULL, false, bg8, NULL, 0, false, NULL, 1, 0u, 0, false, false};
                             bp_rast_fill_path(path, gs->ctm, even_odd, bg_rgb[0], bg_rgb[1], bg_rgb[2],
                                               1.0f, BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
                             bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
@@ -3099,7 +3303,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
         bp_rast_fill_path(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
                           BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
@@ -3124,7 +3328,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
         bp_rast_stroke_path(path, gs->ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
                             gs->dash_arr, gs->dash_len, gs->dash_phase,
@@ -3430,17 +3634,17 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
                           text_to_dev, gs->font_size,
                           0.0f, 0.0f, 0.0f, 0.0f, gs->bm,
-                          gs->clip_mask, surf, &adv);
+                          gs->clip_mask, surf, &adv, true);
     } else if (mode == 1 || mode == 5) {
         bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
                           text_to_dev, gs->font_size,
                           gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
-                          gs->bm, gs->clip_mask, surf, &adv);
+                          gs->bm, gs->clip_mask, surf, &adv, true);
     } else {
         bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
                           text_to_dev, gs->font_size,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
-                          gs->bm, gs->clip_mask, surf, &adv);
+                          gs->bm, gs->clip_mask, surf, &adv, true);
     }
 
     double extra = (gs->char_space * (double)len) * (gs->h_scale / 100.0);
@@ -3741,7 +3945,7 @@ static void bp_paint_inline_stream(bp_doc *doc, bp_arena *arena, bp_func_cache *
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
         if (!irgba) return;
-        bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+        bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
         bp_render_image_xobject_fill(doc, arena, stm, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                      gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
         float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
@@ -4477,7 +4681,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                         size_t npx = (size_t)surf->w * (size_t)surf->h;
                         uint8_t *irgba = (uint8_t *)calloc(npx * 4u, 1u);
                         if (irgba) {
-                            bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, 0u, 0, false};
+                            bp_surface isurf = {surf->w, surf->h, NULL, false, irgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
                             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                                          gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
                             float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
@@ -6033,10 +6237,14 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
  * bound what the pipeline may hold to one parsed wave plus one in replay. */
 #define BP_PBIN_REPLAY_BANKS 2
 /* Upper bound on the raw token bytes one bank may copy for the replay thread
- * (so at most 2 x this is ever held by the pipeline). A wave that does not
- * fit, or any copy that cannot be allocated, is painted synchronously by the
+ * (so at most 2 x this is ever held by the pipeline). Dense vector content
+ * expands several times under Flate, and a full wave of 21 chunks has been
+ * seen to need ~22 MiB of raw copies, so the cap leaves room for that
+ * expansion and such waves stay on the replay thread instead of being
+ * serialised into the coordinator. A wave that does not fit, or any copy
+ * that cannot be allocated, is still painted synchronously by the
  * coordinator instead of growing the bank. */
-#define BP_PBIN_BANK_RAW_CAP (12u * 1024u * 1024u)
+#define BP_PBIN_BANK_RAW_CAP (24u * 1024u * 1024u)
 
 enum {
     BP_PBIN_NUMS       = 0,
@@ -9011,7 +9219,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
             if (bh <= 0) continue;
             bp_mat band_ctm = base_ctm;
             band_ctm.f -= (double)y0;
-            bp_surface bsurf = {wpx, bh, NULL, false, rgba_out + (size_t)y0 * (size_t)wpx * 4u, NULL, 0, canvas_opaque, NULL, num_threads, canvas_bg, num_threads, true};
+            bp_surface bsurf = {wpx, bh, NULL, false, rgba_out + (size_t)y0 * (size_t)wpx * 4u, NULL, 0, canvas_opaque, NULL, num_threads, canvas_bg, num_threads, true, true};
             bp_arena band_arena;
             bp_arena_init(&band_arena, 16 * 1024);
             if (use_stream_cr) {
@@ -9047,7 +9255,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
      * get the background composited underneath once, after the page is
      * complete; ordinary pages keep the background as their initial backdrop. */
     bp_surface surf = {wpx, hpx, NULL, false, rgba_out, NULL, 0, canvas_opaque, NULL, num_threads,
-                       canvas_bg, doc->num_threads, true};
+                       canvas_bg, doc->num_threads, true, true};
 
     /* Reusable page display list: first sight renders normally and remembers
      * the page; second sight decodes the content once, admits it and replays

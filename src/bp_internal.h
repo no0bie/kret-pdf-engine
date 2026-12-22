@@ -393,6 +393,7 @@ typedef struct bp_surface {
     uint32_t pending_bg_px;    /* Deferred initial background still to materialize */
     int pending_bg_threads;
     bool pending_bg;
+    bool page_target;          /* final page destination (not an internal form cache) */
 } bp_surface;
 
 void bp_surface_ensure_bg(bp_surface *surf);
@@ -453,6 +454,28 @@ typedef struct bp_form_cache_entry {
     uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32) */
     bool has_alpha;
 } bp_form_cache_entry;
+
+/* Adaptive cache of presampled supersampled transparency-group windows.
+ * Each entry holds the 4x4-grid coverage result at page resolution for one
+ * (form, texture size, scale, destination window) key, so a repeated draw of
+ * the same group skips both the supersized texture render and the sampling.
+ * Admission is adaptive (second sighting) and bounded by the memory budget. */
+typedef struct bp_aa_cache_entry {
+    int obj_num;
+    int src_w, src_h;          /* supersampled texture dimensions */
+    int tex_scale;             /* 2, 3 or 4 */
+    int x0, y0, x1, y1;        /* destination window in surface pixels */
+    double m[6];               /* src_to_dst matrix of the sampled draw */
+    float *rgba;               /* straight RGBA + coverage alpha, 16 bytes per pixel */
+} bp_aa_cache_entry;
+
+typedef struct bp_aa_seen_key {
+    int obj_num;
+    int src_w, src_h, tex_scale;
+    int x0, y0, x1, y1;
+    double m[6];
+} bp_aa_seen_key;
+#define BP_AA_SEEN_SLOTS 8
 
 /* Shading render cache entry (e.g. reused Type 5 mesh in SMask) */
 typedef struct bp_shading_cache_entry {
@@ -532,6 +555,14 @@ struct bp_doc {
     int form_cache_len;
     int form_cache_cap;
     size_t form_cache_bytes;
+
+    bp_aa_cache_entry *aa_cache;
+    int aa_cache_len;
+    int aa_cache_cap;
+    size_t aa_cache_bytes;
+    bp_aa_seen_key aa_seen[BP_AA_SEEN_SLOTS];
+    int aa_seen_len;
+    int aa_seen_next;
 
     bp_shading_cache_entry *sh_cache;
     int sh_cache_len;
@@ -813,6 +844,20 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
 void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
                                  bp_mat src_to_dst, const float *smask_lum,
                                  float alpha, bp_blend_mode bm, int num_threads);
+/* 4x4 coverage supersampling of a high-resolution form texture onto the page.
+ * The window is the destination-pixel rectangle the texture can touch.
+ * bp_aa_presample_window() samples it in parallel into a page-resolution
+ * straight RGBA buffer (alpha = coverage); bp_aa_blend_window() blends that
+ * buffer; bp_composite_surface_affine_aa() is the fused fallback. */
+bool bp_aa_window(const bp_surface *dst, int src_w, int src_h, bp_mat src_to_dst,
+                  bp_mat *dst_to_src_out, int win[4]);
+float *bp_aa_presample_window(bp_surface *dst, const bp_surface *src, bp_mat src_to_dst,
+                              const int win[4], size_t scratch_limit, int num_threads);
+void bp_aa_blend_window(bp_surface *dst, const float *pre, const int win[4],
+                        const float *smask_lum, float alpha, bp_blend_mode bm, int num_threads);
+void bp_composite_surface_affine_aa(bp_surface *dst, const bp_surface *src,
+                                    bp_mat src_to_dst, const float *smask_lum,
+                                    float alpha, bp_blend_mode bm, int num_threads);
 
 /* Rasterizers */
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
@@ -855,7 +900,7 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
                        bp_mat text_to_dev, double font_size,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf,
-                       double *advance_out);
+                       double *advance_out, bool floor_baseline);
 
 /* bp_render.c */
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,

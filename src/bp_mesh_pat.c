@@ -4187,7 +4187,7 @@ int bp_render_shading_type5(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
 
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads) {
-    bp_surface dummy = {w, h, NULL, false, NULL, NULL, 0, true, NULL, 1, 0u, 0, false};
+    bp_surface dummy = {w, h, NULL, false, NULL, NULL, 0, true, NULL, 1, 0u, 0, false, false};
     return bp_render_shading_type5_impl(doc, arena, sh_stm, ctm, NULL, 1.0f, BP_BM_NORMAL, &dummy, out_rgba8, num_threads);
 }
 
@@ -4834,12 +4834,20 @@ struct bp_pat_node {
     float mean_rgb[3];
     float mean_a;
     bool computing;
+    /* Exact per-unit-square colour cache: 0 is empty, i+1 selects palette entry i
+     * of the rectangle colour.  Used once all child patterns are below their
+     * mean-colour cutoff; integer-aligned edges keep each open square constant. */
+    uint8_t *cell_lut;
+    double *lut_pal;
+    int lut_w, lut_h;
+    double lut_min_pstep;
 };
 
 typedef struct bp_pat_cache {
     bp_pat_node **nodes;
     int len;
     int cap;
+    size_t lut_bytes;
 } bp_pat_cache;
 
 static bp_pat_node *bp_pat_cache_find(const bp_pat_cache *c, int obj_num) {
@@ -5167,6 +5175,8 @@ typedef struct bp_pat_operand {
     double num;
     char name[64];
 } bp_pat_operand;
+
+static void bp_pat_build_cell_lut(bp_pat_node *node, bp_arena *arena, bp_pat_cache *cache);
 
 static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
                                           bp_pat_cache *cache, int depth);
@@ -5888,8 +5898,78 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         }
     }
 
+    bp_pat_build_cell_lut(node, arena, cache);
     node->computing = false;
     return node;
+}
+
+/* Build an exact per-unit-square colour cache for a tree whose rectangles all
+ * sit on integer coordinates and whose BBox fills the whole pattern cell.
+ * Children are only baked in at their mean colour, so the caller uses the
+ * cache only once pstep reaches lut_min_pstep. */
+static void bp_pat_build_cell_lut(bp_pat_node *node, bp_arena *arena, bp_pat_cache *cache) {
+    if (!node->sim_tree || !node->frects || node->n_frects <= 0 || node->n_frects > 254 || node->has_transparency) return;
+    double x0 = node->bx0, y0 = node->by0;
+    double wf = node->xstep, hf = node->ystep;
+    if (fabs(wf - (double)llround(wf)) > 1e-9 || fabs(hf - (double)llround(hf)) > 1e-9) return;
+    if (fabs(node->bx1 - (x0 + wf)) > 1e-9 || fabs(node->by1 - (y0 + hf)) > 1e-9) return;
+    if (fabs(x0 - (double)llround(x0)) > 1e-9 || fabs(y0 - (double)llround(y0)) > 1e-9) return;
+    long long wll = llround(wf), hll = llround(hf);
+    if (wll <= 0 || hll <= 0 || wll > 4096 || hll > 4096 || wll * hll > 262144) return;
+    int w = (int)wll, h = (int)hll;
+    double min_pstep = 0.0;
+    for (int i = 0; i < node->n_frects; i++) {
+        const bp_pat_frect *r = &node->frects[i];
+        if (fabs(r->x0 - (double)llround(r->x0)) > 1e-9 ||
+            fabs(r->x1 - (double)llround(r->x1)) > 1e-9 ||
+            fabs(r->y0 - (double)llround(r->y0)) > 1e-9 ||
+            fabs(r->y1 - (double)llround(r->y1)) > 1e-9) return;
+        if (r->x0 < x0 - 1e-9 || r->x1 > x0 + wf + 1e-9 ||
+            r->y0 < y0 - 1e-9 || r->y1 > y0 + hf + 1e-9) return;
+        if (r->child) {
+            if (!(r->child->inv_scale > 0.0)) return;
+            double need = r->child->cutoff_pstep / r->child->inv_scale;
+            if (need > min_pstep) min_pstep = need;
+        }
+    }
+    size_t lut_bytes = (size_t)w * (size_t)h;
+    size_t pal_bytes = (size_t)(node->n_frects + 1) * 3u * sizeof(double);
+    if (cache->lut_bytes + lut_bytes + pal_bytes > (size_t)64 * 1024 * 1024) return;
+    uint8_t *lut = (uint8_t *)bp_arena_alloc(arena, lut_bytes);
+    double *pal = (double *)bp_arena_alloc(arena, pal_bytes);
+    if (!lut || !pal) return;
+    cache->lut_bytes += lut_bytes + pal_bytes;
+    pal[0] = pal[1] = pal[2] = 0.0;
+    for (int i = 0; i < node->n_frects; i++) {
+        const bp_pat_frect *r = &node->frects[i];
+        double *pc = &pal[(size_t)(i + 1) * 3u];
+        if (r->child) {
+            pc[0] = (double)r->child->mean_rgb[0];
+            pc[1] = (double)r->child->mean_rgb[1];
+            pc[2] = (double)r->child->mean_rgb[2];
+        } else {
+            pc[0] = (double)r->r; pc[1] = (double)r->g; pc[2] = (double)r->b;
+        }
+    }
+    for (int iy = 0; iy < h; iy++) {
+        double cy = y0 + (double)iy + 0.5;
+        for (int ix = 0; ix < w; ix++) {
+            double cx = x0 + (double)ix + 0.5;
+            uint8_t id = 0;
+            for (int i = node->n_frects - 1; i >= 0; i--) {
+                const bp_pat_frect *r = &node->frects[i];
+                if (cx < r->x0 || cx > r->x1 || cy < r->y0 || cy > r->y1) continue;
+                id = (uint8_t)(i + 1);
+                break;
+            }
+            lut[(size_t)iy * (size_t)w + (size_t)ix] = id;
+        }
+    }
+    node->cell_lut = lut;
+    node->lut_pal = pal;
+    node->lut_w = w;
+    node->lut_h = h;
+    node->lut_min_pstep = min_pstep;
 }
 
 static inline double bp_wrap_cell(double u, double bx0, double cell_max,
@@ -6566,6 +6646,8 @@ static inline int bp_run_axis_range(double a, double da, double inv_da, int n, d
 
 static bool bp_pat_eval_run(const bp_pat_node *p, double u0, double v0, double du, double dv,
                             int n, double pstep, bp_run_acc *acc);
+static bool bp_pat_eval_run_lut(const bp_pat_node *p, double a, double b, double da, double db,
+                                int n, bp_run_acc *acc);
 
 /* Add the value of rectangle index hit (or nothing when hit < 0) for samples
  * k .. k+cnt-1 of the wrapped run (a, b) + j*(da, db). */
@@ -6590,7 +6672,44 @@ static bool bp_run_emit(const bp_pat_node *p, int hit, double a, double b, doubl
     double cv0 = im.b * su + im.d * sv + im.f;
     double cdu = im.a * da + im.c * db;
     double cdv = im.b * da + im.d * db;
+    if (ch->cell_lut && next_pstep >= ch->lut_min_pstep) {
+        double lu = cu0 + (double)(cnt - 1) * cdu, lv = cv0 + (double)(cnt - 1) * cdv;
+        if (cu0 >= ch->bx0 && cu0 < ch->cell_x1 && lu >= ch->bx0 && lu < ch->cell_x1 &&
+            cv0 >= ch->by0 && cv0 < ch->cell_y1 && lv >= ch->by0 && lv < ch->cell_y1) {
+            if (bp_pat_eval_run_lut(ch, cu0, cv0, cdu, cdv, cnt, acc)) return true;
+        }
+    }
     return bp_pat_eval_run(ch, cu0, cv0, cdu, cdv, cnt, next_pstep, acc);
+}
+
+/* Sum a short run straight from the unit-square cache.  Values are added in
+ * sample order exactly as the rectangle path does, so the result is bit-identical. */
+static bool bp_pat_eval_run_lut(const bp_pat_node *p, double a, double b, double da, double db,
+                                int n, bp_run_acc *acc) {
+    const uint8_t *lut = p->cell_lut;
+    const double *pal = p->lut_pal;
+    const int w = p->lut_w, h = p->lut_h;
+    const double x0 = p->bx0, y0 = p->by0;
+    const bp_run_acc saved = *acc;
+    double gu = a - x0, gv = b - y0;
+    for (int k = 0; k < n; k++, gu += da, gv += db) {
+        int ix = (int)gu, iy = (int)gv;
+        double ru = gu - (double)ix, rv = gv - (double)iy;
+        if (ru <= BP_RUN_EPS || ru >= 1.0 - BP_RUN_EPS ||
+            rv <= BP_RUN_EPS || rv >= 1.0 - BP_RUN_EPS ||
+            ix < 0 || ix >= w || iy < 0 || iy >= h) {
+            *acc = saved;
+            return false;
+        }
+        uint8_t id = lut[(size_t)iy * (size_t)w + (size_t)ix];
+        if (!id) continue;
+        const double *pc = &pal[(size_t)id * 3u];
+        acc->r += pc[0];
+        acc->g += pc[1];
+        acc->b += pc[2];
+        acc->a += 1.0;
+    }
+    return true;
 }
 
 /* Evaluate a run that already lies clear of the cell borders: (a, b) + k*(da, db). */
@@ -6622,6 +6741,10 @@ static bool bp_pat_eval_run_cell(const bp_pat_node *p, double a, double b, doubl
     }
     if (!touched) return true; /* nothing touches the run: all samples are empty */
     if (whole >= 0) return bp_run_emit(p, whole, a, b, da, db, 0, n, pstep, acc);
+
+    if (p->cell_lut && pstep >= p->lut_min_pstep) {
+        if (bp_pat_eval_run_lut(p, a, b, da, db, n, acc)) return true;
+    }
 
     /* Rectangles that touch the run, highest priority first, with their sample stretches. */
     int ci[BP_RUN_MAXCAND], clo[BP_RUN_MAXCAND], chi[BP_RUN_MAXCAND];
@@ -6811,9 +6934,17 @@ static void *bp_pat_worker(void *arg) {
                         double rdy = s_rel[sj];
                         double rbase_u = du + rdy * dvx;
                         double rbase_v = dv + rdy * dvy;
-                        run_ok = bp_pat_eval_run(dp, rbase_u + s_rel[0] * dux, rbase_v + s_rel[0] * duy,
-                                                 (s_rel[1] - s_rel[0]) * dux, (s_rel[1] - s_rel[0]) * duy,
-                                                 16, dpstep, &racc);
+                        double ru0 = rbase_u + s_rel[0] * dux, rv0 = rbase_v + s_rel[0] * duy;
+                        double rdu = (s_rel[1] - s_rel[0]) * dux, rdv = (s_rel[1] - s_rel[0]) * duy;
+                        bool done = false;
+                        if (dp->cell_lut && dpstep >= dp->lut_min_pstep) {
+                            double lu = ru0 + 15.0 * rdu, lv = rv0 + 15.0 * rdv;
+                            if (ru0 >= dp->bx0 && ru0 < dp->cell_x1 && lu >= dp->bx0 && lu < dp->cell_x1 &&
+                                rv0 >= dp->by0 && rv0 < dp->cell_y1 && lv >= dp->by0 && lv < dp->cell_y1) {
+                                done = bp_pat_eval_run_lut(dp, ru0, rv0, rdu, rdv, 16, &racc);
+                            }
+                        }
+                        if (!done) run_ok = bp_pat_eval_run(dp, ru0, rv0, rdu, rdv, 16, dpstep, &racc);
                     }
                     if (run_ok) {
                         if (racc.a > 1e-6) {

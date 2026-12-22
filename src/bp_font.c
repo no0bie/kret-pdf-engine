@@ -685,7 +685,7 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
                 uint8_t buf[4];
                 size_t n = utf8(cp, buf);
                 bp_rast_draw_text(p->cache, p->base, buf, n, origin, size, rgb[0], rgb[1], rgb[2],
-                                  p->alpha, p->blend, p->clip, p->surface, &fallback);
+                                  p->alpha, p->blend, p->clip, p->surface, &fallback, !f->face);
             }
         }
         double spacing = tc + (step == 1 && code == 32 ? tw : 0);
