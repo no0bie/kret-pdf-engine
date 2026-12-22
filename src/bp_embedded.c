@@ -2,6 +2,23 @@
 /* Embedded font outline renderer. See bp_embedded.h for the contract. */
 #include "bp_embedded.h"
 
+/* Outline flattening tolerance, in font units, for an em drawn at `dev_scale`
+ * device pixels per font unit. A quarter pixel is invisible on normal text,
+ * but a tiny glyph (a 1 px em, say) is only a few times that: its curves
+ * would collapse onto their chords and lose their ink. Below an 8 px em keep
+ * the tolerance at 1/32 of the em (never under 0.01 px). */
+static inline double emb_flat_tol(double dev_scale, double upem) {
+    double tol_px = 0.25;
+    double em_px = dev_scale * (upem > 0.0 ? upem : 1000.0);
+    if (em_px < 8.0) {
+        tol_px = em_px / 32.0;
+        if (tol_px < 0.01) tol_px = 0.01;
+    }
+    double flat = dev_scale > 1e-9 ? tol_px / dev_scale : 0.25;
+    if (flat < 1e-3) flat = 1e-3;
+    return flat;
+}
+
 #ifdef BP_HAVE_FREETYPE
 
 #include <limits.h>
@@ -545,8 +562,7 @@ static int emb_get_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned c
     /* Font units -> em -> device. Vertices stay unscaled for the rasterizer. */
     bp_mat ctm = bp_mat_mul((bp_mat){1.0 / upem, 0.0, 0.0, 1.0 / upem, 0.0, 0.0}, em_to_dev);
     double dev_scale = bp_mat_scale(ctm); /* device units per font unit */
-    double flat = (dev_scale > 1e-9) ? 0.25 / dev_scale : 0.25; /* ~0.25 px in font units */
-    if (flat < 1e-3) flat = 1e-3;
+    double flat = emb_flat_tol(dev_scale, upem);
 
     bool cache_ok = emb_cache_ready(f);
     emb_glyph_slot *hit = cache_ok ? emb_cache_find(f, (uint32_t)gi) : NULL;
@@ -1433,8 +1449,7 @@ static int stbf_get_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned 
 
     bp_mat ctm = bp_mat_mul((bp_mat){1.0 / f->upem, 0.0, 0.0, 1.0 / f->upem, 0.0, 0.0}, em_to_dev);
     double dev_scale = bp_mat_scale(ctm);
-    double flat = (dev_scale > 1e-9) ? 0.25 / dev_scale : 0.25;
-    if (flat < 1e-3) flat = 1e-3;
+    double flat = emb_flat_tol(dev_scale, f->upem);
 
     stbf_path_reset(&f->scratch);
     stbtt_vertex *verts = NULL;
@@ -1481,9 +1496,7 @@ static int emb_type1_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned
     bp_mat norm = {em_to_dev.a * 0.001, em_to_dev.b * 0.001, em_to_dev.c * 0.001,
                    em_to_dev.d * 0.001, em_to_dev.e, em_to_dev.f};
     double dev_scale = bp_mat_scale(norm);
-    double flat = dev_scale > 1e-9 ? 0.25 / dev_scale : 0.25;
-    if (!(flat >= 1e-4)) flat = 1e-4;
-    if (flat > 1e6) flat = 1e6;
+    double flat = emb_flat_tol(dev_scale, 1000.0);
     double upem = 1000.0;
     int result = bp_type1_outline(f->type1, gid, unicode, code, &f->scratch, flat, &upem);
     if (out_path) *out_path = result > 0 ? &f->scratch : NULL;

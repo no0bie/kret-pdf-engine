@@ -974,6 +974,19 @@ GLYPH_CASES = [
 ]
 
 
+def em_px_of(mat) -> float:
+    """Device size of one em, in pixels, for an em_to_dev matrix."""
+    return 0.5 * (math.hypot(mat[0], mat[1]) + math.hypot(mat[2], mat[3]))
+
+
+def legacy_flat_matches(mat) -> bool:
+    """True when the candidate's flattening tolerance equals 4bdb5cc's fixed
+    0.25 px.  Below an 8 px em the candidate tightens it to 1/32 em (see
+    emb_flat_tol in bp_embedded.c) so tiny glyph curves keep their ink; only
+    those tiny cases may legitimately differ from the 4bdb5cc baseline."""
+    return em_px_of(mat) >= 8.0
+
+
 def check_stats_invariants(suite: Suite, st: CacheStats, label: str,
                            resolved: int | None = None) -> None:
     suite.check(st.entries <= st.max_entries, f"cache entries within bound [{label}]",
@@ -1181,6 +1194,8 @@ def test_cid_draw_equivalence(s, fonts, ft, libs, raw, new: Engine, base: Engine
         ca, cb = Canvas(w, h), Canvas(w, h)
         total_mismatch = []
         both_ok = True
+        with_base = legacy_flat_matches(mat)
+        first_pass = {}
         for pas in (1, 2):
             mism = []
             for cid, gid in pairs:
@@ -1191,11 +1206,18 @@ def test_cid_draw_equivalence(s, fonts, ft, libs, raw, new: Engine, base: Engine
                 if not (a and b):
                     both_ok = False
                     mism.append((cid, gid, "bool", a, b))
-                elif ca.data() != cb.data():
-                    mism.append((cid, gid, "pixels"))
+                elif with_base:
+                    if ca.data() != cb.data():
+                        mism.append((cid, gid, "pixels"))
+                elif pas == 1:
+                    first_pass[cid] = cb.data()
+                elif first_pass.get(cid) != cb.data():
+                    mism.append((cid, gid, "uncached!=cached"))
             total_mismatch += [(pas, m) for m in mism]
-        s.check(both_ok and not total_mismatch,
-                f"CID outlines match {REF_NAME} glyph-index outlines exactly [{name}] (pass 1 uncached, pass 2 cached)",
+        label = (f"CID outlines match {REF_NAME} glyph-index outlines exactly [{name}] (pass 1 uncached, pass 2 cached)"
+                 if with_base else
+                 f"CID tiny outlines: uncached and cached passes agree, tighter than {REF_NAME} by design [{name}]")
+        s.check(both_ok and not total_mismatch, label,
                 f"{len(pairs)} CIDs x 2 passes, {w}x{h}" +
                 (f", mismatches {total_mismatch[:4]}" if total_mismatch else ""))
         ok, st = emb.stats()
@@ -1528,16 +1550,26 @@ def test_non_cid_fonts(s, fonts, ft, libs, raw, new: Engine, base: Engine):
             emb = Emb(new, raw["ttf"])
             ca, cb = Canvas(w, h), Canvas(w, h)
             mism = 0
+            with_base = legacy_flat_matches(mat)
+            first_pass = {}
             for pas in (1, 2):
                 for g in gid_list:
                     ca.clear(); cb.clear()
                     a = base_emb.draw(g, ca, mat)
                     b = emb.draw(g, cb, mat)
-                    if a != b or (a and ca.data() != cb.data()):
+                    if a != b or not a:
+                        mism += 1
+                    elif with_base:
+                        if ca.data() != cb.data():
+                            mism += 1
+                    elif pas == 1:
+                        first_pass[g] = cb.data()
+                    elif first_pass.get(g) != cb.data():
                         mism += 1
             ok, st = emb.stats()
-            s.check(mism == 0, f"TrueType glyph index draws match {REF_NAME} exactly [{name}]",
-                    f"{len(gids)} gids x 2 passes, uncached then cached")
+            label = (f"TrueType glyph index draws match {REF_NAME} exactly [{name}]" if with_base else
+                     f"TrueType tiny draws: uncached and cached passes agree, tighter than {REF_NAME} by design [{name}]")
+            s.check(mism == 0, label, f"{len(gids)} gids x 2 passes, uncached then cached")
             s.check(ok and (st.hits, st.misses, st.evictions, st.entries) == exp_ttf,
                     f"TrueType cache accounting matches the LRU model [{name}]",
                     f"hits={st.hits} misses={st.misses} evictions={st.evictions} entries={st.entries} "

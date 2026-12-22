@@ -1537,6 +1537,21 @@ fail:
     return NULL;
 }
 
+/* Flattening tolerance, in font units, for a CFF outline drawn at `dev_scale`
+ * device pixels per font unit: a quarter pixel normally, 1/32 of the em (never
+ * under 0.01 px) below an 8 px em so tiny glyph curves do not collapse. */
+static double cff_flat_tol(double dev_scale, double upem) {
+    double tol_px = 0.25;
+    double em_px = dev_scale * (upem > 0.0 ? upem : 1000.0);
+    if (em_px < 8.0) {
+        tol_px = em_px / 32.0;
+        if (tol_px < 0.01) tol_px = 0.01;
+    }
+    double flat = dev_scale > 1e-9 ? tol_px / dev_scale : 0.25;
+    if (flat < 1e-3) flat = 1e-3;
+    return flat;
+}
+
 int bp_cff_outline(bp_cff *f, int gid, uint32_t unicode, unsigned code,
                    bp_mat em_to_dev, const bp_path **out_path, double *out_upem) {
     if (out_path) *out_path = NULL;
@@ -1569,11 +1584,10 @@ int bp_cff_outline(bp_cff *f, int gid, uint32_t unicode, unsigned code,
         fd = &f->base_fd;
     }
 
-    /* Same flattening tolerance as emb_get_outline() in bp_embedded.c. */
+    /* Same tiny-em flattening tolerance as emb_flat_tol() in bp_embedded.c. */
     bp_mat ctm = bp_mat_mul((bp_mat){1.0 / f->upem, 0.0, 0.0, 1.0 / f->upem, 0.0, 0.0}, em_to_dev);
     double dev_scale = bp_mat_scale(ctm);
-    double flat = dev_scale > 1e-9 ? 0.25 / dev_scale : 0.25;
-    if (flat < 1e-3) flat = 1e-3;
+    double flat = cff_flat_tol(dev_scale, f->upem);
 
     bp_path_reset(&f->scratch);
     cff_cs c;

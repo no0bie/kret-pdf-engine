@@ -8627,7 +8627,7 @@ static void bp_exec_dlist_page(bp_doc *doc, bp_arena *arena, const bp_val *resou
 /* Paint annotations that carry a normal appearance stream (/AP /N), per
  * ISO 32000-1 12.5.5 Algorithm 8.1: transform the appearance BBox by the
  * form /Matrix, fit that box to the annotation /Rect, then paint the Form.
- * Hidden (F bit 2) and NoView (F bit 5) annotations are not displayed. */
+ * Hidden (F bit 2) and NoView (F bit 6) annotations are not displayed. */
 static void bp_render_annotations(bp_doc *doc, bp_arena *arena, const bp_page_resolved *page,
                                   bp_mat base_ctm, bp_surface *surf, int num_threads) {
     bp_val *annots = bp_dict_get_resolved(doc, arena, page->page_dict, "Annots");
@@ -8814,6 +8814,8 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
                                             page.resources, band_ctm, &bsurf, num_threads, 0,
                                             NULL, NULL, NULL);
             }
+            bp_surface_ensure_bg(&bsurf);
+            if (bsurf.rgba16 || bsurf.sbatch) bp_surface_flush_rgba16(&bsurf);
             bp_render_annotations(doc, &band_arena, &page, band_ctm, &bsurf, num_threads);
             bp_surface_free_sbatch(&bsurf);
             bp_surface_flush_rgba16(&bsurf);
@@ -8885,8 +8887,9 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
             free(stream_data);
         }
     }
-    bp_render_annotations(doc, &arena, &page, base_ctm, &surf, num_threads);
     bp_surface_ensure_bg(&surf);
+    if (surf.rgba16 || surf.sbatch) bp_surface_flush_rgba16(&surf);
+    bp_render_annotations(doc, &arena, &page, base_ctm, &surf, num_threads);
     bp_surface_free_sbatch(&surf);
     bp_surface_flush_rgba16(&surf);
     free(stm_heap);
