@@ -2306,6 +2306,9 @@ static void *bp_cr_producer_worker(void *arg) {
 static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
                        const bp_val **streams, int n_streams) {
     memset(cr, 0, sizeof(*cr));
+    /* The reader maps raw stream bytes directly; encrypted streams must go
+     * through bp_decode_stream()/bp_load_page_contents() instead. */
+    if (doc && doc->encrypted) return false;
     cr->doc = doc;
     cr->cap = BP_CR_BUF_SIZE;
     cr->bufs[0] = (uint8_t *)malloc(cr->cap);
@@ -8431,6 +8434,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
                                                 bp_mat base_ctm, bp_surface *surf,
                                                 int num_threads, int depth) {
     if (!doc || !stm_list || n_stms <= 0 || !surf || (!surf->rgba && !surf->rgba8_direct)) return 1;
+    if (doc->encrypted) return 1; /* raw-file parallel inflate bypasses decryption */
 
     size_t flate_bytes = 0;
     for (int si = 0; si < n_stms; si++) {
@@ -8704,7 +8708,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
 
     if (n_bands > 1) {
         bp_fill_pixels_parallel(rgba_out, npx, bg32, doc->num_threads);
-        bool use_stream_cr = (total_raw > 512u * 1024u);
+        bool use_stream_cr = !doc->encrypted && (total_raw > 512u * 1024u);
         size_t stream_len = 0;
         uint8_t *stream_data = use_stream_cr ? NULL : bp_load_page_contents(doc, &arena, page.page_dict, &stream_len);
         for (int b = 0; b < n_bands; b++) {
@@ -8781,7 +8785,7 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
                 done_par = true;
             }
         }
-        if (!done_par && total_raw > 512u * 1024u) {
+        if (!done_par && !doc->encrypted && total_raw > 512u * 1024u) {
             bp_content_reader cr;
             if (bp_cr_init(&cr, doc, &arena, stm_list, n_stms)) {
                 bp_exec_content_stream_impl(doc, &arena, &cr, NULL, 0,

@@ -8,6 +8,7 @@ Always required:
 
 - A C11 compiler and toolchain (`make` + `ar`, or CMake 3.22+)
 - `zlib` (`-lz`), `libm` (`-lm`), `pthreads` (`-lpthread`)
+- OpenSSL 3.0 or newer, `libcrypto` (`-lcrypto`): required, not optional. Standard security handler password decryption uses OpenSSL's EVP ciphers (AES-128-CBC from the default provider; RC4-128 from the legacy provider, loaded privately by the engine) and EVP MD5. The cipher implementations are never hand-rolled.
 - `pkg-config` (optional: only used to auto-detect the optional libraries and to print their link flags)
 
 Optional, each enabled only when both its toggle is on and the library is found:
@@ -18,6 +19,14 @@ Optional, each enabled only when both its toggle is on and the library is found:
 | JPEG 2000 / JPX images (OpenJPEG `libopenjp2`) | `OPENJPEG` / `KRET_PDF_OPENJPEG` | `BP_HAVE_OPENJPEG` | `libopenjp2` | `-lopenjp2` |
 | JBIG2 images (jbig2dec) | `JBIG2DEC` / `KRET_PDF_JBIG2DEC` | `BP_HAVE_JBIG2DEC` | `jbig2dec` | `-ljbig2dec` |
 | ICCBased image colour conversion (LittleCMS2) | `LCMS2` / `KRET_PDF_LCMS2` | `BP_HAVE_LCMS2` | `lcms2` | `-llcms2` |
+
+### Encrypted PDFs and OpenSSL
+
+Opening an encrypted PDF is authorized-only: the caller supplies the password (or the empty password for documents that use one), and the engine validates it against the Standard security handler's `/U` and `/O` entries. There is no password recovery, guessing, bypass or fallback to a different document. Supported are the Standard security handler revisions 3 and 4 with 128-bit RC4 (`/V 2` and `/V 4` with `/CFM /V2`) and revision 4 with 128-bit AES (`/CFM /AESV2`), including `/EncryptMetadata false`. AES-256 revisions 5 and 6, public-key handlers and other handlers are reported as unsupported.
+
+The implementation is entirely in memory: file-backed documents are mapped read-only and decrypted on load into library-managed buffers; caller memory is never modified; no plaintext temporary file is written. Decrypted object strings are stored in the arena that holds the loaded object, and a decrypted stream exists only in the transient decode buffer that becomes the decoded stream returned to (and freed by) the caller. A private OpenSSL library context, created once per process, loads the default and legacy providers, so encryption support does not require a system-wide legacy-provider configuration and does not change the process-wide OpenSSL provider state.
+
+`libcrypto` is therefore an unconditional dependency of both the static and shared builds. `find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)` supplies it to CMake, and the installed export records `OpenSSL::Crypto` for consumers.
 
 There is no TIFF library dependency or toggle: the CCITT G3/G4 fax decoder in `src/bp_fax.c` is self-contained, so TIFF images need no external package.
 
@@ -39,7 +48,7 @@ Toggles are ordinary make variables. Each defaults to `1` when `pkg-config` can 
 # All optional libraries as auto-detected by pkg-config
 make -j
 
-# Minimal build: zlib, libm and pthreads only
+# Minimal build: zlib, libm, pthreads and OpenSSL libcrypto only
 make OPENJPEG=0 JBIG2DEC=0 FREETYPE=0 LCMS2=0 -j
 
 # Force a library on, or off, regardless of pkg-config
@@ -95,10 +104,10 @@ After changing an option on the command line, re-run the `cmake -B ...` configur
 
 ## Static linking with the C compiler
 
-The static archive does not pull its dependencies in: apart from the vendored header-only code compiled into its objects (`third_party/stb_image.h`, `stb_truetype.h`), zlib, libm, pthreads and any enabled optional library must be supplied on the link line. On Unix linkers the archive must come before the libraries it depends on:
+The static archive does not pull its dependencies in: apart from the vendored header-only code compiled into its objects (`third_party/stb_image.h`, `stb_truetype.h`), zlib, libm, pthreads, OpenSSL `libcrypto` and any enabled optional library must be supplied on the link line. On Unix linkers the archive must come before the libraries it depends on:
 
 ```sh
-cc app.c -Iinclude build/libkret_pdf_engine.a -lz -lm -lpthread -o app
+cc app.c -Iinclude build/libkret_pdf_engine.a -lz -lm -lpthread -lcrypto -o app
 ```
 
 That is the complete line for a minimal build (`OPENJPEG=0 JBIG2DEC=0 FREETYPE=0 LCMS2=0`, or the CMake minimal build above). The engine's public header `include/kret_pdf_engine.h` does not include any optional library header, so callers never need those `-I` flags; the OpenJPEG, FreeType, jbig2dec and LittleCMS2 headers are only needed while compiling the engine's own objects.
@@ -110,15 +119,15 @@ If the archive was built with optional libraries enabled, add the link flags of 
 ```sh
 cc app.c -Iinclude build/libkret_pdf_engine.a \
   $(pkg-config --libs freetype2 libopenjp2 jbig2dec lcms2) \
-  -lz -lm -lpthread -o app
+  -lz -lm -lpthread -lcrypto -o app
 ```
 
 Drop from that list any library that was not linked (toggle off, or not installed at build time). If you supplied custom flags through `OPENJPEG_LIBS`, `JBIG2DEC_LIBS` or `LCMS2_LIBS`, or built against libraries in a non-standard prefix, use the same `-L`/`-l` flags at the application link step and add the runtime library search path (`-Wl,-rpath,/path/to/lib`) for shared versions of those libraries.
 
-On macOS the pthreads flag is not needed (`-lz` and `-lm` resolve from the SDK), so the minimal line is:
+On macOS the pthreads flag is not needed (`-lz`, `-lm` and `-lcrypto` resolve from the SDK or a Homebrew OpenSSL prefix), so the minimal line is:
 
 ```sh
-cc app.c -Iinclude build/libkret_pdf_engine.a -lz -lm -o app
+cc app.c -Iinclude build/libkret_pdf_engine.a -lz -lm -lcrypto -o app
 ```
 
 ### Linking static third-party libraries
@@ -128,7 +137,7 @@ If the optional libraries themselves are static archives (for example a static O
 ```sh
 cc app.c -Iinclude build/libkret_pdf_engine.a \
   $(pkg-config --static --libs libopenjp2 jbig2dec freetype2 lcms2) \
-  -lz -lm -lpthread -o app
+  -lz -lm -lpthread -lcrypto -o app
 ```
 
 CMake's `FindPkgConfig` module does not use the static closure, so when the third-party libraries are static archives link the application with the explicit compiler command above (or add the closure printed by `pkg-config --static --libs` to your target's link libraries).
@@ -146,6 +155,7 @@ CMake's `FindPkgConfig` module does not use the static closure, so when the thir
 ```cmake
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 # Add the packages the installed archive was built with, for example:
 #   find_package(Freetype REQUIRED)
 #   find_package(OpenJPEG REQUIRED)
@@ -157,4 +167,4 @@ add_executable(my_app main.c)
 target_link_libraries(my_app PRIVATE kret_pdf_engine::kret_pdf_engine)
 ```
 
-The static archive's optional dependencies are recorded as the CMake targets that were found when the engine was configured (`Freetype::Freetype`, and for OpenJPEG `OpenJPEG::OpenJPEG`, `openjp2` or `PkgConfig::OPENJP2` depending on how it was found, `PkgConfig::JBIG2DEC` for jbig2dec, and `PkgConfig::LCMS2` for LittleCMS2), which is why the consumer calls the matching `find_package` for each of them first. For jbig2dec or LittleCMS2 found only through the `find_path`/`find_library` fallback the export records the plain library path or name instead. When the same project adds the engine through `add_subdirectory` or `FetchContent`, all dependencies are wired into the consuming target automatically with the `KRET_PDF_*` options above.
+`OpenSSL::Crypto` and `Threads::Threads` are always recorded. The static archive's optional dependencies are recorded as the CMake targets that were found when the engine was configured (`Freetype::Freetype`, and for OpenJPEG `OpenJPEG::OpenJPEG`, `openjp2` or `PkgConfig::OPENJP2` depending on how it was found, `PkgConfig::JBIG2DEC` for jbig2dec, and `PkgConfig::LCMS2` for LittleCMS2), which is why the consumer calls the matching `find_package` for each of them first. For jbig2dec or LittleCMS2 found only through the `find_path`/`find_library` fallback the export records the plain library path or name instead. When the same project adds the engine through `add_subdirectory` or `FetchContent`, all dependencies are wired into the consuming target automatically with the `KRET_PDF_*` options above.

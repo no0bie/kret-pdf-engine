@@ -65,25 +65,28 @@ What it does, all from real sources in this checkout (never stubs or fakes):
      KRET_MATRIX_FEATURES are also exported to each test.
      For tests/manual_real.py, every printed corpus case is additionally
      classified against Poppler pdfinfo's "Encrypted:" metadata for the PDF
-     that the case names in tests/manual_real.py CASES: failing cases on
-     encrypted documents (the engine has no password support) are recorded as
-     unsupported encrypted cases, separately from failing unencrypted cases.
+     that the case names in tests/manual_real.py CASES.  The engine decrypts
+     Standard security handler revision 3/4 documents (RC4-128 and AES-128)
+     with the empty password through the historical bp_open_* entry points,
+     including the previously excluded Hioki and Lumix CropBox cases, so an
+     encrypted case whose pdfinfo algorithm is RC4 or AES is classified
+     "supported-encrypted" and is required exactly like an unencrypted case.
+     An encrypted case with any other pdfinfo result is classified
+     "unsupported-encrypted"; missing or unreadable metadata is "unknown".
      Every failure keeps its original status, exit code, error lines and
      message in the report; nothing is hidden, downgraded or rewritten.
-     A manual_real.py run is accepted by the gate only when every one of its
-     failures is a case explicitly listed in KNOWN_ENCRYPTED_ONLY_EXCLUSIONS
-     (the two encrypted CropBox cases accepted by the user), pdfinfo confirms
-     that case is Encrypted: yes, the run exited 1 after reporting every CASES
-     entry, there is no duplicate case or traceback, and there are no failing
-     unencrypted, unknown-encryption or unlisted cases.  Such a run is recorded
-     as EXCLUDED (raw status FAIL and raw failures kept) and counted separately
-     from passes.  Any other failure (unencrypted, unknown encryption, an
-     unlisted encrypted case, preflight rc=2, truncation or a traceback) stays
-     a required matrix failure.  Other script/C tests get a light output scan
-     that only notes encryption mentions.
-     The top-level summary also carries a separate honest unencrypted
-     breakdown: only cases whose pdfinfo says Encrypted: no are counted as
-     successes; encrypted (and unknown) cases are reported separately and are
+     KNOWN_ENCRYPTED_ONLY_EXCLUSIONS is empty: its two old entries (Hioki and
+     Lumix CropBox) became obsolete when encryption support landed, so no
+     manual_real.py failure is accepted by the gate and the matrix requires a
+     raw pass.  The exclusion accounting stays as an audited, inert path in
+     case a future explicit decision is ever recorded; preflight rc=2,
+     truncation, traceback and duplicate cases remain required failures.
+     Other script/C tests get a light output scan that only notes encryption
+     mentions.
+     The top-level summary also carries a separate honest breakdown: cases
+     whose pdfinfo says Encrypted: no, and encrypted cases whose pdfinfo
+     algorithm is RC4/AES and which PASS, are counted as successes;
+     unsupported-encrypted and unknown cases are reported separately and are
      never counted as successes even if a test happened to print PASS for one.
      --corpus-version v2 runs tests/manual_real.py against the explicit
      bench/manuals/v2 overlay (same strict hash checks and gate criteria); v1
@@ -778,7 +781,9 @@ int main(int argc, char **argv) {
 
 def link_libs(mode: str, optional_link_flags: list[str]) -> list[str]:
     libs = list(optional_link_flags) if mode == "on" else []
-    libs += ["-lz", "-lm"]
+    # OpenSSL libcrypto is an unconditional engine dependency (PDF decryption),
+    # in all optional-feature configurations, so static probes/tests link it too.
+    libs += ["-lz", "-lm", "-lcrypto"]
     if platform.system() != "Darwin":
         libs += ["-lpthread"]
     return libs
@@ -862,23 +867,19 @@ def dlopen_checks(shared_configs) -> list[dict]:
 # encryption classification: pdfinfo metadata for tests/manual_real.py cases
 # --------------------------------------------------------------------------- #
 
-# Explicit user-approved known encrypted-only exclusions for tests/manual_real.py.
-# These corpus PDFs are encrypted (pdfinfo Encrypted: yes) and the engine has no
-# password/decryption support.  A manual_real failure is accepted by the matrix
-# gate only when it is one of these exact case names AND pdfinfo confirms that
-# case is encrypted; see known_encrypted_only_exclusion_accounting().  Nothing
-# else is excluded and the raw test status/failures stay in the report.
-KNOWN_ENCRYPTED_ONLY_EXCLUSIONS = {
-    "cropbox_lumix_cautions_p10": (
-        "known encrypted-only exclusion accepted by user: pdfinfo reports Encrypted: yes "
-        "(RC4, copy:no); the engine has no password/decryption support"
-    ),
-    "cropbox_hioki_options_p10": (
-        "known encrypted-only exclusion accepted by user: pdfinfo reports Encrypted: yes "
-        "(AES); the engine has no password/decryption support"
-    ),
-}
+# Explicit known encrypted-only exclusions for tests/manual_real.py failures.
+# This registry is now EMPTY: its two former entries, cropbox_lumix_cautions_p10
+# (RC4) and cropbox_hioki_options_p10 (AES), were obsolete once the engine gained
+# Standard security handler decryption (RC4-128 and AES-128).  Both are now
+# required cases that must pass on their own.  The accounting code below stays
+# as an audited, inert path; with no configured names no failure is ever
+# accepted, and raw test status/failures always stay in the report.
+KNOWN_ENCRYPTED_ONLY_EXCLUSIONS: dict[str, str] = {}
 
+# pdfinfo renders the Encrypted line as e.g. "yes (print:yes copy:no ... algorithm:RC4)"
+# or "algorithm:AES".  Those are the algorithms the engine's Standard security
+# handler (revision 3/4, 128-bit) decrypts; anything else stays unsupported.
+PDFINFO_SUPPORTED_ENCRYPTION_RE = re.compile(r"algorithm:(?:RC4|AES)(?=[\s),;]|$)")
 PDFINFO_TIMEOUT = 30
 PDFINFO_CACHE: dict[str, dict] = {}
 MANUAL_REAL_CASE_RE = re.compile(r"^\[(PASS|FAIL)\]\s+(\S+)\b(.*)$")
@@ -1007,10 +1008,14 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path,
                                     corpus_version: str = "v1") -> dict:
     """Attach pdfinfo Encrypted: metadata to each manual_real.py case result.
 
-    Encrypted corpus PDFs are beyond the engine's support (there is no password
-    handling), so a case naming one is classified "unsupported-encrypted" and a
-    case naming an unencrypted PDF "unencrypted".  Statuses, exit codes, error
-    lists and failure strings stay exactly as the test printed them.
+    A case on an unencrypted PDF is classified "unencrypted".  An encrypted PDF
+    whose pdfinfo line names algorithm RC4 or AES, and which pdfinfo read without
+    a probe error (the empty user password opened it), is "supported-encrypted":
+    the engine now decrypts Standard revision 3/4 RC4-128/AES-128 documents, so
+    its PASS is a real success and its FAIL is a required failure.  Any other
+    encrypted PDF is "unsupported-encrypted" and missing/unreadable metadata is
+    "unknown".  Statuses, exit codes, error lists and failure strings stay
+    exactly as the test printed them.
     """
     text = (stdout or "") + "\n" + (stderr or "")
     table, table_error = manual_real_case_table(tests_dir, corpus_version)
@@ -1033,11 +1038,13 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path,
     summary = {
         "cases_seen": 0,
         "cases_total_in_manual_real": len(table),
+        "supported-encrypted": {"passed": 0, "failed": 0, "names": []},
         "unsupported-encrypted": {"passed": 0, "failed": 0, "names": []},
         "unencrypted": {"passed": 0, "failed": 0, "names": []},
         "unknown": {"passed": 0, "failed": 0, "names": []},
     }
     failed_enc: list[str] = []
+    failed_supported: list[str] = []
     failed_unenc: list[str] = []
     failed_unknown: list[str] = []
     for name in order:
@@ -1065,7 +1072,11 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path,
             if probe["error"]:
                 entry["probe_error"] = probe["error"]
             if probe["encrypted"] is True:
-                entry["classification"] = "unsupported-encrypted"
+                if (not probe["error"]
+                        and PDFINFO_SUPPORTED_ENCRYPTION_RE.search(probe["encryption"] or "")):
+                    entry["classification"] = "supported-encrypted"
+                else:
+                    entry["classification"] = "unsupported-encrypted"
             elif probe["encrypted"] is False:
                 entry["classification"] = "unencrypted"
         cases.append(entry)
@@ -1076,13 +1087,16 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path,
         bucket["passed" if not failed else "failed"] += 1
         bucket["names"].append(name)
         if failed:
-            if cls == "unsupported-encrypted":
+            if cls == "supported-encrypted":
+                failed_supported.append(name)
+            elif cls == "unsupported-encrypted":
                 failed_enc.append(name)
             elif cls == "unencrypted":
                 failed_unenc.append(name)
             else:
                 failed_unknown.append(name)
     duplicate_cases = [name for name in order if seen[name].get("duplicate")]
+    summary["failed_supported_encrypted_cases"] = failed_supported
     summary["failed_unsupported_encrypted_cases"] = failed_enc
     summary["failed_unencrypted_cases"] = failed_unenc
     summary["failed_unknown_cases"] = failed_unknown
@@ -1092,11 +1106,13 @@ def classify_manual_real_encryption(stdout: str, stderr: str, tests_dir: Path,
     out: dict = {
         "source": "pdfinfo-metadata+manual_real-cases",
         "note": (
-            "Encrypted corpus cases are classified as unsupported (the engine has no "
-            "password support). Classifications never change a case status, the run exit "
-            "code, its error lines or any reported failure; the matrix gate may separately "
-            "accept a run only for the user-approved KNOWN_ENCRYPTED_ONLY_EXCLUSIONS cases "
-            "confirmed Encrypted: yes here (raw status remains FAIL)."
+            "Encrypted corpus cases whose pdfinfo algorithm is RC4 or AES (and whose probe "
+            "succeeded) are classified supported-encrypted: the engine decrypts Standard "
+            "revision 3/4 RC4-128/AES-128, so they are required like unencrypted cases. "
+            "Other encrypted cases are unsupported-encrypted. Classifications never change "
+            "a case status, the run exit code, its error lines or any reported failure; the "
+            "matrix gate requires a raw pass because KNOWN_ENCRYPTED_ONLY_EXCLUSIONS is empty "
+            "(any failure is a failure)."
         ),
         "cases": cases,
         "summary": summary,
@@ -1168,9 +1184,13 @@ def known_encrypted_only_exclusion_accounting(tr: dict) -> dict:
     failed_unenc = list(summary.get("failed_unencrypted_cases") or [])
     failed_unknown = list(summary.get("failed_unknown_cases") or [])
     failed_enc = list(summary.get("failed_unsupported_encrypted_cases") or [])
-    if failed_unenc or failed_unknown:
-        out["unexpected_failed_cases"] = failed_unenc + failed_unknown
-        out["reason"] = "failing unencrypted or unknown-encryption cases are never excluded"
+    failed_supported = list(summary.get("failed_supported_encrypted_cases") or [])
+    if failed_unenc or failed_unknown or failed_supported:
+        out["unexpected_failed_cases"] = failed_unenc + failed_unknown + failed_supported
+        out["reason"] = (
+            "failing unencrypted, supported-encrypted or unknown-encryption cases "
+            "are never excluded"
+        )
         return out
     failed_entries = [
         c for c in cases
@@ -1249,40 +1269,66 @@ def feature_run_accepted(tr: dict) -> bool:
 def build_unencrypted_breakdown(feature_runs: list[dict]) -> dict:
     """Separate, honest per-case breakdown for manual_real corpus cases.
 
-    Only cases whose Poppler pdfinfo metadata says "Encrypted: no" are counted
-    in any passed/failed success totals.  Cases on encrypted PDFs (and cases
-    whose metadata could not be determined) are reported in their own buckets;
-    an encrypted case that printed PASS is recorded as
-    printed_pass_not_counted_as_success and is never counted as a success.
-    Existing run/test gates are not affected by this breakdown.
+    Cases whose Poppler pdfinfo metadata says "Encrypted: no" count in the
+    unencrypted totals.  Encrypted cases pdfinfo reports with algorithm RC4 or
+    AES (and whose probe succeeded) are classified "supported-encrypted": the
+    engine decrypts Standard revision 3/4 RC4-128/AES-128, so a PASS there is a
+    real success and counts in its own bucket and in counted_as_successes.
+    Unsupported-encrypted and unknown cases are reported separately; a PASS
+    printed for one of those is recorded as printed_pass_not_counted and is
+    never counted as a success.  Existing run/test gates are not affected by
+    this breakdown.
     """
     out: dict = {
         "source": "pdfinfo Encrypted: metadata + tests/manual_real.py per-case status",
         "note": (
-            "Only cases classified unencrypted (pdfinfo Encrypted: no) count as "
-            "successes. Encrypted and unknown cases are listed separately and are "
+            "Unencrypted cases (pdfinfo Encrypted: no) and supported-encrypted cases "
+            "(pdfinfo algorithm RC4/AES with a successful probe) count as successes. "
+            "Unsupported-encrypted and unknown cases are listed separately and are "
             "never counted as successes, even if the test printed PASS for one. "
             "This breakdown does not change any gate status or failure."
         ),
         "runs": 0,
         "counted_as_successes": 0,
+        "unencrypted_counted_as_successes": 0,
         "encrypted_counted_as_successes": 0,
         "cases": {
             "unencrypted": {"passed": 0, "failed": 0},
-            "encrypted_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
+            "supported_encrypted": {"passed": 0, "failed": 0},
+            "unsupported_encrypted_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
             "unknown_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
         },
         "distinct": {
             "unencrypted_cases_total": 0,
             "unencrypted_cases_passed_in_every_run": [],
             "unencrypted_cases_failed_in_any_run": [],
+            "supported_encrypted_cases_total": 0,
+            "supported_encrypted_cases_passed_in_every_run": [],
+            "supported_encrypted_cases_failed_in_any_run": [],
             "encrypted_cases": [],
             "encrypted_cases_printed_pass_not_counted": [],
         },
         "per_run": [],
     }
     seen_unenc: dict[str, dict] = {}
+    seen_supported: dict[str, dict] = {}
     seen_enc: dict[str, dict] = {}
+
+    def note_pass_or_fail(seen: dict[str, dict], name: str, case: dict,
+                          printed_pass: bool, config) -> None:
+        rec = seen.setdefault(name, {
+            "name": name,
+            "pdf": case.get("pdf"),
+            "appearances": 0,
+            "passed": 0,
+            "failed": 0,
+            "passed_configs": [],
+            "failed_configs": [],
+        })
+        rec["appearances"] += 1
+        rec["passed" if printed_pass else "failed"] += 1
+        (rec["passed_configs"] if printed_pass else rec["failed_configs"]).append(config)
+
     for tr in feature_runs:
         enc = tr.get("encryption") or {}
         if enc.get("source") != "pdfinfo-metadata+manual_real-cases":
@@ -1294,7 +1340,8 @@ def build_unencrypted_breakdown(feature_runs: list[dict]) -> dict:
             "required": bool(tr.get("required")),
             "ok": bool(tr.get("ok")),
             "unencrypted": {"passed": 0, "failed": 0},
-            "encrypted_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
+            "supported_encrypted": {"passed": 0, "failed": 0},
+            "unsupported_encrypted_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
             "unknown_not_counted": {"printed_pass_not_counted": 0, "failed": 0},
         }
         for case in enc.get("cases") or []:
@@ -1307,46 +1354,40 @@ def build_unencrypted_breakdown(feature_runs: list[dict]) -> dict:
                 out["cases"]["unencrypted"][key] += 1
                 if printed_pass:
                     out["counted_as_successes"] += 1
-                rec = seen_unenc.setdefault(name, {
-                    "name": name,
-                    "pdf": case.get("pdf"),
-                    "appearances": 0,
-                    "passed": 0,
-                    "failed": 0,
-                    "passed_configs": [],
-                    "failed_configs": [],
-                })
-                rec["appearances"] += 1
-                rec["passed" if printed_pass else "failed"] += 1
-                (rec["passed_configs"] if printed_pass else rec["failed_configs"]).append(tr.get("config"))
-            elif cls == "unsupported-encrypted":
+                    out["unencrypted_counted_as_successes"] += 1
+                note_pass_or_fail(seen_unenc, name, case, printed_pass, tr.get("config"))
+            elif cls == "supported-encrypted":
+                key = "passed" if printed_pass else "failed"
+                run_rec["supported_encrypted"][key] += 1
+                out["cases"]["supported_encrypted"][key] += 1
                 if printed_pass:
-                    run_rec["encrypted_not_counted"]["printed_pass_not_counted"] += 1
-                    out["cases"]["encrypted_not_counted"]["printed_pass_not_counted"] += 1
-                else:
-                    run_rec["encrypted_not_counted"]["failed"] += 1
-                    out["cases"]["encrypted_not_counted"]["failed"] += 1
-                rec = seen_enc.setdefault(name, {
-                    "name": name,
-                    "pdf": case.get("pdf"),
-                    "appearances": 0,
-                    "printed_pass_not_counted": 0,
-                    "failed": 0,
-                    "failed_configs": [],
-                })
-                rec["appearances"] += 1
-                if printed_pass:
-                    rec["printed_pass_not_counted"] += 1
-                else:
-                    rec["failed"] += 1
-                    rec["failed_configs"].append(tr.get("config"))
+                    out["counted_as_successes"] += 1
+                    out["encrypted_counted_as_successes"] += 1
+                note_pass_or_fail(seen_supported, name, case, printed_pass, tr.get("config"))
             else:
+                bucket = ("unsupported_encrypted_not_counted"
+                          if cls == "unsupported-encrypted" else "unknown_not_counted")
                 if printed_pass:
-                    run_rec["unknown_not_counted"]["printed_pass_not_counted"] += 1
-                    out["cases"]["unknown_not_counted"]["printed_pass_not_counted"] += 1
+                    run_rec[bucket]["printed_pass_not_counted"] += 1
+                    out["cases"][bucket]["printed_pass_not_counted"] += 1
                 else:
-                    run_rec["unknown_not_counted"]["failed"] += 1
-                    out["cases"]["unknown_not_counted"]["failed"] += 1
+                    run_rec[bucket]["failed"] += 1
+                    out["cases"][bucket]["failed"] += 1
+                if cls == "unsupported-encrypted":
+                    rec = seen_enc.setdefault(name, {
+                        "name": name,
+                        "pdf": case.get("pdf"),
+                        "appearances": 0,
+                        "printed_pass_not_counted": 0,
+                        "failed": 0,
+                        "failed_configs": [],
+                    })
+                    rec["appearances"] += 1
+                    if printed_pass:
+                        rec["printed_pass_not_counted"] += 1
+                    else:
+                        rec["failed"] += 1
+                        rec["failed_configs"].append(tr.get("config"))
         out["per_run"].append(run_rec)
     out["distinct"]["unencrypted_cases_total"] = len(seen_unenc)
     out["distinct"]["unencrypted_cases_passed_in_every_run"] = sorted(
@@ -1356,12 +1397,23 @@ def build_unencrypted_breakdown(feature_runs: list[dict]) -> dict:
     out["distinct"]["unencrypted_cases_failed_in_any_run"] = sorted(
         name for name, rec in seen_unenc.items() if rec["failed"] > 0
     )
-    out["distinct"]["encrypted_cases"] = sorted(seen_enc)
+    out["distinct"]["supported_encrypted_cases_total"] = len(seen_supported)
+    out["distinct"]["supported_encrypted_cases_passed_in_every_run"] = sorted(
+        name for name, rec in seen_supported.items()
+        if rec["appearances"] > 0 and rec["failed"] == 0
+    )
+    out["distinct"]["supported_encrypted_cases_failed_in_any_run"] = sorted(
+        name for name, rec in seen_supported.items() if rec["failed"] > 0
+    )
+    out["distinct"]["encrypted_cases"] = sorted(set(seen_supported) | set(seen_enc))
     out["distinct"]["encrypted_cases_printed_pass_not_counted"] = sorted(
         name for name, rec in seen_enc.items() if rec["printed_pass_not_counted"] > 0
     )
     out["distinct_encrypted_cases"] = [
         seen_enc[name] for name in sorted(seen_enc)
+    ]
+    out["distinct_supported_encrypted_cases"] = [
+        seen_supported[name] for name in sorted(seen_supported)
     ]
     out["distinct_unencrypted_cases"] = [
         seen_unenc[name] for name in sorted(seen_unenc)
@@ -1371,12 +1423,13 @@ def build_unencrypted_breakdown(feature_runs: list[dict]) -> dict:
 
 def build_manual_real_case_summary(feature_runs: list[dict], unenc_breakdown: dict,
                                    corpus_version: str) -> dict:
-    """Total manual_real case counts plus a separate unencrypted summary.
+    """Total manual_real case counts plus separate per-classification subsets.
 
     Reporting only: the total is every printed case across every run, exactly
-    as gated; the unencrypted bucket is the pdfinfo-classified subset of it.
+    as gated; the unencrypted and supported-encrypted buckets are the
+    pdfinfo-classified subsets of it.
     """
-    classes = ("unencrypted", "unsupported-encrypted", "unknown")
+    classes = ("unencrypted", "supported-encrypted", "unsupported-encrypted", "unknown")
     by_cls = {c: {"passed": 0, "failed": 0} for c in classes}
     total = {"passed": 0, "failed": 0, "runs": 0}
     for tr in feature_runs:
@@ -1392,6 +1445,8 @@ def build_manual_real_case_summary(feature_runs: list[dict], unenc_breakdown: di
                 cls = "unknown"
             by_cls[cls][key] += 1
     unenc = by_cls["unencrypted"]
+    supp = by_cls["supported-encrypted"]
+    d = unenc_breakdown["distinct"]
     return {
         "corpus_version": corpus_version,
         "source": "manual_real.py per-case status + pdfinfo Encrypted: metadata",
@@ -1399,16 +1454,23 @@ def build_manual_real_case_summary(feature_runs: list[dict], unenc_breakdown: di
         "unencrypted": {
             "passed": unenc["passed"],
             "failed": unenc["failed"],
-            "distinct_passed_in_every_run": len(
-                unenc_breakdown["distinct"]["unencrypted_cases_passed_in_every_run"]
-            ),
-            "distinct_total": unenc_breakdown["distinct"]["unencrypted_cases_total"],
+            "distinct_passed_in_every_run": len(d["unencrypted_cases_passed_in_every_run"]),
+            "distinct_total": d["unencrypted_cases_total"],
+        },
+        "supported_encrypted": {
+            "passed": supp["passed"],
+            "failed": supp["failed"],
+            "distinct_passed_in_every_run": len(d["supported_encrypted_cases_passed_in_every_run"]),
+            "distinct_total": d["supported_encrypted_cases_total"],
         },
         "by_classification": by_cls,
         "note": (
             "total counts every printed manual_real case across runs as gated; "
-            "unencrypted counts only cases whose pdfinfo says Encrypted: no. "
-            "This separate summary never changes a gate status or failure."
+            "unencrypted counts only cases whose pdfinfo says Encrypted: no; "
+            "supported_encrypted counts only encrypted cases whose pdfinfo algorithm "
+            "is RC4/AES and whose probe succeeded. Unsupported-encrypted and unknown "
+            "cases are never counted as successes. This separate summary never "
+            "changes a gate status or failure."
         ),
     }
 
@@ -1420,13 +1482,15 @@ def encryption_failure_note(tr: dict) -> str:
     if enc.get("source") != "pdfinfo-metadata+manual_real-cases":
         return ""
     s = enc.get("summary") or {}
+    supported_failed = s.get("failed_supported_encrypted_cases") or []
     enc_failed = s.get("failed_unsupported_encrypted_cases") or []
     unenc_failed = s.get("failed_unencrypted_cases") or []
     unk_failed = s.get("failed_unknown_cases") or []
     return (
-        " [pdfinfo: failed unsupported-encrypted=%d%s, failed unencrypted=%d%s, "
-        "failed unknown=%d; failures kept]"
+        " [pdfinfo: failed supported-encrypted=%d%s, failed unsupported-encrypted=%d%s, "
+        "failed unencrypted=%d%s, failed unknown=%d; failures kept]"
         % (
+            len(supported_failed), " (" + ", ".join(supported_failed) + ")" if supported_failed else "",
             len(enc_failed), " (" + ", ".join(enc_failed) + ")" if enc_failed else "",
             len(unenc_failed), " (" + ", ".join(unenc_failed) + ")" if unenc_failed else "",
             len(unk_failed),
@@ -3278,10 +3342,15 @@ def main(argv=None) -> int:
 
     enc_cls = {
         "source": ("pdfinfo Encrypted: metadata for tests/manual_real.py corpus cases "
-                   "(raw failures kept; gate accepts only confirmed known encrypted-only exclusions)"),
+                   "(raw failures kept; KNOWN_ENCRYPTED_ONLY_EXCLUSIONS is empty so the "
+                   "matrix gate requires a raw pass)"),
         "runs": 0,
         "counted_as_successes": 0,
         "cases": {
+            "supported-encrypted": {
+                "passed": 0, "failed": 0,
+                "counted_as_successes": 0,
+            },
             "unsupported-encrypted": {
                 "passed": 0, "failed": 0,
                 "printed_pass_not_counted_as_success": 0,
@@ -3294,6 +3363,7 @@ def main(argv=None) -> int:
                 "counted_as_successes": 0,
             },
         },
+        "failed_supported_encrypted_cases": [],
         "failed_unsupported_encrypted_cases": [],
         "failed_unencrypted_cases": [],
         "failed_unknown_cases": [],
@@ -3304,22 +3374,25 @@ def main(argv=None) -> int:
             continue
         enc_cls["runs"] += 1
         es = enc.get("summary") or {}
-        for cls in ("unsupported-encrypted", "unencrypted", "unknown"):
+        for cls in ("supported-encrypted", "unsupported-encrypted", "unencrypted", "unknown"):
             b = es.get(cls) or {}
             passed = int(b.get("passed", 0))
             failed = int(b.get("failed", 0))
-            if cls == "unencrypted":
+            if cls in ("unencrypted", "supported-encrypted"):
+                # Unencrypted cases and supported-encrypted cases (pdfinfo
+                # algorithm RC4/AES, engine Standard R3/R4 decryption) that
+                # PASS are real successes and count as such.
                 enc_cls["cases"][cls]["passed"] += passed
                 enc_cls["cases"][cls]["counted_as_successes"] += passed
                 enc_cls["counted_as_successes"] += passed
             else:
-                # Encrypted/unknown cases are never successes, even if the test
-                # printed PASS for one: keep that only as a printed status.
+                # Unsupported-encrypted/unknown cases are never successes, even
+                # if the test printed PASS for one: keep only the printed status.
                 enc_cls["cases"][cls]["printed_pass_not_counted_as_success"] += passed
                 enc_cls["cases"][cls]["counted_as_successes"] += 0
             enc_cls["cases"][cls]["failed"] += failed
-        for key in ("failed_unsupported_encrypted_cases", "failed_unencrypted_cases",
-                    "failed_unknown_cases"):
+        for key in ("failed_supported_encrypted_cases", "failed_unsupported_encrypted_cases",
+                    "failed_unencrypted_cases", "failed_unknown_cases"):
             for name in es.get(key, []):
                 if name not in enc_cls[key]:
                     enc_cls[key].append(name)
@@ -3341,23 +3414,31 @@ def main(argv=None) -> int:
             "manual_real encryption classification (pdfinfo; failures above are kept): "
             f"unencrypted passed={enc_cls['cases']['unencrypted']['passed']} "
             f"failed={enc_cls['cases']['unencrypted']['failed']}; "
-            f"unsupported-encrypted failed={enc_cls['cases']['unsupported-encrypted']['failed']} "
+            f"supported-encrypted passed={enc_cls['cases']['supported-encrypted']['passed']} "
+            f"failed={enc_cls['cases']['supported-encrypted']['failed']}; "
+            f"unsupported-encrypted passed={enc_cls['cases']['unsupported-encrypted']['passed']} "
+            f"failed={enc_cls['cases']['unsupported-encrypted']['failed']} "
             f"printed_pass_not_counted={enc_cls['cases']['unsupported-encrypted']['printed_pass_not_counted_as_success']}; "
             f"unknown failed={enc_cls['cases']['unknown']['failed']} "
             f"printed_pass_not_counted={enc_cls['cases']['unknown']['printed_pass_not_counted_as_success']}"
         )
         ub = unenc_breakdown
         print(
-            "unencrypted case breakdown (only pdfinfo Encrypted: no counts as a success; "
-            "encrypted never counted as successes): "
+            "manual_real case breakdown (unencrypted and supported-encrypted RC4/AES passes "
+            "count as successes; unsupported-encrypted and unknown never do): "
             f"unencrypted passed={ub['cases']['unencrypted']['passed']} "
             f"failed={ub['cases']['unencrypted']['failed']} "
             f"distinct_passed={len(ub['distinct']['unencrypted_cases_passed_in_every_run'])}"
             f"/{ub['distinct']['unencrypted_cases_total']}; "
-            f"encrypted printed_pass_not_counted={ub['cases']['encrypted_not_counted']['printed_pass_not_counted']} "
-            f"failed={ub['cases']['encrypted_not_counted']['failed']} "
-            f"counted_as_successes={ub['encrypted_counted_as_successes']}; "
-            f"counted_as_successes={ub['counted_as_successes']}"
+            f"supported_encrypted passed={ub['cases']['supported_encrypted']['passed']} "
+            f"failed={ub['cases']['supported_encrypted']['failed']} "
+            f"distinct_passed={len(ub['distinct']['supported_encrypted_cases_passed_in_every_run'])}"
+            f"/{ub['distinct']['supported_encrypted_cases_total']}; "
+            f"unsupported_encrypted printed_pass_not_counted={ub['cases']['unsupported_encrypted_not_counted']['printed_pass_not_counted']} "
+            f"failed={ub['cases']['unsupported_encrypted_not_counted']['failed']}; "
+            f"counted_as_successes={ub['counted_as_successes']} "
+            f"(unencrypted={ub['unencrypted_counted_as_successes']} "
+            f"encrypted={ub['encrypted_counted_as_successes']})"
         )
 
     # ---------------- sanitizers ----------------
@@ -3443,10 +3524,13 @@ def main(argv=None) -> int:
             "source": unenc_breakdown["source"],
             "unencrypted_passed": unenc_breakdown["cases"]["unencrypted"]["passed"],
             "unencrypted_failed": unenc_breakdown["cases"]["unencrypted"]["failed"],
+            "supported_encrypted_passed": unenc_breakdown["cases"]["supported_encrypted"]["passed"],
+            "supported_encrypted_failed": unenc_breakdown["cases"]["supported_encrypted"]["failed"],
             "counted_as_successes": unenc_breakdown["counted_as_successes"],
+            "unencrypted_counted_as_successes": unenc_breakdown["unencrypted_counted_as_successes"],
             "encrypted_counted_as_successes": unenc_breakdown["encrypted_counted_as_successes"],
-            "encrypted_printed_pass_not_counted": unenc_breakdown["cases"]["encrypted_not_counted"]["printed_pass_not_counted"],
-            "encrypted_failed": unenc_breakdown["cases"]["encrypted_not_counted"]["failed"],
+            "encrypted_printed_pass_not_counted": unenc_breakdown["cases"]["unsupported_encrypted_not_counted"]["printed_pass_not_counted"],
+            "encrypted_failed": unenc_breakdown["cases"]["unsupported_encrypted_not_counted"]["failed"],
         },
         "sanitizer_configs": {
             "passed": sum(1 for c in san["configs"] if c["status"] == "PASS"),

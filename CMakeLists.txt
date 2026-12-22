@@ -6,11 +6,13 @@ option(KRET_PDF_INSTALL "Enable install rules" ON)
 
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 
 add_library(kret_pdf_engine
     src/bp_font.c
     src/bp_cmap.c
     src/bp_cidmap.c
+    src/bp_crypt.c
     src/bp_widths.c
     src/bp_encoding.c
     src/bp_embedded.c
@@ -83,7 +85,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     endif()
 endif()
 
-target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB Threads::Threads)
+target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB Threads::Threads OpenSSL::Crypto)
 option(KRET_PDF_FREETYPE "Use FreeType for embedded PDF font outlines when available" ON)
 if(KRET_PDF_FREETYPE)
     find_package(Freetype QUIET)

@@ -968,7 +968,19 @@ static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int dep
             (pos + 6 >= doc->data_len || is_pdf_sep(doc->data[pos + 6]))) {
             return alloc_val(arena, BP_VAL_NULL);
         }
-        return parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
+        bp_val *parsed = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
+        if (parsed && doc->encrypted && obj_num != doc->encrypt_obj_num) {
+            if (parsed->type == BP_VAL_STREAM) {
+                parsed->u.stream.gen_num = (int)ogen;
+                if (!bp_crypt_stream_exempt(doc, parsed->u.stream.dict) &&
+                    !bp_crypt_decrypt_strings(doc, arena, parsed, obj_num, (int)ogen)) {
+                    return NULL;
+                }
+            } else if (!bp_crypt_decrypt_strings(doc, arena, parsed, obj_num, (int)ogen)) {
+                return NULL;
+            }
+        }
+        return parsed;
     }
 
     if (type == 2) {
@@ -1602,6 +1614,37 @@ static void *xref_pipe_worker(void *arg) {
 static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *prev_out,
                               bool allow_override_free, char *err_buf, size_t err_cap);
 
+/* Remember the trailer's /Encrypt reference and first /ID string. The
+ * encryption dictionary itself is never encrypted; authentication happens
+ * after load_xref() has finished and before the catalog is loaded. */
+static void capture_trailer_crypt(bp_doc *doc, bp_val *dict) {
+    if (!doc || !dict || dict->type != BP_VAL_DICT) return;
+    if (doc->encrypt_obj_num == 0) {
+        bp_val *enc = bp_dict_get(dict, "Encrypt");
+        if (enc) {
+            if (enc->type == BP_VAL_REF && enc->u.ref.num > 0)
+                doc->encrypt_obj_num = enc->u.ref.num;
+            else if (enc->type != BP_VAL_NULL)
+                doc->encrypt_obj_num = -1; /* inline/malformed: fail closed */
+        }
+    }
+    if (!doc->trailer_id0) {
+        bp_val *id = bp_dict_get(dict, "ID");
+        if (id && id->type == BP_VAL_ARRAY && id->u.arr.len > 0) {
+            bp_val *first = id->u.arr.items[0];
+            if (first && first->type == BP_VAL_STR && first->u.str.len > 0 &&
+                first->u.str.len <= 4096) {
+                uint8_t *copy = (uint8_t *)malloc(first->u.str.len);
+                if (copy) {
+                    memcpy(copy, first->u.str.s, first->u.str.len);
+                    doc->trailer_id0 = copy;
+                    doc->trailer_id0_len = first->u.str.len;
+                }
+            }
+        }
+    }
+}
+
 static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t *prev_out, char *err_buf, size_t err_cap) {
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
@@ -1687,6 +1730,8 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
         }
     }
 
+    capture_trailer_crypt(doc, trailer);
+
     bp_val *root = bp_dict_get(trailer, "Root");
     if (doc->root_obj_num <= 0 && root && root->type == BP_VAL_REF) {
         doc->root_obj_num = root->u.ref.num;
@@ -1743,6 +1788,8 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
         set_err(err_buf, err_cap, "Stream is not /Type /XRef");
         return false;
     }
+
+    capture_trailer_crypt(doc, dict);
 
     int64_t sz = bp_val_int(bp_dict_get(dict, "Size"), 0);
     if (sz <= 0 || sz > INT_MAX) {
@@ -2420,7 +2467,7 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
 
 /* ==================== Document Lifecycle ==================== */
 
-static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
+static bp_doc *open_common(bp_doc *doc, const char *password, char *err_buf, size_t err_cap) {
     /* Verify %PDF- header within first 1024 bytes */
     size_t hdr_limit = doc->data_len < 1024 ? doc->data_len : 1024;
     bool has_hdr = false;
@@ -2447,6 +2494,12 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     if (!load_xref(doc, err_buf, err_cap)) {
         bp_close(doc);
         return NULL;
+    }
+    if (doc->encrypt_obj_num != 0) {
+        if (!bp_crypt_load_setup(doc, &doc->meta_arena, password, err_buf, err_cap)) {
+            bp_close(doc);
+            return NULL;
+        }
     }
     if (doc->root_obj_num <= 0) {
         set_err(err_buf, err_cap, "Missing /Root catalog reference");
@@ -2501,7 +2554,8 @@ const char *bp_version(void) {
     return KRET_PDF_ENGINE_VERSION;
 }
 
-bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
+bp_doc *bp_open_file_password(const char *path, const char *password,
+                              char *err_buf, size_t err_cap) {
     if (!path) {
         set_err(err_buf, err_cap, "NULL file path");
         return NULL;
@@ -2570,10 +2624,15 @@ bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
     doc->data_len = len;
     doc->owns_mmap = true;
     doc->fd = fd;
-    return open_common(doc, err_buf, err_cap);
+    return open_common(doc, password, err_buf, err_cap);
 }
 
-bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t err_cap) {
+bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
+    return bp_open_file_password(path, NULL, err_buf, err_cap);
+}
+
+bp_doc *bp_open_memory_password(const uint8_t *data, size_t len, const char *password,
+                                char *err_buf, size_t err_cap) {
     if (!data || len < 8) {
         set_err(err_buf, err_cap, "Invalid memory buffer");
         return NULL;
@@ -2587,7 +2646,11 @@ bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t er
     doc->data_len = len;
     doc->owns_mmap = false;
     doc->fd = -1;
-    return open_common(doc, err_buf, err_cap);
+    return open_common(doc, password, err_buf, err_cap);
+}
+
+bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t err_cap) {
+    return bp_open_memory_password(data, len, NULL, err_buf, err_cap);
 }
 
 void bp_trim_caches(bp_doc *doc) {
@@ -2683,6 +2746,7 @@ void bp_close(bp_doc *doc) {
         bp_font_cache_destroy(doc->fonts);
     }
 
+    bp_crypt_clear(doc);
     bp_arena_free(&doc->meta_arena);
     free(doc->xref);
     free(doc->xref32);

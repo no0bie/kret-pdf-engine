@@ -846,6 +846,15 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
     }
     size_t cur_len = len;
 
+    /* Encrypted payloads are decrypted before their PDF filters run. This
+     * happens on a private copy, so the mapped file and caller memory are
+     * never modified and no plaintext temporary file is created. */
+    if (doc->encrypted &&
+        !bp_crypt_decrypt_stream_data(doc, arena, stm_val, &cur, &cur_len)) {
+        free(cur);
+        return NULL;
+    }
+
     for (int i = 0; i < n_filters; i++) {
         const bp_val *f = filters[i];
         const bp_val *p = parms[i];
@@ -4680,7 +4689,8 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     info.pred_colors == info.comps &&
                     info.pred_bpc == 8);
 
-    if ((info.is_flate || info.is_raw) && info.bpc == 8 && !has_smask && !has_colorkey &&
+    if (!doc->encrypted &&
+        (info.is_flate || info.is_raw) && info.bpc == 8 && !has_smask && !has_colorkey &&
         !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
         !img_stm->u.stream.mem_data &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {

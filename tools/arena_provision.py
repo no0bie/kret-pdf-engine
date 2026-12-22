@@ -3,7 +3,7 @@
 
 Use --from-clone PATH offline or explicitly allow an upstream download with --fetch.
 Pin exactly the 14 PDFs (13 arena monsters plus pergamino), the out/rondas.json round-id
-map and the 9 reference PPMs under out/medidas/referencias/<seed>/, as a 24-file manifest.
+map and the 14 reference PPMs under out/medidas/referencias/<seed>/, as a 29-file manifest.
 The PDFs carry a hidden %ronda id (HMAC with the clone's private out/.clave_ronda key),
 so a fresh clone writes a new key and its manifest digest is new; pass the printed digest
 to the evaluator, or --expected-manifest-sha to pin a previously recorded one.
@@ -45,7 +45,7 @@ def generate(root, source, expected_manifest_sha=None):
     pdfs = sorted(out.glob("singularidad_*.pdf"))
     refs = sorted((out / "medidas" / "referencias" / str(arena.SEED)).glob("referencia_*.ppm"))
     rondas = out / "rondas.json"
-    if len(pdfs) != 14 or len(refs) != 9 or not rondas.is_file():
+    if len(pdfs) != 14 or len(refs) != 14 or not rondas.is_file():
         raise RuntimeError(f"incomplete generated inputs: {len(pdfs)} PDFs, {len(refs)} references, "
                            f"rondas.json {'present' if rondas.is_file() else 'missing'}")
     files = [*pdfs, rondas, *refs]

@@ -292,6 +292,7 @@ struct bp_val {
             size_t data_len;   /* Compressed/raw length in bytes */
             const uint8_t *mem_data; /* Non-NULL: payload lives in memory (inline images), data_off unused */
             int obj_num;
+            int gen_num;       /* Generation of the indirect stream object (0 when in an ObjStm) */
         } stream;
     } u;
 };
@@ -306,6 +307,13 @@ typedef uint64_t bp_xref_entry;
 #define BP_XREF_TYPE(e) ((int)((e) >> 62))
 #define BP_XREF_HIGH(e) (((e) >> 20) & 0x3FFFFFFFFFFULL)
 #define BP_XREF_LOW(e)  ((uint32_t)((e) & 0xFFFFFULL))
+
+/* PDF Standard security handler ciphers supported by bp_crypt.c. */
+typedef enum bp_crypt_alg {
+    BP_CRYPT_ALG_NONE = 0,
+    BP_CRYPT_ALG_RC4,
+    BP_CRYPT_ALG_AES128
+} bp_crypt_alg;
 
 /* LRU ObjStm cache entry */
 #define BP_OBJSTM_CACHE_SLOTS 8
@@ -536,6 +544,20 @@ struct bp_doc {
     bp_dlist *dlist;           /* LAZY bounded reusable page display list; NULL until a render needs it */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
+
+    /* Standard security handler state (see bp_crypt.c). The file key is
+     * derived once during open, kept only in memory, and cleared by
+     * bp_close(). encrypt_obj_num is 0 for none, <0 for an unsupported direct
+     * /Encrypt value, or the indirect encryption dictionary object number. */
+    bool encrypted;
+    int encrypt_obj_num;
+    uint8_t encrypt_key[16];
+    int encrypt_key_len;
+    bp_crypt_alg encrypt_stm_alg;
+    bp_crypt_alg encrypt_str_alg;
+    bool encrypt_metadata;
+    uint8_t *trailer_id0;      /* owned copy of trailer /ID[0] until authentication */
+    size_t trailer_id0_len;
 };
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {
@@ -607,6 +629,16 @@ bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, cons
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out);
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out);
+
+/* bp_crypt.c */
+bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
+                         char *err_buf, size_t err_cap);
+void bp_crypt_clear(bp_doc *doc);
+bool bp_crypt_decrypt_strings(bp_doc *doc, bp_arena *arena, bp_val *val,
+                              int obj_num, int gen_num);
+bool bp_crypt_decrypt_stream_data(bp_doc *doc, bp_arena *arena, const bp_val *stm_val,
+                                  uint8_t **data_io, size_t *len_io);
+bool bp_crypt_stream_exempt(const bp_doc *doc, const bp_val *dict);
 
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);

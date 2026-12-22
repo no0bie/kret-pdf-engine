@@ -340,7 +340,7 @@ class TestManifest(unittest.TestCase):
     def test_pinned_inputs_verify(self):
         info = al.verify_inputs(INPUTS)
         self.assertEqual(info["manifest_sha256"], al.MANIFEST_SHA256)
-        self.assertEqual(info["files"], 24)
+        self.assertEqual(info["files"], 29)
 
     @needs_inputs
     def test_harness_pin_and_cleanliness(self):
@@ -492,17 +492,17 @@ class TestScoring(unittest.TestCase):
         sessions = {}
         for i in range(16):
             sessions[f"s{i}"] = {"class": "ok", "state": "ok", "real_s": 1.0, "page_s": 0.5, "open_s": 0.0,
-                                 "cpu_s": 1.0, "rss_mb": 10.0, "dif": 0.0 if i < 9 else None,
-                                 "exact_pixel_fraction": 1.0 if i < 9 else None, "has_reference": i < 9,
+                                 "cpu_s": 1.0, "rss_mb": 10.0, "dif": 0.0 if i < 14 else None,
+                                 "exact_pixel_fraction": 1.0 if i < 14 else None, "has_reference": i < 14,
                                  "ppm_sha256": None, "uniform": False}
-        conformance = {f"t{i}": {"class": "bien"} for i in range(52)}
+        conformance = {f"t{i}": {"class": "bien"} for i in range(56)}
         interactivity = {"score": 0.5, "notes": {}, "ms": {}, "states": {}}
         stability = {f"c{i}": {"effective": {"stable": True}} for i in range(26)}
         axes, overall = al.build_axes(args, sessions, conformance, interactivity, stability, {}, True, True)
         self.assertEqual((axes["performance"]["ok"], axes["performance"]["total"]), (16, 16))
         self.assertEqual(axes["performance"]["ratio"], 1.0)
         self.assertEqual(axes["fidelity"]["ratio"], 1.0)
-        self.assertEqual((axes["conformance"]["passed"], axes["conformance"]["total"]), (52, 52))
+        self.assertEqual((axes["conformance"]["passed"], axes["conformance"]["total"]), (56, 56))
         self.assertEqual(axes["interactivity"]["ratio"], 0.5)
         self.assertEqual((axes["stability"]["stable"], axes["stability"]["total"]), (26, 26))
         self.assertTrue(overall["official"])
@@ -523,6 +523,18 @@ class TestScoring(unittest.TestCase):
         self.assertIsNone(axes5["performance"])
         self.assertIsNone(axes5["fidelity"])
 
+    def test_reference_difference_tolerates_one_pixel_rounding(self):
+        import numpy as np
+        a = np.zeros((4, 5, 3), dtype=np.int16)
+        b = np.full((5, 5, 3), 2, dtype=np.int16)
+        self.assertEqual(al.reference_difference(a, b), (2.0, 0.0))
+        c = np.zeros((4, 4, 3), dtype=np.int16)
+        d = np.zeros((4, 5, 3), dtype=np.int16)
+        self.assertEqual(al.reference_difference(c, d), (0.0, 1.0))
+        e = np.zeros((4, 4, 3), dtype=np.int16)
+        f = np.zeros((4, 6, 3), dtype=np.int16)
+        self.assertEqual(al.reference_difference(e, f), (None, None))
+
     @needs_inputs
     def test_official_round_data_reads_all_axes(self):
         off = al.load_official(HARNESS)
@@ -533,7 +545,8 @@ class TestScoring(unittest.TestCase):
         self.assertEqual(len(refs), 9)
         self.assertAlmostEqual(off["axes"]["fidelity"]["ratio"], al.fidelity_score([s["dif"] for s in refs]))
         self.assertEqual(off["seed"], 3943216)
-        self.assertEqual(off["axes"]["conformance"]["total"], 52)
+        self.assertEqual(off["axes"]["conformance"]["total"], 56)
+        self.assertEqual(off["axes"]["fidelity"]["of"], 9)
         self.assertEqual(off["axes"]["stability"]["total"], 26)
         self.assertGreater(off["axes"]["interactivity"]["score"], 0.0)
         self.assertGreater(off["axes"]["performance"]["ok"], 0)
@@ -742,6 +755,43 @@ class TestBuildVerify(unittest.TestCase):
                 with self.assertRaises(al.IntegrityError, msg=key):
                     al.verify_build(bdir, binary, snapshot, "abc1234", False)
 
+    def test_verify_build_allows_required_libcrypto_and_rejects_other_libs(self):
+        # The engine links OpenSSL libcrypto unconditionally for PDF decryption, so
+        # the release allowlist must accept it (libcrypto.so.3, libcrypto.so.4, ...)
+        # without opening the door to libssl, optional or unknown libraries.
+        with tempfile.TemporaryDirectory() as d:
+            snapshot = os.path.join(d, "snapshot")
+            os.makedirs(snapshot)
+            binary = os.path.join(d, "engine")
+            with open(binary, "wb") as f:
+                f.write(b"ELF")
+            bdir = os.path.join(d, "build")
+            self._cache(bdir, snapshot)
+            base = ["linux-vdso.so.1", "libm.so.6", "libz.so.1", "libc.so.6", "libpthread.so.0",
+                    "ld-linux-x86-64.so.2"]
+            for crypto in ("libcrypto.so.3", "libcrypto.so.4"):
+                with self.subTest(crypto=crypto):
+                    libs = base + [crypto]
+                    with mock.patch.object(al, "shared_libraries", return_value=list(libs)):
+                        info = al.verify_build(bdir, binary, snapshot, "abc1234", False)
+                    self.assertIn(crypto, info["shared_libraries"])
+            # ldd reports transitive dependencies too: OpenSSL 4.x libcrypto links
+            # libbrotli*/libzstd on some distributions. Those are accounted for,
+            # while an unknown library next to them is still rejected.
+            transitive = base + ["libcrypto.so.4", "libbrotlienc.so.1", "libbrotlidec.so.1",
+                                 "libzstd.so.1", "libbrotlicommon.so.1"]
+            with mock.patch.object(al, "shared_libraries", return_value=list(transitive)):
+                info = al.verify_build(bdir, binary, snapshot, "abc1234", False)
+            self.assertIn("libcrypto.so.4", info["shared_libraries"])
+            self.assertIn("libbrotlienc.so.1", info["shared_libraries"])
+            for bad, pattern in (("libssl.so.3", "unexpected shared library"),
+                                 ("libcrypto_extra.so.1", "unexpected shared library"),
+                                 ("libfreetype.so.6", "optional libraries linked")):
+                with self.subTest(bad=bad):
+                    with mock.patch.object(al, "shared_libraries", return_value=base + ["libcrypto.so.3", bad]):
+                        with self.assertRaisesRegex(al.IntegrityError, pattern):
+                            al.verify_build(bdir, binary, snapshot, "abc1234", False)
+
     def test_verify_build_checks_reported_version(self):
         with tempfile.TemporaryDirectory() as d:
             snapshot = os.path.join(d, "snapshot")
@@ -896,7 +946,7 @@ class TestEndToEnd(unittest.TestCase):
                                 stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
         self.assertEqual(status, "")
         # inputs are still verified against the pinned manifest after the run
-        self.assertEqual(al.verify_inputs(INPUTS)["files"], 24)
+        self.assertEqual(al.verify_inputs(INPUTS)["files"], 29)
 
     def test_verify_subcommand(self):
         proc = subprocess.run([sys.executable, TOOL, "verify"], cwd=ROOT, stdout=subprocess.PIPE,
@@ -906,7 +956,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(data["harness"]["commit"], al.PIN_COMMIT)
         self.assertEqual(data["harness"]["tree"], al.PIN_TREE)
         self.assertEqual(data["inputs"]["manifest_sha256"], al.MANIFEST_SHA256)
-        self.assertEqual(data["inputs"]["files"], 24)
+        self.assertEqual(data["inputs"]["files"], 29)
 
     def test_unknown_axis_is_rejected(self):
         proc = subprocess.run([sys.executable, TOOL, "--axes", "nope", "--out", os.path.join(self.tmp, "bad")],

@@ -16,12 +16,14 @@ BUILD_DIR ?= build
 PLATFORM_DEFS :=
 SHARED_NAME := libkret_pdf_engine.so
 SHARED_FLAG := -shared
-SYS_LIBS := -lz -lm -lpthread
+# OpenSSL libcrypto (3.0+) is required for PDF password decryption (RC4-128
+# and AES-128 through EVP). Keep it in SYS_LIBS so override CFLAGS cannot drop it.
+SYS_LIBS := -lz -lm -lpthread -lcrypto
 ifeq ($(UNAME_S),Darwin)
   PLATFORM_DEFS := -D_DARWIN_C_SOURCE
   SHARED_NAME := libkret_pdf_engine.dylib
   SHARED_FLAG := -dynamiclib
-  SYS_LIBS := -lz -lm
+  SYS_LIBS := -lz -lm -lcrypto
 endif
 ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME_S)))
   SHARED_NAME := libkret_pdf_engine.dll
@@ -79,7 +81,7 @@ SRCS += src/bp_font.c src/bp_cmap.c src/bp_widths.c src/bp_encoding.c src/bp_emb
 SRCS += src/bp_cff.c src/bp_type1.c
 SRCS += src/bp_cidmap.c src/bp_jpx.c src/bp_fax.c src/bp_jbig2.c src/bp_layout.c
 SRCS += src/bp_docfonts.c src/bp_pagecache.c src/bp_prefetch.c src/bp_icc.c
-SRCS += src/bp_dlist.c
+SRCS += src/bp_dlist.c src/bp_crypt.c
 OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
 .PHONY: all static shared clean

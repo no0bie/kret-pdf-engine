@@ -3781,7 +3781,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
     ctx.surf = surf;
 
     const size_t row_bytes = (size_t)vpr * bytes_per_vert;
-    const bool use_streaming = (resolved->u.stream.data_len > 262144u) &&
+    const bool use_streaming = !doc->encrypted && (resolved->u.stream.data_len > 262144u) &&
                                bp_stream_is_pure_flate(doc, arena, dict);
 
     if (use_streaming) {

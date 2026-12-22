@@ -33,16 +33,16 @@ import time
 
 # --------------------------------------------------------------------------------------------- pin
 
-TOOL_VERSION = "1.3"
+TOOL_VERSION = "1.4"
 UPSTREAM = "https://github.com/devruso-php-caca/pdf-arena"
-PIN_COMMIT = "098ff1fc8b0d8ac914c3f197e9f429b7d7e06d6e"
-PIN_TREE = "fc872252e8c343592ec50a7203b58d26b23f0c81"
-MANIFEST_SHA256 = "6d5c002471c2271f575964e46cd171036314c401536cad69e3a254ee0a648a94"
-DATOS_JS_SHA256 = "0425e975070c5295cf736da7658a2188a3f2f56e7dd0b2b1e10e84268f7c2711"
+PIN_COMMIT = "8b977ca26eb49211c06e094b54c243c15538f957"
+PIN_TREE = "9b6fa024436cd54fc4f0bf5c0a978f4c26d6d26c"
+MANIFEST_SHA256 = "1e4c71a5983d3f38a4b2608b04a689953405b89f84e0672ae85999df17395ad4"
+DATOS_JS_SHA256 = "5a8e2d9ca15435b1fa0a3d9f6b69e2a80eef3900fcaa6cfae2aaee5201461d4b"
 SEED = 186718383
 PERF_TOTAL = 16  # official sessions: 13 PDFS + infinito aleatoria/honda + babel zoom
-FID_TOTAL = 9  # sessions with a reference PPM (8 + helipuerto)
-CONF_TOTAL = 52
+FID_TOTAL = 14  # sessions with a reference PPM (9 previous + fractal, gigapixel, 3 infinito)
+CONF_TOTAL = 56
 STAB_TOTAL = 26  # hostile cases (normal + ASan each)
 READER = "kret-pdf-engine"
 OFFICIAL_REF = "arena-5f0974a"  # published kret build the official round measured
@@ -54,8 +54,14 @@ INTERACTIVITY_SUBTESTS = ("scroll", "salto", "zoom", "gigante")
 INTERACTIVITY_RUN_CHOICES = (1, 3)  # 1 = official single run (default); 3 = median of three official runs
 OFFICIAL_TESTS_REF = ("base_devicergb", "filtro_flate_pred", "capa_oculta")
 OPTIONAL_LIBS = ("KRET_PDF_FREETYPE", "KRET_PDF_OPENJPEG", "KRET_PDF_JBIG2DEC", "KRET_PDF_LCMS2")
+# libcrypto.so is OpenSSL 3+ Crypto, an unconditional engine dependency for PDF
+# decryption. ldd also lists libcrypto's own runtime dependencies: some OpenSSL
+# builds (4.x) link libbrotli*/libzstd for compression, so those are allowed only
+# as transitive libraries (the engine never links them). libssl, the optional
+# libraries and any other shared library stay rejected.
 RELEASE_LIBS_ALLOWED = ("linux-vdso", "libm.so", "libz.so", "libc.so", "libpthread.so", "libdl.so",
-                        "librt.so", "libgcc_s.so", "ld-linux")
+                        "librt.so", "libgcc_s.so", "ld-linux", "libcrypto.so",
+                        "libbrotli", "libzstd.so")
 SANITIZER_LIBS_REQUIRED = ("libasan.so",)
 
 
@@ -599,6 +605,17 @@ def fidelity_score(difs, official_total=None):
     return (sum(vals) / len(vals)) if vals else None
 
 
+def reference_difference(a, b):
+    """Official arena.diferencia rule: allow one pixel of rounding on non-square pages, then crop."""
+    if a.shape != b.shape and all(abs(x - y) <= 1 for x, y in zip(a.shape, b.shape)):
+        h, w = min(a.shape[0], b.shape[0]), min(a.shape[1], b.shape[1])
+        a, b = a[:h, :w], b[:h, :w]
+    if a.shape != b.shape:
+        return None, None
+    ad = abs(a - b)
+    return round(float(ad.mean()), 3), round(float((ad.max(axis=2) == 0).mean()), 6)
+
+
 def stability_effective(normal, asan=None):
     """Official rule (docs/visor.js): worst state of normal and ASan runs; a sanitizer report is a failure."""
     if normal is None and asan is None:
@@ -671,7 +688,9 @@ def load_official(harness, seed=SEED):
                                 "ratio": (ok_count / n_sessions) if n_sessions else None,
                                 "pct": round(100 * ok_count / n_sessions, 1) if n_sessions else None}}
         difs = [v["dif"] for v in sessions.values() if v.get("dif") is not None]
-        axes["fidelity"] = {"ratio": fidelity_score(difs), "attempted": len(difs), "of": FID_TOTAL}
+        published_refs = sum(1 for p in datos.get("pruebas", []) for s in p.get("sesiones", [])
+                             if s.get("referencia"))
+        axes["fidelity"] = {"ratio": fidelity_score(difs), "attempted": len(difs), "of": published_refs}
         axes["fidelity"]["pct"] = None if axes["fidelity"]["ratio"] is None else round(100 * axes["fidelity"]["ratio"], 1)
         conf_path = os.path.join(docs, "conformidad.js")
         if os.path.isfile(conf_path):
@@ -801,10 +820,7 @@ def measure_performance(h, args, pdfs):
             import numpy as np
             a = arena.leer_ppm(img).astype(np.int16)
             b = arena.leer_ppm(ref).astype(np.int16)
-            if a.shape == b.shape:
-                ad = np.abs(a - b)
-                dif = round(float(ad.mean()), 3)
-                iguales = round(float((ad.max(axis=2) == 0).mean()), 6)
+            dif, iguales = reference_difference(a, b)
         clase, motivo = arena.con_referencia(clase, motivo, pdf, dif)
         pasos = {p.get("paso") + (str(p["n"]) if "n" in p else ""): p for p in r.get("pasos", [])}
         uniforme = any(p.get("uniforme") for p in r.get("pasos", []))

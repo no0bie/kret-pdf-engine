@@ -56,9 +56,28 @@ typedef struct bp_annot {
 /* Version string */
 const char *bp_version(void);
 
-/* Document lifecycle */
+/* Document lifecycle
+ *
+ * The historical bp_open_file()/bp_open_memory() entry points are unchanged:
+ * they attempt the empty password. For an encrypted PDF protected by a valid
+ * password they return NULL and fill err_buf with a message containing
+ * "password".
+ *
+ * The _password variants authorize Standard security handler documents
+ * (revision 3 RC4-128 and revision 4 RC4-128/AES-128 crypt filters) using the
+ * caller-supplied password. NULL or "" means the empty password. A valid user
+ * or owner password opens the document; a missing, incorrect or unsupported
+ * password returns NULL, fills err_buf when err_buf/err_cap are non-NULL/nonzero
+ * (the message mentions "password" and never echoes the supplied secret), and
+ * leaks no document handle. Decryption happens only in memory; no plaintext
+ * temporary file is written. Unencrypted PDFs ignore the password.
+ */
 bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap);
 bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t err_cap);
+bp_doc *bp_open_file_password(const char *path, const char *password,
+                              char *err_buf, size_t err_cap);
+bp_doc *bp_open_memory_password(const uint8_t *data, size_t len, const char *password,
+                                char *err_buf, size_t err_cap);
 void bp_close(bp_doc *doc);
 
 /* Page metadata */

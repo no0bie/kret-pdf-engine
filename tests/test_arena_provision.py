@@ -51,6 +51,8 @@ class TestProvision(unittest.TestCase):
     @patch.object(provision.arena, "verify_harness")
     @patch("subprocess.run")
     def test_manifest_and_printed_commands(self, run, verify_harness):
+        ref_names = sorted(f"r{i}" for i in range(14))
+
         def fake_generate(cmd, cwd, **kwargs):
             if "generar.py" in cmd:
                 out = cwd / "out"
@@ -59,8 +61,8 @@ class TestProvision(unittest.TestCase):
                 for i in range(14):
                     (out / f"singularidad_{i:02d}.pdf").write_bytes(f"pdf{i}".encode())
                 (out / "rondas.json").write_text('{"rid": 186718383}', encoding="utf-8")
-                for i in range(9):
-                    (refs / f"referencia_r{i}.ppm").write_bytes(f"ppm{i}".encode())
+                for name in ref_names:
+                    (refs / f"referencia_{name}.ppm").write_bytes(f"ppm{name}".encode())
                 (out / "other.pdf").touch()
                 (out / ".clave_ronda").write_bytes(b"secret")
 
@@ -69,9 +71,9 @@ class TestProvision(unittest.TestCase):
         lines = [(arena.sha256_bytes(f"pdf{i}".encode()), f"pdf-arena/out/singularidad_{i:02d}.pdf")
                  for i in range(14)]
         lines.append((arena.sha256_bytes(b'{"rid": 186718383}'), "pdf-arena/out/rondas.json"))
-        lines.extend((arena.sha256_bytes(f"ppm{i}".encode()),
-                      f"pdf-arena/out/medidas/referencias/{arena.SEED}/referencia_r{i}.ppm")
-                     for i in range(9))
+        lines.extend((arena.sha256_bytes(f"ppm{name}".encode()),
+                      f"pdf-arena/out/medidas/referencias/{arena.SEED}/referencia_{name}.ppm")
+                     for name in ref_names)
         manifest = "".join(f"{h}  {rel}\n" for h, rel in lines)
         pin = arena.sha256_bytes(manifest.encode())
         local = ["--from-clone", str(self.clone)]
