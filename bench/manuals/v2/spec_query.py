@@ -27,7 +27,11 @@ in argv or shell history, is never echoed, and is never written to stdout,
 JSON, reports or error messages (the engine's own error names "password"
 without echoing the supplied or expected secret).  This tool never guesses,
 searches for or recovers a password; only a valid user or owner password of
-the document can open it.
+the document can open it.  Permissions are enforced by the engine and never
+bypassed here: a PDF opened as a user session (the default empty-password
+open included) whose ``/P`` flags withhold copying or extracting text (bit 5
+and bit 2 both clear) is not extracted; the query returns
+``extraction_failed`` (exit 2) with no result, evidence or page text.
 
 Coordinates are normalised top-down page coordinates ``[x0, y0, x1, y1]`` in
 ``[0, 1]`` (the engine's char-quad space); each evidence item lists its words
@@ -56,8 +60,9 @@ machine-readable ``reason_code`` and ``status: "refused"`` (exit 1):
 
 Usage errors (bad arguments, missing library or PDF, unreadable PDF, encrypted
 PDF without a usable password, missing password support, page out of range,
-truncated extraction) return ``status: "error"`` with exit 2.  ``--json``
-prints the same JSON to stdout or writes it to a file.
+truncated extraction, copy-restricted extraction) return ``status: "error"``
+with exit 2.  ``--json`` prints the same JSON to stdout or writes it to a
+file.
 
 Commands
 --------
@@ -100,8 +105,11 @@ ENV_LIB = "KRET_PDF_ENGINE_LIB"
 ENV_LIB_ALIASES = ("KRET_PDF_LIB",)
 DEFAULT_LIB_NAMES = ("libkret_pdf_engine.so", "libkret_pdf_engine.dylib",
                      "libkret_pdf_engine.dll")
-# Trailer / xref-stream entry of an encrypted PDF.  This tool reads only
-# unencrypted documents; the engine has no decryption support.
+# Trailer / xref-stream entry of an encrypted PDF.  Default mode uses it to
+# refuse encrypted files up front on an engine without bp_open_file_password,
+# and to name an empty-password open failure ``encrypted_pdf``.  Whether text
+# may be extracted is decided by the engine's ``/P`` check, never by this
+# marker.
 _ENCRYPT_RE = re.compile(rb"/Encrypt\s*(?:\d+\s+\d+\s+R|<<)")
 
 

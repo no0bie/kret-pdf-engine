@@ -6436,6 +6436,10 @@ typedef struct bp_pat_job {
     float alpha;
     bp_blend_mode bm;
     bp_surface *surf;
+    /* Optional raw output for the periodic fast path: per-pixel colour and
+     * coverage of one period tile, before clip mask and alpha. */
+    float *raw_tile;
+    int raw_tile_w;
 } bp_pat_job;
 
 static inline void bp_pat_write_px(bp_surface *surf, int idx,
@@ -6458,6 +6462,259 @@ static inline void bp_pat_write_px(bp_surface *surf, int idx,
     } else {
         bp_composite_pixel(surf, idx, sr, sg, sb, sa, bm);
     }
+}
+
+/* Landing point for pattern pixels in the worker: direct blend, or the raw
+ * tile buffer when the periodic fast path collects one period first. */
+#define BP_PAT_OUT(r_, g_, b_, cov_) do { \
+    if (j->raw_tile) { \
+        float *tp_ = j->raw_tile + (((size_t)py * (size_t)j->raw_tile_w + (size_t)px) * 4u); \
+        tp_[0] = (r_); \
+        tp_[1] = (g_); \
+        tp_[2] = (b_); \
+        tp_[3] = (cov_); \
+    } else { \
+        bp_pat_write_px(surf, idx, (r_), (g_), (b_), ca * (cov_), j->bm, fast_norm); \
+    } \
+} while (0)
+
+/* Exact row sampling of similarity pattern trees.
+ *
+ * The 16x16 sub-pixel grid is walked row by row.  A row is a run of 16 equally
+ * spaced samples, and after wrapping it is still a straight, equally spaced
+ * run inside the cell.  An axis-aligned rectangle claims a single stretch of a
+ * straight run, so a row that crosses a few edges resolves into a handful of
+ * stretches instead of 16 separate descents.  A stretch taken by a child
+ * pattern is handed to the child as one shorter run.
+ *
+ * Every decision keeps a BP_RUN_EPS margin from cell, BBox and rectangle
+ * edges.  As soon as a run comes closer than that to an edge it is not
+ * trusted: the evaluator returns false and the caller evaluates the pixel
+ * sample by sample with the plain loops instead.
+ *
+ * Values are added in sample order, one addition per covered sample, so the
+ * sums are bit-identical to the per-sample loops. */
+#define BP_RUN_EPS 1e-6
+#define BP_RUN_TOL 1e-7
+#define BP_RUN_MAXCAND 32
+
+typedef struct bp_run_acc {
+    double r, g, b, a;
+} bp_run_acc;
+
+static inline void bp_run_add_const(float r, float g, float b, int n, bp_run_acc *acc) {
+    const double dr = (double)r, dg = (double)g, db = (double)b;
+    for (int k = 0; k < n; k++) {
+        acc->r += dr;
+        acc->g += dg;
+        acc->b += db;
+        acc->a += 1.0;
+    }
+}
+
+/* 1 clearly inside [lo, hi], 0 clearly outside, -1 too close to an edge. */
+static inline int bp_run_pt_axis(double v, double lo, double hi) {
+    if (v >= lo + BP_RUN_EPS && v <= hi - BP_RUN_EPS) return 1;
+    if (v <= lo - BP_RUN_EPS || v >= hi + BP_RUN_EPS) return 0;
+    return -1;
+}
+
+/* Samples k in [0, n-1] with a + k*da clearly inside [lo, hi].
+ * inv_da is 1/da (unused when da == 0).
+ * 1 with [*klo, *khi] non-empty, 0 for empty, -1 when a sample sits too close to an edge. */
+static inline int bp_run_axis_range(double a, double da, double inv_da, int n, double lo, double hi,
+                                    int *klo, int *khi) {
+    if (da == 0.0) {
+        int c = bp_run_pt_axis(a, lo, hi);
+        if (c < 0) return -1;
+        if (c == 0) return 0;
+        *klo = 0;
+        *khi = n - 1;
+        return 1;
+    }
+    double t0 = (lo + BP_RUN_EPS - a) * inv_da;
+    double t1 = (hi - BP_RUN_EPS - a) * inv_da;
+    if (da < 0.0) { double t = t0; t0 = t1; t1 = t; }
+    double f0 = floor(t0), f1 = floor(t1);
+    /* The samples bracketing both crossings must be unambiguous. */
+    if (f0 >= 0.0 && f0 <= (double)(n - 1)) {
+        double v = a + f0 * da;
+        if (!(v <= lo - BP_RUN_EPS || (v >= lo + BP_RUN_EPS && v <= hi - BP_RUN_EPS) || v >= hi + BP_RUN_EPS)) return -1;
+    }
+    if (f0 + 1.0 >= 0.0 && f0 + 1.0 <= (double)(n - 1)) {
+        double v = a + (f0 + 1.0) * da;
+        if (!(v <= lo - BP_RUN_EPS || (v >= lo + BP_RUN_EPS && v <= hi - BP_RUN_EPS) || v >= hi + BP_RUN_EPS)) return -1;
+    }
+    if (f1 >= 0.0 && f1 <= (double)(n - 1)) {
+        double v = a + f1 * da;
+        if (!(v <= lo - BP_RUN_EPS || (v >= lo + BP_RUN_EPS && v <= hi - BP_RUN_EPS) || v >= hi + BP_RUN_EPS)) return -1;
+    }
+    if (f1 + 1.0 >= 0.0 && f1 + 1.0 <= (double)(n - 1)) {
+        double v = a + (f1 + 1.0) * da;
+        if (!(v <= lo - BP_RUN_EPS || (v >= lo + BP_RUN_EPS && v <= hi - BP_RUN_EPS) || v >= hi + BP_RUN_EPS)) return -1;
+    }
+    double c0 = f0 + ((t0 > f0) ? 1.0 : 0.0);
+    double c1 = f1;
+    if (c0 > c1 || c1 < 0.0 || c0 > (double)(n - 1)) return 0;
+    int i0 = c0 <= 0.0 ? 0 : (int)c0;
+    int i1 = c1 >= (double)(n - 1) ? n - 1 : (int)c1;
+    if (i0 > i1) return 0;
+    *klo = i0;
+    *khi = i1;
+    return 1;
+}
+
+static bool bp_pat_eval_run(const bp_pat_node *p, double u0, double v0, double du, double dv,
+                            int n, double pstep, bp_run_acc *acc);
+
+/* Add the value of rectangle index hit (or nothing when hit < 0) for samples
+ * k .. k+cnt-1 of the wrapped run (a, b) + j*(da, db). */
+static bool bp_run_emit(const bp_pat_node *p, int hit, double a, double b, double da, double db,
+                        int k, int cnt, double pstep, bp_run_acc *acc) {
+    if (hit < 0) return true; /* samples outside every rectangle add nothing */
+    const bp_pat_frect *r = &p->frects[hit];
+    if (!r->child) {
+        bp_run_add_const(r->r, r->g, r->b, cnt, acc);
+        return true;
+    }
+    const bp_pat_node *ch = r->child;
+    double next_pstep = pstep * ch->inv_scale;
+    if (next_pstep >= ch->cutoff_pstep) {
+        bp_run_add_const(ch->mean_rgb[0], ch->mean_rgb[1], ch->mean_rgb[2], cnt, acc);
+        return true;
+    }
+    bp_mat im = ch->inv_matrix;
+    double su = a + (double)k * da;
+    double sv = b + (double)k * db;
+    double cu0 = im.a * su + im.c * sv + im.e;
+    double cv0 = im.b * su + im.d * sv + im.f;
+    double cdu = im.a * da + im.c * db;
+    double cdv = im.b * da + im.d * db;
+    return bp_pat_eval_run(ch, cu0, cv0, cdu, cdv, cnt, next_pstep, acc);
+}
+
+/* Evaluate a run that already lies clear of the cell borders: (a, b) + k*(da, db). */
+static bool bp_pat_eval_run_cell(const bp_pat_node *p, double a, double b, double da, double db,
+                                 int n, double pstep, bp_run_acc *acc) {
+    double last_u = a + (double)(n - 1) * da;
+    double last_v = b + (double)(n - 1) * db;
+    if (bp_run_pt_axis(a, p->bx0, p->bx1) != 1 || bp_run_pt_axis(last_u, p->bx0, p->bx1) != 1 ||
+        bp_run_pt_axis(b, p->by0, p->by1) != 1 || bp_run_pt_axis(last_v, p->by0, p->by1) != 1) {
+        return false; /* outside the BBox or too close to it: leave to the per-sample path */
+    }
+    double umin = a < last_u ? a : last_u, umax = a < last_u ? last_u : a;
+    double vmin = b < last_v ? b : last_v, vmax = b < last_v ? last_v : b;
+    const int nf = p->n_frects;
+    const bp_pat_frect *fr = p->frects;
+
+    /* Fast cases: the topmost rectangle touching the run covers all of it, or nothing touches it. */
+    int whole = -1, touched = 0;
+    for (int i = nf - 1; i >= 0; i--) {
+        const bp_pat_frect *r = &fr[i];
+        if (r->x1 < umin - BP_RUN_TOL || r->x0 > umax + BP_RUN_TOL ||
+            r->y1 < vmin - BP_RUN_TOL || r->y0 > vmax + BP_RUN_TOL) continue;
+        touched = 1;
+        if (r->x0 <= umin - BP_RUN_EPS && r->x1 >= umax + BP_RUN_EPS &&
+            r->y0 <= vmin - BP_RUN_EPS && r->y1 >= vmax + BP_RUN_EPS) {
+            whole = i;
+        }
+        break;
+    }
+    if (!touched) return true; /* nothing touches the run: all samples are empty */
+    if (whole >= 0) return bp_run_emit(p, whole, a, b, da, db, 0, n, pstep, acc);
+
+    /* Rectangles that touch the run, highest priority first, with their sample stretches. */
+    int ci[BP_RUN_MAXCAND], clo[BP_RUN_MAXCAND], chi[BP_RUN_MAXCAND];
+    int nc = 0;
+    const double inv_da = da != 0.0 ? 1.0 / da : 0.0;
+    const double inv_db = db != 0.0 ? 1.0 / db : 0.0;
+    for (int i = nf - 1; i >= 0; i--) {
+        const bp_pat_frect *r = &fr[i];
+        if (r->x1 < umin - BP_RUN_TOL || r->x0 > umax + BP_RUN_TOL ||
+            r->y1 < vmin - BP_RUN_TOL || r->y0 > vmax + BP_RUN_TOL) continue;
+        int lo_u, hi_u, lo_v, hi_v;
+        int ru = bp_run_axis_range(a, da, inv_da, n, r->x0, r->x1, &lo_u, &hi_u);
+        if (ru < 0) return false;
+        if (ru == 0) continue;
+        int rv = bp_run_axis_range(b, db, inv_db, n, r->y0, r->y1, &lo_v, &hi_v);
+        if (rv < 0) return false;
+        if (rv == 0) continue;
+        int lo = lo_u > lo_v ? lo_u : lo_v;
+        int hi = hi_u < hi_v ? hi_u : hi_v;
+        if (lo > hi) continue;
+        if (nc >= BP_RUN_MAXCAND) return false;
+        ci[nc] = i; clo[nc] = lo; chi[nc] = hi;
+        nc++;
+    }
+    int k = 0;
+    while (k < n) {
+        int best = -1, end = n - 1;
+        for (int c = 0; c < nc; c++) {
+            if (clo[c] <= k && k <= chi[c]) {
+                best = c;
+                end = chi[c];
+                break;
+            }
+        }
+        /* Higher-priority rectangles that start after k limit the stretch. */
+        for (int c = 0; c < nc; c++) {
+            if (c == best) break;
+            if (clo[c] > k && clo[c] - 1 < end) end = clo[c] - 1;
+        }
+        if (best >= 0 && !bp_run_emit(p, ci[best], a, b, da, db, k, end - k + 1, pstep, acc)) return false;
+        k = end + 1;
+    }
+    return true;
+}
+
+static bool bp_pat_eval_run(const bp_pat_node *p, double u0, double v0, double du, double dv,
+                            int n, double pstep, bp_run_acc *acc) {
+    if (n <= 0) return true;
+    if (pstep >= p->cutoff_pstep) {
+        bp_run_add_const(p->mean_rgb[0], p->mean_rgb[1], p->mean_rgb[2], n, acc);
+        return true;
+    }
+    double last_u = u0 + (double)(n - 1) * du;
+    double last_v = v0 + (double)(n - 1) * dv;
+    double umin = u0 < last_u ? u0 : last_u, umax = u0 < last_u ? last_u : u0;
+    double vmin = v0 < last_v ? v0 : last_v, vmax = v0 < last_v ? last_v : v0;
+    if (umin >= p->bx0 + BP_RUN_EPS && umax <= p->cell_x1 - BP_RUN_EPS &&
+        vmin >= p->by0 + BP_RUN_EPS && vmax <= p->cell_y1 - BP_RUN_EPS) {
+        return bp_pat_eval_run_cell(p, u0, v0, du, dv, n, pstep, acc);
+    }
+    if (fabs(du) * (double)(n - 1) >= p->xstep - BP_RUN_EPS ||
+        fabs(dv) * (double)(n - 1) >= p->ystep - BP_RUN_EPS) {
+        /* The run spans a whole period: halve until the pieces are shorter than a period. */
+        int half = n / 2;
+        if (half < 1) return false;
+        if (!bp_pat_eval_run(p, u0, v0, du, dv, half, pstep, acc)) return false;
+        return bp_pat_eval_run(p, u0 + (double)half * du, v0 + (double)half * dv, du, dv, n - half, pstep, acc);
+    }
+    double w0u = bp_wrap_cell(u0, p->bx0, p->cell_x1, p->xstep, p->inv_xstep);
+    double w0v = bp_wrap_cell(v0, p->by0, p->cell_y1, p->ystep, p->inv_ystep);
+    if (w0u <= p->bx0 + BP_RUN_EPS || w0u >= p->cell_x1 - BP_RUN_EPS ||
+        w0v <= p->by0 + BP_RUN_EPS || w0v >= p->cell_y1 - BP_RUN_EPS) return false;
+    /* First sample where the wrapped run leaves the cell and jumps a period. */
+    int kink = n;
+    if (du > 0.0) {
+        double t = ceil((p->cell_x1 - w0u) / du);
+        if (t < (double)kink) kink = t < 1.0 ? 1 : (int)t;
+    } else if (du < 0.0) {
+        double t = ceil((p->bx0 - w0u) / du);
+        if (t < (double)kink) kink = t < 1.0 ? 1 : (int)t;
+    }
+    if (dv > 0.0) {
+        double t = ceil((p->cell_y1 - w0v) / dv);
+        if (t < (double)kink) kink = t < 1.0 ? 1 : (int)t;
+    } else if (dv < 0.0) {
+        double t = ceil((p->by0 - w0v) / dv);
+        if (t < (double)kink) kink = t < 1.0 ? 1 : (int)t;
+    }
+    /* Piece [0, kink-1] follows the wrapped line from sample 0.  Should the kink
+     * be one sample late, the piece pokes out of the cell and run_cell rejects it. */
+    if (!bp_pat_eval_run_cell(p, w0u, w0v, du, dv, kink, pstep, acc)) return false;
+    if (kink >= n) return true;
+    return bp_pat_eval_run(p, u0 + (double)kink * du, v0 + (double)kink * dv, du, dv, n - kink, pstep, acc);
 }
 
 static void *bp_pat_worker(void *arg) {
@@ -6527,6 +6784,10 @@ static void *bp_pat_worker(void *arg) {
 
                 const bool px_inside = y_inside && (j->exact_int_rect || ((double)px >= j->rx0 && (double)(px + 1) <= j->rx1));
                 if (px_inside) {
+                    static const double s_rel[16] = {
+                        -0.46875, -0.40625, -0.34375, -0.28125, -0.21875, -0.15625, -0.09375, -0.03125,
+                         0.03125,  0.09375,  0.15625,  0.21875,  0.28125,  0.34375,  0.40625,  0.46875
+                    };
                     double cx_d = (double)px + 0.5 - scx;
                     float pm[3], sa;
                     const bp_pat_node *dp = cur_pat;
@@ -6537,15 +6798,34 @@ static void *bp_pat_worker(void *arg) {
                                                 &dp, &du, &dv, &dux, &duy, &dvx, &dvy, &dpstep,
                                                 pm, &sa)) {
                         if (sa > 1e-6f) {
-                            bp_pat_write_px(surf, idx, pm[0], pm[1], pm[2], ca * sa, j->bm, fast_norm);
+                            BP_PAT_OUT(pm[0], pm[1], pm[2], sa);
                         }
                         continue;
                     }
 
-                    static const double s_rel[16] = {
-                        -0.46875, -0.40625, -0.34375, -0.28125, -0.21875, -0.15625, -0.09375, -0.03125,
-                         0.03125,  0.09375,  0.15625,  0.21875,  0.28125,  0.34375,  0.40625,  0.46875
-                    };
+                    /* Whole-row runs first; the per-sample loops below take over for
+                     * any pixel whose samples sit too close to a pattern edge. */
+                    bp_run_acc racc = {0.0, 0.0, 0.0, 0.0};
+                    bool run_ok = true;
+                    for (int sj = 0; sj < 16 && run_ok; sj++) {
+                        double rdy = s_rel[sj];
+                        double rbase_u = du + rdy * dvx;
+                        double rbase_v = dv + rdy * dvy;
+                        run_ok = bp_pat_eval_run(dp, rbase_u + s_rel[0] * dux, rbase_v + s_rel[0] * duy,
+                                                 (s_rel[1] - s_rel[0]) * dux, (s_rel[1] - s_rel[0]) * duy,
+                                                 16, dpstep, &racc);
+                    }
+                    if (run_ok) {
+                        if (racc.a > 1e-6) {
+                            float cov_a = (float)(racc.a * (1.0 / 256.0));
+                            double inv_sa = 1.0 / racc.a;
+                            BP_PAT_OUT(bp_clampf((float)(racc.r * inv_sa), 0.0f, 1.0f),
+                                       bp_clampf((float)(racc.g * inv_sa), 0.0f, 1.0f),
+                                       bp_clampf((float)(racc.b * inv_sa), 0.0f, 1.0f), cov_a);
+                        }
+                        continue;
+                    }
+
                     double pu_ext = 0.468850 * (fabs(dux) + fabs(dvx));
                     double pv_ext = 0.468850 * (fabs(duy) + fabs(dvy));
                     double u0 = du - pu_ext, u1 = du + pu_ext;
@@ -6611,11 +6891,9 @@ static void *bp_pat_worker(void *arg) {
                     if (sum_a <= 1e-6) continue;
                     float cov_a = (float)(sum_a * (1.0 / 256.0));
                     double inv_sa = 1.0 / sum_a;
-                    bp_pat_write_px(surf, idx,
-                                    bp_clampf((float)(sum_r * inv_sa), 0.0f, 1.0f),
-                                    bp_clampf((float)(sum_g * inv_sa), 0.0f, 1.0f),
-                                    bp_clampf((float)(sum_b * inv_sa), 0.0f, 1.0f),
-                                    ca * cov_a, j->bm, fast_norm);
+                    BP_PAT_OUT(bp_clampf((float)(sum_r * inv_sa), 0.0f, 1.0f),
+                               bp_clampf((float)(sum_g * inv_sa), 0.0f, 1.0f),
+                               bp_clampf((float)(sum_b * inv_sa), 0.0f, 1.0f), cov_a);
                 } else {
                     float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f, sum_a = 0.0f;
                     int hits = 0;
@@ -6642,11 +6920,9 @@ static void *bp_pat_worker(void *arg) {
                     if (hits == 0 || sum_a <= 1e-6f) continue;
                     float cov_a = sum_a * (1.0f / 256.0f);
                     float inv_sa = 1.0f / sum_a;
-                    bp_pat_write_px(surf, idx,
-                                    bp_clampf(sum_r * inv_sa, 0.0f, 1.0f),
-                                    bp_clampf(sum_g * inv_sa, 0.0f, 1.0f),
-                                    bp_clampf(sum_b * inv_sa, 0.0f, 1.0f),
-                                    ca * cov_a, j->bm, fast_norm);
+                    BP_PAT_OUT(bp_clampf(sum_r * inv_sa, 0.0f, 1.0f),
+                               bp_clampf(sum_g * inv_sa, 0.0f, 1.0f),
+                               bp_clampf(sum_b * inv_sa, 0.0f, 1.0f), cov_a);
                 }
             }
         }
@@ -6682,7 +6958,7 @@ static void *bp_pat_worker(void *arg) {
                         float sr = bp_clampf(pm[0] * inv_sa, 0.0f, 1.0f);
                         float sg = bp_clampf(pm[1] * inv_sa, 0.0f, 1.0f);
                         float sb = bp_clampf(pm[2] * inv_sa, 0.0f, 1.0f);
-                        bp_pat_write_px(surf, idx, sr, sg, sb, ca * sa, j->bm, fast_norm);
+                        BP_PAT_OUT(sr, sg, sb, sa);
                     }
                     continue;
                 }
@@ -6718,7 +6994,7 @@ static void *bp_pat_worker(void *arg) {
             float sr = bp_clampf((float)(sum_r * inv_sa), 0.0f, 1.0f);
             float sg = bp_clampf((float)(sum_g * inv_sa), 0.0f, 1.0f);
             float sb = bp_clampf((float)(sum_b * inv_sa), 0.0f, 1.0f);
-            bp_pat_write_px(surf, idx, sr, sg, sb, ca * cov_a, j->bm, fast_norm);
+            BP_PAT_OUT(sr, sg, sb, cov_a);
         }
     }
     return NULL;
@@ -6875,8 +7151,10 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
 
     /* General screen-space periodic tiling fast path:
      * When an axis-aligned opaque tiling pattern repeats with an exact integer screen period
-     * (Px, Py) smaller than the filled rectangle, render one fundamental period tile and blit it. */
-    if (!solid_fill && exact_int_rect && !clip_mask && !cur_pat->has_transparency &&
+     * (Px, Py) smaller than the filled rectangle, render one fundamental period tile and blit it.
+     * Under a clip mask the tile is collected as raw colour and coverage instead, and blended
+     * per pixel through the same path a direct render uses. */
+    if (!solid_fill && exact_int_rect && !cur_pat->has_transparency &&
         alpha >= 1.0f - 1e-6f && bm == BP_BM_NORMAL && !surf->premul && surf->rgba8_direct &&
         fabs(uy) < 1e-12 && fabs(vx) < 1e-12 && fabs(ux) > 1e-18 && fabs(vy) > 1e-18) {
         double raw_px = cur_pat->xstep / fabs(ux);
@@ -6903,56 +7181,92 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
             (size_t)per_x * (size_t)per_y * 2u <= (size_t)span_w * (size_t)span_h) {
             int tile_w = per_x < span_w ? per_x : span_w;
             int tile_h = per_y < span_h ? per_y : span_h;
-            bp_pat_job tile_job = base_job;
-            tile_job.ix0 = ix0;
-            tile_job.ix1 = ix0 + tile_w;
-            tile_job.y0 = iy0;
-            tile_job.y1 = iy0 + tile_h;
-            int tnt = num_threads > 0 ? num_threads : 1;
-            if ((size_t)tile_w * (size_t)tile_h < 8192u) tnt = 1;
-            if (tnt > tile_h) tnt = tile_h;
-            if (tnt > 16) tnt = 16;
-            if (tnt <= 1) {
-                bp_pat_worker(&tile_job);
-            } else {
-                bp_pat_job tjobs[16];
-                pthread_t tths[16];
-                bool tok[16] = {0};
-                for (int t = 0; t < tnt; t++) {
-                    tjobs[t] = tile_job;
-                    tjobs[t].y0 = iy0 + (tile_h * t) / tnt;
-                    tjobs[t].y1 = iy0 + (tile_h * (t + 1)) / tnt;
+            float *raw_tile = clip_mask ? (float *)calloc((size_t)tile_w * (size_t)tile_h * 4u, sizeof(float)) : NULL;
+            if (!clip_mask || raw_tile) {
+                bp_pat_job tile_job = base_job;
+                int ty_off = iy0;
+                if (raw_tile) {
+                    /* Tile-local coordinates: tile pixel (px, py) is screen pixel (ix0 + px, iy0 + py). */
+                    tile_job.raw_tile = raw_tile;
+                    tile_job.raw_tile_w = tile_w;
+                    tile_job.clip_mask = NULL;
+                    tile_job.ix0 = 0;
+                    tile_job.ix1 = tile_w;
+                    tile_job.scx = scx - (double)ix0;
+                    tile_job.scy = scy - (double)iy0;
+                    ty_off = 0;
+                } else {
+                    tile_job.ix0 = ix0;
+                    tile_job.ix1 = ix0 + tile_w;
                 }
-                for (int t = 1; t < tnt; t++) {
-                    if (bp_pthread_create_small(&tths[t], bp_pat_worker, &tjobs[t]) == 0) tok[t] = true;
-                    else bp_pat_worker(&tjobs[t]);
+                tile_job.y0 = ty_off;
+                tile_job.y1 = ty_off + tile_h;
+                int tnt = num_threads > 0 ? num_threads : 1;
+                if ((size_t)tile_w * (size_t)tile_h < 8192u) tnt = 1;
+                if (tnt > tile_h) tnt = tile_h;
+                if (tnt > 16) tnt = 16;
+                if (tnt <= 1) {
+                    bp_pat_worker(&tile_job);
+                } else {
+                    bp_pat_job tjobs[16];
+                    pthread_t tths[16];
+                    bool tok[16] = {0};
+                    for (int t = 0; t < tnt; t++) {
+                        tjobs[t] = tile_job;
+                        tjobs[t].y0 = ty_off + (tile_h * t) / tnt;
+                        tjobs[t].y1 = ty_off + (tile_h * (t + 1)) / tnt;
+                    }
+                    for (int t = 1; t < tnt; t++) {
+                        if (bp_pthread_create_small(&tths[t], bp_pat_worker, &tjobs[t]) == 0) tok[t] = true;
+                        else bp_pat_worker(&tjobs[t]);
+                    }
+                    bp_pat_worker(&tjobs[0]);
+                    for (int t = 1; t < tnt; t++) {
+                        if (tok[t]) pthread_join(tths[t], NULL);
+                    }
                 }
-                bp_pat_worker(&tjobs[0]);
-                for (int t = 1; t < tnt; t++) {
-                    if (tok[t]) pthread_join(tths[t], NULL);
+                if (raw_tile) {
+                    /* One period of raw colour + coverage, blended through the clip mask. */
+                    for (int y = iy0; y < iy1; y++) {
+                        const float *trow = raw_tile + (size_t)((y - iy0) % tile_h) * (size_t)tile_w * 4u;
+                        int idx = y * surf->w + ix0;
+                        int tx = 0;
+                        for (int x = ix0; x < ix1; x++, idx++) {
+                            const float *t = trow + (size_t)tx * 4u;
+                            if (++tx == tile_w) tx = 0;
+                            if (!(t[3] > 0.0f)) continue;
+                            uint8_t cm = clip_mask[idx];
+                            if (cm == 0) continue;
+                            float ca = alpha * ((float)cm * (1.0f / 255.0f));
+                            bp_pat_write_px(surf, idx, t[0], t[1], t[2], ca * t[3], bm, true);
+                        }
+                    }
+                    free(raw_tile);
+                    return 0;
                 }
+                /* Replicate tile horizontally across the first tile_h rows */
+                uint8_t *dst8 = surf->rgba8_direct;
+                size_t row_stride = (size_t)surf->w * 4u;
+                size_t span_bytes = (size_t)span_w * 4u;
+                for (int ty = 0; ty < tile_h; ty++) {
+                    uint8_t *row = dst8 + (size_t)(iy0 + ty) * row_stride + (size_t)ix0 * 4u;
+                    int filled = tile_w;
+                    while (filled < span_w) {
+                        int chunk = filled < (span_w - filled) ? filled : (span_w - filled);
+                        memcpy(row + (size_t)filled * 4u, row, (size_t)chunk * 4u);
+                        filled += chunk;
+                    }
+                }
+                /* Replicate full rows vertically */
+                for (int y = iy0 + tile_h; y < iy1; y++) {
+                    int src_y = iy0 + ((y - iy0) % tile_h);
+                    memcpy(dst8 + (size_t)y * row_stride + (size_t)ix0 * 4u,
+                           dst8 + (size_t)src_y * row_stride + (size_t)ix0 * 4u,
+                           span_bytes);
+                }
+                return 0;
             }
-            /* Replicate tile horizontally across the first tile_h rows */
-            uint8_t *dst8 = surf->rgba8_direct;
-            size_t row_stride = (size_t)surf->w * 4u;
-            size_t span_bytes = (size_t)span_w * 4u;
-            for (int ty = 0; ty < tile_h; ty++) {
-                uint8_t *row = dst8 + (size_t)(iy0 + ty) * row_stride + (size_t)ix0 * 4u;
-                int filled = tile_w;
-                while (filled < span_w) {
-                    int chunk = filled < (span_w - filled) ? filled : (span_w - filled);
-                    memcpy(row + (size_t)filled * 4u, row, (size_t)chunk * 4u);
-                    filled += chunk;
-                }
-            }
-            /* Replicate full rows vertically */
-            for (int y = iy0 + tile_h; y < iy1; y++) {
-                int src_y = iy0 + ((y - iy0) % tile_h);
-                memcpy(dst8 + (size_t)y * row_stride + (size_t)ix0 * 4u,
-                       dst8 + (size_t)src_y * row_stride + (size_t)ix0 * 4u,
-                       span_bytes);
-            }
-            return 0;
+            free(raw_tile);
         }
     }
 

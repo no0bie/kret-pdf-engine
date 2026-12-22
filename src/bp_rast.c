@@ -4134,6 +4134,7 @@ typedef struct bp_clip_aa {
     int w, h, ay0, ay1;
     uint16_t *bits;      /* 16 sample bits per pixel; row-major */
     float *sum;          /* 3 floats per pixel: sum of frozen sample colours */
+    uint8_t *bare;       /* per pixel: samples retired with nothing painted under them */
     int *lo, *hi;        /* rows that still have at least one live sample */
     float color[3];      /* last paint applied to the live samples */
     bool have_color;
@@ -4147,10 +4148,11 @@ bp_clip_aa *bp_clip_aa_create(int w, int h) {
     aa->w = w; aa->h = h; aa->ay0 = 0; aa->ay1 = h;
     aa->bits = (uint16_t *)malloc(n * sizeof(*aa->bits));
     aa->sum = (float *)calloc(n * 3u, sizeof(*aa->sum));
+    aa->bare = (uint8_t *)calloc(n, sizeof(*aa->bare));
     aa->lo = (int *)malloc((size_t)h * sizeof(*aa->lo));
     aa->hi = (int *)malloc((size_t)h * sizeof(*aa->hi));
-    if (!aa->bits || !aa->sum || !aa->lo || !aa->hi) {
-        free(aa->bits); free(aa->sum); free(aa->lo); free(aa->hi);
+    if (!aa->bits || !aa->sum || !aa->bare || !aa->lo || !aa->hi) {
+        free(aa->bits); free(aa->sum); free(aa->bare); free(aa->lo); free(aa->hi);
         free(aa);
         return NULL;
     }
@@ -4161,7 +4163,7 @@ bp_clip_aa *bp_clip_aa_create(int w, int h) {
 
 void bp_clip_aa_destroy(bp_clip_aa *aa) {
     if (!aa) return;
-    free(aa->bits); free(aa->sum); free(aa->lo); free(aa->hi);
+    free(aa->bits); free(aa->sum); free(aa->bare); free(aa->lo); free(aa->hi);
     free(aa);
 }
 
@@ -4180,26 +4182,33 @@ static void bp_clip_aa_apply_color(bp_clip_aa *aa, bp_surface *surf, const float
     for (size_t i = 0; i < n; i++) {
         int cnt = __builtin_popcount((unsigned)aa->bits[i]);
         const float *s = aa->sum + i * 3u;
-        /* A pixel the clip run never touched keeps whatever was beneath it.
-         * A partly covered pixel with nothing retired under it is a
-         * translucent paint of this colour, not an opaque blend with the
-         * page background (the final background flatten supplies that). */
-        if (cnt == 0 && s[0] == 0.0f && s[1] == 0.0f && s[2] == 0.0f && dst[i * 4u + 3u] == 0u)
-            continue;
-        if (cnt < 16 && s[0] == 0.0f && s[1] == 0.0f && s[2] == 0.0f) {
-            dst[i * 4u + 0u] = bp_f32_to_u8(color[0]);
-            dst[i * 4u + 1u] = bp_f32_to_u8(color[1]);
-            dst[i * 4u + 2u] = bp_f32_to_u8(color[2]);
-            dst[i * 4u + 3u] = (uint8_t)(cnt * 16);
+        int bare = aa->bare[i];
+        /* Samples retired before anything painted the transparent page canvas
+         * carry no colour and no coverage.  Every other retired sample is
+         * opaque, even when its frozen colour is black and its colour sum is
+         * zero, so coverage is decided by the retirement ledger and never by
+         * the sum.  Live samples plus opaque retired samples make the pixel;
+         * a pixel with only bare retired samples stays untouched. */
+        int opaque = 16 - bare;
+        if (opaque <= 0) continue;
+        if (bare == 0) {
+            float r = (s[0] + (float)cnt * color[0]) * (1.0f / 16.0f);
+            float g = (s[1] + (float)cnt * color[1]) * (1.0f / 16.0f);
+            float b = (s[2] + (float)cnt * color[2]) * (1.0f / 16.0f);
+            dst[i * 4u + 0u] = bp_f32_to_u8(r);
+            dst[i * 4u + 1u] = bp_f32_to_u8(g);
+            dst[i * 4u + 2u] = bp_f32_to_u8(b);
+            dst[i * 4u + 3u] = 255u;
             continue;
         }
-        float r = (s[0] + (float)cnt * color[0]) * (1.0f / 16.0f);
-        float g = (s[1] + (float)cnt * color[1]) * (1.0f / 16.0f);
-        float b = (s[2] + (float)cnt * color[2]) * (1.0f / 16.0f);
+        float inv = 1.0f / (float)opaque;
+        float r = (s[0] + (float)cnt * color[0]) * inv;
+        float g = (s[1] + (float)cnt * color[1]) * inv;
+        float b = (s[2] + (float)cnt * color[2]) * inv;
         dst[i * 4u + 0u] = bp_f32_to_u8(r);
         dst[i * 4u + 1u] = bp_f32_to_u8(g);
         dst[i * 4u + 2u] = bp_f32_to_u8(b);
-        dst[i * 4u + 3u] = 255u;
+        dst[i * 4u + 3u] = (uint8_t)(opaque * 16);
     }
 }
 
@@ -4280,10 +4289,16 @@ static inline void aa_retire(bp_clip_aa *aa, const bp_surface *surf,
         if (p[3] == 0u) {
             /* Nothing painted here yet: the pixel is still the transparent
              * page canvas, whose finished colour is the background that the
-             * final flatten supplies.  Surfaces without a page background
-             * carry 0 here, so their untouched pixels stay transparent. */
+             * final flatten supplies.  A transparent pending background means
+             * the sample stays bare (no colour, no coverage); surfaces without
+             * a page background carry 0 here, so their pixels stay
+             * transparent. */
             uint8_t bg8[4];
             memcpy(bg8, &surf->pending_bg_px, 4);
+            if (bg8[3] == 0u) {
+                aa->bare[idx] = (uint8_t)(aa->bare[idx] + count);
+                return;
+            }
             r = (float)bg8[0] * inv; g = (float)bg8[1] * inv; b = (float)bg8[2] * inv;
         } else {
             r = (float)p[0] * inv; g = (float)p[1] * inv; b = (float)p[2] * inv;

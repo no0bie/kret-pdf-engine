@@ -25,12 +25,23 @@ This suite covers:
     ``password_unsupported`` error before any prompt;
   * live queries through ``bp_extract_char_quads`` on independent unencrypted
     manuals (NCP1117, STM32F103, ADS1115, ADXL345 and LM317, the last two not in
-    any ground truth), plus live refusals (dash cell, missing row), an
-    encrypted PDF refused with ``encrypted_pdf``, a page out of range, and
-    subprocess JSON output.  The live class is skipped when the engine library
-    or corpus is absent;
+    any ground truth), plus live refusals (dash cell, missing row), a page out
+    of range, and subprocess JSON output.  The live class is skipped when the
+    engine library or corpus is absent;
+  * encrypted PDFs split by what the documented default open allows: an
+    encrypted manual whose user password is empty and whose permissions allow
+    copying answers normally without a password option (empty-password
+    authorized success, MCP3004/MCP3008); an encrypted PDF that needs a
+    non-empty user password is refused with ``encrypted_pdf`` (protected
+    denied); and a PDF opened as a user session whose ``/P`` flags withhold
+    copying is refused at extraction with ``extraction_failed`` and no result,
+    evidence or copied text (no-copy denied, checked on copy-restricted public
+    manuals and on the published revision-2 fixture);
   * encrypted PDFs on the project's own ``tests/encryption/`` fixtures when
-    the engine exports ``bp_open_file_password``: legacy empty-password opens,
+    the engine exports ``bp_open_file_password``: legacy empty-password opens
+    for clear and ``_empty`` fixtures, ``encrypted_pdf`` refusals for the
+    ``_user`` fixtures, the same authorized/protected/no-copy split on the
+    published revision-2 fixtures (``legacy_r2_fixtures.py``),
     ``--password-stdin`` with the published user passwords only,
     ``--ask-password`` through a pseudo-terminal, wrong-password and
     no-terminal errors, and checks that the secret never reaches argv,
@@ -39,7 +50,9 @@ This suite covers:
 """
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -56,6 +69,10 @@ CORPUS = ROOT / "bench" / "manuals" / "corpus"
 SCRIPT = V2 / "spec_query.py"
 ENCRYPTION_FIXTURES = ROOT / "tests" / "encryption"
 WRONG_PASSWORD = b"not-a-password-for-this-fixture"
+# Published in tests/encryption/legacy_r2_fixtures.py (docstring) and
+# tests/encryption_legacy_r2.py; only this fixed user password is ever
+# supplied to the revision-2 fixtures.
+R2_USER_PASSWORD = b"r2-user-29"
 
 
 def _load(name: str):
@@ -401,7 +418,11 @@ class LivePdfQueryTests(unittest.TestCase):
         self.assertEqual(out_of_range["reason_code"], "page_out_of_range")
         self.assertGreater(out_of_range["page_count"], 2)
 
-    def test_encrypted_pdf_is_refused_before_extraction(self):
+    def test_encrypted_empty_password_pdf_opens_by_default(self):
+        # Empty-password authorized success, as documented: the default open
+        # attempts the empty user password.  This public legacy R2 manual has an
+        # empty user password and /P allows copying, so it answers without any
+        # password option (it is not a protected PDF to refuse).
         encrypted = CORPUS / "electronics/microchip_mcp3004_mcp3008_datasheet.pdf"
         if not encrypted.is_file():
             self.skipTest("encrypted corpus PDF not present")
@@ -409,10 +430,45 @@ class LivePdfQueryTests(unittest.TestCase):
             [sys.executable, str(SCRIPT), str(encrypted), "--page", "3",
              "--row", "Resolution", "--column", "Typ", "--lib", str(LIB), "--json"],
             text=True, capture_output=True, timeout=60)
-        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         report = json.loads(proc.stdout)
-        self.assertEqual(report["status"], "error")
-        self.assertEqual(report["reason_code"], "encrypted_pdf")
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["result"]["value"], 10.0)
+        self.assertEqual(report["result"]["unit"], "bits")
+        self.assertEqual(report["result"]["cell"], "10")
+        self.assertEqual(report["evidence"]["page"]["page_count"], 40)
+        self.assertEqual(report["extraction"]["status"], "complete")
+        self.assertEqual(report["extraction"]["flags"], 0)
+        self.assertEqual(report["query"], {
+            "pdf": str(encrypted), "page": 3, "row": "Resolution", "column": "Typ"})
+
+    def test_copy_restricted_encrypted_pdfs_deny_text_extraction(self):
+        # No-copy denied: these public manuals open with the empty user
+        # password, but their /P flags clear the copy/extract bit (bit 5 and
+        # bit 2 both clear).  The engine withholds the text, so the CLI reports
+        # extraction_failed (exit 2) with no result, evidence or copied text
+        # instead of bypassing the permission.
+        restricted = (
+            "equipment/brother-ql-810w-ql-820nwb-users-guide.pdf",  # RC4-128, /P -1340
+            "equipment/dji-mavic-3-user-manual.pdf",                 # AES-128, /P -1052
+        )
+        missing = [name for name in restricted if not (CORPUS / name).is_file()]
+        if missing:
+            self.skipTest("copy-restricted corpus PDFs not present: " + ", ".join(missing))
+        for name in restricted:
+            with self.subTest(pdf=name):
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPT), str(CORPUS / name), "--page", "1",
+                     "--row", "Specifications", "--column", "Value",
+                     "--lib", str(LIB), "--json"],
+                    text=True, capture_output=True, timeout=60)
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                report = json.loads(proc.stdout)
+                self.assertEqual(report["status"], "error")
+                self.assertEqual(report["reason_code"], "extraction_failed")
+                self.assertNotIn("result", report)
+                self.assertNotIn("evidence", report)
+                self.assertNotIn("extraction", report)
 
     def test_cli_subprocess_json_stdout_and_file(self):
         doc = CORPUS / "electronics/analog-devices_adxl345_datasheet.pdf"
@@ -561,12 +617,20 @@ class EncryptedPdfCliTests(unittest.TestCase):
         self.assertEqual(report["extraction"]["status"], "complete")
         self.assertEqual(report["extraction"]["flags"], 0)
 
-    def test_default_legacy_open_handles_clear_and_empty_password_fixtures(self):
+    def test_default_open_accepts_clear_and_empty_password_fixtures(self):
+        # Empty-password authorized success: the unencrypted control and the
+        # encrypted fixtures whose user password is empty open and extract
+        # normally with the default open, without any password option.
         for name in ("clear.pdf", "rc4_128_empty.pdf", "aes_128_empty.pdf"):
             with self.subTest(name=name):
                 proc = self._run(name, "--json")
                 self.assertIn(proc.returncode, (0, 1), proc.stdout + proc.stderr)
                 self._assert_opened(self._report(proc))
+
+    def test_default_open_refuses_user_password_fixtures(self):
+        # Protected denied: a non-empty user password cannot be tried by the
+        # default open, so these are refused with encrypted_pdf (exit 2) and a
+        # reason pointing at both password options, without echoing a secret.
         for name in ("rc4_128_user.pdf", "aes_128_user.pdf"):
             with self.subTest(name=name):
                 secret = self.user_passwords[name]
@@ -717,6 +781,116 @@ class EncryptedPdfCliTests(unittest.TestCase):
         self.assertEqual(report["status"], "error")
         self.assertEqual(report["reason_code"], "password_input_failed")
         self.assertIn("--password-stdin", " ".join(report["reasons"]))
+
+
+def _r2_inputs():
+    """Decode the project's published revision-2 fixtures, or (None, None).
+
+    The fixtures are embedded as base64 in tests/encryption/legacy_r2_fixtures.py
+    and protected by their published SHA-256 digests.  They are the same
+    fixtures tests/encryption_legacy_r2.py uses; no third-party module and no
+    password other than the published empty and user passwords is involved.
+    """
+    helper = ENCRYPTION_FIXTURES / "legacy_r2_fixtures.py"
+    lib = library_path()
+    if lib is None or not helper.is_file():
+        return None, None
+    spec = importlib.util.spec_from_file_location("legacy_r2_fixtures", helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    fixtures = {}
+    for name, encoded in module.FIXTURE_B64.items():
+        data = base64.b64decode(encoded, validate=True)
+        if hashlib.sha256(data).hexdigest() != module.FIXTURE_SHA256[name]:
+            raise AssertionError(f"published R2 fixture {name} does not match its digest")
+        fixtures[name] = data
+    return lib, fixtures
+
+
+R2_LIB, R2_BYTES = _r2_inputs()
+
+
+@unittest.skipUnless(R2_LIB is not None,
+                     "published R2 fixtures or engine library not present")
+class LegacyR2EncryptedPdfCliTests(unittest.TestCase):
+    """CLI on the published revision-2 (/V 1 /R 2) encrypted fixtures.
+
+    Splits the default-open cases by what the documentation promises: an
+    empty user password opens and extracts when /P allows copying (authorized
+    success), a non-empty user password is refused with ``encrypted_pdf``
+    (protected denied), and a user session whose /P withholds copying is
+    denied extraction with no text (no-copy denied).  Only the published
+    passwords are used; the CLI never guesses or recovers a password.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lib = PDF.load_engine(R2_LIB)
+        if not PDF.password_open_available(cls.lib):
+            raise unittest.SkipTest("engine library does not export bp_open_file_password")
+        cls.tmp = tempfile.TemporaryDirectory(prefix="spec-query-r2-")
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.dir = Path(cls.tmp.name)
+        for name, data in R2_BYTES.items():
+            (cls.dir / name).write_bytes(data)
+
+    def _run(self, name, *extra, input_bytes=None):
+        cmd = [sys.executable, str(SCRIPT), str(self.dir / name),
+               "--page", "1", "--row", "Legacy R2 page", "--column", "No such column",
+               "--lib", str(R2_LIB), "--json", *extra]
+        proc = subprocess.run(cmd, input=input_bytes, capture_output=True, timeout=60)
+        return proc, json.loads(proc.stdout.decode("utf-8"))
+
+    def _assert_opened(self, report):
+        # These fixtures print one line, so the lookup runs and refuses with
+        # missing_header: proof that open and extraction both succeeded.
+        self.assertEqual(report["status"], "refused")
+        self.assertEqual(report["reason_code"], "missing_header")
+        self.assertEqual(report["evidence"]["page"]["page_count"], 2)
+        self.assertEqual(report["extraction"]["status"], "complete")
+        self.assertEqual(report["extraction"]["flags"], 0)
+
+    def test_empty_password_fixtures_open_by_default(self):
+        # Empty-password authorized success on revision 2: both fixtures whose
+        # user password is empty (owner password empty or set) open and extract
+        # with the default open, whose empty-password session /P allows copying.
+        for name in ("r2_empty_empty.pdf", "r2_empty_owner.pdf"):
+            with self.subTest(name=name):
+                proc, report = self._run(name)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self._assert_opened(report)
+
+    def test_protected_fixture_is_refused_by_default(self):
+        # Protected denied: r2_user.pdf needs a non-empty user password, so the
+        # default open (empty password only) is refused with encrypted_pdf
+        # before extraction and points at both password options.
+        proc, report = self._run("r2_user.pdf")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(report["status"], "error")
+        self.assertEqual(report["reason_code"], "encrypted_pdf")
+        hint = " ".join(report["reasons"])
+        self.assertIn("--ask-password", hint)
+        self.assertIn("--password-stdin", hint)
+        self.assertNotIn("result", report)
+        self.assertNotIn(R2_USER_PASSWORD, proc.stdout)
+        self.assertNotIn(R2_USER_PASSWORD, proc.stderr)
+
+    def test_copy_restricted_fixture_denies_extraction_to_its_user(self):
+        # No-copy denied: the published user password opens r2_user_copy_no.pdf
+        # (authorized user session), but /P clears the copy/extract bit, so the
+        # engine withholds the page text and the CLI returns extraction_failed
+        # with no result, evidence or copied text.  Without that check the same
+        # lookup would have run and refused with missing_header.
+        proc, report = self._run("r2_user_copy_no.pdf", "--password-stdin",
+                                 input_bytes=R2_USER_PASSWORD + b"\n")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(report["status"], "error")
+        self.assertEqual(report["reason_code"], "extraction_failed")
+        self.assertNotIn("result", report)
+        self.assertNotIn("evidence", report)
+        self.assertNotIn(b"ALPHA-2741", proc.stdout)
+        self.assertNotIn(R2_USER_PASSWORD, proc.stdout)
+        self.assertNotIn(R2_USER_PASSWORD, proc.stderr)
 
 
 if __name__ == "__main__":

@@ -467,6 +467,13 @@ the two password options. An engine library that does not export
 `/Encrypt` file is refused with `encrypted_pdf` before extraction, while
 unencrypted PDFs keep working.
 
+Permissions are enforced by the engine, never bypassed by the CLI. A PDF
+opened as a user session (the default empty-password open included) whose
+`/P` flags withhold copying or extracting text (ISO 32000-1 Table 24 bit 5 and
+bit 2 both clear) is not extracted: the query returns `extraction_failed`
+(exit 2) with no `result`, `evidence` or copied text. The CLI never tries a
+password it was not given and never recovers or guesses one.
+
 To open a password-protected PDF, use one of two flags. Neither takes a value,
 so the secret never enters argv or shell history:
 
@@ -565,7 +572,11 @@ Exit codes and refusals:
 empty-password open failed on an encrypted file); with either password option
 a rejected password is `pdf_open_failed`. `password_unsupported` means the
 engine library lacks `bp_open_file_password`; `password_input_failed` means
-the terminal or stdin could not supply the password safely.
+the terminal or stdin could not supply the password safely. `extraction_failed`
+means the engine refused or failed character extraction on the requested page;
+for a user-password session whose `/P` flags withhold copying (bit 5 and bit 2
+both clear) no text is extracted and no `result` or `evidence` block is
+included.
 
 A refusal has `"result": null`, a machine-readable `reason_code`, one or more
 human-readable `reasons`, and still includes the page/evidence blocks that
@@ -593,15 +604,19 @@ were available (for `dash_cell`, the cell box; for an ambiguous cell,
 Limits, stated up front:
 
 - **Encrypted PDFs need engine support and the right password.** The two
-  password modes call `bp_open_file_password` (the engine's RC4-128 and
-  AES-128 Standard security handler support); without that symbol they return
-  `password_unsupported`, and a wrong or unsupported password fails the open
-  without guessing or recovery. Default mode keeps the legacy empty-password
-  open, so an encrypted PDF whose user password is non-empty is reported as
-  `encrypted_pdf` unless `--ask-password` or `--password-stdin` is given.
-  Encrypted PDFs with an empty user password open with the default empty
-  password when the engine supports decryption; an engine without
-  `bp_open_file_password` refuses every encrypted file before extraction.
+  password modes call `bp_open_file_password` (the engine's Standard security
+  handler support: 40-bit RC4 revision 2 and 128-bit RC4/AES revisions 3 and
+  4); without that symbol they return `password_unsupported`, and a wrong or
+  unsupported password fails the open without guessing or recovery. Default
+  mode keeps the legacy empty-password open, so an encrypted PDF whose user
+  password is non-empty is reported as `encrypted_pdf` unless `--ask-password`
+  or `--password-stdin` is given. Encrypted PDFs with an empty user password
+  open with the default empty password when the engine supports decryption; an
+  engine without `bp_open_file_password` refuses every encrypted file before
+  extraction. Copy/extract permissions are enforced by the engine for user
+  sessions: a copy-restricted PDF is refused at extraction with
+  `extraction_failed` (exit 2) and no text, whether it opened with the default
+  empty password or with a supplied user password.
 - **Text-based PDFs only.** There is no OCR: a scanned page with no text
   layer will report missing anchors.
 - **One page, one cell per invocation.** Page selection is explicit, row and
@@ -623,11 +638,22 @@ the stdin password reader (line endings, preserved spaces, NUL rejection).
 When the engine library and v2 corpus are present, the live suite queries
 independent manuals (NCP1117, STM32F103C8, ADS1115, ADXL345 and LM317; the last
 two are not in any ground truth), checks boxes and unit sources, checks the
-encrypted-MCP3008 default-mode refusal, and exercises `--json` on stdout and
-to a file. When the `tests/encryption/` fixtures are present and the library
-exports `bp_open_file_password`, the encrypted suite opens those PDFs with
-their published user passwords only: legacy empty-password opens for the clear
-and `_empty` files, `--ask-password` through a pseudo-terminal (the password
-must not be echoed and stdout JSON must stay clean), `--password-stdin` for
-the `_user` files, wrong-password and no-terminal failures, and no password in
-argv, stdout or stderr.
+documented default open on encrypted corpus PDFs (the empty-password
+MCP3004/MCP3008 manual opens and answers; copy-restricted manuals such as the
+Brother QL-810W and DJI Mavic 3 guides are refused at extraction with
+`extraction_failed` and no result or evidence), and exercises `--json` on
+stdout and to a file. When the `tests/encryption/` fixtures are present and the
+library exports `bp_open_file_password`, the encrypted suite opens those PDFs
+with their published user passwords only and splits the default-open cases:
+clear and `_empty` fixtures open (empty-password authorized success), `_user`
+fixtures are refused with `encrypted_pdf` (protected denied), `--ask-password`
+runs through a pseudo-terminal (the password must not be echoed and stdout
+JSON must stay clean), `--password-stdin` opens the `_user` files,
+wrong-password and no-terminal failures are checked, and no password reaches
+argv, stdout or stderr. When the published R2 fixtures in
+`tests/encryption/legacy_r2_fixtures.py` are present, the same split is run on
+revision-2 PDFs: `r2_empty_empty.pdf` and `r2_empty_owner.pdf` open by default
+(empty-password authorized success), `r2_user.pdf` is refused with
+`encrypted_pdf` (protected denied), and `r2_user_copy_no.pdf` opened with its
+published user password is refused at extraction with `extraction_failed` and
+no copied text (no-copy denied).

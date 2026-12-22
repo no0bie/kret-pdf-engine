@@ -252,6 +252,18 @@ def aa_cases():
         ("clip tri then page paint, without colour change",
          rgb255((255, 0, 0)) + page_quad_fill() + clip_path([TRI]) + page_quad_fill(),
          [("fill", (255, 0, 0)), ("clip", [TRI], False), ("fill", (255, 0, 0))], (1,)),
+        # A black paint retires samples whose colour sum is exactly zero.
+        # That must not be read as "nothing retired": outside the three-segment
+        # clip the frozen black stays opaque, and boundary pixels average black
+        # with the new colour instead of turning translucent.
+        ("black page, triangle clip, red page fill",
+         rgb255((0, 0, 0)) + page_quad_fill() + rgb255((255, 0, 0))
+         + clip_path([TRI]) + page_quad_fill(),
+         [("fill", (0, 0, 0)), ("clip", [TRI], False), ("fill", (255, 0, 0))], (1, 4)),
+        ("black page, triangle clip, white page fill",
+         rgb255((0, 0, 0)) + page_quad_fill() + rgb255((255, 255, 255))
+         + clip_path([TRI]) + page_quad_fill(),
+         [("fill", (0, 0, 0)), ("clip", [TRI], False), ("fill", (255, 255, 255))], (1,)),
     ]
 
 
