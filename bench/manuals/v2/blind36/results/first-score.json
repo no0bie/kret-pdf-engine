@@ -1,0 +1,5141 @@
+{
+ "schema": "bestpdf-spec-benchmark/v1",
+ "created": "2026-12-22T10:15:00Z",
+ "ground_truth_schema": "bestpdf-spec-ground-truth/v1",
+ "metrics": {
+  "cases": 40,
+  "documents": 1,
+  "pages": 2,
+  "row_located": 20,
+  "header_located": 20,
+  "value_correct": 19,
+  "unit_correct": 18,
+  "value_unit_correct": 17,
+  "association_correct": 17,
+  "value_accuracy": 0.475,
+  "unit_accuracy": 0.45,
+  "value_unit_accuracy": 0.425,
+  "association_accuracy": 0.425,
+  "wrong_row_controls": 0,
+  "wrong_row_rejected": 0,
+  "wrong_row_false_accepts": 0,
+  "wrong_row_probe_recovered": 0,
+  "wrong_header_controls": 0,
+  "wrong_header_rejected": 0,
+  "wrong_header_false_accepts": 0,
+  "wrong_header_probe_recovered": 0,
+  "controls_ok": true
+ },
+ "by_doc": {
+  "electronics/texas-instruments_ads1115_datasheet.pdf": {
+   "cases": 40,
+   "association_correct": 17,
+   "value_unit_correct": 17,
+   "wrong_row_controls": 0,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 0,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    5,
+    6
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "ads1115_analog_common_mode_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Common-mode input impedance",
+   "header": "Max",
+   "expected": {
+    "value": 10,
+    "unit": "MΩ",
+    "value_printed": "10",
+    "unit_printed": "MΩ",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Common-mode input impedance' not found below header 'Max' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Common-mode input impedance' not found below header 'Max' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_cmr_60hz_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Common-mode rejection ratio",
+   "header": "Typ",
+   "expected": {
+    "value": 105,
+    "unit": "dB",
+    "value_printed": "105",
+    "unit_printed": "dB",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "90",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "dB",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      90.0,
+      "dB"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.7654,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.71573,
+       0.154615,
+       0.741155,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.71573,
+         0.154615,
+         0.741155,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Common-mode rejection ratio",
+      "box": [
+       0.177662,
+       0.760107,
+       0.349819,
+       0.770713
+      ],
+      "words": [
+       {
+        "text": "Common-mode",
+        "box": [
+         0.177662,
+         0.760107,
+         0.267727,
+         0.770713
+        ]
+       },
+       {
+        "text": "rejection",
+        "box": [
+         0.271361,
+         0.760107,
+         0.32076,
+         0.770713
+        ]
+       },
+       {
+        "text": "ratio",
+        "box": [
+         0.324394,
+         0.760107,
+         0.349819,
+         0.770713
+        ]
+       }
+      ],
+      "y": 0.7654,
+      "lines": [
+       {
+        "text": "Common-mode rejection ratio",
+        "box": [
+         0.177662,
+         0.760107,
+         0.349819,
+         0.770713
+        ],
+        "words": [
+         {
+          "text": "Common-mode",
+          "box": [
+           0.177662,
+           0.760107,
+           0.267727,
+           0.770713
+          ]
+         },
+         {
+          "text": "rejection",
+          "box": [
+           0.271361,
+           0.760107,
+           0.32076,
+           0.770713
+          ]
+         },
+         {
+          "text": "ratio",
+          "box": [
+           0.324394,
+           0.760107,
+           0.349819,
+           0.770713
+          ]
+         }
+        ],
+        "y": 0.7654
+       }
+      ]
+     },
+     "cell": {
+      "text": "90",
+      "box": [
+       0.726606,
+       0.760107,
+       0.741142,
+       0.770713
+      ],
+      "words": [
+       {
+        "text": "90",
+        "box": [
+         0.726606,
+         0.760107,
+         0.741142,
+         0.770713
+        ]
+       }
+      ],
+      "y": 0.7654
+     },
+     "unit": {
+      "text": "dB",
+      "box": [
+       0.858636,
+       0.760107,
+       0.874623,
+       0.770713
+      ],
+      "words": [
+       {
+        "text": "dB",
+        "box": [
+         0.858636,
+         0.760107,
+         0.874623,
+         0.770713
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7654
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": true,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "cell '90': pairs [[90.0, 'dB']] do not hold 105.0 dB (abs_tol 0.5, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "ads1115_cmr_ratio_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Common-mode rejection ratio",
+   "header": "Min",
+   "expected": {
+    "value": 90,
+    "unit": "dB",
+    "value_printed": "90",
+    "unit_printed": "dB",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "empty_cell",
+    "reasons": [
+     "row anchor 'Common-mode rejection ratio' matches an empty cell below header 'Min'"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Common-mode rejection ratio' matches an empty cell below header 'Min'"
+   ]
+  },
+  {
+   "id": "ads1115_data_rate_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Data rate",
+   "header": "Max",
+   "expected": {
+    "value": 860,
+    "unit": "SPS",
+    "value_printed": "860",
+    "unit_printed": "SPS",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "860",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "SPS",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      860.0,
+      "SPS"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.3889,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.793294,
+       0.154615,
+       0.82234,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.793294,
+         0.154615,
+         0.82234,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Data rate",
+      "box": [
+       0.177662,
+       0.383592,
+       0.231426,
+       0.394198
+      ],
+      "words": [
+       {
+        "text": "Data",
+        "box": [
+         0.177662,
+         0.383592,
+         0.20527,
+         0.394198
+        ]
+       },
+       {
+        "text": "rate",
+        "box": [
+         0.208904,
+         0.383592,
+         0.231426,
+         0.394198
+        ]
+       }
+      ],
+      "y": 0.3889,
+      "lines": [
+       {
+        "text": "Data rate",
+        "box": [
+         0.177662,
+         0.383592,
+         0.231426,
+         0.394198
+        ],
+        "words": [
+         {
+          "text": "Data",
+          "box": [
+           0.177662,
+           0.383592,
+           0.20527,
+           0.394198
+          ]
+         },
+         {
+          "text": "rate",
+          "box": [
+           0.208904,
+           0.383592,
+           0.231426,
+           0.394198
+          ]
+         }
+        ],
+        "y": 0.3889
+       }
+      ]
+     },
+     "cell": {
+      "text": "860",
+      "box": [
+       0.776361,
+       0.383592,
+       0.798165,
+       0.394198
+      ],
+      "words": [
+       {
+        "text": "860",
+        "box": [
+         0.776361,
+         0.383592,
+         0.798165,
+         0.394198
+        ]
+       }
+      ],
+      "y": 0.3889
+     },
+     "unit": {
+      "text": "SPS",
+      "box": [
+       0.853551,
+       0.383592,
+       0.879708,
+       0.394198
+      ],
+      "words": [
+       {
+        "text": "SPS",
+        "box": [
+         0.853551,
+         0.383592,
+         0.879708,
+         0.394198
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.3889
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_data_rate_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Data rate",
+   "header": "Min",
+   "expected": {
+    "value": 8,
+    "unit": "SPS",
+    "value_printed": "8",
+    "unit_printed": "SPS",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "8, 16, 32, 64,",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "SPS",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      8.0,
+      "SPS"
+     ],
+     [
+      16.0,
+      "SPS"
+     ],
+     [
+      32.0,
+      "SPS"
+     ],
+     [
+      64.0,
+      "SPS"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.3889,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.635721,
+       0.154615,
+       0.659681,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.635721,
+         0.154615,
+         0.659681,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Data rate",
+      "box": [
+       0.177662,
+       0.383592,
+       0.231426,
+       0.394198
+      ],
+      "words": [
+       {
+        "text": "Data",
+        "box": [
+         0.177662,
+         0.383592,
+         0.20527,
+         0.394198
+        ]
+       },
+       {
+        "text": "rate",
+        "box": [
+         0.208904,
+         0.383592,
+         0.231426,
+         0.394198
+        ]
+       }
+      ],
+      "y": 0.3889,
+      "lines": [
+       {
+        "text": "Data rate",
+        "box": [
+         0.177662,
+         0.383592,
+         0.231426,
+         0.394198
+        ],
+        "words": [
+         {
+          "text": "Data",
+          "box": [
+           0.177662,
+           0.383592,
+           0.20527,
+           0.394198
+          ]
+         },
+         {
+          "text": "rate",
+          "box": [
+           0.208904,
+           0.383592,
+           0.231426,
+           0.394198
+          ]
+         }
+        ],
+        "y": 0.3889
+       }
+      ]
+     },
+     "cell": {
+      "text": "8, 16, 32, 64,",
+      "box": [
+       0.609198,
+       0.383592,
+       0.685511,
+       0.394198
+      ],
+      "words": [
+       {
+        "text": "8,",
+        "box": [
+         0.609198,
+         0.383592,
+         0.6201,
+         0.394198
+        ]
+       },
+       {
+        "text": "16,",
+        "box": [
+         0.623734,
+         0.383592,
+         0.641904,
+         0.394198
+        ]
+       },
+       {
+        "text": "32,",
+        "box": [
+         0.645538,
+         0.383592,
+         0.663708,
+         0.394198
+        ]
+       },
+       {
+        "text": "64,",
+        "box": [
+         0.667342,
+         0.383592,
+         0.685511,
+         0.394198
+        ]
+       }
+      ],
+      "y": 0.3889
+     },
+     "unit": {
+      "text": "SPS",
+      "box": [
+       0.853551,
+       0.383592,
+       0.879708,
+       0.394198
+      ],
+      "words": [
+       {
+        "text": "SPS",
+        "box": [
+         0.853551,
+         0.383592,
+         0.879708,
+         0.394198
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.3889
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_data_rate_variation_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Data rate variation",
+   "header": "Max",
+   "expected": {
+    "value": 10,
+    "unit": "%",
+    "value_printed": "10%",
+    "unit_printed": "%",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "10%",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "Bits",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      10.0,
+      "%"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.4065,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.793294,
+       0.154615,
+       0.82234,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.793294,
+         0.154615,
+         0.82234,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Data rate variation",
+      "box": [
+       0.177662,
+       0.401206,
+       0.284459,
+       0.411812
+      ],
+      "words": [
+       {
+        "text": "Data",
+        "box": [
+         0.177662,
+         0.401206,
+         0.20527,
+         0.411812
+        ]
+       },
+       {
+        "text": "rate",
+        "box": [
+         0.208904,
+         0.401206,
+         0.231426,
+         0.411812
+        ]
+       },
+       {
+        "text": "variation",
+        "box": [
+         0.23506,
+         0.401206,
+         0.284459,
+         0.411812
+        ]
+       }
+      ],
+      "y": 0.4065,
+      "lines": [
+       {
+        "text": "Data rate variation",
+        "box": [
+         0.177662,
+         0.401206,
+         0.284459,
+         0.411812
+        ],
+        "words": [
+         {
+          "text": "Data",
+          "box": [
+           0.177662,
+           0.401206,
+           0.20527,
+           0.411812
+          ]
+         },
+         {
+          "text": "rate",
+          "box": [
+           0.208904,
+           0.401206,
+           0.231426,
+           0.411812
+          ]
+         },
+         {
+          "text": "variation",
+          "box": [
+           0.23506,
+           0.401206,
+           0.284459,
+           0.411812
+          ]
+         }
+        ],
+        "y": 0.4065
+       }
+      ]
+     },
+     "cell": {
+      "text": "10%",
+      "box": [
+       0.79617,
+       0.401206,
+       0.822327,
+       0.411812
+      ],
+      "words": [
+       {
+        "text": "10%",
+        "box": [
+         0.79617,
+         0.401206,
+         0.822327,
+         0.411812
+        ]
+       }
+      ],
+      "y": 0.4065
+     },
+     "unit": {
+      "text": "10%",
+      "box": [
+       0.79617,
+       0.401206,
+       0.822327,
+       0.411812
+      ],
+      "words": [
+       {
+        "text": "10%",
+        "box": [
+         0.79617,
+         0.401206,
+         0.822327,
+         0.411812
+        ]
+       }
+      ],
+      "source": "cell",
+      "y": 0.4065
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_data_rate_variation_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Data rate variation",
+   "header": "Min",
+   "expected": {
+    "value": -10,
+    "unit": "%",
+    "value_printed": "–10%",
+    "unit_printed": "%",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "–10%",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "LSB",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      -10.0,
+      "%"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.4065,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.635721,
+       0.154615,
+       0.659681,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.635721,
+         0.154615,
+         0.659681,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Data rate variation",
+      "box": [
+       0.177662,
+       0.401206,
+       0.284459,
+       0.411812
+      ],
+      "words": [
+       {
+        "text": "Data",
+        "box": [
+         0.177662,
+         0.401206,
+         0.20527,
+         0.411812
+        ]
+       },
+       {
+        "text": "rate",
+        "box": [
+         0.208904,
+         0.401206,
+         0.231426,
+         0.411812
+        ]
+       },
+       {
+        "text": "variation",
+        "box": [
+         0.23506,
+         0.401206,
+         0.284459,
+         0.411812
+        ]
+       }
+      ],
+      "y": 0.4065,
+      "lines": [
+       {
+        "text": "Data rate variation",
+        "box": [
+         0.177662,
+         0.401206,
+         0.284459,
+         0.411812
+        ],
+        "words": [
+         {
+          "text": "Data",
+          "box": [
+           0.177662,
+           0.401206,
+           0.20527,
+           0.411812
+          ]
+         },
+         {
+          "text": "rate",
+          "box": [
+           0.208904,
+           0.401206,
+           0.231426,
+           0.411812
+          ]
+         },
+         {
+          "text": "variation",
+          "box": [
+           0.23506,
+           0.401206,
+           0.284459,
+           0.411812
+          ]
+         }
+        ],
+        "y": 0.4065
+       }
+      ]
+     },
+     "cell": {
+      "text": "–10%",
+      "box": [
+       0.626243,
+       0.401206,
+       0.659668,
+       0.411812
+      ],
+      "words": [
+       {
+        "text": "–10%",
+        "box": [
+         0.626243,
+         0.401206,
+         0.659668,
+         0.411812
+        ]
+       }
+      ],
+      "y": 0.4065
+     },
+     "unit": {
+      "text": "–10%",
+      "box": [
+       0.626243,
+       0.401206,
+       0.659668,
+       0.411812
+      ],
+      "words": [
+       {
+        "text": "–10%",
+        "box": [
+         0.626243,
+         0.401206,
+         0.659668,
+         0.411812
+        ]
+       }
+      ],
+      "source": "cell",
+      "y": 0.4065
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_diff_input_impedance_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Differential input impedance",
+   "header": "Max",
+   "expected": {
+    "value": 22,
+    "unit": "MΩ",
+    "value_printed": "22",
+    "unit_printed": "MΩ",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "empty_cell",
+    "reasons": [
+     "row anchor 'Differential input impedance' matches an empty cell below header 'Max'"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Differential input impedance' matches an empty cell below header 'Max'"
+   ]
+  },
+  {
+   "id": "ads1115_gain_drift_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Gain drift over temperature",
+   "header": "Max",
+   "expected": {
+    "value": 40,
+    "unit": "ppm/°C",
+    "value_printed": "40",
+    "unit_printed": "ppm/°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "40",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "ppm/°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      40.0,
+      "ppm/°C"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.6123,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.793294,
+       0.154615,
+       0.82234,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.793294,
+         0.154615,
+         0.82234,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Gain drift over temperature(3)",
+      "box": [
+       0.177662,
+       0.605856,
+       0.345848,
+       0.617683
+      ],
+      "words": [
+       {
+        "text": "Gain",
+        "box": [
+         0.177662,
+         0.607077,
+         0.20527,
+         0.617683
+        ]
+       },
+       {
+        "text": "drift",
+        "box": [
+         0.208904,
+         0.607077,
+         0.230694,
+         0.617683
+        ]
+       },
+       {
+        "text": "over",
+        "box": [
+         0.234328,
+         0.607077,
+         0.259753,
+         0.617683
+        ]
+       },
+       {
+        "text": "temperature(3)",
+        "box": [
+         0.263387,
+         0.605856,
+         0.345848,
+         0.617683
+        ]
+       }
+      ],
+      "y": 0.6123,
+      "lines": [
+       {
+        "text": "Gain drift over temperature(3)",
+        "box": [
+         0.177662,
+         0.605856,
+         0.345848,
+         0.617683
+        ],
+        "words": [
+         {
+          "text": "Gain",
+          "box": [
+           0.177662,
+           0.607077,
+           0.20527,
+           0.617683
+          ]
+         },
+         {
+          "text": "drift",
+          "box": [
+           0.208904,
+           0.607077,
+           0.230694,
+           0.617683
+          ]
+         },
+         {
+          "text": "over",
+          "box": [
+           0.234328,
+           0.607077,
+           0.259753,
+           0.617683
+          ]
+         },
+         {
+          "text": "temperature(3)",
+          "box": [
+           0.263387,
+           0.605856,
+           0.345848,
+           0.617683
+          ]
+         }
+        ],
+        "y": 0.6123
+       }
+      ]
+     },
+     "cell": {
+      "text": "40",
+      "box": [
+       0.807791,
+       0.607077,
+       0.822327,
+       0.617683
+      ],
+      "words": [
+       {
+        "text": "40",
+        "box": [
+         0.807791,
+         0.607077,
+         0.822327,
+         0.617683
+        ]
+       }
+      ],
+      "y": 0.6123
+     },
+     "unit": {
+      "text": "ppm/°C",
+      "box": [
+       0.844766,
+       0.607077,
+       0.888492,
+       0.617683
+      ],
+      "words": [
+       {
+        "text": "ppm/°C",
+        "box": [
+         0.844766,
+         0.607077,
+         0.888492,
+         0.617683
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.6124
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_gain_drift_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Gain drift over temperature",
+   "header": "Min",
+   "expected": {
+    "value": 5,
+    "unit": "ppm/°C",
+    "value_printed": "5",
+    "unit_printed": "ppm/°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "empty_cell",
+    "reasons": [
+     "row anchor 'Gain drift over temperature' matches an empty cell below header 'Min'"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Gain drift over temperature' matches an empty cell below header 'Min'"
+   ]
+  },
+  {
+   "id": "ads1115_gain_drift_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Gain drift over temperature",
+   "header": "Typ",
+   "expected": {
+    "value": 5,
+    "unit": "ppm/°C",
+    "value_printed": "5",
+    "unit_printed": "ppm/°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "ppm/°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      5.0,
+      "ppm/°C"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.6123,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.71573,
+       0.154615,
+       0.741155,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.71573,
+         0.154615,
+         0.741155,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Gain drift over temperature(3)",
+      "box": [
+       0.177662,
+       0.605856,
+       0.345848,
+       0.617683
+      ],
+      "words": [
+       {
+        "text": "Gain",
+        "box": [
+         0.177662,
+         0.607077,
+         0.20527,
+         0.617683
+        ]
+       },
+       {
+        "text": "drift",
+        "box": [
+         0.208904,
+         0.607077,
+         0.230694,
+         0.617683
+        ]
+       },
+       {
+        "text": "over",
+        "box": [
+         0.234328,
+         0.607077,
+         0.259753,
+         0.617683
+        ]
+       },
+       {
+        "text": "temperature(3)",
+        "box": [
+         0.263387,
+         0.605856,
+         0.345848,
+         0.617683
+        ]
+       }
+      ],
+      "y": 0.6123,
+      "lines": [
+       {
+        "text": "Gain drift over temperature(3)",
+        "box": [
+         0.177662,
+         0.605856,
+         0.345848,
+         0.617683
+        ],
+        "words": [
+         {
+          "text": "Gain",
+          "box": [
+           0.177662,
+           0.607077,
+           0.20527,
+           0.617683
+          ]
+         },
+         {
+          "text": "drift",
+          "box": [
+           0.208904,
+           0.607077,
+           0.230694,
+           0.617683
+          ]
+         },
+         {
+          "text": "over",
+          "box": [
+           0.234328,
+           0.607077,
+           0.259753,
+           0.617683
+          ]
+         },
+         {
+          "text": "temperature(3)",
+          "box": [
+           0.263387,
+           0.605856,
+           0.345848,
+           0.617683
+          ]
+         }
+        ],
+        "y": 0.6123
+       }
+      ]
+     },
+     "cell": {
+      "text": "5",
+      "box": [
+       0.733887,
+       0.607077,
+       0.741155,
+       0.617683
+      ],
+      "words": [
+       {
+        "text": "5",
+        "box": [
+         0.733887,
+         0.607077,
+         0.741155,
+         0.617683
+        ]
+       }
+      ],
+      "y": 0.6123
+     },
+     "unit": {
+      "text": "ppm/°C",
+      "box": [
+       0.844766,
+       0.607077,
+       0.888492,
+       0.617683
+      ],
+      "words": [
+       {
+        "text": "ppm/°C",
+        "box": [
+         0.844766,
+         0.607077,
+         0.888492,
+         0.617683
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.6124
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_gain_error_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Gain error",
+   "header": "Max",
+   "expected": {
+    "value": 0.15,
+    "unit": "%",
+    "value_printed": "0.15%",
+    "unit_printed": "%",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.15%",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "LSB",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.15,
+      "%"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.5772,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.793294,
+       0.154615,
+       0.82234,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.793294,
+         0.154615,
+         0.82234,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Gain error(3)",
+      "box": [
+       0.177662,
+       0.570629,
+       0.248489,
+       0.582456
+      ],
+      "words": [
+       {
+        "text": "Gain",
+        "box": [
+         0.177662,
+         0.57185,
+         0.20527,
+         0.582456
+        ]
+       },
+       {
+        "text": "error(3)",
+        "box": [
+         0.208904,
+         0.570629,
+         0.248489,
+         0.582456
+        ]
+       }
+      ],
+      "y": 0.5772,
+      "lines": [
+       {
+        "text": "Gain error(3)",
+        "box": [
+         0.177662,
+         0.570629,
+         0.248489,
+         0.582456
+        ],
+        "words": [
+         {
+          "text": "Gain",
+          "box": [
+           0.177662,
+           0.57185,
+           0.20527,
+           0.582456
+          ]
+         },
+         {
+          "text": "error(3)",
+          "box": [
+           0.208904,
+           0.570629,
+           0.248489,
+           0.582456
+          ]
+         }
+        ],
+        "y": 0.5772
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.15%",
+      "box": [
+       0.785268,
+       0.57185,
+       0.822327,
+       0.582456
+      ],
+      "words": [
+       {
+        "text": "0.15%",
+        "box": [
+         0.785268,
+         0.57185,
+         0.822327,
+         0.582456
+        ]
+       }
+      ],
+      "y": 0.5772
+     },
+     "unit": {
+      "text": "0.15%",
+      "box": [
+       0.785268,
+       0.57185,
+       0.822327,
+       0.582456
+      ],
+      "words": [
+       {
+        "text": "0.15%",
+        "box": [
+         0.785268,
+         0.57185,
+         0.822327,
+         0.582456
+        ]
+       }
+      ],
+      "source": "cell",
+      "y": 0.5772
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_gain_error_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Gain error",
+   "header": "Typ",
+   "expected": {
+    "value": 0.01,
+    "unit": "%",
+    "value_printed": "0.01%",
+    "unit_printed": "%",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.01%",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "LSB",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.01,
+      "%"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.5772,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.71573,
+       0.154615,
+       0.741155,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.71573,
+         0.154615,
+         0.741155,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Gain error(3)",
+      "box": [
+       0.177662,
+       0.570629,
+       0.248489,
+       0.582456
+      ],
+      "words": [
+       {
+        "text": "Gain",
+        "box": [
+         0.177662,
+         0.57185,
+         0.20527,
+         0.582456
+        ]
+       },
+       {
+        "text": "error(3)",
+        "box": [
+         0.208904,
+         0.570629,
+         0.248489,
+         0.582456
+        ]
+       }
+      ],
+      "y": 0.5772,
+      "lines": [
+       {
+        "text": "Gain error(3)",
+        "box": [
+         0.177662,
+         0.570629,
+         0.248489,
+         0.582456
+        ],
+        "words": [
+         {
+          "text": "Gain",
+          "box": [
+           0.177662,
+           0.57185,
+           0.20527,
+           0.582456
+          ]
+         },
+         {
+          "text": "error(3)",
+          "box": [
+           0.208904,
+           0.570629,
+           0.248489,
+           0.582456
+          ]
+         }
+        ],
+        "y": 0.5772
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.01%",
+      "box": [
+       0.704083,
+       0.57185,
+       0.741142,
+       0.582456
+      ],
+      "words": [
+       {
+        "text": "0.01%",
+        "box": [
+         0.704083,
+         0.57185,
+         0.741142,
+         0.582456
+        ]
+       }
+      ],
+      "y": 0.5772
+     },
+     "unit": {
+      "text": "0.01%",
+      "box": [
+       0.704083,
+       0.57185,
+       0.741142,
+       0.582456
+      ],
+      "words": [
+       {
+        "text": "0.01%",
+        "box": [
+         0.704083,
+         0.57185,
+         0.741142,
+         0.582456
+        ]
+       }
+      ],
+      "source": "cell",
+      "y": 0.5772
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_inl_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Integral nonlinearity",
+   "header": "Max",
+   "expected": {
+    "value": 1,
+    "unit": "LSB",
+    "value_printed": "1",
+    "unit_printed": "LSB",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "1",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "LSB",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.0,
+      "LSB"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.4417,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.793294,
+       0.154615,
+       0.82234,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.793294,
+         0.154615,
+         0.82234,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Integral nonlinearity",
+      "box": [
+       0.177662,
+       0.436433,
+       0.291727,
+       0.447039
+      ],
+      "words": [
+       {
+        "text": "Integral",
+        "box": [
+         0.177662,
+         0.436433,
+         0.221257,
+         0.447039
+        ]
+       },
+       {
+        "text": "nonlinearity",
+        "box": [
+         0.224891,
+         0.436433,
+         0.291727,
+         0.447039
+        ]
+       }
+      ],
+      "y": 0.4417,
+      "lines": [
+       {
+        "text": "Integral nonlinearity",
+        "box": [
+         0.177662,
+         0.436433,
+         0.291727,
+         0.447039
+        ],
+        "words": [
+         {
+          "text": "Integral",
+          "box": [
+           0.177662,
+           0.436433,
+           0.221257,
+           0.447039
+          ]
+         },
+         {
+          "text": "nonlinearity",
+          "box": [
+           0.224891,
+           0.436433,
+           0.291727,
+           0.447039
+          ]
+         }
+        ],
+        "y": 0.4417
+       }
+      ]
+     },
+     "cell": {
+      "text": "1",
+      "box": [
+       0.815072,
+       0.436433,
+       0.82234,
+       0.447039
+      ],
+      "words": [
+       {
+        "text": "1",
+        "box": [
+         0.815072,
+         0.436433,
+         0.82234,
+         0.447039
+        ]
+       }
+      ],
+      "y": 0.4417
+     },
+     "unit": {
+      "text": "LSB",
+      "box": [
+       0.85427,
+       0.436433,
+       0.878975,
+       0.447039
+      ],
+      "words": [
+       {
+        "text": "LSB",
+        "box": [
+         0.85427,
+         0.436433,
+         0.878975,
+         0.447039
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.4417
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_input_leakage_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Input leakage current",
+   "header": "Min",
+   "expected": {
+    "value": -10,
+    "unit": "µA",
+    "value_printed": "–10",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "–10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "µA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -10.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.8888,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.635721,
+       0.154615,
+       0.659681,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.635721,
+         0.154615,
+         0.659681,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Input leakage current",
+      "box": [
+       0.177662,
+       0.883403,
+       0.300459,
+       0.894009
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.177662,
+         0.883403,
+         0.206734,
+         0.894009
+        ]
+       },
+       {
+        "text": "leakage",
+        "box": [
+         0.210368,
+         0.883403,
+         0.256145,
+         0.894009
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.259779,
+         0.883403,
+         0.300459,
+         0.894009
+        ]
+       }
+      ],
+      "y": 0.8888,
+      "lines": [
+       {
+        "text": "Input leakage current",
+        "box": [
+         0.177662,
+         0.883403,
+         0.300459,
+         0.894009
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.177662,
+           0.883403,
+           0.206734,
+           0.894009
+          ]
+         },
+         {
+          "text": "leakage",
+          "box": [
+           0.210368,
+           0.883403,
+           0.256145,
+           0.894009
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.259779,
+           0.883403,
+           0.300459,
+           0.894009
+          ]
+         }
+        ],
+        "y": 0.8888
+       }
+      ]
+     },
+     "cell": {
+      "text": "–10",
+      "box": [
+       0.637864,
+       0.883403,
+       0.659668,
+       0.894009
+      ],
+      "words": [
+       {
+        "text": "–10",
+        "box": [
+         0.637864,
+         0.883403,
+         0.659668,
+         0.894009
+        ]
+       }
+      ],
+      "y": 0.8888
+     },
+     "unit": {
+      "text": "µA",
+      "box": [
+       0.858505,
+       0.883403,
+       0.874753,
+       0.894009
+      ],
+      "words": [
+       {
+        "text": "µA",
+        "box": [
+         0.858505,
+         0.883403,
+         0.874753,
+         0.894009
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.8887
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_long_term_offset_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Long-term Offset drift",
+   "header": "Typ",
+   "expected": {
+    "value": 1,
+    "unit": "LSB",
+    "value_printed": "±1",
+    "unit_printed": "LSB",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "±1",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "LSB",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.0,
+      "LSB"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.515,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.71573,
+       0.154615,
+       0.741155,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.71573,
+         0.154615,
+         0.741155,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Long-term Offset drift",
+      "box": [
+       0.177662,
+       0.512948,
+       0.30093,
+       0.523554
+      ],
+      "words": [
+       {
+        "text": "Long-term",
+        "box": [
+         0.177662,
+         0.512948,
+         0.23723,
+         0.523554
+        ]
+       },
+       {
+        "text": "Offset",
+        "box": [
+         0.240864,
+         0.512948,
+         0.275505,
+         0.523554
+        ]
+       },
+       {
+        "text": "drift",
+        "box": [
+         0.279139,
+         0.512948,
+         0.30093,
+         0.523554
+        ]
+       }
+      ],
+      "y": 0.515,
+      "lines": [
+       {
+        "text": "Long-term Offset drift",
+        "box": [
+         0.177662,
+         0.512948,
+         0.30093,
+         0.523554
+        ],
+        "words": [
+         {
+          "text": "Long-term",
+          "box": [
+           0.177662,
+           0.512948,
+           0.23723,
+           0.523554
+          ]
+         },
+         {
+          "text": "Offset",
+          "box": [
+           0.240864,
+           0.512948,
+           0.275505,
+           0.523554
+          ]
+         },
+         {
+          "text": "drift",
+          "box": [
+           0.279139,
+           0.512948,
+           0.30093,
+           0.523554
+          ]
+         }
+        ],
+        "y": 0.515
+       }
+      ]
+     },
+     "cell": {
+      "text": "±1",
+      "box": [
+       0.726711,
+       0.512948,
+       0.741155,
+       0.523554
+      ],
+      "words": [
+       {
+        "text": "±1",
+        "box": [
+         0.726711,
+         0.512948,
+         0.741155,
+         0.523554
+        ]
+       }
+      ],
+      "y": 0.515
+     },
+     "unit": {
+      "text": "LSB",
+      "box": [
+       0.85427,
+       0.512948,
+       0.878975,
+       0.523554
+      ],
+      "words": [
+       {
+        "text": "LSB",
+        "box": [
+         0.85427,
+         0.512948,
+         0.878975,
+         0.523554
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5183
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_offset_channel_match_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Offset channel match",
+   "header": "Typ",
+   "expected": {
+    "value": 3,
+    "unit": "LSB",
+    "value_printed": "3",
+    "unit_printed": "LSB",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "3",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "LSB",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "LSB"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.5595,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.71573,
+       0.154615,
+       0.741155,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.71573,
+         0.154615,
+         0.741155,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Offset channel match",
+      "box": [
+       0.177662,
+       0.554236,
+       0.300943,
+       0.564842
+      ],
+      "words": [
+       {
+        "text": "Offset",
+        "box": [
+         0.177662,
+         0.554236,
+         0.212302,
+         0.564842
+        ]
+       },
+       {
+        "text": "channel",
+        "box": [
+         0.215936,
+         0.554236,
+         0.261714,
+         0.564842
+        ]
+       },
+       {
+        "text": "match",
+        "box": [
+         0.265348,
+         0.554236,
+         0.300943,
+         0.564842
+        ]
+       }
+      ],
+      "y": 0.5595,
+      "lines": [
+       {
+        "text": "Offset channel match",
+        "box": [
+         0.177662,
+         0.554236,
+         0.300943,
+         0.564842
+        ],
+        "words": [
+         {
+          "text": "Offset",
+          "box": [
+           0.177662,
+           0.554236,
+           0.212302,
+           0.564842
+          ]
+         },
+         {
+          "text": "channel",
+          "box": [
+           0.215936,
+           0.554236,
+           0.261714,
+           0.564842
+          ]
+         },
+         {
+          "text": "match",
+          "box": [
+           0.265348,
+           0.554236,
+           0.300943,
+           0.564842
+          ]
+         }
+        ],
+        "y": 0.5595
+       }
+      ]
+     },
+     "cell": {
+      "text": "3",
+      "box": [
+       0.733887,
+       0.554236,
+       0.741155,
+       0.564842
+      ],
+      "words": [
+       {
+        "text": "3",
+        "box": [
+         0.733887,
+         0.554236,
+         0.741155,
+         0.564842
+        ]
+       }
+      ],
+      "y": 0.5595
+     },
+     "unit": {
+      "text": "LSB",
+      "box": [
+       0.85427,
+       0.554236,
+       0.878975,
+       0.564842
+      ],
+      "words": [
+       {
+        "text": "LSB",
+        "box": [
+         0.85427,
+         0.554236,
+         0.878975,
+         0.564842
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5595
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_offset_drift_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Offset drift over temperature",
+   "header": "Typ",
+   "expected": {
+    "value": 0.005,
+    "unit": "LSB/°C",
+    "value_printed": "0.005",
+    "unit_printed": "LSB/°C",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.005",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "LSB/°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.005,
+      "LSB/°C"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.4946,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.71573,
+       0.154615,
+       0.741155,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.71573,
+         0.154615,
+         0.741155,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Offset drift over temperature",
+      "box": [
+       0.177662,
+       0.489274,
+       0.340891,
+       0.49988
+      ],
+      "words": [
+       {
+        "text": "Offset",
+        "box": [
+         0.177662,
+         0.489274,
+         0.212302,
+         0.49988
+        ]
+       },
+       {
+        "text": "drift",
+        "box": [
+         0.215936,
+         0.489274,
+         0.237727,
+         0.49988
+        ]
+       },
+       {
+        "text": "over",
+        "box": [
+         0.241361,
+         0.489274,
+         0.266786,
+         0.49988
+        ]
+       },
+       {
+        "text": "temperature",
+        "box": [
+         0.27042,
+         0.489274,
+         0.340891,
+         0.49988
+        ]
+       }
+      ],
+      "y": 0.4946,
+      "lines": [
+       {
+        "text": "Offset drift over temperature",
+        "box": [
+         0.177662,
+         0.489274,
+         0.340891,
+         0.49988
+        ],
+        "words": [
+         {
+          "text": "Offset",
+          "box": [
+           0.177662,
+           0.489274,
+           0.212302,
+           0.49988
+          ]
+         },
+         {
+          "text": "drift",
+          "box": [
+           0.215936,
+           0.489274,
+           0.237727,
+           0.49988
+          ]
+         },
+         {
+          "text": "over",
+          "box": [
+           0.241361,
+           0.489274,
+           0.266786,
+           0.49988
+          ]
+         },
+         {
+          "text": "temperature",
+          "box": [
+           0.27042,
+           0.489274,
+           0.340891,
+           0.49988
+          ]
+         }
+        ],
+        "y": 0.4946
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.005",
+      "box": [
+       0.708436,
+       0.489274,
+       0.741142,
+       0.49988
+      ],
+      "words": [
+       {
+        "text": "0.005",
+        "box": [
+         0.708436,
+         0.489274,
+         0.741142,
+         0.49988
+        ]
+       }
+      ],
+      "y": 0.4946
+     },
+     "unit": {
+      "text": "LSB/°C",
+      "box": [
+       0.845119,
+       0.489274,
+       0.888126,
+       0.49988
+      ],
+      "words": [
+       {
+        "text": "LSB/°C",
+        "box": [
+         0.845119,
+         0.489274,
+         0.888126,
+         0.49988
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.4946
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_offset_error_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Offset error",
+   "header": "Max",
+   "expected": {
+    "value": 3,
+    "unit": "LSB",
+    "value_printed": "3",
+    "unit_printed": "LSB",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "empty_cell",
+    "reasons": [
+     "row anchor 'Offset error' matches an empty cell below header 'Max'"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Offset error' matches an empty cell below header 'Max'"
+   ]
+  },
+  {
+   "id": "ads1115_offset_error_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Offset error",
+   "header": "Min",
+   "expected": {
+    "value": -3,
+    "unit": "LSB",
+    "value_printed": "–3",
+    "unit_printed": "LSB",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "empty_cell",
+    "reasons": [
+     "row anchor 'Offset error' matches an empty cell below header 'Min'"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Offset error' matches an empty cell below header 'Min'"
+   ]
+  },
+  {
+   "id": "ads1115_offset_error_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Offset error",
+   "header": "Typ",
+   "expected": {
+    "value": 1,
+    "unit": "LSB",
+    "value_printed": "±1",
+    "unit_printed": "LSB",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "empty_cell",
+    "reasons": [
+     "row anchor 'Offset error' matches an empty cell below header 'Typ'"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Offset error' matches an empty cell below header 'Typ'"
+   ]
+  },
+  {
+   "id": "ads1115_offset_psrr_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Offset power-supply rejection",
+   "header": "Typ",
+   "expected": {
+    "value": 1,
+    "unit": "LSB/V",
+    "value_printed": "1",
+    "unit_printed": "LSB/V",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "1",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "LSB/V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.0,
+      "LSB/V"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.5419,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.71573,
+       0.154615,
+       0.741155,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.71573,
+         0.154615,
+         0.741155,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Offset power-supply rejection",
+      "box": [
+       0.177662,
+       0.536622,
+       0.346694,
+       0.547229
+      ],
+      "words": [
+       {
+        "text": "Offset",
+        "box": [
+         0.177662,
+         0.536622,
+         0.212302,
+         0.547229
+        ]
+       },
+       {
+        "text": "power-supply",
+        "box": [
+         0.215936,
+         0.536622,
+         0.293662,
+         0.547229
+        ]
+       },
+       {
+        "text": "rejection",
+        "box": [
+         0.297296,
+         0.536622,
+         0.346694,
+         0.547229
+        ]
+       }
+      ],
+      "y": 0.5419,
+      "lines": [
+       {
+        "text": "Offset power-supply rejection",
+        "box": [
+         0.177662,
+         0.536622,
+         0.346694,
+         0.547229
+        ],
+        "words": [
+         {
+          "text": "Offset",
+          "box": [
+           0.177662,
+           0.536622,
+           0.212302,
+           0.547229
+          ]
+         },
+         {
+          "text": "power-supply",
+          "box": [
+           0.215936,
+           0.536622,
+           0.293662,
+           0.547229
+          ]
+         },
+         {
+          "text": "rejection",
+          "box": [
+           0.297296,
+           0.536622,
+           0.346694,
+           0.547229
+          ]
+         }
+        ],
+        "y": 0.5419
+       }
+      ]
+     },
+     "cell": {
+      "text": "1",
+      "box": [
+       0.733887,
+       0.536622,
+       0.741155,
+       0.547229
+      ],
+      "words": [
+       {
+        "text": "1",
+        "box": [
+         0.733887,
+         0.536622,
+         0.741155,
+         0.547229
+        ]
+       }
+      ],
+      "y": 0.5419
+     },
+     "unit": {
+      "text": "LSB/V",
+      "box": [
+       0.8481,
+       0.536622,
+       0.885158,
+       0.547229
+      ],
+      "words": [
+       {
+        "text": "LSB/V",
+        "box": [
+         0.8481,
+         0.536622,
+         0.885158,
+         0.547229
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5419
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_vih_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "High-level input voltage",
+   "header": "Max",
+   "expected": {
+    "value": 5.5,
+    "unit": "V",
+    "value_printed": "5.5",
+    "unit_printed": "V",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "5.5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      5.5,
+      "V"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.836,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.793294,
+       0.154615,
+       0.82234,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.793294,
+         0.154615,
+         0.82234,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "High-level input voltage",
+      "box": [
+       0.177662,
+       0.830562,
+       0.313518,
+       0.841168
+      ],
+      "words": [
+       {
+        "text": "High-level",
+        "box": [
+         0.177662,
+         0.830562,
+         0.235766,
+         0.841168
+        ]
+       },
+       {
+        "text": "input",
+        "box": [
+         0.2394,
+         0.830562,
+         0.26774,
+         0.841168
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.271374,
+         0.830562,
+         0.313518,
+         0.841168
+        ]
+       }
+      ],
+      "y": 0.836,
+      "lines": [
+       {
+        "text": "High-level input voltage",
+        "box": [
+         0.177662,
+         0.830562,
+         0.313518,
+         0.841168
+        ],
+        "words": [
+         {
+          "text": "High-level",
+          "box": [
+           0.177662,
+           0.830562,
+           0.235766,
+           0.841168
+          ]
+         },
+         {
+          "text": "input",
+          "box": [
+           0.2394,
+           0.830562,
+           0.26774,
+           0.841168
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.271374,
+           0.830562,
+           0.313518,
+           0.841168
+          ]
+         }
+        ],
+        "y": 0.836
+       }
+      ]
+     },
+     "cell": {
+      "text": "5.5",
+      "box": [
+       0.80417,
+       0.830562,
+       0.82234,
+       0.841168
+      ],
+      "words": [
+       {
+        "text": "5.5",
+        "box": [
+         0.80417,
+         0.830562,
+         0.82234,
+         0.841168
+        ]
+       }
+      ],
+      "y": 0.836
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.86227,
+       0.830562,
+       0.870989,
+       0.841168
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.86227,
+         0.830562,
+         0.870989,
+         0.841168
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.8359
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_vih_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "High-level input voltage",
+   "header": "Min",
+   "expected": {
+    "value": 0.7,
+    "unit": "V",
+    "value_printed": "0.7 VDD",
+    "unit_printed": "V",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.7 VDD",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.7,
+      "VDD"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.836,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.635721,
+       0.154615,
+       0.659681,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.635721,
+         0.154615,
+         0.659681,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "High-level input voltage",
+      "box": [
+       0.177662,
+       0.830562,
+       0.313518,
+       0.841168
+      ],
+      "words": [
+       {
+        "text": "High-level",
+        "box": [
+         0.177662,
+         0.830562,
+         0.235766,
+         0.841168
+        ]
+       },
+       {
+        "text": "input",
+        "box": [
+         0.2394,
+         0.830562,
+         0.26774,
+         0.841168
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.271374,
+         0.830562,
+         0.313518,
+         0.841168
+        ]
+       }
+      ],
+      "y": 0.836,
+      "lines": [
+       {
+        "text": "High-level input voltage",
+        "box": [
+         0.177662,
+         0.830562,
+         0.313518,
+         0.841168
+        ],
+        "words": [
+         {
+          "text": "High-level",
+          "box": [
+           0.177662,
+           0.830562,
+           0.235766,
+           0.841168
+          ]
+         },
+         {
+          "text": "input",
+          "box": [
+           0.2394,
+           0.830562,
+           0.26774,
+           0.841168
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.271374,
+           0.830562,
+           0.313518,
+           0.841168
+          ]
+         }
+        ],
+        "y": 0.836
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.7 VDD",
+      "box": [
+       0.610283,
+       0.830562,
+       0.659681,
+       0.841168
+      ],
+      "words": [
+       {
+        "text": "0.7",
+        "box": [
+         0.610283,
+         0.830562,
+         0.628453,
+         0.841168
+        ]
+       },
+       {
+        "text": "VDD",
+        "box": [
+         0.632087,
+         0.830562,
+         0.659681,
+         0.841168
+        ]
+       }
+      ],
+      "y": 0.836
+     },
+     "unit": {
+      "text": "VDD",
+      "box": [
+       0.632087,
+       0.830562,
+       0.659681,
+       0.841168
+      ],
+      "words": [
+       {
+        "text": "VDD",
+        "box": [
+         0.632087,
+         0.830562,
+         0.659681,
+         0.841168
+        ]
+       }
+      ],
+      "source": "cell",
+      "y": 0.8359
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "cell '0.7 VDD': pairs [[0.7, 'VDD']] do not hold 0.7 V (abs_tol 0.0005, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "ads1115_vil_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Low-level input voltage",
+   "header": "Max",
+   "expected": {
+    "value": 0.3,
+    "unit": "V",
+    "value_printed": "0.3 VDD",
+    "unit_printed": "V",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.3 VDD",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.3,
+      "VDD"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.8536,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.793294,
+       0.154615,
+       0.82234,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.793294,
+         0.154615,
+         0.82234,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Low-level input voltage",
+      "box": [
+       0.177662,
+       0.848176,
+       0.310616,
+       0.858782
+      ],
+      "words": [
+       {
+        "text": "Low-level",
+        "box": [
+         0.177662,
+         0.848176,
+         0.232864,
+         0.858782
+        ]
+       },
+       {
+        "text": "input",
+        "box": [
+         0.236498,
+         0.848176,
+         0.264838,
+         0.858782
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.268472,
+         0.848176,
+         0.310616,
+         0.858782
+        ]
+       }
+      ],
+      "y": 0.8536,
+      "lines": [
+       {
+        "text": "Low-level input voltage",
+        "box": [
+         0.177662,
+         0.848176,
+         0.310616,
+         0.858782
+        ],
+        "words": [
+         {
+          "text": "Low-level",
+          "box": [
+           0.177662,
+           0.848176,
+           0.232864,
+           0.858782
+          ]
+         },
+         {
+          "text": "input",
+          "box": [
+           0.236498,
+           0.848176,
+           0.264838,
+           0.858782
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.268472,
+           0.848176,
+           0.310616,
+           0.858782
+          ]
+         }
+        ],
+        "y": 0.8536
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.3 VDD",
+      "box": [
+       0.772941,
+       0.848176,
+       0.82234,
+       0.858782
+      ],
+      "words": [
+       {
+        "text": "0.3",
+        "box": [
+         0.772941,
+         0.848176,
+         0.791111,
+         0.858782
+        ]
+       },
+       {
+        "text": "VDD",
+        "box": [
+         0.794745,
+         0.848176,
+         0.82234,
+         0.858782
+        ]
+       }
+      ],
+      "y": 0.8536
+     },
+     "unit": {
+      "text": "VDD",
+      "box": [
+       0.794745,
+       0.848176,
+       0.82234,
+       0.858782
+      ],
+      "words": [
+       {
+        "text": "VDD",
+        "box": [
+         0.794745,
+         0.848176,
+         0.82234,
+         0.858782
+        ]
+       }
+      ],
+      "source": "cell",
+      "y": 0.8535
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "cell '0.3 VDD': pairs [[0.3, 'VDD']] do not hold 0.3 V (abs_tol 0.0005, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "ads1115_vol_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Low-level output voltage",
+   "header": "Max",
+   "expected": {
+    "value": 0.4,
+    "unit": "V",
+    "value_printed": "0.4",
+    "unit_printed": "V",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.4",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.4,
+      "V"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.8712,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.793294,
+       0.154615,
+       0.82234,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.793294,
+         0.154615,
+         0.82234,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Low-level output voltage",
+      "box": [
+       0.177662,
+       0.865789,
+       0.318616,
+       0.876395
+      ],
+      "words": [
+       {
+        "text": "Low-level",
+        "box": [
+         0.177662,
+         0.865789,
+         0.232864,
+         0.876395
+        ]
+       },
+       {
+        "text": "output",
+        "box": [
+         0.236498,
+         0.865789,
+         0.272838,
+         0.876395
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.276472,
+         0.865789,
+         0.318616,
+         0.876395
+        ]
+       }
+      ],
+      "y": 0.8712,
+      "lines": [
+       {
+        "text": "Low-level output voltage",
+        "box": [
+         0.177662,
+         0.865789,
+         0.318616,
+         0.876395
+        ],
+        "words": [
+         {
+          "text": "Low-level",
+          "box": [
+           0.177662,
+           0.865789,
+           0.232864,
+           0.876395
+          ]
+         },
+         {
+          "text": "output",
+          "box": [
+           0.236498,
+           0.865789,
+           0.272838,
+           0.876395
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.276472,
+           0.865789,
+           0.318616,
+           0.876395
+          ]
+         }
+        ],
+        "y": 0.8712
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.4",
+      "box": [
+       0.80417,
+       0.865789,
+       0.82234,
+       0.876395
+      ],
+      "words": [
+       {
+        "text": "0.4",
+        "box": [
+         0.80417,
+         0.865789,
+         0.82234,
+         0.876395
+        ]
+       }
+      ],
+      "y": 0.8712
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.86227,
+       0.865789,
+       0.870989,
+       0.876395
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.86227,
+         0.865789,
+         0.870989,
+         0.876395
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.8711
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_vol_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Low-level output voltage",
+   "header": "Typ",
+   "expected": {
+    "value": 0.15,
+    "unit": "V",
+    "value_printed": "0.15",
+    "unit_printed": "V",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.15",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.15,
+      "V"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.8712,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.71573,
+       0.154615,
+       0.741155,
+       0.165221
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.71573,
+         0.154615,
+         0.741155,
+         0.165221
+        ]
+       }
+      ],
+      "y": 0.1599
+     },
+     "row": {
+      "text": "Low-level output voltage",
+      "box": [
+       0.177662,
+       0.865789,
+       0.318616,
+       0.876395
+      ],
+      "words": [
+       {
+        "text": "Low-level",
+        "box": [
+         0.177662,
+         0.865789,
+         0.232864,
+         0.876395
+        ]
+       },
+       {
+        "text": "output",
+        "box": [
+         0.236498,
+         0.865789,
+         0.272838,
+         0.876395
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.276472,
+         0.865789,
+         0.318616,
+         0.876395
+        ]
+       }
+      ],
+      "y": 0.8712,
+      "lines": [
+       {
+        "text": "Low-level output voltage",
+        "box": [
+         0.177662,
+         0.865789,
+         0.318616,
+         0.876395
+        ],
+        "words": [
+         {
+          "text": "Low-level",
+          "box": [
+           0.177662,
+           0.865789,
+           0.232864,
+           0.876395
+          ]
+         },
+         {
+          "text": "output",
+          "box": [
+           0.236498,
+           0.865789,
+           0.272838,
+           0.876395
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.276472,
+           0.865789,
+           0.318616,
+           0.876395
+          ]
+         }
+        ],
+        "y": 0.8712
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.15",
+      "box": [
+       0.715704,
+       0.865789,
+       0.741142,
+       0.876395
+      ],
+      "words": [
+       {
+        "text": "0.15",
+        "box": [
+         0.715704,
+         0.865789,
+         0.741142,
+         0.876395
+        ]
+       }
+      ],
+      "y": 0.8712
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.86227,
+       0.865789,
+       0.870989,
+       0.876395
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.86227,
+         0.865789,
+         0.870989,
+         0.876395
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.8711
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {},
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_i2c_f_scl_fast_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "SCL clock frequency",
+   "header": "FAST MODE",
+   "expected": {
+    "value": 0.01,
+    "unit": "MHz",
+    "value_printed": "0.01",
+    "unit_printed": "MHz",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'SCL clock frequency' not found below header 'FAST MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'SCL clock frequency' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_f_scl_high_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "SCL clock frequency",
+   "header": "HIGH-SPEED MODE",
+   "expected": {
+    "value": 0.01,
+    "unit": "MHz",
+    "value_printed": "0.01",
+    "unit_printed": "MHz",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'SCL clock frequency' not found below header 'HIGH-SPEED MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'SCL clock frequency' not found below header 'HIGH-SPEED MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_f_hs_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Fall time for both SDA and SCL signals",
+   "header": "HIGH-SPEED MODE",
+   "expected": {
+    "value": 160,
+    "unit": "ns",
+    "value_printed": "160",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Fall time for both SDA and SCL signals' not found below header 'HIGH-SPEED MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Fall time for both SDA and SCL signals' not found below header 'HIGH-SPEED MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_hd_dat_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Data hold time",
+   "header": "FAST MODE",
+   "expected": {
+    "value": 0,
+    "unit": "ns",
+    "value_printed": "0",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Data hold time' not found below header 'FAST MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Data hold time' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_hdsta_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Hold time after repeated START condition",
+   "header": "FAST MODE",
+   "expected": {
+    "value": 600,
+    "unit": "ns",
+    "value_printed": "600",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Hold time after repeated START condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Hold time after repeated START condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_high_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "High period for the SCL clock pin",
+   "header": "FAST MODE",
+   "expected": {
+    "value": 600,
+    "unit": "ns",
+    "value_printed": "600",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'High period for the SCL clock pin' not found below header 'FAST MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'High period for the SCL clock pin' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_low_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Low period of the SCL clock pin",
+   "header": "FAST MODE",
+   "expected": {
+    "value": 1300,
+    "unit": "ns",
+    "value_printed": "1300",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Low period of the SCL clock pin' not found below header 'FAST MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Low period of the SCL clock pin' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_su_dat_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Data setup time",
+   "header": "FAST MODE",
+   "expected": {
+    "value": 100,
+    "unit": "ns",
+    "value_printed": "100",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Data setup time' not found below header 'FAST MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Data setup time' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_susta_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Setup time for a repeated START condition",
+   "header": "FAST MODE",
+   "expected": {
+    "value": 600,
+    "unit": "ns",
+    "value_printed": "600",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Setup time for a repeated START condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Setup time for a repeated START condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_susto_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Setup time for STOP condition",
+   "header": "FAST MODE",
+   "expected": {
+    "value": 600,
+    "unit": "ns",
+    "value_printed": "600",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Setup time for STOP condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Setup time for STOP condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_power_dissipation_33v_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Power dissipation",
+   "header": "Typ",
+   "expected": {
+    "value": 0.5,
+    "unit": "mW",
+    "value_printed": "0.5",
+    "unit_printed": "mW",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Power dissipation' not found below header 'Typ' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Power dissipation' not found below header 'Typ' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_supply_current_pd_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Supply current",
+   "header": "Max",
+   "expected": {
+    "value": 2,
+    "unit": "µA",
+    "value_printed": "2",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Supply current' not found below header 'Max' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Supply current' not found below header 'Max' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_supply_current_pd_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "row": "Supply current",
+   "header": "Typ",
+   "expected": {
+    "value": 0.5,
+    "unit": "µA",
+    "value_printed": "0.5",
+    "unit_printed": "µA",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "header_candidates_with_content": 0,
+    "evidence": {
+     "header": null,
+     "row": null,
+     "cell": null,
+     "unit": null
+    },
+    "failure": "missing_row",
+    "reasons": [
+     "row anchor 'Supply current' not found below header 'Typ' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {},
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Supply current' not found below header 'Typ' with numeric or dash content in that column"
+   ]
+  }
+ ],
+ "failures": [
+  {
+   "id": "ads1115_analog_common_mode_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "row anchor 'Common-mode input impedance' not found below header 'Max' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_cmr_60hz_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "cell '90': pairs [[90.0, 'dB']] do not hold 105.0 dB (abs_tol 0.5, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "ads1115_cmr_ratio_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "row anchor 'Common-mode rejection ratio' matches an empty cell below header 'Min'"
+   ]
+  },
+  {
+   "id": "ads1115_diff_input_impedance_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "row anchor 'Differential input impedance' matches an empty cell below header 'Max'"
+   ]
+  },
+  {
+   "id": "ads1115_gain_drift_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "row anchor 'Gain drift over temperature' matches an empty cell below header 'Min'"
+   ]
+  },
+  {
+   "id": "ads1115_offset_error_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "row anchor 'Offset error' matches an empty cell below header 'Max'"
+   ]
+  },
+  {
+   "id": "ads1115_offset_error_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "row anchor 'Offset error' matches an empty cell below header 'Min'"
+   ]
+  },
+  {
+   "id": "ads1115_offset_error_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "row anchor 'Offset error' matches an empty cell below header 'Typ'"
+   ]
+  },
+  {
+   "id": "ads1115_vih_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "cell '0.7 VDD': pairs [[0.7, 'VDD']] do not hold 0.7 V (abs_tol 0.0005, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "ads1115_vil_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "reasons": [
+    "cell '0.3 VDD': pairs [[0.3, 'VDD']] do not hold 0.3 V (abs_tol 0.0005, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_f_scl_fast_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'SCL clock frequency' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_f_scl_high_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'SCL clock frequency' not found below header 'HIGH-SPEED MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_f_hs_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Fall time for both SDA and SCL signals' not found below header 'HIGH-SPEED MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_hd_dat_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Data hold time' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_hdsta_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Hold time after repeated START condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_high_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'High period for the SCL clock pin' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_low_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Low period of the SCL clock pin' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_su_dat_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Data setup time' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_susta_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Setup time for a repeated START condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_i2c_t_susto_fast",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Setup time for STOP condition' not found below header 'FAST MODE' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_power_dissipation_33v_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Power dissipation' not found below header 'Typ' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_supply_current_pd_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Supply current' not found below header 'Max' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "ads1115_supply_current_pd_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 6,
+   "reasons": [
+    "row anchor 'Supply current' not found below header 'Typ' with numeric or dash content in that column"
+   ]
+  }
+ ],
+ "source": "live bp_extract_char_quads, libkret_pdf_engine.so",
+ "recorded_engine_commit": "live-first-score"
+}
