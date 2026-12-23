@@ -567,34 +567,28 @@ static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
     bp_buf stm;
     bp_buf_init(&stm, 1024);
 
-    /* Clean white background (no outer box border, matching Acrobat) */
+    /* Clean white background (flush, matching Acrobat's signature box) */
     bp_buf_printf(&stm, "q\n1 1 1 rg 0 0 %.2f %.2f re f\n", bw, bh);
 
-    /* Subtle thin translucent center watermark behind the two columns */
-    double cx = bw * 0.48, cy = bh * 0.50;
-    double sr = bh * 0.42;
+    /* Subtle full-height ribbon/quill watermark in the center gap */
+    double cx = bw * 0.485;
+    double sw = bh * 0.62;
     bp_buf_printf(&stm,
-                  "q /GS1 gs 0.82 0.14 0.18 RG %.2f w 1 J 1 j\n"
+                  "q /GS1 gs 0.88 0.22 0.28 RG %.2f w 1 J 1 j\n"
                   "%.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c "
                   "%.2f %.2f %.2f %.2f %.2f %.2f c "
-                  "%.2f %.2f %.2f %.2f %.2f %.2f c "
-                  "%.2f %.2f %.2f %.2f %.2f %.2f c S\n"
-                  "%.2f %.2f m %.2f %.2f l %.2f %.2f l S Q\n",
-                  bh * 0.022,
-                  cx, cy + sr,
-                  cx + sr * 0.55, cy + sr, cx + sr, cy + sr * 0.55, cx + sr, cy,
-                  cx + sr, cy - sr * 0.55, cx + sr * 0.55, cy - sr, cx, cy - sr,
-                  cx - sr * 0.55, cy - sr, cx - sr, cy - sr * 0.55, cx - sr, cy,
-                  cx - sr, cy + sr * 0.55, cx - sr * 0.55, cy + sr, cx, cy + sr,
-                  cx - sr * 0.38, cy - sr * 0.02,
-                  cx - sr * 0.08, cy - sr * 0.34,
-                  cx + sr * 0.44, cy + sr * 0.32);
+                  "%.2f %.2f %.2f %.2f %.2f %.2f c S Q\n",
+                  bh * 0.032,
+                  cx - sw * 0.48, bh * 0.06,
+                  cx - sw * 0.22, bh * 0.26, cx - sw * 0.04, bh * 0.62, cx + sw * 0.02, bh * 0.95,
+                  cx + sw * 0.06, bh * 0.64, cx + sw * 0.22, bh * 0.32, cx + sw * 0.46, bh * 0.18,
+                  cx + sw * 0.18, bh * 0.24, cx - sw * 0.18, bh * 0.22, cx - sw * 0.48, bh * 0.06);
 
-    /* Left column [pad .. 0.48*bw] */
-    double pad = bh * 0.03;
-    if (pad < 2.0) pad = 2.0;
-    double lw = bw * 0.48 - pad * 1.5;
-    double lh = bh - pad * 2.0;
+    /* Tight Adobe-style margins: text fills ~92% of box height */
+    double pad_x = bw * 0.012;
+    double pad_y = bh * 0.04;
+    double lw = bw * 0.47 - pad_x;
+    double lh = bh - pad_y * 2.0;
 
     if (img_obj > 0) {
         double iw = (double)opts->sig_image_w;
@@ -603,8 +597,8 @@ static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
         if (ih * scale > lh) scale = lh / ih;
         double dw = iw * scale;
         double dh = ih * scale;
-        double dx = pad + (lw - dw) * 0.5;
-        double dy = pad + (lh - dh) * 0.5;
+        double dx = pad_x + (lw - dw) * 0.5;
+        double dy = pad_y + (lh - dh) * 0.5;
         bp_buf_printf(&stm, "q %.2f 0 0 %.2f %.2f %.2f cm /SigImg Do Q\n",
                       dw, dh, dx, dy);
     } else {
@@ -628,22 +622,23 @@ static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
         if (max_chars < 1) max_chars = 1;
 
         int n_left = l2 ? 2 : 1;
-        double fs_h = lh / (n_left * 1.18);
-        double fs_w = lw / ((double)max_chars * 0.56);
+        /* Cap height of Helvetica is ~0.72 * fs; fill lh tightly */
+        double fs_h = (n_left == 1) ? (lh / 0.78) : (lh / 1.72);
+        double fs_w = lw / ((double)max_chars * 0.54);
         double lfs = fs_h < fs_w ? fs_h : fs_w;
         if (lfs < 7.0) lfs = 7.0;
 
-        bp_buf_printf(&stm, "BT /Helv %.2f Tf 0.05 0.05 0.05 rg\n", lfs);
+        bp_buf_printf(&stm, "BT /Helv %.2f Tf 0 0 0 rg\n", lfs);
         if (n_left == 1) {
             double y0 = (bh - lfs * 0.72) * 0.5;
-            bp_buf_printf(&stm, "%.2f %.2f Td ", pad, y0);
+            bp_buf_printf(&stm, "%.2f %.2f Td ", pad_x, y0);
             sig_append_escaped_str(&stm, l1, l1_len);
             bp_buf_puts(&stm, " Tj\n");
         } else {
-            double lead = lfs * 1.12;
+            double lead = lfs * 0.98;
             double block_h = lead + lfs * 0.72;
-            double y1 = (bh + block_h) * 0.5 - lfs * 0.78;
-            bp_buf_printf(&stm, "%.2f %.2f Td ", pad, y1);
+            double y1 = (bh + block_h) * 0.5 - lfs * 0.72;
+            bp_buf_printf(&stm, "%.2f %.2f Td ", pad_x, y1);
             sig_append_escaped_str(&stm, l1, l1_len);
             bp_buf_printf(&stm, " Tj 0 %.2f Td ", -lead);
             sig_append_escaped_str(&stm, l2, l2_len);
@@ -652,7 +647,7 @@ static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
         bp_buf_puts(&stm, "ET\n");
     }
 
-    /* Right column [0.51*bw .. bw - pad] */
+    /* Right column [0.50*bw .. bw - pad_x] */
     const char *hdr = (opts->header_label && opts->header_label[0])
                       ? opts->header_label
                       : (opts->certify_mdp > 0 ? "Certified by" : "Digitally signed by");
@@ -669,23 +664,23 @@ static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
         snprintf(lines[n_lines++], 160, "Location: %s", opts->location);
     }
 
-    size_t max_rchars = 12;
+    size_t max_rchars = 10;
     for (int i = 0; i < n_lines; i++) {
         size_t ll = strlen(lines[i]);
         if (ll > max_rchars) max_rchars = ll;
     }
     double rx = bw * 0.50;
-    double rw = bw - rx - pad;
-    double rfs_h = lh / ((double)n_lines * 1.18);
-    double rfs_w = rw / ((double)max_rchars * 0.54);
+    double rw = bw - rx - pad_x;
+    double rfs_h = lh / ((double)(n_lines - 1) * 1.08 + 0.76);
+    double rfs_w = rw / ((double)max_rchars * 0.49);
     double rfs = rfs_h < rfs_w ? rfs_h : rfs_w;
     if (rfs < 4.5) rfs = 4.5;
 
-    double rlead = rfs * 1.16;
+    double rlead = rfs * 1.08;
     double rblock_h = (double)(n_lines - 1) * rlead + rfs * 0.72;
-    double ry = (bh + rblock_h) * 0.5 - rfs * 0.76;
+    double ry = (bh + rblock_h) * 0.5 - rfs * 0.72;
 
-    bp_buf_printf(&stm, "BT /Helv %.2f Tf 0.04 0.04 0.04 rg\n%.2f %.2f Td ", rfs, rx, ry);
+    bp_buf_printf(&stm, "BT /Helv %.2f Tf 0 0 0 rg\n%.2f %.2f Td ", rfs, rx, ry);
     for (int i = 0; i < n_lines; i++) {
         if (i > 0) bp_buf_printf(&stm, "0 %.2f Td ", -rlead);
         sig_append_escaped_str(&stm, lines[i], strlen(lines[i]));
