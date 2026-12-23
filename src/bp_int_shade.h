@@ -73,42 +73,48 @@ static void ps_int_run_phase_a64(int *a, int *b, int n, int G,
     bool pow2 = (all_nonneg && d >= 2 && (d & (d - 1)) == 0);
     if (pow2) {
         /* Exact power-of-2 modulus for non-negative residues: t & (d - 1) in NEON,
-         * handling both add/xor and quadratic/linear steps. 10 vectors = 40 pixels (= G). */
+         * handling both add/xor and quadratic/linear steps. 8 vectors = 32 pixels
+         * per chunk so state stays in registers with zero NEON spills. */
         int mask_val = d - 1;
-        for (int j = n; j < G; j++) a[j] = b[j] = 0;
-        int32x4_t ax[10], by[10];
-        for (int j = 0; j < 10; j++) {
-            ax[j] = vld1q_s32(a + j * 4);
-            by[j] = vld1q_s32(b + j * 4);
-        }
         int32x4_t vmask = vdupq_n_s32(mask_val);
-        int i = s0;
-        for (; i + 1 < s1; i += 2) {
-            int k1 = coef[i], k2 = coef[i + 1];
-            int x1 = sxor[i], x2 = sxor[i + 1];
-            int32x4_t c1 = vld1q_dup_s32(bias + i);
-            int32x4_t c2 = vld1q_dup_s32(bias + i + 1);
-            int32x4_t kv1 = vdupq_n_s32(k1);
-            int32x4_t kv2 = vdupq_n_s32(k2);
+        for (int off = 0; off < n; off += 32) {
+            int chunk = n - off;
+            if (chunk > 32) chunk = 32;
+            for (int j = chunk; j < 32; j++) a[off + j] = b[off + j] = 0;
+            int32x4_t ax[8], by[8];
+            for (int j = 0; j < 8; j++) {
+                ax[j] = vld1q_s32(a + off + j * 4);
+                by[j] = vld1q_s32(b + off + j * 4);
+            }
+            int i = s0;
+            for (; i + 1 < s1; i += 2) {
+                int k1 = coef[i], k2 = coef[i + 1];
+                int x1 = sxor[i], x2 = sxor[i + 1];
+                int32x4_t c1 = vld1q_dup_s32(bias + i);
+                int32x4_t c2 = vld1q_dup_s32(bias + i + 1);
+                int32x4_t kv1 = vdupq_n_s32(k1);
+                int32x4_t kv2 = vdupq_n_s32(k2);
 #if defined(__clang__)
 #pragma clang loop unroll(full)
 #endif
-            for (int j = 0; j < 10; j++) {
-                int32x4_t f1 = (k1 < 0) ? vmlaq_s32(c1, by[j], by[j]) : vmlaq_s32(c1, by[j], kv1);
-                int32x4_t t1 = x1 ? veorq_s32(ax[j], f1) : vaddq_s32(ax[j], f1);
-                int32x4_t n1 = vandq_s32(t1, vmask);
-                int32x4_t f2 = (k2 < 0) ? vmlaq_s32(c2, n1, n1) : vmlaq_s32(c2, n1, kv2);
-                int32x4_t t2 = x2 ? veorq_s32(by[j], f2) : vaddq_s32(by[j], f2);
-                by[j] = vandq_s32(t2, vmask);
-                ax[j] = n1;
+                for (int j = 0; j < 8; j++) {
+                    int32x4_t f1 = (k1 < 0) ? vmlaq_s32(c1, by[j], by[j]) : vmlaq_s32(c1, by[j], kv1);
+                    int32x4_t t1 = x1 ? veorq_s32(ax[j], f1) : vaddq_s32(ax[j], f1);
+                    int32x4_t n1 = vandq_s32(t1, vmask);
+                    int32x4_t f2 = (k2 < 0) ? vmlaq_s32(c2, n1, n1) : vmlaq_s32(c2, n1, kv2);
+                    int32x4_t t2 = x2 ? veorq_s32(by[j], f2) : vaddq_s32(by[j], f2);
+                    by[j] = vandq_s32(t2, vmask);
+                    ax[j] = n1;
+                }
             }
-        }
-        for (int j = 0; j < 10; j++) {
-            vst1q_s32(a + j * 4, ax[j]);
-            vst1q_s32(b + j * 4, by[j]);
-        }
-        for (; i < s1; i++) {
-            for (int j = 0; j < n; j++) ps_int_scalar_step(&a[j], &b[j], bias[i], coef[i], d, sxor[i]);
+            for (int j = 0; j < 8; j++) {
+                vst1q_s32(a + off + j * 4, ax[j]);
+                vst1q_s32(b + off + j * 4, by[j]);
+            }
+            for (; i < s1; i++) {
+                for (int j = 0; j < chunk; j++)
+                    ps_int_scalar_step(&a[off + j], &b[off + j], bias[i], coef[i], d, sxor[i]);
+            }
         }
         return;
     }
