@@ -65,7 +65,7 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
 #if defined(__AVX2__)
     int G = (lazy && !p->has_linear && d <= 8100) ? 40 : 32;
 #elif defined(__SSE2__)
-    int G = (lazy && !p->has_linear && d <= 8100) ? 20 : 32;
+    int G = (lazy && !p->has_linear && d <= 8100) ? 24 : 32;
 #else
     int G = lazy ? (p->has_linear ? 32 : 40) : 32;
 #endif
@@ -334,8 +334,8 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
             for(int j=n;j<G;j++) a[j]=b[j]=0;
             const __m128 inv_f = _mm_set1_ps(1.0f / (float)d);
             const __m128 mod_f = _mm_set1_ps((float)d);
-            __m128 ax[5], by[5];
-            for(int j=0;j<5;j++) {
+            __m128 ax[6], by[6];
+            for(int j=0;j<6;j++) {
                 ax[j] = _mm_cvtepi32_ps(_mm_loadu_si128((const __m128i *)(a+j*4)));
                 by[j] = _mm_cvtepi32_ps(_mm_loadu_si128((const __m128i *)(b+j*4)));
             }
@@ -347,10 +347,18 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
 #if defined(__clang__)
 #pragma clang loop unroll(full)
 #elif defined(__GNUC__)
-#pragma GCC unroll 5
+#pragma GCC unroll 6
 #endif
-                for(int j=0;j<5;j++) {
-                    __m128 t = _mm_add_ps(_mm_add_ps(ax[j], c1), _mm_mul_ps(by[j], by[j]));
+                for(int j=0;j<6;j++) {
+                    ax[j] = _mm_add_ps(ax[j], c1);
+                }
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 6
+#endif
+                for(int j=0;j<6;j++) {
+                    __m128 t = _mm_add_ps(ax[j], _mm_mul_ps(by[j], by[j]));
                     __m128 q = _mm_cvtepi32_ps(_mm_cvtps_epi32(_mm_mul_ps(t, inv_f)));
                     ax[j] = _mm_sub_ps(t, _mm_mul_ps(q, mod_f));
                 }
@@ -359,15 +367,23 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
 #if defined(__clang__)
 #pragma clang loop unroll(full)
 #elif defined(__GNUC__)
-#pragma GCC unroll 5
+#pragma GCC unroll 6
 #endif
-                for(int j=0;j<5;j++) {
-                    __m128 t = _mm_add_ps(_mm_add_ps(by[j], c2), _mm_mul_ps(ax[j], ax[j]));
+                for(int j=0;j<6;j++) {
+                    by[j] = _mm_add_ps(by[j], c2);
+                }
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 6
+#endif
+                for(int j=0;j<6;j++) {
+                    __m128 t = _mm_add_ps(by[j], _mm_mul_ps(ax[j], ax[j]));
                     __m128 q = _mm_cvtepi32_ps(_mm_cvtps_epi32(_mm_mul_ps(t, inv_f)));
                     by[j] = _mm_sub_ps(t, _mm_mul_ps(q, mod_f));
                 }
             }
-            for(int j=0;j<5;j++) {
+            for(int j=0;j<6;j++) {
                 _mm_storeu_si128((__m128i *)(a+j*4), _mm_cvtps_epi32(ax[j]));
                 _mm_storeu_si128((__m128i *)(b+j*4), _mm_cvtps_epi32(by[j]));
             }
