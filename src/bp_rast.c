@@ -7591,6 +7591,14 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
     double w_pad = half_w + 0.5001;
     double inv_ux = (fabs(ux) > 1e-12) ? (1.0 / ux) : 0.0;
     double inv_nx = (fabs(nx) > 1e-12) ? (1.0 / nx) : 0.0;
+    const bool fast_row = (clip_mask == NULL && cov_buf == NULL && !surf->premul &&
+                           surf->rgba8_direct != NULL && !surf->rgba && !surf->rgba16 &&
+                           bm == BP_BM_NORMAL);
+    const double r_out = half_w + 0.5;
+    const double r_out2 = r_out * r_out;
+    const double r_in = half_w > 0.5 ? (half_w - 0.5) : 0.0;
+    const double r_in2 = r_in * r_in;
+    const float r255 = r * 255.0f, g255 = g * 255.0f, b255 = b * 255.0f;
 
     for (int py = by0; py < by1; py++) {
         double yoff = ((double)py + 0.5) - p0.y;
@@ -7618,37 +7626,58 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
         if (rx0 < bx0) rx0 = bx0;
         if (rx1 > bx1) rx1 = bx1;
 
-        bool fast_row = (clip_mask == NULL && cov_buf == NULL && !surf->premul &&
-                         surf->rgba8_direct != NULL && !surf->rgba && !surf->rgba16 &&
-                         bm == BP_BM_NORMAL);
         uint8_t *dst = fast_row
             ? surf->rgba8_direct + ((size_t)py * (size_t)surf->w + (size_t)rx0) * 4u
             : NULL;
-        for (int px = rx0; px < rx1; px++) {
-            double xoff = ((double)px + 0.5) - p0.x;
-            double t = xoff * ux + yoff * uy;
-            double sd;
+        double xoff = ((double)rx0 + 0.5) - p0.x;
+        double t = xoff * ux + yoff * uy;
+        double perp = xoff * nx + yoff * ny;
+        for (int px = rx0; px < rx1; px++, xoff += 1.0, t += ux, perp += nx) {
+            float cov;
             if (line_cap == 1) {
                 double tc = t < 0.0 ? 0.0 : (t > len ? len : t);
                 double cx = xoff - tc * ux;
                 double cy = yoff - tc * uy;
-                sd = hypot(cx, cy) - half_w;
+                double d2 = cx * cx + cy * cy;
+                if (d2 >= r_out2) {
+                    if (fast_row) dst += 4;
+                    continue;
+                }
+                if (r_in > 0.0 && d2 <= r_in2) {
+                    cov = 1.0f;
+                } else {
+                    cov = (float)bp_clampd(r_out - sqrt(d2), 0.0, 1.0);
+                }
             } else {
-                double d_perp = fabs(xoff * nx + yoff * ny);
+                double d_perp = fabs(perp);
                 double ma = -t, mb2 = t - len;
                 double d_along = ma > mb2 ? ma : mb2;
                 if (line_cap == 2) d_along -= half_w;
                 double d_across = d_perp - half_w;
+                double sd;
                 if (d_along > 0.0 && d_across > 0.0) {
-                    sd = hypot(d_along, d_across);
+                    double d2 = d_along * d_along + d_across * d_across;
+                    if (d2 >= 0.25) {
+                        if (fast_row) dst += 4;
+                        continue;
+                    }
+                    sd = sqrt(d2);
                 } else {
                     sd = d_along > d_across ? d_along : d_across;
                 }
+                cov = (float)bp_clampd(0.5 - sd, 0.0, 1.0);
             }
-            float cov = (float)bp_clampd(0.5 - sd, 0.0, 1.0);
             if (cov > 1e-6f) {
                 if (fast_row) {
-                    composite_straight_px_u8(dst, r, g, b, eff_a * cov, BP_BM_NORMAL);
+                    if (dst[3] == 255u) {
+                        float sa = eff_a * cov;
+                        float inv_sa = 1.0f - sa;
+                        dst[0] = (uint8_t)(r255 * sa + (float)dst[0] * inv_sa + 0.5f);
+                        dst[1] = (uint8_t)(g255 * sa + (float)dst[1] * inv_sa + 0.5f);
+                        dst[2] = (uint8_t)(b255 * sa + (float)dst[2] * inv_sa + 0.5f);
+                    } else {
+                        composite_straight_px_u8(dst, r, g, b, eff_a * cov, BP_BM_NORMAL);
+                    }
                 } else {
                     stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                                   px, py, cov, r, g, b, eff_a, bm);
