@@ -764,7 +764,28 @@ int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
     format_pdf_date_utc(pdf_date, disp_date, disp_time);
     char *signer_cn = x509_name_nid_str(X509_get_subject_name(cert), NID_commonName);
     char *signer_email = x509_name_nid_str(X509_get_subject_name(cert), NID_pkcs9_emailAddress);
-    const char *fname = (opts->field_name && opts->field_name[0]) ? opts->field_name : "Signature1";
+    char auto_fname[32];
+    const char *fname = NULL;
+    if (opts->field_name && opts->field_name[0]) {
+        fname = opts->field_name;
+    } else {
+        /* Auto-pick Signature1, Signature2, ... so counter-signing never collides */
+        int existing_sigs = 0;
+        bp_val *cat_tmp = bp_load_obj(doc, &arena, doc->root_obj_num);
+        bp_val *af_tmp = cat_tmp ? bp_dict_get_resolved(doc, &arena, cat_tmp, "AcroForm") : NULL;
+        bp_val *fl_tmp = af_tmp ? bp_dict_get_resolved(doc, &arena, af_tmp, "Fields") : NULL;
+        if (fl_tmp && fl_tmp->type == BP_VAL_ARRAY) {
+            for (int i = 0; i < fl_tmp->u.arr.len; i++) {
+                bp_val *fd = bp_resolve(doc, &arena, fl_tmp->u.arr.items[i]);
+                if (fd && fd->type == BP_VAL_DICT &&
+                    bp_val_is_name(bp_dict_get_resolved(doc, &arena, fd, "FT"), "Sig")) {
+                    existing_sigs++;
+                }
+            }
+        }
+        snprintf(auto_fname, sizeof(auto_fname), "Signature%d", existing_sigs + 1);
+        fname = auto_fname;
+    }
 
     /* Target page for the signature widget */
     int target_page = (opts->visible && opts->page_idx >= 0 && opts->page_idx < bp_page_count(doc))
