@@ -615,7 +615,7 @@ static void *bp_sh23_worker(void *arg) {
                     bp_sh23_lut_sample(lut, sv, &cr, &cg, &cb);
                 } else {
                     double t = dom0 + sv * dom_span;
-                    double comps[8] = {0};
+                    double comps[BP_MAX_CS_COMPS] = {0};
                     bp_sh_func_eval(j->fn, t, comps, n_comps);
                     bp_cs_to_rgb(j->cs, comps, &cr, &cg, &cb);
                 }
@@ -771,7 +771,7 @@ static void *bp_sh23_worker(void *arg) {
                     bp_sh23_lut_sample(lut, sv, &cr, &cg, &cb);
                 } else {
                     double t = dom0 + sv * dom_span;
-                    double comps[8] = {0};
+                    double comps[BP_MAX_CS_COMPS] = {0};
                     bp_sh_func_eval(j->fn, t, comps, n_comps);
                     bp_cs_to_rgb(j->cs, comps, &cr, &cg, &cb);
                 }
@@ -856,7 +856,7 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
     for (int i = 0; i < BP_SH23_LUT_N; i++) {
         double sv = (double)i / (double)(BP_SH23_LUT_N - 1);
         double t = domain[0] + sv * (domain[1] - domain[0]);
-        double comps[8] = {0};
+        double comps[BP_MAX_CS_COMPS] = {0};
         bp_sh_func_eval(&fn, t, comps, cs.n_comps);
         bp_cs_to_rgb(&cs, comps, &rgb_lut[i][0], &rgb_lut[i][1], &rgb_lut[i][2]);
         rgb_lut[i][3] = 0.0f;
@@ -1129,7 +1129,7 @@ static void bp_unpack_mesh_row(const bp_sh5_ctx *ctx, int row_idx, bp_mesh_vert 
 
     for (int c = 0; c < vpr; c++) {
         uint32_t rx, ry;
-        double comps[8] = {0};
+        double comps[BP_MAX_CS_COMPS] = {0};
 
         if (byte_aligned) {
             const uint8_t *vp = p + (size_t)c * ctx->bytes_per_vert;
@@ -1158,7 +1158,7 @@ static void bp_unpack_mesh_row(const bp_sh5_ctx *ctx, int row_idx, bp_mesh_vert 
 
         float cr, cg, cb_col;
         if (ctx->has_func) {
-            double cs_vals[8] = {0};
+            double cs_vals[BP_MAX_CS_COMPS] = {0};
             bp_sh_func_eval(ctx->fn, comps[0], cs_vals, ctx->cs->n_comps);
             bp_cs_to_rgb(ctx->cs, cs_vals, &cr, &cg, &cb_col);
         } else {

@@ -47,6 +47,7 @@ struct bp_pdf_font {
     bool cid;
     bool cid_type0;    /* CIDFontType0: glyph index is the CID */
     bool has_encoding; /* simple font explicitly declares /Encoding */
+    bool is_sysfont;   /* face is a non-embedded system substitute font */
     bool identity_v;   /* /Encoding /Identity-V: native two-byte identity, vertical */
     bool face_loaded;  /* embedded program lookup already attempted */
     uint8_t *gids;
@@ -265,30 +266,32 @@ static bool font_key_same(const bp_pdf_font *f, bp_val *dict, const bp_font_key 
 /* Static process-wide cache of Standard-14 / URW Base-35 system font files
  * for non-embedded simple fonts (FreeType builds only). Loaded once on demand. */
 #ifdef BP_HAVE_FREETYPE
-enum { BP_SYSFONT_SLOTS = 15 };
+enum { BP_SYSFONT_SLOTS = 16 };
 static pthread_mutex_t g_sysfont_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     bool tried;
     uint8_t *data;
     size_t len;
+    int face_index;
 } g_sysfont_cache[BP_SYSFONT_SLOTS];
 
-static const char * const k_sysfont_files[BP_SYSFONT_SLOTS][2] = {
-    {"NimbusRoman-Regular.otf",          "LiberationSerif-Regular.ttf"},     /* 0: Times-Roman */
-    {"NimbusRoman-Bold.otf",             "LiberationSerif-Bold.ttf"},        /* 1: Times-Bold */
-    {"NimbusRoman-Italic.otf",           "LiberationSerif-Italic.ttf"},      /* 2: Times-Italic */
-    {"NimbusRoman-BoldItalic.otf",       "LiberationSerif-BoldItalic.ttf"},  /* 3: Times-BoldItalic */
-    {"NimbusSans-Regular.otf",           "LiberationSans-Regular.ttf"},      /* 4: Helvetica */
-    {"NimbusSans-Bold.otf",              "LiberationSans-Bold.ttf"},         /* 5: Helvetica-Bold */
-    {"NimbusSans-Italic.otf",            "LiberationSans-Italic.ttf"},       /* 6: Helvetica-Oblique */
-    {"NimbusSans-BoldItalic.otf",        "LiberationSans-BoldItalic.ttf"},   /* 7: Helvetica-BoldOblique */
-    {"NimbusSansNarrow-Regular.otf",     "LiberationSans-Regular.ttf"},      /* 8: ArialNarrow */
-    {"NimbusSansNarrow-Bold.otf",        "LiberationSans-Bold.ttf"},         /* 9: ArialNarrow-Bold */
-    {"NimbusMonoPS-Regular.otf",         "LiberationMono-Regular.ttf"},      /* 10: Courier */
-    {"NimbusMonoPS-Bold.otf",            "LiberationMono-Bold.ttf"},         /* 11: Courier-Bold */
-    {"NimbusMonoPS-Italic.otf",          "LiberationMono-Italic.ttf"},       /* 12: Courier-Oblique */
-    {"NimbusMonoPS-BoldItalic.otf",      "LiberationMono-BoldItalic.ttf"},   /* 13: Courier-BoldOblique */
-    {"D050000L.otf",                     NULL}                               /* 14: ZapfDingbats */
+static const struct { const char *name; int face_index; } k_sysfont_files[BP_SYSFONT_SLOTS][3] = {
+    {{"NimbusRoman-Regular.otf", 0},         {"LiberationSerif-Regular.ttf", 0},     {"Times.ttc", 0}},             /* 0: Times-Roman */
+    {{"NimbusRoman-Bold.otf", 0},            {"LiberationSerif-Bold.ttf", 0},        {"Times.ttc", 1}},             /* 1: Times-Bold */
+    {{"NimbusRoman-Italic.otf", 0},          {"LiberationSerif-Italic.ttf", 0},      {"Times.ttc", 2}},             /* 2: Times-Italic */
+    {{"NimbusRoman-BoldItalic.otf", 0},      {"LiberationSerif-BoldItalic.ttf", 0},  {"Times.ttc", 3}},             /* 3: Times-BoldItalic */
+    {{"NimbusSans-Regular.otf", 0},          {"LiberationSans-Regular.ttf", 0},      {"Helvetica.ttc", 0}},         /* 4: Helvetica */
+    {{"NimbusSans-Bold.otf", 0},             {"LiberationSans-Bold.ttf", 0},         {"Helvetica.ttc", 1}},         /* 5: Helvetica-Bold */
+    {{"NimbusSans-Italic.otf", 0},           {"LiberationSans-Italic.ttf", 0},       {"Helvetica.ttc", 2}},         /* 6: Helvetica-Oblique */
+    {{"NimbusSans-BoldItalic.otf", 0},       {"LiberationSans-BoldItalic.ttf", 0},   {"Helvetica.ttc", 3}},         /* 7: Helvetica-BoldOblique */
+    {{"NimbusSansNarrow-Regular.otf", 0},    {"Arial Narrow.ttf", 0},                {"LiberationSans-Regular.ttf", 0}}, /* 8: ArialNarrow */
+    {{"NimbusSansNarrow-Bold.otf", 0},       {"Arial Narrow Bold.ttf", 0},           {"LiberationSans-Bold.ttf", 0}},    /* 9: ArialNarrow-Bold */
+    {{"NimbusMonoPS-Regular.otf", 0},        {"LiberationMono-Regular.ttf", 0},      {"Courier.ttc", 0}},           /* 10: Courier */
+    {{"NimbusMonoPS-Bold.otf", 0},           {"LiberationMono-Bold.ttf", 0},         {"Courier.ttc", 1}},           /* 11: Courier-Bold */
+    {{"NimbusMonoPS-Italic.otf", 0},         {"LiberationMono-Italic.ttf", 0},       {"Courier.ttc", 2}},           /* 12: Courier-Oblique */
+    {{"NimbusMonoPS-BoldItalic.otf", 0},     {"LiberationMono-BoldItalic.ttf", 0},   {"Courier.ttc", 3}},           /* 13: Courier-BoldOblique */
+    {{"D050000L.otf", 0},                    {"ZapfDingbats.ttf", 0},                {NULL, 0}},                    /* 14: ZapfDingbats */
+    {{"Impact.ttf", 0},                      {"NimbusSansNarrow-Bold.otf", 0},       {"LiberationSans-Bold.ttf", 0}} /* 15: Impact */
 };
 
 static int sysfont_slot_for_name(const char *bf) {
@@ -301,6 +304,7 @@ static int sysfont_slot_for_name(const char *bf) {
     bool ital = (strstr(bf, "Italic") != NULL || strstr(bf, "Oblique") != NULL ||
                  strstr(bf, "Slant") != NULL);
     if (strstr(bf, "ZapfDingbats") || strstr(bf, "Dingbats")) return 14;
+    if (strstr(bf, "Impact")) return 15;
     if (strstr(bf, "Symbol")) return -1; /* keep Symbol on encoding/fallback */
     if (strstr(bf, "Courier") || strstr(bf, "Mono") || strstr(bf, "Consolas")) {
         return 10 + (bold ? 1 : 0) + (ital ? 2 : 0);
@@ -319,7 +323,7 @@ static int sysfont_slot_for_name(const char *bf) {
     return -1;
 }
 
-static const uint8_t *sysfont_load_bytes(int slot, size_t *out_len) {
+static const uint8_t *sysfont_load_bytes(int slot, size_t *out_len, int *out_face_idx) {
     if (slot < 0 || slot >= BP_SYSFONT_SLOTS) return NULL;
     pthread_mutex_lock(&g_sysfont_mu);
     if (!g_sysfont_cache[slot].tried) {
@@ -331,10 +335,14 @@ static const uint8_t *sysfont_load_bytes(int slot, size_t *out_len) {
             "/usr/share/fonts/liberation",
             "/usr/share/fonts/truetype/liberation",
             "/usr/share/fonts/truetype/liberation2",
-            "/usr/share/fonts/TTF"
+            "/usr/share/fonts/TTF",
+            "/System/Library/Fonts/Supplemental",
+            "/System/Library/Fonts",
+            "/Library/Fonts"
         };
-        for (int k = 0; k < 2 && !g_sysfont_cache[slot].data; k++) {
-            const char *fn = k_sysfont_files[slot][k];
+        for (int k = 0; k < 3 && !g_sysfont_cache[slot].data; k++) {
+            const char *fn = k_sysfont_files[slot][k].name;
+            int fidx = k_sysfont_files[slot][k].face_index;
             if (!fn) continue;
             for (size_t di = 0; di < sizeof(dirs) / sizeof(dirs[0]); di++) {
                 char path[512];
@@ -350,6 +358,7 @@ static const uint8_t *sysfont_load_bytes(int slot, size_t *out_len) {
                             if (fread(buf, 1, (size_t)sz, fp) == (size_t)sz) {
                                 g_sysfont_cache[slot].data = buf;
                                 g_sysfont_cache[slot].len = (size_t)sz;
+                                g_sysfont_cache[slot].face_index = fidx;
                             } else {
                                 free(buf);
                             }
@@ -363,6 +372,7 @@ static const uint8_t *sysfont_load_bytes(int slot, size_t *out_len) {
     }
     const uint8_t *d = g_sysfont_cache[slot].data;
     *out_len = g_sysfont_cache[slot].len;
+    if (out_face_idx) *out_face_idx = g_sysfont_cache[slot].face_index;
     pthread_mutex_unlock(&g_sysfont_mu);
     return d;
 }
@@ -388,14 +398,19 @@ static void font_load_face(bp_doc *doc, bp_arena *arena, bp_pdf_font *f) {
     }
     if (!file || file->type != BP_VAL_STREAM || file->u.stream.data_len > BP_DOCFONTS_MAX_PROGRAM_BYTES) {
 #ifdef BP_HAVE_FREETYPE
-        if (!f->cid) {
-            bp_val *bf = bp_dict_get_resolved(doc, arena, f->dict, "BaseFont");
+        {
+            bp_val *bf = bp_dict_get_resolved(doc, arena, f->cid ? f->cidfont : f->dict, "BaseFont");
+            if ((!bf || bf->type != BP_VAL_NAME) && f->cid) {
+                bf = bp_dict_get_resolved(doc, arena, f->dict, "BaseFont");
+            }
             if (bf && bf->type == BP_VAL_NAME) {
                 int slot = sysfont_slot_for_name(bf->u.str.s);
                 size_t slen = 0;
-                const uint8_t *sdata = sysfont_load_bytes(slot, &slen);
+                int fidx = 0;
+                const uint8_t *sdata = sysfont_load_bytes(slot, &slen, &fidx);
                 if (sdata && slen > 0) {
-                    f->face = bp_embedded_open(sdata, slen);
+                    f->face = bp_embedded_open_index(sdata, slen, fidx);
+                    if (f->face) f->is_sysfont = true;
                 }
             }
         }
@@ -756,7 +771,7 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
          * fonts (whose built-in encoding is populated in f->encoding), glyph rendering
          * follows the font encoding (ISO 32000-1 9.6.6), never /ToUnicode. */
         uint32_t cp = 0;
-        if (!f->cid && (f->has_encoding || !f->face) && code < 256 && f->encoding[code]) {
+        if (!f->cid && (f->has_encoding || !f->face || f->is_sysfont) && code < 256 && f->encoding[code]) {
             cp = font_scalar(f->encoding[code]);
         } else {
             cp = f->unicode ? bp_cmap_lookup(f->unicode, code, (int)step) : 0;
@@ -796,6 +811,8 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
                 int named = bp_embedded_named_gid(f->face, f->glyph_names[code]);
                 if (named > 0) gid = named;
             }
+        } else if (f->is_sysfont) {
+            gid = -1;
         } else if (f->gids) {
             size_t at = (size_t)cid * 2;
             gid = at + 1 < f->gids_len ? (int)(((unsigned)f->gids[at] << 8) | f->gids[at + 1]) : 0;

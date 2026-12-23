@@ -20,6 +20,7 @@ typedef struct bp_embedded bp_embedded;
  * valid until bp_embedded_close(); FreeType reads it directly. An instance must be
  * used by one thread at a time. Returns NULL on invalid input or FreeType error. */
 bp_embedded *bp_embedded_open(const uint8_t *data, size_t len);
+bp_embedded *bp_embedded_open_index(const uint8_t *data, size_t len, int face_index);
 
 /* Releases the instance. Safe to call with NULL. Does not touch `data`. */
 void bp_embedded_close(bp_embedded *f);

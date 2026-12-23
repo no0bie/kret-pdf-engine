@@ -403,14 +403,18 @@ static bool emb_lookup_cid(const bp_embedded *f, uint32_t cid, FT_UInt *gid) {
 }
 
 bp_embedded *bp_embedded_open(const uint8_t *data, size_t len) {
-    if (!data || len == 0 || len > (size_t)LONG_MAX) return NULL;
+    return bp_embedded_open_index(data, len, 0);
+}
+
+bp_embedded *bp_embedded_open_index(const uint8_t *data, size_t len, int face_index) {
+    if (!data || len == 0 || len > (size_t)LONG_MAX || face_index < 0) return NULL;
     bp_embedded *f = (bp_embedded *)calloc(1, sizeof(*f));
     if (!f) return NULL;
     if (FT_Init_FreeType(&f->lib) != 0) {
         free(f);
         return NULL;
     }
-    if (FT_New_Memory_Face(f->lib, (const FT_Byte *)data, (FT_Long)len, 0, &f->face) != 0) {
+    if (FT_New_Memory_Face(f->lib, (const FT_Byte *)data, (FT_Long)len, (FT_Long)face_index, &f->face) != 0) {
         FT_Done_FreeType(f->lib);
         free(f);
         return NULL;
@@ -1538,6 +1542,11 @@ static int emb_type1_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned
     return result;
 }
 
+bp_embedded *bp_embedded_open_index(const uint8_t *data, size_t len, int face_index) {
+    (void)face_index;
+    return bp_embedded_open(data, len);
+}
+
 bp_embedded *bp_embedded_open(const uint8_t *data, size_t len) {
     if (!data || len == 0) return NULL;
     /* CFF 1: bare Type1C / CIDFontType0C or an OpenType 'OTTO' wrapper. */
@@ -1668,6 +1677,11 @@ bool bp_embedded_get_stats(const bp_embedded *f, bp_embedded_cache_stats *out) {
 }
 
 #else /* neither FreeType nor standalone modules: no-op stubs */
+
+bp_embedded *bp_embedded_open_index(const uint8_t *data, size_t len, int face_index) {
+    (void)data; (void)len; (void)face_index;
+    return NULL;
+}
 
 bp_embedded *bp_embedded_open(const uint8_t *data, size_t len) {
     (void)data;
