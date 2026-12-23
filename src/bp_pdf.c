@@ -1378,12 +1378,16 @@ typedef struct bp_xref_par_frag {
     bool     active;
 } bp_xref_par_frag;
 
-#define BP_XREF_TC_SIZE 4096u
+#define BP_XREF_TC_SIZE 8192u
 #define BP_XREF_TC_MASK (BP_XREF_TC_SIZE - 1u)
 
+/* Per-thread open-addressed cache of (object-stream number -> slot).  A
+ * direct-mapped cache thrashed once a document had a few thousand object
+ * streams, sending most entries through the shared intern mutex. */
 typedef struct bp_xref_par_tc {
     int32_t  stm[BP_XREF_TC_SIZE];
     uint32_t slot[BP_XREF_TC_SIZE];
+    uint32_t count;
 } bp_xref_par_tc;
 
 typedef struct bp_xref_par_ctx {
@@ -1403,24 +1407,81 @@ typedef struct bp_xref_par_ctx {
     int cap_frags;
 } bp_xref_par_ctx;
 
+static inline bool bp_xref_par_put32(bp_xref_par_ctx *xc, bp_xref_par_tc *tc, uint64_t type,
+                                      uint64_t f2, uint64_t f3, int obj_num,
+                                      int32_t *last_stm, uint32_t *last_slot) {
+    if (__builtin_expect(type == 2, 1)) {
+        if (__builtin_expect(f2 > 0 && f2 < 0x7FFFFFFFULL && f3 < 16384u, 1)) {
+            uint32_t slot;
+            int32_t s32 = (int32_t)f2;
+            if (s32 == *last_stm && *last_slot != 0u) {
+                slot = *last_slot;
+            } else if (tc) {
+                uint32_t h = ((uint32_t)s32 * 2654435761u) & BP_XREF_TC_MASK;
+                for (;;) {
+                    int32_t k = tc->stm[h];
+                    if (k == s32) { slot = tc->slot[h]; break; }
+                    if (k == 0) {
+                        pthread_mutex_lock(&xc->mu);
+                        slot = bp_xref32_intern_stm(xc->doc, xc->st, s32);
+                        pthread_mutex_unlock(&xc->mu);
+                        if (slot == 0u) { xc->aborted_promote = true; return false; }
+                        if (tc->count < BP_XREF_TC_SIZE * 3u / 4u) {
+                            tc->stm[h] = s32;
+                            tc->slot[h] = slot;
+                            tc->count++;
+                        }
+                        break;
+                    }
+                    h = (h + 1u) & BP_XREF_TC_MASK;
+                }
+            } else {
+                pthread_mutex_lock(&xc->mu);
+                slot = bp_xref32_intern_stm(xc->doc, xc->st, s32);
+                pthread_mutex_unlock(&xc->mu);
+                if (slot == 0u) { xc->aborted_promote = true; return false; }
+            }
+            *last_stm = s32;
+            *last_slot = slot;
+            xc->doc->xref32[obj_num] = 0x80000000u | (slot << 14) | (uint32_t)f3;
+            return true;
+        }
+        xc->aborted_promote = true;
+        return false;
+    } else if (type == 1) {
+        if (__builtin_expect(f3 == 0 && f2 < 0x80000000ULL, 1)) {
+            xc->doc->xref32[obj_num] = (uint32_t)f2;
+            return true;
+        }
+        xc->aborted_promote = true;
+        return false;
+    }
+    xc->doc->xref32[obj_num] = 0u;
+    return true;
+}
+
 static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_t *ep, size_t take, int obj_num) {
-    bp_doc *doc = xc->doc;
-    uint32_t *x32 = doc->xref32;
-    size_t stride = xc->stride;
     int w1 = xc->w1, w2 = xc->w2, w3 = xc->w3;
     bp_xref_par_tc *tc = (xc->tc && tid >= 0 && tid < xc->n_tc) ? &xc->tc[tid] : NULL;
     int32_t last_stm = -1;
     uint32_t last_slot = 0u;
 
+    if (__builtin_expect(w1 == 1 && w2 == 6 && w3 == 2, 1)) {
+        for (size_t i = 0; i < take; i++, ep += 9, obj_num++) {
+            uint64_t type = ep[0];
+            uint64_t f2 = ((uint64_t)ep[1] << 40) | ((uint64_t)ep[2] << 32) |
+                          ((uint64_t)ep[3] << 24) | ((uint64_t)ep[4] << 16) |
+                          ((uint64_t)ep[5] << 8)  | (uint64_t)ep[6];
+            uint64_t f3 = ((uint64_t)ep[7] << 8) | (uint64_t)ep[8];
+            if (!bp_xref_par_put32(xc, tc, type, f2, f3, obj_num, &last_stm, &last_slot)) return false;
+        }
+        return true;
+    }
+
+    size_t stride = (size_t)(w1 + w2 + w3);
     for (size_t i = 0; i < take; i++, ep += stride, obj_num++) {
         uint64_t type, f2, f3;
-        if (w1 == 1 && w2 == 6 && w3 == 2) {
-            type = ep[0];
-            f2 = ((uint64_t)ep[1] << 40) | ((uint64_t)ep[2] << 32) |
-                 ((uint64_t)ep[3] << 24) | ((uint64_t)ep[4] << 16) |
-                 ((uint64_t)ep[5] << 8)  | (uint64_t)ep[6];
-            f3 = ((uint64_t)ep[7] << 8) | (uint64_t)ep[8];
-        } else if (w1 == 1 && w2 == 4 && w3 == 2) {
+        if (w1 == 1 && w2 == 4 && w3 == 2) {
             type = ep[0];
             f2 = ((uint64_t)ep[1] << 24) | ((uint64_t)ep[2] << 16) |
                  ((uint64_t)ep[3] << 8)  | (uint64_t)ep[4];
@@ -1435,48 +1496,7 @@ static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_
             f2 = (w2 == 0) ? 0 : read_be_uint(ep + w1, w2);
             f3 = (w3 == 0) ? 0 : read_be_uint(ep + w1 + w2, w3);
         }
-
-        if (type == 2) {
-            if (f2 > 0 && f2 < 0x7FFFFFFFULL && f3 < 16384u) {
-                uint32_t slot;
-                int32_t s32 = (int32_t)f2;
-                if (s32 == last_stm && last_slot != 0u) {
-                    slot = last_slot;
-                } else {
-                    uint32_t h = ((uint32_t)s32 * 2654435761u) & BP_XREF_TC_MASK;
-                    if (tc && tc->stm[h] == s32 && tc->slot[h] != 0u) {
-                        slot = tc->slot[h];
-                    } else {
-                        pthread_mutex_lock(&xc->mu);
-                        slot = bp_xref32_intern_stm(doc, xc->st, s32);
-                        pthread_mutex_unlock(&xc->mu);
-                        if (slot == 0u) {
-                            xc->aborted_promote = true;
-                            return false;
-                        }
-                        if (tc) {
-                            tc->stm[h] = s32;
-                            tc->slot[h] = slot;
-                        }
-                    }
-                    last_stm = s32;
-                    last_slot = slot;
-                }
-                x32[obj_num] = 0x80000000u | (slot << 14) | (uint32_t)f3;
-            } else {
-                xc->aborted_promote = true;
-                return false;
-            }
-        } else if (type == 1) {
-            if (f3 == 0 && f2 < 0x80000000ULL) {
-                x32[obj_num] = (uint32_t)f2;
-            } else {
-                xc->aborted_promote = true;
-                return false;
-            }
-        } else {
-            x32[obj_num] = 0u;
-        }
+        if (!bp_xref_par_put32(xc, tc, type, f2, f3, obj_num, &last_stm, &last_slot)) return false;
     }
     return true;
 }
@@ -3100,6 +3120,31 @@ static bool worker_grow_kids_pool(pt_worker_out *w, int32_t needed_extra) {
     return true;
 }
 
+static void pt_store_pages_node(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
+                                int obj_num, const int32_t *local_kids, int lk_len, uint8_t attr) {
+    if (lk_len <= 1) {
+        ctx->nodes[obj_num] = pt_make_pages_01(lk_len, lk_len ? local_kids[0] : 0, attr, false);
+    } else if (lk_len == 2) {
+        ctx->nodes[obj_num] = pt_make_pages_2(local_kids[0], local_kids[1], attr);
+        if (attr == 0) {
+            uint32_t idx = w->inl2_count++;
+            if (idx < PT_WORKER_SAMPLES) {
+                w->inl2_samples[idx] = obj_num;
+            } else {
+                uint32_t h32 = (uint32_t)(((uint64_t)(idx + 1u) * 2654435761ULL) >> 16);
+                uint32_t r = (uint32_t)(((uint64_t)h32 * (uint64_t)(idx + 1u)) >> 32);
+                if (r < PT_WORKER_SAMPLES) w->inl2_samples[r] = obj_num;
+            }
+        }
+    } else if (lk_len <= 0x01FFFFFF) {
+        if (worker_grow_kids_pool(w, lk_len) && w->kids_len <= 0x0FFFFFFF) {
+            ctx->nodes[obj_num] = pt_make_pages_pool(tid, lk_len, w->kids_len, attr);
+            memcpy(w->kids_pool + w->kids_len, local_kids, (size_t)lk_len * sizeof(int32_t));
+            w->kids_len += lk_len;
+        }
+    }
+}
+
 static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
                                     int obj_num, const uint8_t *buf, size_t len, size_t pos) {
     while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
@@ -3376,27 +3421,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
         if (has_rot) attr |= PT_ATTR_ROT;
         if (has_res) attr |= PT_ATTR_RES;
 
-        if (lk_len <= 1) {
-            ctx->nodes[obj_num] = pt_make_pages_01(lk_len, lk_len ? local_kids[0] : 0, attr, false);
-        } else if (lk_len == 2) {
-            ctx->nodes[obj_num] = pt_make_pages_2(local_kids[0], local_kids[1], attr);
-            if (attr == 0) {
-                uint32_t idx = w->inl2_count++;
-                if (idx < PT_WORKER_SAMPLES) {
-                    w->inl2_samples[idx] = obj_num;
-                } else {
-                    uint32_t h32 = (uint32_t)(((uint64_t)(idx + 1u) * 2654435761ULL) >> 16);
-                    uint32_t r = (uint32_t)(((uint64_t)h32 * (uint64_t)(idx + 1u)) >> 32);
-                    if (r < PT_WORKER_SAMPLES) w->inl2_samples[r] = obj_num;
-                }
-            }
-        } else if (lk_len <= 0x01FFFFFF) {
-            if (worker_grow_kids_pool(w, lk_len) && w->kids_len <= 0x0FFFFFFF) {
-                ctx->nodes[obj_num] = pt_make_pages_pool(tid, lk_len, w->kids_len, attr);
-                memcpy(w->kids_pool + w->kids_len, local_kids, (size_t)lk_len * sizeof(int32_t));
-                w->kids_len += lk_len;
-            }
-        }
+        pt_store_pages_node(ctx, tid, w, obj_num, local_kids, lk_len, attr);
 
         if (has_mb) {
             if (w->mb_len == w->mb_cap) {
@@ -3434,6 +3459,132 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
     }
 
     if (lk_cap > 64) free(local_kids);
+}
+
+/* Fast path for the common /Type /Pages dictionary shape (key order and whitespace
+ * free, no attributes, indirect-ref /Kids array, direct /Count, /Parent ref).
+ * Returns true when the object was fully classified; false tells the caller to run
+ * the fully general scan_page_or_pages_dict() on the same bytes. */
+static bool scan_pages_dict_fast(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
+                                 int obj_num, const uint8_t *buf, size_t len, size_t pos) {
+    while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
+    if (pos + 2 > len || buf[pos] != '<' || buf[pos + 1] != '<') return false;
+    pos += 2;
+
+    int32_t kids_stack[64];
+    int32_t *local_kids = kids_stack;
+    int lk_len = 0, lk_cap = 64;
+    int xref_cap = ctx->doc->xref_cap;
+    bool saw_pages = false;
+
+    for (;;) {
+        while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
+        if (pos + 1 < len && buf[pos] == '>' && buf[pos + 1] == '>') { pos += 2; break; }
+        if (pos + 2 >= len || buf[pos] != '/') goto fallback;
+        uint8_t c1 = buf[pos + 1];
+        if (c1 == 'T') {
+            if (pos + 6 > len || memcmp(buf + pos, "/Type", 5) != 0 ||
+                !(k_pdf_cls[buf[pos + 5]] & BP_CC_SEP)) goto fallback;
+            pos += 5;
+            while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
+            if (pos >= len || buf[pos] != '/') goto fallback;
+            pos++;
+            if (pos + 5 <= len && memcmp(buf + pos, "Pages", 5) == 0 &&
+                (pos + 5 == len || (k_pdf_cls[buf[pos + 5]] & BP_CC_SEP))) {
+                pos += 5;
+                saw_pages = true;
+            } else if (pos + 4 <= len && memcmp(buf + pos, "Page", 4) == 0 &&
+                       (pos + 4 == len || (k_pdf_cls[buf[pos + 4]] & BP_CC_SEP))) {
+                pt_mark_leaf(ctx, obj_num);
+                if (lk_cap > 64) free(local_kids);
+                return true;
+            } else {
+                goto fallback;
+            }
+        } else if (c1 == 'K') {
+            if (pos + 6 > len || memcmp(buf + pos, "/Kids", 5) != 0 ||
+                !(k_pdf_cls[buf[pos + 5]] & BP_CC_SEP)) goto fallback;
+            pos += 5;
+            while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
+            if (pos >= len || buf[pos] != '[') goto fallback;
+            pos++;
+            for (;;) {
+                if (pos >= len) goto fallback;
+                uint8_t kc = buf[pos];
+                if (k_pdf_cls[kc] & BP_CC_WS) { pos++; continue; }
+                if (kc == ']') { pos++; break; }
+                if ((unsigned)(kc - '0') > 9u) goto fallback;
+                size_t q = pos;
+                uint64_t rn = 0;
+                do {
+                    rn = rn * 10u + (uint64_t)(buf[q] - '0');
+                    q++;
+                } while (q < len && (unsigned)(buf[q] - '0') <= 9u);
+                if (q - pos > 9u || q >= len) goto fallback;
+                if (buf[q] == ' ' && q + 4 <= len && buf[q + 1] == '0' && buf[q + 2] == ' ' &&
+                    buf[q + 3] == 'R' && (q + 4 == len || (k_pdf_cls[buf[q + 4]] & BP_CC_SEP))) {
+                    q += 4;
+                } else {
+                    if (!(k_pdf_cls[buf[q]] & BP_CC_WS)) goto fallback;
+                    while (q < len && (k_pdf_cls[buf[q]] & BP_CC_WS)) q++;
+                    if (q + 2 > len || (unsigned)(buf[q] - '0') > 9u) goto fallback;
+                    while (q < len && (unsigned)(buf[q] - '0') <= 9u) q++;
+                    if (q >= len || !(k_pdf_cls[buf[q]] & BP_CC_WS)) goto fallback;
+                    while (q < len && (k_pdf_cls[buf[q]] & BP_CC_WS)) q++;
+                    if (q >= len || buf[q] != 'R') goto fallback;
+                    q++;
+                    if (q < len && !(k_pdf_cls[buf[q]] & BP_CC_SEP)) goto fallback;
+                }
+                pos = q;
+                if (rn > 0 && rn < (uint64_t)xref_cap) {
+                    if (!worker_push_kid(w, &local_kids, &lk_len, &lk_cap, (int32_t)rn)) goto fallback;
+                }
+            }
+        } else if (c1 == 'C') {
+            if (pos + 7 > len || memcmp(buf + pos, "/Count", 6) != 0 ||
+                !(k_pdf_cls[buf[pos + 6]] & BP_CC_SEP)) goto fallback;
+            pos += 6;
+            while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
+            if (pos >= len || (unsigned)(buf[pos] - '0') > 9u) goto fallback;
+            while (pos < len && (unsigned)(buf[pos] - '0') <= 9u) pos++;
+            if (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) {
+                size_t q = pos;
+                while (q < len && (k_pdf_cls[buf[q]] & BP_CC_WS)) q++;
+                /* indirect reference ("N G R") value -> general parser */
+                if (q < len && (unsigned)(buf[q] - '0') <= 9u) goto fallback;
+            } else if (pos < len && !(k_pdf_cls[buf[pos]] & BP_CC_SEP)) {
+                goto fallback;
+            }
+        } else if (c1 == 'P') {
+            if (pos + 8 > len || memcmp(buf + pos, "/Parent", 7) != 0 ||
+                !(k_pdf_cls[buf[pos + 7]] & BP_CC_SEP)) goto fallback;
+            pos += 7;
+            while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
+            if (pos + 4 > len || (unsigned)(buf[pos] - '0') > 9u) goto fallback;
+            while (pos < len && (unsigned)(buf[pos] - '0') <= 9u) pos++;
+            if (pos >= len || !(k_pdf_cls[buf[pos]] & BP_CC_WS)) goto fallback;
+            while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
+            if (pos + 2 > len || (unsigned)(buf[pos] - '0') > 9u) goto fallback;
+            while (pos < len && (unsigned)(buf[pos] - '0') <= 9u) pos++;
+            if (pos >= len || !(k_pdf_cls[buf[pos]] & BP_CC_WS)) goto fallback;
+            while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
+            if (pos >= len || buf[pos] != 'R') goto fallback;
+            pos++;
+            if (pos < len && !(k_pdf_cls[buf[pos]] & BP_CC_SEP)) goto fallback;
+        } else {
+            goto fallback;
+        }
+    }
+
+    if (saw_pages || (obj_num == ctx->doc->pages_root_obj_num && lk_len > 0)) {
+        pt_store_pages_node(ctx, tid, w, obj_num, local_kids, lk_len, 0);
+    }
+    if (lk_cap > 64) free(local_kids);
+    return true;
+
+fallback:
+    if (lk_cap > 64) free(local_kids);
+    return false;
 }
 
 typedef struct worker_arg {
@@ -3498,11 +3649,52 @@ static inline bool is_confirmed_flat_page(const uint8_t *p, const uint8_t *pos) 
         }
     }
 
-    for (const uint8_t *q = dict_body; q < before_type; q++) {
-        if (k_pdf_cls[*q] & BP_CC_UNSAFE) return false;
+    {
+        const uint8_t *q = dict_body;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        if (before_type - q >= 16) {
+            const uint8x16_t u_hash = vdupq_n_u8('#');
+            const uint8x16_t u_pct  = vdupq_n_u8('%');
+            const uint8x16_t u_lp   = vdupq_n_u8('(');
+            const uint8x16_t u_rp   = vdupq_n_u8(')');
+            const uint8x16_t u_lt   = vdupq_n_u8('<');
+            const uint8x16_t u_gt   = vdupq_n_u8('>');
+            for (; q + 16 <= before_type; q += 16) {
+                uint8x16_t v = vld1q_u8(q);
+                uint8x16_t m = vceqq_u8(v, u_hash);
+                m = vorrq_u8(m, vceqq_u8(v, u_pct));
+                m = vorrq_u8(m, vceqq_u8(v, u_lp));
+                m = vorrq_u8(m, vceqq_u8(v, u_rp));
+                m = vorrq_u8(m, vceqq_u8(v, u_lt));
+                m = vorrq_u8(m, vceqq_u8(v, u_gt));
+                if (vmaxvq_u8(m)) return false;
+            }
+        }
+#endif
+        for (; q < before_type; q++) {
+            if (k_pdf_cls[*q] & BP_CC_UNSAFE) return false;
+        }
     }
     return true;
 }
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+static inline int slice_hits(const uint8_t *p, const uint8_t *cur, const uint8_t *end,
+                             uint64_t lo_m, uint64_t hi_m) {
+    while (lo_m || hi_m) {
+        int b;
+        if (lo_m) { b = __builtin_ctzll(lo_m) >> 3; lo_m &= lo_m - 1; }
+        else { b = 8 + (__builtin_ctzll(hi_m) >> 3); hi_m &= hi_m - 1; }
+        const uint8_t *q0 = cur + b;
+        if (*q0 == '#') return 2;
+        const uint8_t *pos = q0 + 3;
+        if (pos + 2 >= end) return is_confirmed_flat_page(p, pos) ? 1 : 2;
+        if (k_pdf_cls[pos[2]] & BP_CC_SEP) return is_confirmed_flat_page(p, pos) ? 1 : 2;
+        if (pos[2] == 's' && (pos + 3 >= end || (k_pdf_cls[pos[3]] & BP_CC_SEP))) return 2;
+    }
+    return 0;
+}
+#endif
 
 /* Returns 0=not page/pages, 1=confirmed top-level /Type /Page leaf, 2=general candidate */
 static inline int slice_maybe_page_ex(const uint8_t *p, size_t n) {
@@ -3540,6 +3732,53 @@ static inline int slice_maybe_page_ex(const uint8_t *p, size_t n) {
         }
     }
     const uint8_t *cur = p;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    {
+        const uint8x16_t v_hash = vdupq_n_u8('#');
+        const uint8x16_t v_sl = vdupq_n_u8('/');
+        const uint8x16_t v_P = vdupq_n_u8('P');
+        const uint8x16_t v_a = vdupq_n_u8('a');
+        const uint8x16_t v_g = vdupq_n_u8('g');
+        while (cur + 19 <= end) {
+            uint8x16_t v0 = vld1q_u8(cur);
+            uint8x16_t v1 = vld1q_u8(cur + 1);
+            uint8x16_t v2 = vld1q_u8(cur + 2);
+            uint8x16_t v3 = vld1q_u8(cur + 3);
+            uint8x16_t m = vorrq_u8(vceqq_u8(v0, v_hash),
+                            vandq_u8(vandq_u8(vceqq_u8(v0, v_sl), vceqq_u8(v1, v_P)),
+                                     vandq_u8(vceqq_u8(v2, v_a), vceqq_u8(v3, v_g))));
+            uint64x2_t m64 = vreinterpretq_u64_u8(m);
+            uint64_t lo_m = vgetq_lane_u64(m64, 0);
+            uint64_t hi_m = vgetq_lane_u64(m64, 1);
+            if (lo_m | hi_m) {
+                int hitr = slice_hits(p, cur, end, lo_m, hi_m);
+                if (hitr) return hitr;
+            }
+            cur += 16;
+        }
+        if (n >= 19) {
+            const uint8_t *base = end - 19;
+            uint8x16_t v0 = vld1q_u8(base);
+            uint8x16_t v1 = vld1q_u8(base + 1);
+            uint8x16_t v2 = vld1q_u8(base + 2);
+            uint8x16_t v3 = vld1q_u8(base + 3);
+            uint8x16_t m = vorrq_u8(vceqq_u8(v0, v_hash),
+                            vandq_u8(vandq_u8(vceqq_u8(v0, v_sl), vceqq_u8(v1, v_P)),
+                                     vandq_u8(vceqq_u8(v2, v_a), vceqq_u8(v3, v_g))));
+            uint64x2_t m64 = vreinterpretq_u64_u8(m);
+            uint64_t lo_m = vgetq_lane_u64(m64, 0);
+            uint64_t hi_m = vgetq_lane_u64(m64, 1);
+            if (lo_m | hi_m) {
+                int hitr = slice_hits(p, base, end, lo_m, hi_m);
+                if (hitr) return hitr;
+            }
+            for (const uint8_t *q = cur < end - 3 ? end - 3 : cur; q < end; q++) {
+                if (*q == '#') return 2;
+            }
+            return 0;
+        }
+    }
+#else
     const uint64_t maskG = 0x6767676767676767ULL; /* 'g' */
     const uint64_t maskH = 0x2323232323232323ULL; /* '#' */
     const uint64_t lo = 0x0101010101010101ULL;
@@ -3585,6 +3824,7 @@ static inline int slice_maybe_page_ex(const uint8_t *p, size_t n) {
         }
         cur += 8;
     }
+#endif
     while (cur < end) {
         if (*cur == '#') return 2;
         if (cur >= p + 3 && cur[-3] == '/' && cur[-2] == 'P' && cur[-1] == 'a' &&
@@ -3892,54 +4132,6 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
         return true;
     }
 
-    if ((size_t)n_objs > sc->obj_nums_cap) {
-        size_t nc = (size_t)n_objs < 2048 ? 2048 : (size_t)n_objs;
-        int *nn = (int *)bp_vm_realloc(sc->obj_nums, sc->obj_nums_cap * sizeof(int), nc * sizeof(int));
-        if (!nn) return false;
-        sc->obj_nums = nn;
-        sc->obj_nums_cap = nc;
-        size_t *no = (size_t *)bp_vm_realloc(sc->obj_offs, sc->obj_offs_cap * sizeof(size_t), nc * sizeof(size_t));
-        if (!no) return false;
-        sc->obj_offs = no;
-        sc->obj_offs_cap = nc;
-    }
-
-    size_t hpos = 0;
-    size_t hdr_limit = (size_t)first_off;
-    bool sorted = true;
-    size_t prev_ooff = 0;
-    for (int i = 0; i < (int)n_objs; i++) {
-        while (hpos < hdr_limit && dec_buf[hpos] == ' ') hpos++;
-        if (hpos < hdr_limit && (unsigned)(dec_buf[hpos] - '0') <= 9u) {
-            uint64_t onum = (uint64_t)(dec_buf[hpos++] - '0');
-            while (hpos < hdr_limit && (unsigned)(dec_buf[hpos] - '0') <= 9u) {
-                onum = onum * 10u + (uint64_t)(dec_buf[hpos++] - '0');
-            }
-            while (hpos < hdr_limit && dec_buf[hpos] == ' ') hpos++;
-            if (hpos < hdr_limit && (unsigned)(dec_buf[hpos] - '0') <= 9u) {
-                uint64_t ooff = (uint64_t)(dec_buf[hpos++] - '0');
-                while (hpos < hdr_limit && (unsigned)(dec_buf[hpos] - '0') <= 9u) {
-                    ooff = ooff * 10u + (uint64_t)(dec_buf[hpos++] - '0');
-                }
-                sc->obj_nums[i] = (int)onum;
-                sc->obj_offs[i] = (size_t)ooff;
-                if (i > 0 && (size_t)ooff < prev_ooff) sorted = false;
-                prev_ooff = (size_t)ooff;
-                continue;
-            }
-        }
-        /* General fallback for comments or unusual whitespace */
-        skip_ws_comments(dec_buf, hdr_limit, &hpos);
-        int64_t onum = 0, ooff = 0;
-        if (!parse_uint_token(dec_buf, hdr_limit, &hpos, &onum)) return false;
-        skip_ws_comments(dec_buf, hdr_limit, &hpos);
-        if (!parse_uint_token(dec_buf, hdr_limit, &hpos, &ooff)) return false;
-        sc->obj_nums[i] = (int)onum;
-        sc->obj_offs[i] = (size_t)ooff;
-        if (i > 0 && (size_t)ooff < prev_ooff) sorted = false;
-        prev_ooff = (size_t)ooff;
-    }
-
     if ((size_t)n_objs > sc->cands_cap) {
         size_t nc = (size_t)n_objs < 2048 ? 2048 : (size_t)n_objs;
         pt_cand *nc_buf = (pt_cand *)bp_vm_realloc(sc->cands, sc->cands_cap * sizeof(pt_cand), nc * sizeof(pt_cand));
@@ -3948,24 +4140,73 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
         sc->cands_cap = nc;
     }
 
+    size_t hpos = 0;
+    size_t hdr_limit = (size_t)first_off;
     int n_cands = 0;
     int pages_root = doc->pages_root_obj_num;
-    for (int i = 0; i < (int)n_objs; i++) {
-        int onum = sc->obj_nums[i];
-        if (onum <= 0 || onum >= doc->xref_cap) continue;
-        size_t start = (size_t)first_off + sc->obj_offs[i];
-        size_t end = (sorted && i + 1 < (int)n_objs)
-            ? ((size_t)first_off + sc->obj_offs[i + 1])
-            : dec_len;
-        if (end > dec_len) end = dec_len;
-        if (start >= end) continue;
-        if (onum != pages_root) {
-            int kind_hint = slice_maybe_page_ex(dec_buf + start, end - start);
-            if (kind_hint == 0) continue;
-            sc->cands[n_cands++] = (pt_cand){onum, (uint32_t)i, (uint32_t)start, (kind_hint == 1) ? 0u : (uint32_t)end};
-        } else {
-            sc->cands[n_cands++] = (pt_cand){onum, (uint32_t)i, (uint32_t)start, (uint32_t)end};
+    int xref_cap = doc->xref_cap;
+
+    /* Single streaming pass over the ObjStm header: pair i+1's offset gives object i's end,
+     * so the pair arrays are never materialised. If offsets are not monotonic (or a header
+     * token is malformed) we bail out and the caller's generic path handles this stream. */
+    bool have_cur = false;
+    int cur_onum = 0;
+    size_t cur_off = 0;
+    for (int i = 0; i <= (int)n_objs; i++) {
+        int next_onum = 0;
+        size_t next_off = 0;
+        bool have_next = false;
+        if (i < (int)n_objs) {
+            while (hpos < hdr_limit && dec_buf[hpos] == ' ') hpos++;
+            bool got = false;
+            if (hpos < hdr_limit && (unsigned)(dec_buf[hpos] - '0') <= 9u) {
+                uint64_t onum = (uint64_t)(dec_buf[hpos++] - '0');
+                while (hpos < hdr_limit && (unsigned)(dec_buf[hpos] - '0') <= 9u) {
+                    onum = onum * 10u + (uint64_t)(dec_buf[hpos++] - '0');
+                }
+                while (hpos < hdr_limit && dec_buf[hpos] == ' ') hpos++;
+                if (hpos < hdr_limit && (unsigned)(dec_buf[hpos] - '0') <= 9u) {
+                    uint64_t ooff = (uint64_t)(dec_buf[hpos++] - '0');
+                    while (hpos < hdr_limit && (unsigned)(dec_buf[hpos] - '0') <= 9u) {
+                        ooff = ooff * 10u + (uint64_t)(dec_buf[hpos++] - '0');
+                    }
+                    next_onum = (int)onum;
+                    next_off = (size_t)ooff;
+                    got = true;
+                }
+            }
+            if (!got) {
+                skip_ws_comments(dec_buf, hdr_limit, &hpos);
+                int64_t onum = 0, ooff = 0;
+                if (!parse_uint_token(dec_buf, hdr_limit, &hpos, &onum)) return false;
+                skip_ws_comments(dec_buf, hdr_limit, &hpos);
+                if (!parse_uint_token(dec_buf, hdr_limit, &hpos, &ooff)) return false;
+                next_onum = (int)onum;
+                next_off = (size_t)ooff;
+            }
+            have_next = true;
         }
+        if (have_cur) {
+            if (have_next && next_off < cur_off) return false; /* non-monotonic: generic path */
+            int onum = cur_onum;
+            size_t start = (size_t)first_off + cur_off;
+            size_t end = have_next ? ((size_t)first_off + next_off) : dec_len;
+            if (end > dec_len) end = dec_len;
+            if (onum > 0 && onum < xref_cap && start < end) {
+                if (onum != pages_root) {
+                    int kind_hint = slice_maybe_page_ex(dec_buf + start, end - start);
+                    if (kind_hint != 0) {
+                        sc->cands[n_cands++] = (pt_cand){onum, (uint32_t)(i - 1), (uint32_t)start,
+                                                         (kind_hint == 1) ? 0u : (uint32_t)end};
+                    }
+                } else {
+                    sc->cands[n_cands++] = (pt_cand){onum, (uint32_t)(i - 1), (uint32_t)start, (uint32_t)end};
+                }
+            }
+        }
+        cur_onum = next_onum;
+        cur_off = next_off;
+        have_cur = have_next;
     }
 
     uint32_t expect_xref32_hi = 0u;
@@ -4012,7 +4253,7 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
                 pend_byte = bi;
                 pend_mask = bm;
             }
-        } else {
+        } else if (!scan_pages_dict_fast(ctx, tid, w, c.onum, dec_buf, c.end, c.start)) {
             scan_page_or_pages_dict(ctx, tid, w, c.onum, dec_buf, c.end, c.start);
         }
     }
@@ -4322,8 +4563,8 @@ static bool resolve_unscanned_tree_node(bp_doc *doc, pt_scan_ctx *ctx, int node,
     return true;
 }
 
-#define PT_MAX_SPLITTERS 512
-#define PT_SPLIT_HT_SIZE 4096
+#define PT_MAX_SPLITTERS 8192
+#define PT_SPLIT_HT_SIZE 32768
 #define PT_SPLIT_HT_MASK (PT_SPLIT_HT_SIZE - 1)
 
 typedef struct pt_chain_seg {
@@ -4344,7 +4585,40 @@ typedef struct pt_chain_ctx {
     pt_chain_seg      *segs;
     int                n_segs;
     atomic_int         next_seg;
+    int                round_end;
+    pthread_mutex_t    mu;
+    int32_t           *pending;
+    int                n_pending, cap_pending;
 } pt_chain_ctx;
+
+/* A chain walk that stops because the next child carries page-tree
+ * attributes (or is not a plain 2-kid node) leaves the subtree after that
+ * attribute to the serial DFS.  Record the chain child of that blocker so a
+ * later round can start a fresh segment right there, keeping the DFS jumping
+ * segment to segment instead of walking node by node. */
+static void pt_chain_note_cont(pt_chain_ctx *cc, int32_t next_kid, uint64_t cn) {
+    const pt_scan_ctx *scan = cc->scan;
+    int cap = cc->cap;
+    if (pt_node_kind(cn) != 1 || pt_node_attr(cn) == 0 || !(cn & PT_F_INLINE2)) return;
+    int32_t wk0 = (int32_t)(cn & 0x3FFFFFFFu);
+    int32_t wk1 = (int32_t)((cn >> 30) & 0x3FFFFFFFu);
+    (void)next_kid;
+    if (wk0 <= 0 || wk0 >= cap || wk1 <= 0 || wk1 >= cap) return;
+    bool l0 = pt_is_leaf(scan, wk0);
+    bool l1 = pt_is_leaf(scan, wk1);
+    if (l0 == l1) return;
+    int32_t cont = l0 ? wk1 : wk0;
+    uint64_t cr = scan->nodes[cont];
+    if (pt_node_kind(cr) != 1 || pt_node_attr(cr) != 0) return;
+    pthread_mutex_lock(&cc->mu);
+    if (cc->n_pending == cc->cap_pending) {
+        int nc = cc->cap_pending ? cc->cap_pending * 2 : 256;
+        int32_t *np = (int32_t *)realloc(cc->pending, (size_t)nc * sizeof(int32_t));
+        if (np) { cc->pending = np; cc->cap_pending = nc; }
+    }
+    if (cc->n_pending < cc->cap_pending) cc->pending[cc->n_pending++] = cont;
+    pthread_mutex_unlock(&cc->mu);
+}
 
 static inline int pt_split_find(const int32_t *ht_key, const int16_t *ht_val, int32_t obj) {
     uint32_t h = ((uint32_t)obj * 2654435761u) & PT_SPLIT_HT_MASK;
@@ -4366,7 +4640,7 @@ static void *pt_chain_worker(void *arg) {
 
     for (;;) {
         int sid = atomic_fetch_add_explicit(&cc->next_seg, 1, memory_order_relaxed);
-        if (sid >= cc->n_segs) break;
+        if (sid >= cc->round_end) break;
 
         pt_chain_seg *seg = &cc->segs[sid];
         int32_t start_node = seg->start_node;
@@ -4386,7 +4660,10 @@ static void *pt_chain_worker(void *arg) {
                 int32_t page_kid = l0 ? pk0 : pk1;
                 int32_t next_kid = l0 ? pk1 : pk0;
                 uint64_t cn = nodes[next_kid];
-                if (pt_node_kind(cn) != 1 || pt_node_attr(cn) != 0) break;
+                if (pt_node_kind(cn) != 1 || pt_node_attr(cn) != 0) {
+                    pt_chain_note_cont(cc, next_kid, cn);
+                    break;
+                }
 
                 if (l0) {
                     if (pre_len == pre_cap) {
@@ -4605,25 +4882,52 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
             }
             if (n_chain_segs >= 4) {
                 pt_chain_ctx cctx;
+                memset(&cctx, 0, sizeof(cctx));
                 cctx.scan = &ctx;
                 cctx.cap = cap;
                 cctx.ht_key = split_ht_key;
                 cctx.ht_val = split_ht_val;
                 cctx.segs = chain_segs;
                 cctx.n_segs = n_chain_segs;
+                pthread_mutex_init(&cctx.mu, NULL);
                 atomic_init(&cctx.next_seg, 0);
 
                 pthread_t cthreads[64];
                 bool cok[64] = {0};
-                for (int t = 1; t < num_workers; t++) {
-                    if (bp_pthread_create_small(&cthreads[t], pt_chain_worker, &cctx) == 0) {
-                        cok[t] = true;
+                int round_start = 0;
+                for (int round = 0; round < 64; round++) {
+                    cctx.round_end = cctx.n_segs;
+                    atomic_store_explicit(&cctx.next_seg, round_start, memory_order_relaxed);
+                    for (int t = 1; t < num_workers && t < 64; t++) {
+                        cok[t] = bp_pthread_create_small(&cthreads[t], pt_chain_worker, &cctx) == 0;
                     }
+                    pt_chain_worker(&cctx);
+                    for (int t = 1; t < num_workers && t < 64; t++) {
+                        if (cok[t]) pthread_join(cthreads[t], NULL);
+                    }
+                    int added = 0;
+                    for (int i = 0; i < cctx.n_pending; i++) {
+                        int32_t cand = cctx.pending[i];
+                        if (cctx.n_segs >= PT_MAX_SPLITTERS) break;
+                        uint32_t h = ((uint32_t)cand * 2654435761u) & PT_SPLIT_HT_MASK;
+                        while (split_ht_key[h] != 0 && split_ht_key[h] != cand) {
+                            h = (h + 1u) & PT_SPLIT_HT_MASK;
+                        }
+                        if (split_ht_key[h] == 0) {
+                            split_ht_key[h] = cand;
+                            split_ht_val[h] = (int16_t)cctx.n_segs;
+                            chain_segs[cctx.n_segs].start_node = cand;
+                            cctx.n_segs++;
+                            added++;
+                        }
+                    }
+                    cctx.n_pending = 0;
+                    if (added == 0) break;
+                    round_start = cctx.round_end;
                 }
-                pt_chain_worker(&cctx);
-                for (int t = 1; t < num_workers; t++) {
-                    if (cok[t]) pthread_join(cthreads[t], NULL);
-                }
+                n_chain_segs = cctx.n_segs;
+                pthread_mutex_destroy(&cctx.mu);
+                free(cctx.pending);
             } else {
                 free(chain_segs);
                 chain_segs = NULL;

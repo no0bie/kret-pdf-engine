@@ -57,6 +57,7 @@ endif
 OPENJPEG ?= $(shell pkg-config --exists libopenjp2 2>/dev/null && echo 1)
 JBIG2DEC ?= $(shell pkg-config --exists jbig2dec 2>/dev/null && echo 1)
 LCMS2 ?= $(shell pkg-config --exists lcms2 2>/dev/null && echo 1)
+LIBJPEG ?= $(shell pkg-config --exists libjpeg 2>/dev/null && echo 1)
 ifeq ($(OPENJPEG),1)
   OPENJPEG_CFLAGS ?= $(shell pkg-config --cflags libopenjp2 2>/dev/null)
   OPENJPEG_LIBS ?= $(shell pkg-config --libs libopenjp2 2>/dev/null || echo -lopenjp2)
@@ -74,6 +75,12 @@ ifeq ($(LCMS2),1)
   LCMS2_LIBS ?= $(shell pkg-config --libs lcms2 2>/dev/null || echo -llcms2)
   CPPFLAGS += -DBP_HAVE_LCMS2 $(LCMS2_CFLAGS)
   OPT_LIBS += $(LCMS2_LIBS)
+endif
+ifeq ($(LIBJPEG),1)
+  LIBJPEG_CFLAGS ?= $(shell pkg-config --cflags libjpeg 2>/dev/null)
+  LIBJPEG_LIBS ?= $(shell pkg-config --libs libjpeg 2>/dev/null || echo -ljpeg)
+  CPPFLAGS += -DBP_HAVE_LIBJPEG $(LIBJPEG_CFLAGS)
+  OPT_LIBS += $(LIBJPEG_LIBS)
 endif
 
 SRCS := src/bp_stream.c src/bp_par_flate.c src/bp_pool.c src/bp_pdf.c src/bp_ps.c src/bp_mesh_pat.c src/bp_rast.c src/bp_render.c

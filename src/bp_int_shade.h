@@ -6,14 +6,12 @@
 #endif
 
 #if defined(__AVX2__)
-/* Floor reciprocal estimate: floor(t * floor(2^31 / d) / 2^31) for eight
- * nonnegative 31-bit lanes.  Underestimates floor(t / d) by at most one. */
-static inline __m256i ps_avx2_div_est(__m256i t, __m256i inv) {
-    __m256i even = _mm256_mul_epu32(t, inv);
-    __m256i odd = _mm256_mul_epu32(_mm256_srli_epi64(t, 32), inv);
-    even = _mm256_srli_epi64(even, 31);
-    odd = _mm256_slli_epi64(_mm256_srli_epi64(odd, 31), 32);
-    return _mm256_or_si256(even, odd);
+/* Floor reciprocal estimate using IEEE-754 single-precision float:
+ * for 0 <= t < 4*d^2 + 3*d and d <= 23169, inv_f = (float)((1.0 - 4e-7)/d)
+ * guarantees floor(t/d) - 1 <= trunc((float)t * inv_f) <= floor(t/d),
+ * keeping lazy residues strictly in [0, 2*d) in 3 single-uop instructions. */
+static inline __m256i ps_avx2_div_f32(__m256i t, __m256 inv_f) {
+    return _mm256_cvttps_epi32(_mm256_mul_ps(_mm256_cvtepi32_ps(t), inv_f));
 }
 #endif
 
@@ -61,8 +59,16 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
     bool lazy = (d>=2 && p->steps_bmin>=0 && p->steps_bmax<d &&
                  (int64_t)4*(int64_t)d*(int64_t)d + 2*(int64_t)d + p->steps_bmax + 32768 < 0x7fffffffLL &&
                  32767LL + 32767LL*32767LL + (int64_t)d < 0x7fffffffLL);
-    /* Mixed kernels keep 4 AVX2 or 8 SSE2 vector pairs live (32 pixels). */
+    /* Keep 5 AVX2 pairs (40 pixels) for the centered FP32 kernel (d <= 8100,
+     * pure quadratic), 5 SSE2 pairs (20 pixels) on SSE2-only x86-64 so state
+     * stays in 16 XMM/YMM registers without spills. */
+#if defined(__AVX2__)
+    int G = (lazy && !p->has_linear && d <= 8100) ? 40 : 32;
+#elif defined(__SSE2__)
+    int G = (lazy && !p->has_linear && d <= 8100) ? 20 : 32;
+#else
     int G = lazy ? (p->has_linear ? 32 : 40) : 32;
+#endif
     while (x<w) {
         /* Final block may hold 1..3 pixels; unused lanes are zero padded. */
         int a[64], b[64], n=w-x<G?w-x:G;
@@ -143,34 +149,106 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
                 ps_int_scalar_step(&a[j],&b[j],p->bias[i],p->coef[i],d);
         }
 #elif defined(__AVX2__)
-        if (lazy && !p->has_linear) {
+        if (lazy && !p->has_linear && d <= 8100) {
+            /* Exact centered-residue FP32 FMA kernel:
+             * With residues centered in [-d/2, d/2] (bounded within +-0.501*d),
+             * every intermediate b*b + a + c and q*d stays strictly below 2^24
+             * for d <= 8100, so all arithmetic is 100% bit-exact in float32:
+             * 5 FP instructions per 8-pixel vector step, zero int<->FP crossings. */
             int i=0;
-            const __m256i inv=_mm256_set1_epi32((int)(2147483648u/(unsigned)d));
-            const __m256i mod=_mm256_set1_epi32(d);
+            int half_d = d >> 1;
+            for(int j=0;j<n;j++) {
+                int aj = a[j] % d; if (aj > half_d) aj -= d; a[j] = aj;
+                int bj = b[j] % d; if (bj > half_d) bj -= d; b[j] = bj;
+            }
             for(int j=n;j<G;j++) a[j]=b[j]=0;
-            __m256i ax[5], by[5];
+            const __m256 inv_f = _mm256_set1_ps(1.0f / (float)d);
+            const __m256 mod_f = _mm256_set1_ps((float)d);
+            __m256 ax[5], by[5];
             for(int j=0;j<5;j++) {
-                ax[j]=_mm256_loadu_si256((const __m256i *)(a+j*8));
-                by[j]=_mm256_loadu_si256((const __m256i *)(b+j*8));
+                ax[j] = _mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i *)(a+j*8)));
+                by[j] = _mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i *)(b+j*8)));
             }
             const int *bias=p->bias;
+            const float *bias_f=p->bias_f;
             for(; i+1<p->steps; i+=2) {
-                const __m256i c1=_mm256_set1_epi32(bias[i]);
-                const __m256i c2=_mm256_set1_epi32(bias[i+1]);
+                const __m256 c1 = bias_f ? _mm256_broadcast_ss(bias_f + i)
+                                         : _mm256_set1_ps((float)(bias[i] > half_d ? bias[i] - d : bias[i]));
 #if defined(__clang__)
 #pragma clang loop unroll(full)
 #elif defined(__GNUC__)
 #pragma GCC unroll 5
 #endif
                 for(int j=0;j<5;j++) {
-                    __m256i t=_mm256_add_epi32(_mm256_add_epi32(ax[j],c1),_mm256_mullo_epi32(by[j],by[j]));
-                    __m256i n1=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_est(t,inv),mod));
-                    t=_mm256_add_epi32(_mm256_add_epi32(by[j],c2),_mm256_mullo_epi32(n1,n1));
-                    by[j]=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_est(t,inv),mod));
-                    ax[j]=n1;
+                    __m256 t = _mm256_fmadd_ps(by[j], by[j], _mm256_add_ps(ax[j], c1));
+                    __m256 q = _mm256_round_ps(_mm256_mul_ps(t, inv_f), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                    ax[j] = _mm256_fnmadd_ps(q, mod_f, t);
+                }
+                const __m256 c2 = bias_f ? _mm256_broadcast_ss(bias_f + i + 1)
+                                         : _mm256_set1_ps((float)(bias[i+1] > half_d ? bias[i+1] - d : bias[i+1]));
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 5
+#endif
+                for(int j=0;j<5;j++) {
+                    __m256 t = _mm256_fmadd_ps(ax[j], ax[j], _mm256_add_ps(by[j], c2));
+                    __m256 q = _mm256_round_ps(_mm256_mul_ps(t, inv_f), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                    by[j] = _mm256_fnmadd_ps(q, mod_f, t);
                 }
             }
             for(int j=0;j<5;j++) {
+                _mm256_storeu_si256((__m256i *)(a+j*8), _mm256_cvtps_epi32(ax[j]));
+                _mm256_storeu_si256((__m256i *)(b+j*8), _mm256_cvtps_epi32(by[j]));
+            }
+            for(int j=0;j<n;j++) {
+                int aj = a[j] % d; if (aj < 0) aj += d; a[j] = aj;
+                int bj = b[j] % d; if (bj < 0) bj += d; b[j] = bj;
+            }
+            if (i<p->steps) {
+                int c=p->bias[i];
+                for(int j=0;j<n;j++) {
+                    int64_t t=(int64_t)a[j]+(int64_t)b[j]*b[j]+c;
+                    a[j]=b[j]; b[j]=(int)(t%d);
+                }
+            }
+        } else if (lazy && !p->has_linear) {
+            int i=0;
+            /* Reduce initial coordinates once into [0, d) so step 0 obeys the
+             * same t < 4*d^2 + 3*d bound as steady-state lazy residues. */
+            for(int j=0;j<n;j++) { a[j] %= d; b[j] %= d; }
+            for(int j=n;j<G;j++) a[j]=b[j]=0;
+            const __m256 inv_f=_mm256_set1_ps((float)((1.0 - 4e-7) / (double)d));
+            const __m256i mod=_mm256_set1_epi32(d);
+            __m256i ax[4], by[4];
+            for(int j=0;j<4;j++) {
+                ax[j]=_mm256_loadu_si256((const __m256i *)(a+j*8));
+                by[j]=_mm256_loadu_si256((const __m256i *)(b+j*8));
+            }
+            const int *bias=p->bias;
+            for(; i+1<p->steps; i+=2) {
+                const __m256i c1=_mm256_set1_epi32(bias[i]);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 4
+#endif
+                for(int j=0;j<4;j++) {
+                    __m256i t=_mm256_add_epi32(_mm256_add_epi32(ax[j],c1),_mm256_mullo_epi32(by[j],by[j]));
+                    ax[j]=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_f32(t,inv_f),mod));
+                }
+                const __m256i c2=_mm256_set1_epi32(bias[i+1]);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 4
+#endif
+                for(int j=0;j<4;j++) {
+                    __m256i t=_mm256_add_epi32(_mm256_add_epi32(by[j],c2),_mm256_mullo_epi32(ax[j],ax[j]));
+                    by[j]=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_f32(t,inv_f),mod));
+                }
+            }
+            for(int j=0;j<4;j++) {
                 _mm256_storeu_si256((__m256i *)(a+j*8),ax[j]);
                 _mm256_storeu_si256((__m256i *)(b+j*8),by[j]);
             }
@@ -188,10 +266,11 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
              * inner loop stays branchless.  The mask is all ones exactly
              * when coef == -1. */
             int i=0;
-            const __m256i inv=_mm256_set1_epi32((int)(2147483648u/(unsigned)d));
+            for(int j=0;j<n;j++) { a[j] %= d; b[j] %= d; }
+            for(int j=n;j<G;j++) a[j]=b[j]=0;
+            const __m256 inv_f=_mm256_set1_ps((float)((1.0 - 4e-7) / (double)d));
             const __m256i mod=_mm256_set1_epi32(d);
             const __m256i neg1=_mm256_set1_epi32(-1);
-            for(int j=n;j<G;j++) a[j]=b[j]=0;
             __m256i ax[4], by[4];
             for(int j=0;j<4;j++) {
                 ax[j]=_mm256_loadu_si256((const __m256i *)(a+j*8));
@@ -200,11 +279,8 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
             const int *bias=p->bias, *coef=p->coef;
             for(; i+1<p->steps; i+=2) {
                 const __m256i c1=_mm256_set1_epi32(bias[i]);
-                const __m256i c2=_mm256_set1_epi32(bias[i+1]);
                 const __m256i k1=_mm256_set1_epi32(coef[i]);
-                const __m256i k2=_mm256_set1_epi32(coef[i+1]);
                 const __m256i sq1=_mm256_cmpeq_epi32(k1,neg1);
-                const __m256i sq2=_mm256_cmpeq_epi32(k2,neg1);
 #if defined(__clang__)
 #pragma clang loop unroll(full)
 #elif defined(__GNUC__)
@@ -213,11 +289,20 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
                 for(int j=0;j<4;j++) {
                     __m256i f1=_mm256_blendv_epi8(k1,by[j],sq1);
                     __m256i t=_mm256_add_epi32(_mm256_add_epi32(ax[j],c1),_mm256_mullo_epi32(by[j],f1));
-                    __m256i n1=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_est(t,inv),mod));
-                    __m256i f2=_mm256_blendv_epi8(k2,n1,sq2);
-                    t=_mm256_add_epi32(_mm256_add_epi32(by[j],c2),_mm256_mullo_epi32(n1,f2));
-                    by[j]=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_est(t,inv),mod));
-                    ax[j]=n1;
+                    ax[j]=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_f32(t,inv_f),mod));
+                }
+                const __m256i c2=_mm256_set1_epi32(bias[i+1]);
+                const __m256i k2=_mm256_set1_epi32(coef[i+1]);
+                const __m256i sq2=_mm256_cmpeq_epi32(k2,neg1);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 4
+#endif
+                for(int j=0;j<4;j++) {
+                    __m256i f2=_mm256_blendv_epi8(k2,ax[j],sq2);
+                    __m256i t=_mm256_add_epi32(_mm256_add_epi32(by[j],c2),_mm256_mullo_epi32(ax[j],f2));
+                    by[j]=_mm256_sub_epi32(t,_mm256_mullo_epi32(ps_avx2_div_f32(t,inv_f),mod));
                 }
             }
             for(int j=0;j<4;j++) {
@@ -234,7 +319,70 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
                 ps_int_scalar_step(&a[j],&b[j],p->bias[i],p->coef[i],d);
         }
 #elif defined(__SSE2__)
-        if (lazy && !p->has_linear) {
+        if (lazy && !p->has_linear && d <= 8100) {
+            /* Exact centered-residue SSE2 FP32 kernel:
+             * Same mathematical invariant as the AVX2 kernel (all intermediates
+             * strictly below 2^24 for d <= 8100), using only base SSE2
+             * instructions (cvtps2dq + cvtdq2ps for round-to-nearest-even) and
+             * 5 XMM pairs (20 pixels) with zero register spills on x86-64. */
+            int i=0;
+            int half_d = d >> 1;
+            for(int j=0;j<n;j++) {
+                int aj = a[j] % d; if (aj > half_d) aj -= d; a[j] = aj;
+                int bj = b[j] % d; if (bj > half_d) bj -= d; b[j] = bj;
+            }
+            for(int j=n;j<G;j++) a[j]=b[j]=0;
+            const __m128 inv_f = _mm_set1_ps(1.0f / (float)d);
+            const __m128 mod_f = _mm_set1_ps((float)d);
+            __m128 ax[5], by[5];
+            for(int j=0;j<5;j++) {
+                ax[j] = _mm_cvtepi32_ps(_mm_loadu_si128((const __m128i *)(a+j*4)));
+                by[j] = _mm_cvtepi32_ps(_mm_loadu_si128((const __m128i *)(b+j*4)));
+            }
+            const int *bias=p->bias;
+            const float *bias_f=p->bias_f;
+            for(; i+1<p->steps; i+=2) {
+                const __m128 c1 = bias_f ? _mm_load1_ps(bias_f + i)
+                                         : _mm_set1_ps((float)(bias[i] > half_d ? bias[i] - d : bias[i]));
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 5
+#endif
+                for(int j=0;j<5;j++) {
+                    __m128 t = _mm_add_ps(_mm_add_ps(ax[j], c1), _mm_mul_ps(by[j], by[j]));
+                    __m128 q = _mm_cvtepi32_ps(_mm_cvtps_epi32(_mm_mul_ps(t, inv_f)));
+                    ax[j] = _mm_sub_ps(t, _mm_mul_ps(q, mod_f));
+                }
+                const __m128 c2 = bias_f ? _mm_load1_ps(bias_f + i + 1)
+                                         : _mm_set1_ps((float)(bias[i+1] > half_d ? bias[i+1] - d : bias[i+1]));
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 5
+#endif
+                for(int j=0;j<5;j++) {
+                    __m128 t = _mm_add_ps(_mm_add_ps(by[j], c2), _mm_mul_ps(ax[j], ax[j]));
+                    __m128 q = _mm_cvtepi32_ps(_mm_cvtps_epi32(_mm_mul_ps(t, inv_f)));
+                    by[j] = _mm_sub_ps(t, _mm_mul_ps(q, mod_f));
+                }
+            }
+            for(int j=0;j<5;j++) {
+                _mm_storeu_si128((__m128i *)(a+j*4), _mm_cvtps_epi32(ax[j]));
+                _mm_storeu_si128((__m128i *)(b+j*4), _mm_cvtps_epi32(by[j]));
+            }
+            for(int j=0;j<n;j++) {
+                int aj = a[j] % d; if (aj < 0) aj += d; a[j] = aj;
+                int bj = b[j] % d; if (bj < 0) bj += d; b[j] = bj;
+            }
+            if (i<p->steps) {
+                int c=p->bias[i];
+                for(int j=0;j<n;j++) {
+                    int64_t t=(int64_t)a[j]+(int64_t)b[j]*b[j]+c;
+                    a[j]=b[j]; b[j]=(int)(t%d);
+                }
+            }
+        } else if (lazy && !p->has_linear) {
             int i=0;
             const __m128i inv=_mm_set1_epi32((int)(2147483648u/(unsigned)d));
             const __m128i mod=_mm_set1_epi32(d);

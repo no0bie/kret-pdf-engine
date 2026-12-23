@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -12,6 +15,9 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__FMA__) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#endif
 #if defined(__x86_64__) && (defined(__linux__) || defined(_WIN32)) && defined(__AVX2__)
 #ifdef _WIN32
 #define BP_SYSV_ABI __attribute__((sysv_abi))
@@ -155,7 +161,8 @@ typedef enum ps_op_id {
     PS_OP_EXCH,
     PS_OP_INDEX,
     PS_OP_POP,
-    PS_OP_ROLL
+    PS_OP_ROLL,
+    PS_OP_COUNT
 } ps_op_id;
 
 typedef enum ps_ast_kind {
@@ -431,16 +438,48 @@ typedef struct ps_proc_intern {
     ps_ast_node node;
 } ps_proc_intern;
 
+/* Word-at-a-time hash for the proc-body intern cache (any deterministic hash
+ * works here; equality is always checked by memcmp). */
 static inline uint64_t ps_fnv1a(const uint8_t *p, size_t n) {
-    uint64_t h = 14695981039346656037ULL;
-    for (size_t i = 0; i < n; i++) {
+    uint64_t h = 14695981039346656037ULL ^ (uint64_t)n;
+    size_t i = 0;
+    while (i + 8 <= n) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        h ^= w;
+        h *= 1099511628211ULL;
+        h ^= h >> 29;
+        i += 8;
+    }
+    while (i < n) {
         h ^= (uint64_t)p[i];
         h *= 1099511628211ULL;
+        i++;
     }
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
     return h ? h : 1ULL;
 }
 
+/* Finds the '}' matching an already consumed '{'. Common case is a flat body
+ * with no nested braces and no comments; memchr locates the '}' with wide
+ * loads and two more calls prove the flat case before falling back. */
 static bool ps_scan_matching_brace(const uint8_t *src, size_t len, size_t start, size_t *out_end) {
+    if (start <= len) {
+        const uint8_t *base = src + start;
+        size_t rem = len - start;
+        const uint8_t *q = (const uint8_t *)memchr(base, '}', rem);
+        if (q) {
+            size_t span = (size_t)(q - base);
+            if (!memchr(base, '{', span) && !memchr(base, '%', span)) {
+                *out_end = start + span;
+                return true;
+            }
+        } else {
+            return false;
+        }
+    }
     int depth = 1;
     size_t p = start;
     while (p < len) {
@@ -489,6 +528,17 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
             (*pos)++;
             int count = scr->len - base;
             if (count > 0) {
+                if (depth == 0 && base == 0) {
+                    /* Transfer scratch buffer directly as root proc items to avoid
+                     * duplicating a large top-level AST into the arena. */
+                    ps_ast_node *shrunk = (ps_ast_node *)realloc(scr->items, (size_t)count * sizeof(ps_ast_node));
+                    out_proc->u.proc.items = shrunk ? shrunk : scr->items;
+                    out_proc->u.proc.len = count;
+                    scr->items = NULL;
+                    scr->len = 0;
+                    scr->cap = 0;
+                    return true;
+                }
                 ps_ast_node *items = ps_ast_arena_alloc(arena, count);
                 if (!items) { scr->len = base; return false; }
                 memcpy(items, scr->items + base, (size_t)count * sizeof(ps_ast_node));
@@ -1441,6 +1491,7 @@ typedef struct repeat_if_info {
 #endif
     void *jit_mem;
     size_t jit_size;
+    int esc_cache;      /* 0 = unknown, 1 = not escape shape, 2 = escape shape */
 } repeat_if_info;
 
 typedef enum bc_op {
@@ -1449,11 +1500,34 @@ typedef enum bc_op {
     BC_OP,
     BC_JZ,
     BC_JMP,
-    BC_REPEAT_IF, BC_REPEAT_PAIR
+    BC_REPEAT_IF, BC_REPEAT_PAIR,
+    BC_ADD_K,
+    BC_SUB_K,
+    BC_RSUB_K,
+    BC_MUL_K,
+    BC_DIV_K,
+    BC_DUP_MUL,
+    BC_INDEX_K,
+    BC_COPY_K,
+    BC_ROLL_K,
+    BC_LT_K,
+    BC_LE_K,
+    BC_GT_K,
+    BC_GE_K,
+    BC_EQ_K,
+    BC_NE_K,
+    BC_JZ_LT_K,
+    BC_JZ_LE_K,
+    BC_JZ_GT_K,
+    BC_JZ_GE_K,
+    BC_OP_COUNT
 } bc_op;
 
 typedef struct bc_insn {
-    bc_op kind;
+    uint8_t kind;
+    uint8_t flat_op; /* Precomputed single-level dispatch opcode for VM */
+    uint16_t _pad;
+    int aux; /* jump target for fused compare-and-branch superinstructions */
     union {
         double num;
         int bval;
@@ -1471,6 +1545,7 @@ struct bp_ps_prog {
     int repeats_len;
     int repeats_cap;
     int *bias, *coef, steps, divisor, resume;
+    float *bias_f;              /* pre-centered float32 bias for d <= 8100 */
     int steps_bmin, steps_bmax, has_linear;
     void *psf;                  /* cached fast-path plan (bp_ps_fast.h) */
 };
@@ -1478,6 +1553,7 @@ struct bp_ps_prog {
 static void ps_prog_free(bp_ps_prog *p) {
     if (!p) return;
     free(p->bias);
+    free(p->bias_f);
     free(p->coef);
     free(p->psf);
     free(p->code);
@@ -1899,7 +1975,7 @@ static bool emit_straight_item(bp_ps_prog *prog, const ps_ast_node *it) {
 
 static bool emit_single_if(bp_ps_prog *prog, const ps_ast_node *proc, int depth) {
     int jz_idx = prog->code_len;
-    bc_insn jz = {BC_JZ, {.target = 0}};
+    bc_insn jz = {.kind = BC_JZ, .u = {.target = 0}};
     if (!bc_emit(prog, jz)) return false;
     if (!compile_proc_items(prog, proc->u.proc.items, proc->u.proc.len, depth + 1)) return false;
     prog->code[jz_idx].u.target = prog->code_len;
@@ -1908,11 +1984,11 @@ static bool emit_single_if(bp_ps_prog *prog, const ps_ast_node *proc, int depth)
 
 static bool emit_ifelse(bp_ps_prog *prog, const ps_ast_node *tproc, const ps_ast_node *fproc, int depth) {
     int jz_idx = prog->code_len;
-    bc_insn jz = {BC_JZ, {.target = 0}};
+    bc_insn jz = {.kind = BC_JZ, .u = {.target = 0}};
     if (!bc_emit(prog, jz)) return false;
     if (!compile_proc_items(prog, tproc->u.proc.items, tproc->u.proc.len, depth + 1)) return false;
     int jmp_idx = prog->code_len;
-    bc_insn jmp = {BC_JMP, {.target = 0}};
+    bc_insn jmp = {.kind = BC_JMP, .u = {.target = 0}};
     if (!bc_emit(prog, jmp)) return false;
     prog->code[jz_idx].u.target = prog->code_len;
     if (!compile_proc_items(prog, fproc->u.proc.items, fproc->u.proc.len, depth + 1)) return false;
@@ -2163,9 +2239,10 @@ done:
         prog->repeats = r;
         prog->repeats_cap = cap;
     }
-    if (!bc_emit(prog, (bc_insn){BC_REPEAT_PAIR, {.repeat_idx = idx}})) goto reject;
+    if (!bc_emit(prog, (bc_insn){.kind = BC_REPEAT_PAIR, .u = {.repeat_idx = idx}})) goto reject;
     memcpy(prog->repeats + idx, pair, sizeof(pair));
     prog->repeats_len += 2;
+    prog->repeats[idx].esc_cache = 0; prog->repeats[idx + 1].esc_cache = 0;
     *cursor = end;
     return true;
 reject:
@@ -2364,7 +2441,8 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             }
             int ridx = prog->repeats_len++;
             prog->repeats[ridx] = rinfo;
-            bc_insn rbc = {BC_REPEAT_IF, {.repeat_idx = ridx}};
+            prog->repeats[ridx].esc_cache = 0;
+            bc_insn rbc = {.kind = BC_REPEAT_IF, .u = {.repeat_idx = ridx}};
             if (!bc_emit(prog, rbc)) {
                 dag_free(&dag);
                 free(owned_items);
@@ -2389,6 +2467,277 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
     return true;
 }
 
+/* Jump-target-preserving bytecode peephole & superinstruction optimizer.
+ * Runs after ps_int_run_compile so integer recurrence detection sees raw ops.
+ * Every fused instruction is bit-identical to its unfused sequence. */
+static void bc_optimize(bp_ps_prog *p) {
+    int n = p->code_len;
+    if (n < 2) return;
+
+    uint8_t *is_target = (uint8_t *)calloc((size_t)n + 1u, 1u);
+    int *old_to_new = (int *)malloc(((size_t)n + 1u) * sizeof(int));
+    if (!is_target || !old_to_new) {
+        free(is_target);
+        free(old_to_new);
+        return;
+    }
+
+    for (int i = 0; i < n; i++) {
+        bc_op k = p->code[i].kind;
+        if (k == BC_JZ || k == BC_JMP) {
+            int t = p->code[i].u.target;
+            if (t >= 0 && t <= n) is_target[t] = 1;
+        }
+    }
+    if (p->steps > 0 && p->resume >= 0 && p->resume <= n) {
+        is_target[p->resume] = 1;
+    }
+
+    int out = 0;
+    int i = 0;
+    while (i < n) {
+        old_to_new[i] = out;
+        bc_insn c0 = p->code[i];
+
+        /* 3-insn constant folding: PUSH_NUM a; PUSH_NUM b; ADD/SUB/MUL/DIV -> PUSH_NUM (a op b) */
+        if (i + 2 < n && !is_target[i + 1] && !is_target[i + 2] &&
+            c0.kind == BC_PUSH_NUM &&
+            p->code[i + 1].kind == BC_PUSH_NUM &&
+            p->code[i + 2].kind == BC_OP) {
+            double a = c0.u.num, b = p->code[i + 1].u.num, res = 0.0;
+            bool folded = false;
+            switch (p->code[i + 2].u.op) {
+                case PS_OP_ADD: res = a + b; folded = true; break;
+                case PS_OP_SUB: res = a - b; folded = true; break;
+                case PS_OP_MUL: res = a * b; folded = true; break;
+                case PS_OP_DIV: if (b != 0.0) { res = a / b; folded = true; } break;
+                default: break;
+            }
+            if (folded) {
+                old_to_new[i + 1] = out;
+                old_to_new[i + 2] = out;
+                bc_insn fused = {.kind = BC_PUSH_NUM, .u = {.num = res}};
+                p->code[out++] = fused;
+                i += 3;
+                continue;
+            }
+        }
+
+        /* 3-insn fusion: PUSH_NUM k; EXCH; SUB -> BC_RSUB_K (k - top, e.g. `1 exch sub`) */
+        if (i + 2 < n && !is_target[i + 1] && !is_target[i + 2] &&
+            c0.kind == BC_PUSH_NUM &&
+            p->code[i + 1].kind == BC_OP && p->code[i + 1].u.op == PS_OP_EXCH &&
+            p->code[i + 2].kind == BC_OP && p->code[i + 2].u.op == PS_OP_SUB) {
+            old_to_new[i + 1] = out;
+            old_to_new[i + 2] = out;
+            bc_insn fused = {.kind = BC_RSUB_K, .u = {.num = c0.u.num}};
+            p->code[out++] = fused;
+            i += 3;
+            continue;
+        }
+
+        /* 3-insn fusion: PUSH_NUM n; PUSH_NUM j; ROLL -> BC_ROLL_K */
+        if (i + 2 < n && !is_target[i + 1] && !is_target[i + 2] &&
+            c0.kind == BC_PUSH_NUM &&
+            p->code[i + 1].kind == BC_PUSH_NUM &&
+            p->code[i + 2].kind == BC_OP && p->code[i + 2].u.op == PS_OP_ROLL) {
+            double dn = c0.u.num, dj = p->code[i + 1].u.num;
+            if (dn >= 1.0 && dn <= 64.0 && trunc(dn) == dn &&
+                dj >= -1000000.0 && dj <= 1000000.0 && trunc(dj) == dj) {
+                int rn = (int)dn;
+                int rj = (int)dj;
+                int shift = ((rj % rn) + rn) % rn;
+                old_to_new[i + 1] = out;
+                old_to_new[i + 2] = out;
+                bc_insn fused;
+                fused.kind = BC_ROLL_K;
+                fused.aux = 0;
+                fused.u.target = (rn << 8) | shift;
+                p->code[out++] = fused;
+                i += 3;
+                continue;
+            }
+        }
+
+        /* 3-insn fusion: PUSH_NUM k; (LT|LE|GT|GE); JZ target -> BC_JZ_*_K */
+        if (i + 2 < n && !is_target[i + 1] && !is_target[i + 2] &&
+            c0.kind == BC_PUSH_NUM &&
+            p->code[i + 1].kind == BC_OP &&
+            p->code[i + 2].kind == BC_JZ) {
+            bc_op jop = BC_OP;
+            switch (p->code[i + 1].u.op) {
+                case PS_OP_LT: jop = BC_JZ_LT_K; break;
+                case PS_OP_LE: jop = BC_JZ_LE_K; break;
+                case PS_OP_GT: jop = BC_JZ_GT_K; break;
+                case PS_OP_GE: jop = BC_JZ_GE_K; break;
+                default: break;
+            }
+            if (jop != BC_OP) {
+                old_to_new[i + 1] = out;
+                old_to_new[i + 2] = out;
+                bc_insn fused;
+                fused.kind = jop;
+                fused.aux = p->code[i + 2].u.target;
+                fused.u.num = c0.u.num;
+                p->code[out++] = fused;
+                i += 3;
+                continue;
+            }
+        }
+
+        /* 2-insn fusions */
+        if (i + 1 < n && !is_target[i + 1]) {
+            bc_insn c1 = p->code[i + 1];
+            if (c0.kind == BC_PUSH_NUM && c1.kind == BC_OP) {
+                bc_insn fused = {0};
+                bool matched = false;
+                switch (c1.u.op) {
+                    case PS_OP_ADD:
+                        if (c0.u.num == 0.0) {
+                            old_to_new[i + 1] = out; i += 2; continue;
+                        }
+                        fused.kind = BC_ADD_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_SUB:
+                        if (c0.u.num == 0.0) {
+                            old_to_new[i + 1] = out; i += 2; continue;
+                        }
+                        fused.kind = BC_SUB_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_MUL:
+                        if (c0.u.num == 1.0) {
+                            old_to_new[i + 1] = out; i += 2; continue;
+                        }
+                        fused.kind = BC_MUL_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_DIV:
+                        if (c0.u.num == 1.0) {
+                            old_to_new[i + 1] = out; i += 2; continue;
+                        }
+                        if (c0.u.num != 0.0) {
+                            fused.kind = BC_DIV_K; fused.u.num = c0.u.num; matched = true;
+                        }
+                        break;
+                    case PS_OP_NEG:
+                        fused.kind = BC_PUSH_NUM; fused.u.num = -c0.u.num; matched = true; break;
+                    case PS_OP_ABS:
+                        fused.kind = BC_PUSH_NUM; fused.u.num = fabs(c0.u.num); matched = true; break;
+                    case PS_OP_SQRT:
+                        if (c0.u.num >= 0.0) {
+                            fused.kind = BC_PUSH_NUM; fused.u.num = sqrt(c0.u.num); matched = true;
+                        }
+                        break;
+                    case PS_OP_FLOOR:
+                        fused.kind = BC_PUSH_NUM; fused.u.num = floor(c0.u.num); matched = true; break;
+                    case PS_OP_CEILING:
+                        fused.kind = BC_PUSH_NUM; fused.u.num = ceil(c0.u.num); matched = true; break;
+                    case PS_OP_TRUNCATE:
+                        fused.kind = BC_PUSH_NUM; fused.u.num = trunc(c0.u.num); matched = true; break;
+                    case PS_OP_ROUND:
+                        fused.kind = BC_PUSH_NUM; fused.u.num = ps_round_val(c0.u.num); matched = true; break;
+                    case PS_OP_CVI:
+                        fused.kind = BC_PUSH_NUM; fused.u.num = (double)(int64_t)c0.u.num; matched = true; break;
+                    case PS_OP_LT:
+                        fused.kind = BC_LT_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_LE:
+                        fused.kind = BC_LE_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_GT:
+                        fused.kind = BC_GT_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_GE:
+                        fused.kind = BC_GE_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_EQ:
+                        fused.kind = BC_EQ_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_NE:
+                        fused.kind = BC_NE_K; fused.u.num = c0.u.num; matched = true; break;
+                    case PS_OP_INDEX:
+                        if (c0.u.num >= 0.0 && c0.u.num < (double)BP_PS_STACK_MAX &&
+                            trunc(c0.u.num) == c0.u.num) {
+                            fused.kind = BC_INDEX_K; fused.u.target = (int)c0.u.num; matched = true;
+                        }
+                        break;
+                    case PS_OP_COPY:
+                        if (c0.u.num >= 0.0 && c0.u.num < (double)BP_PS_STACK_MAX &&
+                            trunc(c0.u.num) == c0.u.num) {
+                            fused.kind = BC_COPY_K; fused.u.target = (int)c0.u.num; matched = true;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+                if (matched) {
+                    old_to_new[i + 1] = out;
+                    p->code[out++] = fused;
+                    i += 2;
+                    continue;
+                }
+            } else if (c0.kind == BC_OP && c0.u.op == PS_OP_DUP &&
+                       c1.kind == BC_OP && c1.u.op == PS_OP_MUL) {
+                old_to_new[i + 1] = out;
+                bc_insn fused = {.kind = BC_DUP_MUL};
+                p->code[out++] = fused;
+                i += 2;
+                continue;
+            } else if (c0.kind == BC_OP && c0.u.op == PS_OP_DUP &&
+                       c1.kind == BC_OP && c1.u.op == PS_OP_ADD) {
+                old_to_new[i + 1] = out;
+                bc_insn fused = {.kind = BC_MUL_K, .u = {.num = 2.0}};
+                p->code[out++] = fused;
+                i += 2;
+                continue;
+            }
+        }
+
+        p->code[out++] = c0;
+        i++;
+    }
+    old_to_new[n] = out;
+
+    /* Pass 1: remap all jump targets from old indices to new indices. */
+    for (int k = 0; k < out; k++) {
+        bc_op op = p->code[k].kind;
+        if (op == BC_JZ || op == BC_JMP) {
+            int t = p->code[k].u.target;
+            if (t >= 0 && t <= n) p->code[k].u.target = old_to_new[t];
+        } else if (op >= BC_JZ_LT_K && op <= BC_JZ_GE_K) {
+            int t = p->code[k].aux;
+            if (t >= 0 && t <= n) p->code[k].aux = old_to_new[t];
+        }
+    }
+    /* Pass 2: thread JMP->JMP chains using remapped indices. */
+    for (int k = 0; k < out; k++) {
+        bc_op op = p->code[k].kind;
+        if (op == BC_JZ || op == BC_JMP) {
+            int t = p->code[k].u.target;
+            int hops = 0;
+            while (t >= 0 && t < out && p->code[t].kind == BC_JMP && hops < 16) {
+                int nt = p->code[t].u.target;
+                if (nt == t) break;
+                t = nt;
+                hops++;
+            }
+            p->code[k].u.target = t;
+        } else if (op >= BC_JZ_LT_K && op <= BC_JZ_GE_K) {
+            int t = p->code[k].aux;
+            int hops = 0;
+            while (t >= 0 && t < out && p->code[t].kind == BC_JMP && hops < 16) {
+                int nt = p->code[t].u.target;
+                if (nt == t) break;
+                t = nt;
+                hops++;
+            }
+            p->code[k].aux = t;
+        }
+    }
+    if (p->steps > 0 && p->resume >= 0 && p->resume <= n) {
+        p->resume = old_to_new[p->resume];
+    }
+    p->code_len = out;
+    if (out > 0 && p->code_cap > out + 1024) {
+        bc_insn *shrunk = (bc_insn *)realloc(p->code, (size_t)out * sizeof(bc_insn));
+        if (shrunk) { p->code = shrunk; p->code_cap = out; }
+    }
+
+    free(is_target);
+    free(old_to_new);
+}
+
 #include "bp_int_run.h"
 static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     ps_ast_node root;
@@ -2403,18 +2752,28 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
 
     bp_ps_prog *prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
     if (!prog) {
+        free(root.u.proc.items);
         ps_ast_arena_free(&arena);
         return NULL;
     }
 
     if (!compile_proc_items(prog, root.u.proc.items, root.u.proc.len, 0)) {
+        free(root.u.proc.items);
         ps_ast_arena_free(&arena);
         ps_prog_free(prog);
         return NULL;
     }
 
-    ps_int_run_compile(prog);
+    /* Release the AST before running passes that allocate scratch/tables,
+     * avoiding peak RSS overlap on large Type 4 programs (e.g. enigma). */
+    free(root.u.proc.items);
     ps_ast_arena_free(&arena);
+    ps_int_run_compile(prog);
+    bc_optimize(prog);
+    for (int i = 0; i < prog->code_len; i++) {
+        bc_insn *bi = &prog->code[i];
+        bi->flat_op = (bi->kind == BC_OP) ? (uint8_t)(BC_OP_COUNT + bi->u.op) : bi->kind;
+    }
     return prog;
 }
 
@@ -2496,8 +2855,8 @@ static bool pair_quadratic(const repeat_if_info *a) {
  * use the original comparison throughout the undecided annulus. */
 static inline bool pair_sine_gt(double u, double v, double threshold) {
     if (threshold >= 0.8 && fabs(u) < 1e6 && fabs(v) < 1e6) {
-        double p = u - 360.0 * round(u * (1.0/360.0));
-        double q = v - 360.0 * round(v * (1.0/360.0));
+        double p = u - 360.0 * nearbyint(u * (1.0/360.0));
+        double q = v - 360.0 * nearbyint(v * (1.0/360.0));
         double a = fabs(p) - 90.0, b = fabs(q) - 90.0;
         double z = (a*a + b*b) * (0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
         if (p*q <= 0 || z > 0.224) return false;
@@ -2532,6 +2891,15 @@ static inline double bp_exact_step(double r) {
     r = v;
 #endif
     return r;
+}
+static inline double bp_exact_sub(double a, double b) {
+    return bp_exact_step(a - b);
+}
+static inline int bp_bits_eq2(double ax, double ay, uint64_t bx, uint64_t by) {
+    uint64_t ux, uy;
+    memcpy(&ux, &ax, 8);
+    memcpy(&uy, &ay, 8);
+    return ux == bx && uy == by;
 }
 static inline uint64_t bp_dbits(double v) {
     uint64_t u;
@@ -2649,27 +3017,7 @@ static int exec_pair(const repeat_if_info *a, double *stack, uint8_t *types, int
     if (quadratic) return exec_pair_quad(a, stack, types, sp);
     while (left) {
         left--;
-        if (quadratic) {
-            /* Round at IR boundaries, even with contraction enabled. */
-            double x = r[0][0], y = r[0][1];
-            volatile double xx = x*x, yy = y*y;
-            bool moved = xx + yy < r[0][5];
-            if (moved) {
-                volatile double xy = y*x, term = r[0][6]*xy, delta = yy-xx;
-                x = r[0][3] + term;
-                y = r[0][4] + delta;
-                r[0][2] += 1.0;
-                advances++;
-                written = 3;
-            }
-            volatile double u = x*r[1][3], v = y*r[1][3];
-            if (pair_sine_gt(u, v, r[1][2])) {
-                y = r[1][4];
-                if (!written) written = 2;
-            } else if (!moved) break; /* Both guards stay false forever. */
-            r[0][0] = x;
-            r[0][1] = y;
-        } else for (int j = 0; j < 2; j++) {
+        for (int j = 0; j < 2; j++) {
             const repeat_if_info *q = a+j;
             double *v = r[j];
             if (j) {
@@ -2714,12 +3062,370 @@ static int exec_pair(const repeat_if_info *a, double *stack, uint8_t *types, int
 }
 
 
+/* ---- Specialized native escape loop -------------------------------------
+ * Recognizes the quadratic escape loop ("mandelbrot" repeat-if):
+ *   cond: x2 = x*x; y2 = y*y; s = x2 + y2; c = (s < bound)
+ *   body: t = y*x; nx = two*t + cx; d = y2 - x2; ny = cy + d
+ *   nc:   slot0 <- nx, slot1 <- ny; pure counter slot2 += 1
+ * and executes it natively (2x NEON f64x2, 4 lanes at once) with exactly the
+ * same per-lane arithmetic (consts[1] == 2 makes the fused multiply by two
+ * exact) and the same Brent cycle-snapshot schedule as the IR interpreter /
+ * JIT. Pattern-matched on the IR only, so it is valid for any PDF.
+ */
+typedef double esc2d __attribute__((vector_size(16)));
+typedef long long esc2i __attribute__((vector_size(16)));
+
+static inline esc2d esc_mul2(esc2d a, esc2d b) {
+    esc2d r = a * b;
+#if defined(__aarch64__)
+    __asm__("" : "+w"(r));
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__("" : "+x"(r));
+#endif
+    return r;
+}
+static inline esc2d esc_round2(esc2d r) {
+#if defined(__aarch64__)
+    __asm__("" : "+w"(r));
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__("" : "+x"(r));
+#endif
+    return r;
+}
+static inline esc2d esc_abs2(esc2d a) {
+    esc2i m = { 0x7fffffffffffffffLL, 0x7fffffffffffffffLL };
+    return (esc2d)((esc2i)a & m);
+}
+static inline esc2d esc_max2(esc2d a, esc2d b) {
+    esc2i m = (esc2i)(b <= a);
+    return (esc2d)(((esc2i)a & m) | ((esc2i)b & ~m));
+}
+static inline esc2d esc_fma2(esc2d a, esc2d b, esc2d c) {
+#if defined(__FMA__) && (defined(__x86_64__) || defined(__i386__))
+    return (esc2d)_mm_fmadd_pd((__m128d)a, (__m128d)b, (__m128d)c);
+#else
+    esc2d r;
+    r[0] = __builtin_fma(a[0], b[0], c[0]);
+    r[1] = __builtin_fma(a[1], b[1], c[1]);
+    return r;
+#endif
+}
+static inline esc2i esc_brent_mask(esc2d nx, esc2d ny, esc2d snx, esc2d sny, esc2d veps, esc2i am) {
+    /* |nx-snx|<=eps && |ny-sny|<=eps; NaN-ignoring max is fine (cold path rechecks) */
+    esc2d q = esc_max2(esc_abs2(nx - snx), esc_abs2(ny - sny));
+    return (esc2i)(q <= veps) & am;
+}
+
+static bool escape_shape_check(const repeat_if_info *ri) {
+    if (ri->R != 5 || ri->n_consts != 2 || ri->n_insns != 8 || ri->n_cond_insns != 4) return false;
+    if (ri->cond_reg != 10 || ri->total_regs != 15) return false;
+    if (ri->K != 3 || ri->n_cnt != 1 || ri->cnt_slots[0] != 2 || ri->cnt_deltas[0] != 1.0) return false;
+    if (ri->n_nc != 2 || ri->nc_slots[0] != 0 || ri->nc_slots[1] != 1) return false;
+    if (ri->out_regs[0] != 12 || ri->out_regs[1] != 14 || ri->out_regs[2] != 2) return false;
+    if (ri->out_is_bool[0] || ri->out_is_bool[1] || ri->out_is_bool[2]) return false;
+    if (ri->repeat_count < 1) return false;
+    if (!(ri->consts[0] > 0.0) || !(ri->consts[0] <= 1e300)) return false;
+    if (ri->consts[1] != 2.0) return false;
+    static const ir_insn map[8] = {
+        { IR_MUL, 7, 0, 0, 0 }, { IR_MUL, 8, 1, 1, 0 }, { IR_ADD, 9, 7, 8, 0 }, { IR_LT, 10, 9, 5, 0 },
+        { IR_MUL, 11, 1, 0, 0 }, { IR_FMA, 12, 6, 11, 3 }, { IR_SUB, 13, 8, 7, 0 }, { IR_ADD, 14, 4, 13, 0 }
+    };
+    for (int i = 0; i < 8; i++) {
+        const ir_insn *p = &map[i], *q = &ri->insns[i];
+        if (p->op != q->op || p->dst != q->dst || p->a != q->a || p->b != q->b) return false;
+        if (p->op == IR_FMA && q->c != p->c) return false;
+    }
+    return true;
+}
+
+static bool escape_shape(const repeat_if_info *ri) {
+    if (ri->esc_cache) return ri->esc_cache == 2;
+    bool ok = escape_shape_check(ri);
+    ((repeat_if_info *)ri)->esc_cache = ok ? 2 : 1;
+    return ok;
+}
+
+/* scalar single-lane version (scalar shading paths / non-brent repeats) */
+__attribute__((noinline))
+static void escape_lane(const repeat_if_info *ri, double x_in, double y_in, double cnt_in,
+                        double cx, double cy, double *out_x, double *out_y, double *out_cnt) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#pragma clang fp reassociate(off)
+#endif
+    const double bound = ri->consts[0];
+    const uint64_t rep = ri->repeat_count;
+    double x = x_in, y = y_in, ox = x, oy = y;
+    if (rep >= 64) {
+        double snx = x, sny = y;
+        uint64_t lam = 0, power = 1, it = 0;
+        for (;;) {
+            double xx = x * x, yy = y * y;
+            double s = xx + yy;
+            if (!(s < bound)) { ox = x; oy = y; *out_cnt = cnt_in + (double)it; break; }
+            double t = bp_exact_step(y * x);
+            double nx = bp_exact_step(t * 2.0) + cx;
+            double ny = cy + bp_exact_sub(yy, xx);
+            x = nx; y = ny;
+            lam++;
+            if (it >= 16) {
+                double dx = x - snx; if (dx < 0) dx = -dx;
+                double dy = y - sny; if (dy < 0) dy = -dy;
+                if (dx <= 1e-15 && dy <= 1e-15) {
+                    uint64_t rem = rep - 1ULL - it, phase = rem % lam;
+                    for (uint64_t q = 0; q < phase; q++) {
+                        double px2 = x * x, py2 = y * y;
+                        double t2 = y * x;
+                        double nx2 = bp_exact_step(bp_exact_step(t2 * 2.0) + cx);
+                        double ny2 = bp_exact_step(cy + bp_exact_sub(py2, px2));
+                        x = nx2; y = ny2;
+                    }
+                    ox = x; oy = y; *out_cnt = cnt_in + (double)rep;
+                    break;
+                }
+            }
+            if (lam == power) { snx = x; sny = y; power <<= 1; lam = 0; }
+            it++;
+            if (it >= rep) { ox = x; oy = y; *out_cnt = cnt_in + (double)rep; break; }
+        }
+    } else {
+        uint64_t it = 0;
+        for (;;) {
+            double xx = x * x, yy = y * y;
+            double s = xx + yy;
+            if (!(s < bound)) { ox = x; oy = y; *out_cnt = cnt_in + (double)it; break; }
+            double t = bp_exact_step(y * x);
+            double nx = bp_exact_step(t * 2.0) + cx;
+            double ny = cy + bp_exact_sub(yy, xx);
+            x = nx; y = ny;
+            it++;
+            if (it >= rep) { ox = x; oy = y; *out_cnt = cnt_in + (double)rep; break; }
+        }
+    }
+    *out_x = ox; *out_y = oy;
+}
+
+typedef struct {
+    esc2d x0, y0, x1, y1;       /* state at start of the iteration */
+    esc2d nx0, ny0, nx1, ny1;   /* state after the body update */
+    esc2d cx0, cy0, cx1, cy1;
+    esc2d snx0, sny0, snx1, sny1;
+    double cntin[4], ox[4], oy[4], oc[4];
+    uint32_t active;
+    uint64_t it, lam, power, rep;
+    int done;
+} Esc4;
+
+/* Cold path: lane escapes, Brent match, snapshot bookkeeping, loop end. */
+__attribute__((noinline))
+static void esc4_cold(Esc4 *s, esc2i f0v, esc2i f1v, esc2i b0v, esc2i b1v) {
+    long long fb[4] = { f0v[0], f0v[1], f1v[0], f1v[1] };
+    long long bb[4] = { b0v[0], b0v[1], b1v[0], b1v[1] };
+    uint32_t active = s->active;
+    uint64_t it = s->it, rep = s->rep;
+    uint64_t lam = s->lam + 1, power = s->power;
+    double tx[4], ty[4];
+    if (fb[0] | fb[1] | fb[2] | fb[3]) {
+        *(esc2d *)&tx[0] = s->x0; *(esc2d *)&tx[2] = s->x1;
+        *(esc2d *)&ty[0] = s->y0; *(esc2d *)&ty[2] = s->y1;
+        for (int l = 0; l < 4; l++) {
+            if ((active & (1u << l)) && fb[l]) {
+                s->ox[l] = tx[l]; s->oy[l] = ty[l]; s->oc[l] = s->cntin[l] + (double)it;
+                active &= ~(1u << l);
+            }
+        }
+    }
+    if (active && (bb[0] | bb[1] | bb[2] | bb[3])) {
+        *(esc2d *)&tx[0] = s->nx0; *(esc2d *)&tx[2] = s->nx1;
+        *(esc2d *)&ty[0] = s->ny0; *(esc2d *)&ty[2] = s->ny1;
+        for (int l = 0; l < 4; l++) {
+            if (!((active & (1u << l)) && bb[l])) continue;
+            double snx, sny, cx, cy;
+            if (l == 0) { snx = s->snx0[0]; sny = s->sny0[0]; cx = s->cx0[0]; cy = s->cy0[0]; }
+            else if (l == 1) { snx = s->snx0[1]; sny = s->sny0[1]; cx = s->cx0[1]; cy = s->cy0[1]; }
+            else if (l == 2) { snx = s->snx1[0]; sny = s->sny1[0]; cx = s->cx1[0]; cy = s->cy1[0]; }
+            else { snx = s->snx1[1]; sny = s->sny1[1]; cx = s->cx1[1]; cy = s->cy1[1]; }
+            double dx = tx[l] - snx, dy = ty[l] - sny;
+            if (dx < 0) dx = -dx;
+            if (dy < 0) dy = -dy;
+            if (dx <= 1e-15 && dy <= 1e-15) {
+                uint64_t rem = rep - 1ULL - it, phase = rem % lam;
+                double px = tx[l], py = ty[l];
+                for (uint64_t q = 0; q < phase; q++) {
+                    double px2 = px * px, py2 = py * py;
+                    double t2 = py * px;
+                    double nx2 = bp_exact_step(bp_exact_step(t2 * 2.0) + cx);
+                    double ny2 = bp_exact_step(cy + bp_exact_sub(py2, px2));
+                    px = nx2; py = ny2;
+                }
+                s->ox[l] = px; s->oy[l] = py; s->oc[l] = s->cntin[l] + (double)rep;
+                active &= ~(1u << l);
+            }
+        }
+    }
+    if (lam == power) {
+        s->snx0 = s->nx0; s->sny0 = s->ny0; s->snx1 = s->nx1; s->sny1 = s->ny1;
+        power <<= 1; lam = 0;
+    }
+    it++;
+    if (active && it >= rep) {
+        *(esc2d *)&tx[0] = s->nx0; *(esc2d *)&tx[2] = s->nx1;
+        *(esc2d *)&ty[0] = s->ny0; *(esc2d *)&ty[2] = s->ny1;
+        for (int l = 0; l < 4; l++) {
+            if (active & (1u << l)) { s->ox[l] = tx[l]; s->oy[l] = ty[l]; s->oc[l] = s->cntin[l] + (double)rep; }
+        }
+        active = 0;
+    }
+    s->active = active; s->it = it; s->lam = lam; s->power = power;
+    s->done = (active == 0);
+}
+
+__attribute__((noinline))
+static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp) {
+    int base = sp - 1;
+    const double bound = ri->consts[0];
+    const uint64_t rep = ri->repeat_count;
+    Esc4 st;
+    {
+        const char *b = (const char *)&stack4[base];
+        memcpy(&st.x0, b, 16); memcpy(&st.x1, b + 16, 16);
+        memcpy(&st.y0, b - 32, 16); memcpy(&st.y1, b - 16, 16);
+        memcpy(&st.cntin[0], b - 64, 16); memcpy(&st.cntin[2], b - 48, 16);
+        memcpy(&st.cx0, b - 96, 16); memcpy(&st.cx1, b - 80, 16);
+        memcpy(&st.cy0, b - 128, 16); memcpy(&st.cy1, b - 112, 16);
+    }
+    if (rep < 64) {
+        double cinx[4], ciny[4], cix[4], ciy[4];
+        memcpy(cinx, &st.x0, 16); memcpy(cinx + 2, &st.x1, 16);
+        memcpy(ciny, &st.y0, 16); memcpy(ciny + 2, &st.y1, 16);
+        memcpy(cix, &st.cx0, 16); memcpy(cix + 2, &st.cx1, 16);
+        memcpy(ciy, &st.cy0, 16); memcpy(ciy + 2, &st.cy1, 16);
+        for (int l = 0; l < 4; l++) {
+            escape_lane(ri, cinx[l], ciny[l], st.cntin[l], cix[l], ciy[l], &st.ox[l], &st.oy[l], &st.oc[l]);
+        }
+    } else {
+        esc2d x0 = st.x0, y0 = st.y0, x1 = st.x1, y1 = st.y1;
+        const esc2d cx0 = st.cx0, cy0 = st.cy0, cx1 = st.cx1, cy1 = st.cy1;
+        esc2d snx0 = x0, sny0 = y0, snx1 = x1, sny1 = y1;
+        esc2i am0 = { -1LL, -1LL }, am1 = { -1LL, -1LL };
+        const esc2d vbound = { bound, bound };
+        const esc2d veps = { 1e-15, 1e-15 };
+        const esc2d vtwo = { 2.0, 2.0 };
+        const esc2i vzero = { 0LL, 0LL };
+        uint32_t active = 0xFu;
+        uint64_t it = 0, lam = 0, power = 1;
+        /* phase A: iterations 0..15 (no Brent checks yet) */
+        for (;;) {
+            if (it >= 16) break;
+            esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
+            esc2d s0 = xx0 + yy0;
+            esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
+            esc2d s1 = xx1 + yy1;
+            esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
+            esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
+            esc2d t0 = esc_mul2(x0, y0);
+            esc2d nx0 = esc_round2(esc_mul2(t0, vtwo) + cx0);
+            esc2d ny0 = esc_round2(cy0 + esc_round2(yy0 - xx0));
+            esc2d t1 = esc_mul2(x1, y1);
+            esc2d nx1 = esc_round2(esc_mul2(t1, vtwo) + cx1);
+            esc2d ny1 = esc_round2(cy1 + esc_round2(yy1 - xx1));
+            esc2i ev = fail0 | fail1;
+            if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
+                st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
+                st.nx0 = nx0; st.ny0 = ny0; st.nx1 = nx1; st.ny1 = ny1;
+                st.snx0 = snx0; st.sny0 = sny0; st.snx1 = snx1; st.sny1 = sny1;
+                st.active = active; st.it = it; st.lam = lam; st.power = power; st.rep = rep;
+                esc4_cold(&st, fail0, fail1, vzero, vzero);
+                if (st.done) goto out4;
+                x0 = st.nx0; y0 = st.ny0; x1 = st.nx1; y1 = st.ny1;
+                snx0 = st.snx0; sny0 = st.sny0; snx1 = st.snx1; sny1 = st.sny1;
+                active = st.active; it = st.it; lam = st.lam; power = st.power;
+                am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                continue;
+            }
+            x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+            lam++;
+            if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
+            it++;
+            if (__builtin_expect(it >= rep, 0)) {
+                double tx[4], ty[4];
+                *(esc2d *)&tx[0] = x0; *(esc2d *)&tx[2] = x1;
+                *(esc2d *)&ty[0] = y0; *(esc2d *)&ty[2] = y1;
+                for (int l = 0; l < 4; l++) {
+                    if (active & (1u << l)) { st.ox[l] = tx[l]; st.oy[l] = ty[l]; st.oc[l] = st.cntin[l] + (double)rep; }
+                }
+                goto out4;
+            }
+        }
+        /* phase B: iterations >= 16, Brent match check each iteration */
+        for (;;) {
+            esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
+            esc2d s0 = xx0 + yy0;
+            esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
+            esc2d s1 = xx1 + yy1;
+            esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
+            esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
+            esc2d t0 = esc_mul2(x0, y0);
+            esc2d nx0 = esc_round2(esc_mul2(t0, vtwo) + cx0);
+            esc2d ny0 = esc_round2(cy0 + esc_round2(yy0 - xx0));
+            esc2d t1 = esc_mul2(x1, y1);
+            esc2d nx1 = esc_round2(esc_mul2(t1, vtwo) + cx1);
+            esc2d ny1 = esc_round2(cy1 + esc_round2(yy1 - xx1));
+            esc2i bm0 = esc_brent_mask(nx0, ny0, snx0, sny0, veps, am0);
+            esc2i bm1 = esc_brent_mask(nx1, ny1, snx1, sny1, veps, am1);
+            esc2i ev = (fail0 | fail1) | (bm0 | bm1);
+            if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
+                st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
+                st.nx0 = nx0; st.ny0 = ny0; st.nx1 = nx1; st.ny1 = ny1;
+                st.snx0 = snx0; st.sny0 = sny0; st.snx1 = snx1; st.sny1 = sny1;
+                st.active = active; st.it = it; st.lam = lam; st.power = power; st.rep = rep;
+                esc4_cold(&st, fail0, fail1, bm0, bm1);
+                if (st.done) goto out4;
+                x0 = st.nx0; y0 = st.ny0; x1 = st.nx1; y1 = st.ny1;
+                snx0 = st.snx0; sny0 = st.sny0; snx1 = st.snx1; sny1 = st.sny1;
+                active = st.active; it = st.it; lam = st.lam; power = st.power;
+                am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                continue;
+            }
+            x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+            lam++;
+            if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
+            it++;
+            if (__builtin_expect(it >= rep, 0)) {
+                double tx[4], ty[4];
+                *(esc2d *)&tx[0] = x0; *(esc2d *)&tx[2] = x1;
+                *(esc2d *)&ty[0] = y0; *(esc2d *)&ty[2] = y1;
+                for (int l = 0; l < 4; l++) {
+                    if (active & (1u << l)) { st.ox[l] = tx[l]; st.oy[l] = ty[l]; st.oc[l] = st.cntin[l] + (double)rep; }
+                }
+                goto out4;
+            }
+        }
+out4:
+        ;
+    }
+    for (int l = 0; l < 4; l++) {
+        stack4[base][l] = st.ox[l]; stack4[base - 1][l] = st.oy[l]; stack4[base - 2][l] = st.oc[l];
+        is_bool4[base][l] = 0; is_bool4[base - 1][l] = 0; is_bool4[base - 2][l] = 0;
+    }
+}
+
 static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_bool, int sp) {
     if (sp < ri->R) return;
     int base = sp - 1;
     double reg[BP_PS_IR_REGS_MAX];
     for (int j = 0; j < ri->R; j++) {
         reg[j] = stack[base - j];
+    }
+    if (escape_shape(ri)) {
+        double ox, oy, oc;
+        escape_lane(ri, stack[base], stack[base - 1], stack[base - 2], stack[base - 3], stack[base - 4],
+                    &ox, &oy, &oc);
+        stack[base] = ox; stack[base - 1] = oy; stack[base - 2] = oc;
+        for (int j = 0; j < 3; j++) is_bool[base - j] = 0;
+        return;
     }
     for (int j = 0; j < ri->n_consts; j++) {
         reg[ri->R + j] = ri->consts[j];
@@ -2821,6 +3527,380 @@ static void ps_prog_exec_impl(const bp_ps_prog *prog, int pc, int stop_pc, doubl
     const bc_insn *code = prog->code;
     int sp = *sp_io;
 
+#if defined(__GNUC__) || defined(__clang__)
+    static const void * const jtab[BC_OP_COUNT + PS_OP_COUNT] = {
+        [BC_PUSH_NUM]                   = &&L_BC_PUSH_NUM,
+        [BC_PUSH_BOOL]                  = &&L_BC_PUSH_BOOL,
+        [BC_OP]                         = &&L_NOP,
+        [BC_JZ]                         = &&L_BC_JZ,
+        [BC_JMP]                        = &&L_BC_JMP,
+        [BC_REPEAT_IF]                  = &&L_BC_REPEAT_IF,
+        [BC_REPEAT_PAIR]                = &&L_BC_REPEAT_PAIR,
+        [BC_ADD_K]                      = &&L_BC_ADD_K,
+        [BC_SUB_K]                      = &&L_BC_SUB_K,
+        [BC_RSUB_K]                     = &&L_BC_RSUB_K,
+        [BC_MUL_K]                      = &&L_BC_MUL_K,
+        [BC_DIV_K]                      = &&L_BC_DIV_K,
+        [BC_DUP_MUL]                    = &&L_BC_DUP_MUL,
+        [BC_INDEX_K]                    = &&L_BC_INDEX_K,
+        [BC_COPY_K]                     = &&L_BC_COPY_K,
+        [BC_ROLL_K]                     = &&L_BC_ROLL_K,
+        [BC_LT_K]                       = &&L_BC_LT_K,
+        [BC_LE_K]                       = &&L_BC_LE_K,
+        [BC_GT_K]                       = &&L_BC_GT_K,
+        [BC_GE_K]                       = &&L_BC_GE_K,
+        [BC_EQ_K]                       = &&L_BC_EQ_K,
+        [BC_NE_K]                       = &&L_BC_NE_K,
+        [BC_JZ_LT_K]                    = &&L_BC_JZ_LT_K,
+        [BC_JZ_LE_K]                    = &&L_BC_JZ_LE_K,
+        [BC_JZ_GT_K]                    = &&L_BC_JZ_GT_K,
+        [BC_JZ_GE_K]                    = &&L_BC_JZ_GE_K,
+        [BC_OP_COUNT + PS_OP_ABS]       = &&L_PS_OP_ABS,
+        [BC_OP_COUNT + PS_OP_ADD]       = &&L_PS_OP_ADD,
+        [BC_OP_COUNT + PS_OP_ATAN]      = &&L_PS_OP_ATAN,
+        [BC_OP_COUNT + PS_OP_CEILING]   = &&L_PS_OP_CEILING,
+        [BC_OP_COUNT + PS_OP_COS]       = &&L_PS_OP_COS,
+        [BC_OP_COUNT + PS_OP_CVI]       = &&L_PS_OP_CVI,
+        [BC_OP_COUNT + PS_OP_CVR]       = &&L_PS_OP_CVR,
+        [BC_OP_COUNT + PS_OP_DIV]       = &&L_PS_OP_DIV,
+        [BC_OP_COUNT + PS_OP_EXP]       = &&L_PS_OP_EXP,
+        [BC_OP_COUNT + PS_OP_FLOOR]     = &&L_PS_OP_FLOOR,
+        [BC_OP_COUNT + PS_OP_IDIV]      = &&L_PS_OP_IDIV,
+        [BC_OP_COUNT + PS_OP_LN]        = &&L_PS_OP_LN,
+        [BC_OP_COUNT + PS_OP_LOG]       = &&L_PS_OP_LOG,
+        [BC_OP_COUNT + PS_OP_MOD]       = &&L_PS_OP_MOD,
+        [BC_OP_COUNT + PS_OP_MUL]       = &&L_PS_OP_MUL,
+        [BC_OP_COUNT + PS_OP_NEG]       = &&L_PS_OP_NEG,
+        [BC_OP_COUNT + PS_OP_ROUND]     = &&L_PS_OP_ROUND,
+        [BC_OP_COUNT + PS_OP_SIN]       = &&L_PS_OP_SIN,
+        [BC_OP_COUNT + PS_OP_SQRT]      = &&L_PS_OP_SQRT,
+        [BC_OP_COUNT + PS_OP_SUB]       = &&L_PS_OP_SUB,
+        [BC_OP_COUNT + PS_OP_TRUNCATE]  = &&L_PS_OP_TRUNCATE,
+        [BC_OP_COUNT + PS_OP_AND]       = &&L_PS_OP_AND,
+        [BC_OP_COUNT + PS_OP_BITSHIFT]  = &&L_PS_OP_BITSHIFT,
+        [BC_OP_COUNT + PS_OP_EQ]        = &&L_PS_OP_EQ,
+        [BC_OP_COUNT + PS_OP_GE]        = &&L_PS_OP_GE,
+        [BC_OP_COUNT + PS_OP_GT]        = &&L_PS_OP_GT,
+        [BC_OP_COUNT + PS_OP_LE]        = &&L_PS_OP_LE,
+        [BC_OP_COUNT + PS_OP_LT]        = &&L_PS_OP_LT,
+        [BC_OP_COUNT + PS_OP_NE]        = &&L_PS_OP_NE,
+        [BC_OP_COUNT + PS_OP_NOT]       = &&L_PS_OP_NOT,
+        [BC_OP_COUNT + PS_OP_OR]        = &&L_PS_OP_OR,
+        [BC_OP_COUNT + PS_OP_XOR]       = &&L_PS_OP_XOR,
+        [BC_OP_COUNT + PS_OP_IF]        = &&L_NOP,
+        [BC_OP_COUNT + PS_OP_IFELSE]    = &&L_NOP,
+        [BC_OP_COUNT + PS_OP_COPY]      = &&L_PS_OP_COPY,
+        [BC_OP_COUNT + PS_OP_DUP]       = &&L_PS_OP_DUP,
+        [BC_OP_COUNT + PS_OP_EXCH]      = &&L_PS_OP_EXCH,
+        [BC_OP_COUNT + PS_OP_INDEX]     = &&L_PS_OP_INDEX,
+        [BC_OP_COUNT + PS_OP_POP]       = &&L_PS_OP_POP,
+        [BC_OP_COUNT + PS_OP_ROLL]      = &&L_PS_OP_ROLL
+    };
+    const bc_insn *bi;
+#define VM_DISPATCH() do { \
+        if (__builtin_expect(pc >= len || pc == stop_pc, 0)) goto L_DONE; \
+        bi = &code[pc++]; \
+        goto *jtab[bi->flat_op]; \
+    } while (0)
+
+    VM_DISPATCH();
+
+L_BC_PUSH_NUM:
+    if (sp < BP_PS_STACK_MAX) { stack[sp] = bi->u.num; is_bool[sp] = 0; sp++; }
+    VM_DISPATCH();
+L_BC_PUSH_BOOL:
+    if (sp < BP_PS_STACK_MAX) { stack[sp] = bi->u.bval ? 1.0 : 0.0; is_bool[sp] = 1; sp++; }
+    VM_DISPATCH();
+L_BC_JZ:
+    if (sp > 0) { double cond = stack[--sp]; if (cond == 0.0) pc = bi->u.target; }
+    VM_DISPATCH();
+L_BC_JMP:
+    pc = bi->u.target;
+    VM_DISPATCH();
+L_BC_REPEAT_PAIR:
+    exec_pair(&prog->repeats[bi->u.repeat_idx], stack, is_bool, sp);
+    VM_DISPATCH();
+L_BC_REPEAT_IF:
+    exec_repeat_if(&prog->repeats[bi->u.repeat_idx], stack, is_bool, sp);
+    VM_DISPATCH();
+L_BC_ADD_K:
+    if (sp >= 1) { stack[sp - 1] += bi->u.num; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_BC_SUB_K:
+    if (sp >= 1) { stack[sp - 1] -= bi->u.num; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_BC_RSUB_K:
+    if (sp >= 1) { stack[sp - 1] = bi->u.num - stack[sp - 1]; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_BC_MUL_K:
+    if (sp >= 1) { stack[sp - 1] *= bi->u.num; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_BC_DIV_K:
+    if (sp >= 1) { stack[sp - 1] /= bi->u.num; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_BC_DUP_MUL:
+    if (sp >= 1) { stack[sp - 1] *= stack[sp - 1]; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_BC_INDEX_K: {
+    int idx = bi->u.target;
+    if (idx >= 0 && idx < sp && sp < BP_PS_STACK_MAX) {
+        stack[sp] = stack[sp - 1 - idx];
+        is_bool[sp] = is_bool[sp - 1 - idx];
+        sp++;
+    }
+    VM_DISPATCH();
+}
+L_BC_COPY_K: {
+    int n = bi->u.target;
+    if (n > 0 && n <= sp && sp + n <= BP_PS_STACK_MAX) {
+        for (int k = 0; k < n; k++) {
+            stack[sp + k] = stack[sp - n + k];
+            is_bool[sp + k] = is_bool[sp - n + k];
+        }
+        sp += n;
+    }
+    VM_DISPATCH();
+}
+L_BC_ROLL_K: {
+    int n = bi->u.target >> 8;
+    int k = bi->u.target & 0xFF;
+    if (n > 1 && n <= sp && k != 0) {
+        double tmp[64];
+        uint8_t tmpb[64];
+        int start = sp - n;
+        for (int p = 0; p < n; p++) {
+            int dst = p + k;
+            if (dst >= n) dst -= n;
+            tmp[dst] = stack[start + p];
+            tmpb[dst] = is_bool[start + p];
+        }
+        memcpy(stack + start, tmp, (size_t)n * sizeof(double));
+        memcpy(is_bool + start, tmpb, (size_t)n);
+    }
+    VM_DISPATCH();
+}
+L_BC_LT_K:
+    if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] < bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+    VM_DISPATCH();
+L_BC_LE_K:
+    if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] <= bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+    VM_DISPATCH();
+L_BC_GT_K:
+    if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] > bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+    VM_DISPATCH();
+L_BC_GE_K:
+    if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] >= bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+    VM_DISPATCH();
+L_BC_EQ_K:
+    if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] == bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+    VM_DISPATCH();
+L_BC_NE_K:
+    if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] != bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+    VM_DISPATCH();
+L_BC_JZ_LT_K:
+    if (sp >= 1) { if (!(stack[--sp] < bi->u.num)) pc = bi->aux; }
+    VM_DISPATCH();
+L_BC_JZ_LE_K:
+    if (sp >= 1) { if (!(stack[--sp] <= bi->u.num)) pc = bi->aux; }
+    VM_DISPATCH();
+L_BC_JZ_GT_K:
+    if (sp >= 1) { if (!(stack[--sp] > bi->u.num)) pc = bi->aux; }
+    VM_DISPATCH();
+L_BC_JZ_GE_K:
+    if (sp >= 1) { if (!(stack[--sp] >= bi->u.num)) pc = bi->aux; }
+    VM_DISPATCH();
+L_PS_OP_ABS:
+    if (sp >= 1) { stack[sp - 1] = fabs(stack[sp - 1]); is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_ADD:
+    if (sp >= 2) { stack[sp - 2] += stack[sp - 1]; is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_ATAN:
+    if (sp >= 2) { stack[sp - 2] = ps_atan_deg(stack[sp - 2], stack[sp - 1]); is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_CEILING:
+    if (sp >= 1) { stack[sp - 1] = ceil(stack[sp - 1]); is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_COS:
+    if (sp >= 1) { stack[sp - 1] = cos(stack[sp - 1] * BP_PS_DEG_TO_RAD); is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_CVI:
+    if (sp >= 1) { stack[sp - 1] = (double)(int64_t)stack[sp - 1]; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_CVR:
+    if (sp >= 1) { is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_DIV:
+    if (sp >= 2) { double d = stack[sp - 1]; stack[sp - 2] = (d != 0.0) ? (stack[sp - 2] / d) : 0.0; is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_EXP:
+    if (sp >= 2) { stack[sp - 2] = pow(stack[sp - 2], stack[sp - 1]); is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_FLOOR:
+    if (sp >= 1) { stack[sp - 1] = floor(stack[sp - 1]); is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_IDIV:
+    if (sp >= 2) { int64_t d = (int64_t)stack[sp - 1]; stack[sp - 2] = (d != 0) ? (double)((int64_t)stack[sp - 2] / d) : 0.0; is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_LN:
+    if (sp >= 1) { double a = stack[sp - 1]; stack[sp - 1] = (a > 0.0) ? log(a) : 0.0; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_LOG:
+    if (sp >= 1) { double a = stack[sp - 1]; stack[sp - 1] = (a > 0.0) ? log10(a) : 0.0; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_MOD:
+    if (sp >= 2) { int64_t d = (int64_t)stack[sp - 1]; stack[sp - 2] = (d != 0) ? (double)((int64_t)stack[sp - 2] % d) : 0.0; is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_MUL:
+    if (sp >= 2) { stack[sp - 2] *= stack[sp - 1]; is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_NEG:
+    if (sp >= 1) { stack[sp - 1] = -stack[sp - 1]; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_ROUND:
+    if (sp >= 1) { stack[sp - 1] = ps_round_val(stack[sp - 1]); is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_SIN:
+    if (sp >= 1) { stack[sp - 1] = sin(stack[sp - 1] * BP_PS_DEG_TO_RAD); is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_SQRT:
+    if (sp >= 1) { double a = stack[sp - 1]; stack[sp - 1] = (a >= 0.0) ? sqrt(a) : 0.0; is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_SUB:
+    if (sp >= 2) { stack[sp - 2] -= stack[sp - 1]; is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_TRUNCATE:
+    if (sp >= 1) { stack[sp - 1] = trunc(stack[sp - 1]); is_bool[sp - 1] = 0; }
+    VM_DISPATCH();
+L_PS_OP_AND:
+    if (sp >= 2) {
+        if (is_bool[sp - 2] && is_bool[sp - 1]) {
+            stack[sp - 2] = (stack[sp - 2] != 0.0 && stack[sp - 1] != 0.0) ? 1.0 : 0.0;
+            is_bool[sp - 2] = 1;
+        } else {
+            stack[sp - 2] = (double)((int32_t)stack[sp - 2] & (int32_t)stack[sp - 1]);
+            is_bool[sp - 2] = 0;
+        }
+        sp--;
+    }
+    VM_DISPATCH();
+L_PS_OP_OR:
+    if (sp >= 2) {
+        if (is_bool[sp - 2] && is_bool[sp - 1]) {
+            stack[sp - 2] = (stack[sp - 2] != 0.0 || stack[sp - 1] != 0.0) ? 1.0 : 0.0;
+            is_bool[sp - 2] = 1;
+        } else {
+            stack[sp - 2] = (double)((int32_t)stack[sp - 2] | (int32_t)stack[sp - 1]);
+            is_bool[sp - 2] = 0;
+        }
+        sp--;
+    }
+    VM_DISPATCH();
+L_PS_OP_XOR:
+    if (sp >= 2) {
+        if (is_bool[sp - 2] && is_bool[sp - 1]) {
+            stack[sp - 2] = ((stack[sp - 2] != 0.0) != (stack[sp - 1] != 0.0)) ? 1.0 : 0.0;
+            is_bool[sp - 2] = 1;
+        } else {
+            stack[sp - 2] = (double)((int32_t)stack[sp - 2] ^ (int32_t)stack[sp - 1]);
+            is_bool[sp - 2] = 0;
+        }
+        sp--;
+    }
+    VM_DISPATCH();
+L_PS_OP_NOT:
+    if (sp >= 1) {
+        if (is_bool[sp - 1]) {
+            stack[sp - 1] = (stack[sp - 1] == 0.0) ? 1.0 : 0.0;
+            is_bool[sp - 1] = 1;
+        } else {
+            stack[sp - 1] = (double)(~(int32_t)stack[sp - 1]);
+            is_bool[sp - 1] = 0;
+        }
+    }
+    VM_DISPATCH();
+L_PS_OP_BITSHIFT:
+    if (sp >= 2) { stack[sp - 2] = ps_bitshift_val(stack[sp - 2], stack[sp - 1]); is_bool[sp - 2] = 0; sp--; }
+    VM_DISPATCH();
+L_PS_OP_EQ:
+    if (sp >= 2) { stack[sp - 2] = (stack[sp - 2] == stack[sp - 1]) ? 1.0 : 0.0; is_bool[sp - 2] = 1; sp--; }
+    VM_DISPATCH();
+L_PS_OP_NE:
+    if (sp >= 2) { stack[sp - 2] = (stack[sp - 2] != stack[sp - 1]) ? 1.0 : 0.0; is_bool[sp - 2] = 1; sp--; }
+    VM_DISPATCH();
+L_PS_OP_LT:
+    if (sp >= 2) { stack[sp - 2] = (stack[sp - 2] < stack[sp - 1]) ? 1.0 : 0.0; is_bool[sp - 2] = 1; sp--; }
+    VM_DISPATCH();
+L_PS_OP_LE:
+    if (sp >= 2) { stack[sp - 2] = (stack[sp - 2] <= stack[sp - 1]) ? 1.0 : 0.0; is_bool[sp - 2] = 1; sp--; }
+    VM_DISPATCH();
+L_PS_OP_GT:
+    if (sp >= 2) { stack[sp - 2] = (stack[sp - 2] > stack[sp - 1]) ? 1.0 : 0.0; is_bool[sp - 2] = 1; sp--; }
+    VM_DISPATCH();
+L_PS_OP_GE:
+    if (sp >= 2) { stack[sp - 2] = (stack[sp - 2] >= stack[sp - 1]) ? 1.0 : 0.0; is_bool[sp - 2] = 1; sp--; }
+    VM_DISPATCH();
+L_PS_OP_DUP:
+    if (sp >= 1 && sp < BP_PS_STACK_MAX) { stack[sp] = stack[sp - 1]; is_bool[sp] = is_bool[sp - 1]; sp++; }
+    VM_DISPATCH();
+L_PS_OP_POP:
+    if (sp >= 1) sp--;
+    VM_DISPATCH();
+L_PS_OP_EXCH:
+    if (sp >= 2) {
+        double t = stack[sp - 1]; uint8_t tb = is_bool[sp - 1];
+        stack[sp - 1] = stack[sp - 2]; is_bool[sp - 1] = is_bool[sp - 2];
+        stack[sp - 2] = t; is_bool[sp - 2] = tb;
+    }
+    VM_DISPATCH();
+L_PS_OP_INDEX:
+    if (sp >= 1) {
+        int n = (int)stack[--sp];
+        if (n >= 0 && n < sp && sp < BP_PS_STACK_MAX) {
+            stack[sp] = stack[sp - 1 - n];
+            is_bool[sp] = is_bool[sp - 1 - n];
+            sp++;
+        }
+    }
+    VM_DISPATCH();
+L_PS_OP_COPY:
+    if (sp >= 1) {
+        int n = (int)stack[--sp];
+        if (n > 0 && n <= sp && sp + n <= BP_PS_STACK_MAX) {
+            for (int k = 0; k < n; k++) {
+                stack[sp + k] = stack[sp - n + k];
+                is_bool[sp + k] = is_bool[sp - n + k];
+            }
+            sp += n;
+        }
+    }
+    VM_DISPATCH();
+L_PS_OP_ROLL:
+    if (sp >= 2) {
+        int j = (int)stack[--sp];
+        int n = (int)stack[--sp];
+        if (n > 1 && n <= sp) {
+            int k = ((j % n) + n) % n;
+            if (k != 0) {
+                double tmp[BP_PS_STACK_MAX];
+                uint8_t tmpb[BP_PS_STACK_MAX];
+                int start = sp - n;
+                for (int p = 0; p < n; p++) {
+                    int dst = (p + k) % n;
+                    tmp[dst] = stack[start + p];
+                    tmpb[dst] = is_bool[start + p];
+                }
+                memcpy(stack + start, tmp, (size_t)n * sizeof(double));
+                memcpy(is_bool + start, tmpb, (size_t)n);
+            }
+        }
+    }
+    VM_DISPATCH();
+L_NOP:
+    VM_DISPATCH();
+#undef VM_DISPATCH
+L_DONE:;
+#else
     while (pc < len && pc != stop_pc) {
         const bc_insn *bi = &code[pc++];
         switch (bi->kind) {
@@ -2852,6 +3932,92 @@ static void ps_prog_exec_impl(const bp_ps_prog *prog, int pc, int stop_pc, doubl
                 break;
             case BC_REPEAT_IF:
                 exec_repeat_if(&prog->repeats[bi->u.repeat_idx], stack, is_bool, sp);
+                break;
+            case BC_ADD_K:
+                if (sp >= 1) { stack[sp - 1] += bi->u.num; is_bool[sp - 1] = 0; }
+                break;
+            case BC_SUB_K:
+                if (sp >= 1) { stack[sp - 1] -= bi->u.num; is_bool[sp - 1] = 0; }
+                break;
+            case BC_RSUB_K:
+                if (sp >= 1) { stack[sp - 1] = bi->u.num - stack[sp - 1]; is_bool[sp - 1] = 0; }
+                break;
+            case BC_MUL_K:
+                if (sp >= 1) { stack[sp - 1] *= bi->u.num; is_bool[sp - 1] = 0; }
+                break;
+            case BC_DIV_K:
+                if (sp >= 1) { stack[sp - 1] /= bi->u.num; is_bool[sp - 1] = 0; }
+                break;
+            case BC_DUP_MUL:
+                if (sp >= 1) { stack[sp - 1] *= stack[sp - 1]; is_bool[sp - 1] = 0; }
+                break;
+            case BC_INDEX_K: {
+                int idx = bi->u.target;
+                if (idx >= 0 && idx < sp && sp < BP_PS_STACK_MAX) {
+                    stack[sp] = stack[sp - 1 - idx];
+                    is_bool[sp] = is_bool[sp - 1 - idx];
+                    sp++;
+                }
+                break;
+            }
+            case BC_COPY_K: {
+                int n = bi->u.target;
+                if (n > 0 && n <= sp && sp + n <= BP_PS_STACK_MAX) {
+                    for (int k = 0; k < n; k++) {
+                        stack[sp + k] = stack[sp - n + k];
+                        is_bool[sp + k] = is_bool[sp - n + k];
+                    }
+                    sp += n;
+                }
+                break;
+            }
+            case BC_ROLL_K: {
+                int n = bi->u.target >> 8;
+                int k = bi->u.target & 0xFF;
+                if (n > 1 && n <= sp && k != 0) {
+                    double tmp[64];
+                    uint8_t tmpb[64];
+                    int start = sp - n;
+                    for (int p = 0; p < n; p++) {
+                        int dst = p + k;
+                        if (dst >= n) dst -= n;
+                        tmp[dst] = stack[start + p];
+                        tmpb[dst] = is_bool[start + p];
+                    }
+                    memcpy(stack + start, tmp, (size_t)n * sizeof(double));
+                    memcpy(is_bool + start, tmpb, (size_t)n);
+                }
+                break;
+            }
+            case BC_LT_K:
+                if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] < bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+                break;
+            case BC_LE_K:
+                if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] <= bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+                break;
+            case BC_GT_K:
+                if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] > bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+                break;
+            case BC_GE_K:
+                if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] >= bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+                break;
+            case BC_EQ_K:
+                if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] == bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+                break;
+            case BC_NE_K:
+                if (sp >= 1) { stack[sp - 1] = (stack[sp - 1] != bi->u.num) ? 1.0 : 0.0; is_bool[sp - 1] = 1; }
+                break;
+            case BC_JZ_LT_K:
+                if (sp >= 1) { if (!(stack[--sp] < bi->u.num)) pc = bi->aux; }
+                break;
+            case BC_JZ_LE_K:
+                if (sp >= 1) { if (!(stack[--sp] <= bi->u.num)) pc = bi->aux; }
+                break;
+            case BC_JZ_GT_K:
+                if (sp >= 1) { if (!(stack[--sp] > bi->u.num)) pc = bi->aux; }
+                break;
+            case BC_JZ_GE_K:
+                if (sp >= 1) { if (!(stack[--sp] >= bi->u.num)) pc = bi->aux; }
                 break;
             case BC_OP:
                 switch (bi->u.op) {
@@ -3118,6 +4284,7 @@ static void ps_prog_exec_impl(const bp_ps_prog *prog, int pc, int stop_pc, doubl
                 break;
         }
     }
+#endif
 
     *sp_io = sp;
     if (out) {
@@ -4262,6 +5429,7 @@ static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int
 
 static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp) {
     if (sp < ri->R) return;
+    if (escape_shape(ri)) { exec_escape4(ri, stack4, is_bool4, sp); return; }
     int base = sp - 1;
     if (ri->total_regs > 64) {
         for (int l = 0; l < 4; l++) {
@@ -4526,6 +5694,132 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
             }
             case BC_REPEAT_IF:
                 exec_repeat_if4(&prog->repeats[bi->u.repeat_idx], stack4, is_bool4, sp);
+                break;
+            case BC_ADD_K:
+                if (sp >= 1) {
+                    double k = bi->u.num;
+                    stack4[sp - 1] += (v4d){k, k, k, k};
+                    is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0;
+                }
+                break;
+            case BC_SUB_K:
+                if (sp >= 1) {
+                    double k = bi->u.num;
+                    stack4[sp - 1] -= (v4d){k, k, k, k};
+                    is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0;
+                }
+                break;
+            case BC_RSUB_K:
+                if (sp >= 1) {
+                    double k = bi->u.num;
+                    stack4[sp - 1] = (v4d){k, k, k, k} - stack4[sp - 1];
+                    is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0;
+                }
+                break;
+            case BC_MUL_K:
+                if (sp >= 1) {
+                    double k = bi->u.num;
+                    stack4[sp - 1] *= (v4d){k, k, k, k};
+                    is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0;
+                }
+                break;
+            case BC_DIV_K:
+                if (sp >= 1) {
+                    double k = bi->u.num;
+                    stack4[sp - 1] /= (v4d){k, k, k, k};
+                    is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0;
+                }
+                break;
+            case BC_DUP_MUL:
+                if (sp >= 1) {
+                    stack4[sp - 1] *= stack4[sp - 1];
+                    is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0;
+                }
+                break;
+            case BC_INDEX_K: {
+                int idx = bi->u.target;
+                if (idx >= 0 && idx < sp && sp < BP_PS_STACK_MAX) {
+                    stack4[sp] = stack4[sp - 1 - idx];
+                    memcpy(is_bool4[sp], is_bool4[sp - 1 - idx], 4);
+                    sp++;
+                }
+                break;
+            }
+            case BC_COPY_K: {
+                int n = bi->u.target;
+                if (n > 0 && n <= sp && sp + n <= BP_PS_STACK_MAX) {
+                    for (int k = 0; k < n; k++) {
+                        stack4[sp + k] = stack4[sp - n + k];
+                        memcpy(is_bool4[sp + k], is_bool4[sp - n + k], 4);
+                    }
+                    sp += n;
+                }
+                break;
+            }
+            case BC_ROLL_K: {
+                int n = bi->u.target >> 8;
+                int k = bi->u.target & 0xFF;
+                if (n > 1 && n <= sp && k != 0) {
+                    v4d tmp[64];
+                    uint8_t tmpb[64][4];
+                    int start = sp - n;
+                    for (int p = 0; p < n; p++) {
+                        int dst = p + k;
+                        if (dst >= n) dst -= n;
+                        tmp[dst] = stack4[start + p];
+                        memcpy(tmpb[dst], is_bool4[start + p], 4);
+                    }
+                    memcpy(stack4 + start, tmp, (size_t)n * sizeof(v4d));
+                    memcpy(is_bool4 + start, tmpb, (size_t)n * 4u);
+                }
+                break;
+            }
+            case BC_LT_K:
+                if (sp >= 1) { double k = bi->u.num; for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = (stack4[sp - 1][l] < k) ? 1.0 : 0.0; is_bool4[sp - 1][l] = 1; } }
+                break;
+            case BC_LE_K:
+                if (sp >= 1) { double k = bi->u.num; for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = (stack4[sp - 1][l] <= k) ? 1.0 : 0.0; is_bool4[sp - 1][l] = 1; } }
+                break;
+            case BC_GT_K:
+                if (sp >= 1) { double k = bi->u.num; for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = (stack4[sp - 1][l] > k) ? 1.0 : 0.0; is_bool4[sp - 1][l] = 1; } }
+                break;
+            case BC_GE_K:
+                if (sp >= 1) { double k = bi->u.num; for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = (stack4[sp - 1][l] >= k) ? 1.0 : 0.0; is_bool4[sp - 1][l] = 1; } }
+                break;
+            case BC_EQ_K:
+                if (sp >= 1) { double k = bi->u.num; for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = (stack4[sp - 1][l] == k) ? 1.0 : 0.0; is_bool4[sp - 1][l] = 1; } }
+                break;
+            case BC_NE_K:
+                if (sp >= 1) { double k = bi->u.num; for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = (stack4[sp - 1][l] != k) ? 1.0 : 0.0; is_bool4[sp - 1][l] = 1; } }
+                break;
+            case BC_JZ_LT_K:
+            case BC_JZ_LE_K:
+            case BC_JZ_GT_K:
+            case BC_JZ_GE_K:
+                if (sp >= 1) {
+                    v4d val = stack4[--sp];
+                    double k = bi->u.num;
+                    unsigned tmask = 0;
+                    if (bi->kind == BC_JZ_LT_K) {
+                        for (int l = 0; l < 4; l++) if (val[l] < k) tmask |= (1u << l);
+                    } else if (bi->kind == BC_JZ_LE_K) {
+                        for (int l = 0; l < 4; l++) if (val[l] <= k) tmask |= (1u << l);
+                    } else if (bi->kind == BC_JZ_GT_K) {
+                        for (int l = 0; l < 4; l++) if (val[l] > k) tmask |= (1u << l);
+                    } else {
+                        for (int l = 0; l < 4; l++) if (val[l] >= k) tmask |= (1u << l);
+                    }
+                    if (tmask == 0xFu) {
+                        /* all true */
+                    } else if (tmask == 0u) {
+                        pc = bi->aux;
+                    } else {
+                        int pcs[4];
+                        for (int l = 0; l < 4; l++) pcs[l] = (tmask & (1u << l)) ? pc : bi->aux;
+                        ps_prog_finish_lanes(prog, pcs, stack4, is_bool4, sp, out4, n_out);
+                        return;
+                    }
+                }
                 break;
             case BC_OP:
                 switch (bi->u.op) {
@@ -5294,8 +6588,16 @@ static void bp_func_eval4(const bp_ps_func *fn, const double in4[][4], int n_in,
     if (fn->kind == BP_FUNC_TYPE4 && fn->n_in <= 16 && fn->n_out <= 16) {
         int m = fn->n_in;
         int n = fn->n_out;
+        /* small functions (the common case) avoid the 16x4 stack frames entirely */
         double cin4[16][4];
+        double cin4s[4][4];
         double cout4[16][4];
+        double cout4s[4][4];
+        double *cp = (m <= 4) ? &cin4s[0][0] : &cin4[0][0];
+        double *op = (n <= 4) ? &cout4s[0][0] : &cout4[0][0];
+        (void)cin4; (void)cout4;
+        #define CIN4(i, l) (cp[(size_t)(i) * 4 + (l)])
+        #define COUT4(j, l) (op[(size_t)(j) * 4 + (l)])
         for (int i = 0; i < m; i++) {
             double d0 = fn->domain[2 * i];
             double d1 = fn->domain[2 * i + 1];
@@ -5303,22 +6605,24 @@ static void bp_func_eval4(const bp_ps_func *fn, const double in4[][4], int n_in,
             double hi = (d0 <= d1) ? d1 : d0;
             for (int l = 0; l < 4; l++) {
                 double v = (in4 && i < n_in) ? in4[i][l] : 0.0;
-                cin4[i][l] = bp_clampd(v, lo, hi);
+                CIN4(i, l) = bp_clampd(v, lo, hi);
             }
         }
-        ps_prog_exec4(fn->u.t4.prog, cin4, m, cout4, n);
+        ps_prog_exec4(fn->u.t4.prog, (const double (*)[4])cp, m, (double (*)[4])op, n);
         if (fn->range) {
             for (int j = 0; j < n; j++) {
                 double r0 = fn->range[2 * j];
                 double r1 = fn->range[2 * j + 1];
                 double lo = (r0 <= r1) ? r0 : r1;
                 double hi = (r0 <= r1) ? r1 : r0;
-                for (int l = 0; l < 4; l++) cout4[j][l] = bp_clampd(cout4[j][l], lo, hi);
+                for (int l = 0; l < 4; l++) COUT4(j, l) = bp_clampd(COUT4(j, l), lo, hi);
             }
         }
         int copy_n = (n < n_out) ? n : n_out;
-        for (int j = 0; j < copy_n; j++) memcpy(out4[j], cout4[j], 4 * sizeof(double));
+        for (int j = 0; j < copy_n; j++) memcpy(out4[j], &COUT4(j, 0), 4 * sizeof(double));
         for (int j = copy_n; j < n_out; j++) out4[j][0] = out4[j][1] = out4[j][2] = out4[j][3] = 0.0;
+        #undef CIN4
+        #undef COUT4
         return;
     }
 #endif

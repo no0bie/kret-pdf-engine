@@ -312,7 +312,8 @@ typedef uint64_t bp_xref_entry;
 typedef enum bp_crypt_alg {
     BP_CRYPT_ALG_NONE = 0,
     BP_CRYPT_ALG_RC4,
-    BP_CRYPT_ALG_AES128
+    BP_CRYPT_ALG_AES128,
+    BP_CRYPT_ALG_AES256
 } bp_crypt_alg;
 
 /* LRU ObjStm cache entry */
@@ -583,7 +584,7 @@ struct bp_doc {
      * /Encrypt value, or the indirect encryption dictionary object number. */
     bool encrypted;
     int encrypt_obj_num;
-    uint8_t encrypt_key[16];
+    uint8_t encrypt_key[32];
     int encrypt_key_len;
     bp_crypt_alg encrypt_stm_alg;
     bp_crypt_alg encrypt_str_alg;
@@ -645,6 +646,18 @@ static inline bool bp_val_is_name(const bp_val *v, const char *name) {
 
 static inline float bp_clampf(float x, float lo, float hi) {
     return x < lo ? lo : (x > hi ? hi : x);
+}
+
+/* Inline 16-bit popcount: avoids libgcc __popcountdi2 call + register spills
+ * on baseline x86-64 SSE2 targets compiled without -mpopcnt. */
+static inline int bp_popcnt16(unsigned x) {
+#if defined(__POPCNT__) || defined(__AVX2__) || defined(__aarch64__) || defined(__ARM_NEON)
+    return __builtin_popcount(x);
+#else
+    x -= (x >> 1) & 0x5555u;
+    x = (x & 0x3333u) + ((x >> 2) & 0x3333u);
+    return (int)(((x + (x >> 4)) & 0x0F0Fu) * 0x0101u >> 8);
+#endif
 }
 
 static inline uint8_t bp_f32_to_u8(float x) {
@@ -870,6 +883,10 @@ void bp_composite_surface_affine_aa(bp_surface *dst, const bp_surface *src,
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+void bp_rast_fill_path_clipped(const bp_path *path, bp_mat ctm, bool even_odd,
+                               float r, float g, float b, float a, bp_blend_mode bm,
+                               const uint8_t *clip_mask, int clip_y0, int clip_y1,
+                               bp_surface *surf, int num_threads);
 typedef struct { int lo, hi; } bp_clip_row;
 bool bp_clip_shrink(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask,
                     bp_surface *surf, bp_clip_row *rows, const uint8_t *previous,
@@ -883,10 +900,28 @@ bool bp_clip_aa_shrink_rows(const bp_path *path, bp_mat ctm, bool even_odd,
                             bp_surface *surf, bp_clip_aa *aa, uint8_t *mask,
                             bp_clip_row *rows, const uint8_t *previous,
                             int *act_y0, int *act_y1, bool *aa_ok);
+typedef struct bp_clip_batch_item {
+    bp_path path;
+    bp_mat ctm;
+    bool even_odd;
+    bool have_color;
+    uint8_t prev_color[4];
+    float prev_color_f[3];
+    int raw_cn;
+    double raw_mx, raw_my, raw_flat;
+    double raw_c[32][6];
+} bp_clip_batch_item;
+bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
+                             bp_surface *surf, bp_clip_aa *aa, uint8_t *mask,
+                             bp_clip_row *rows, int *act_y0, int *act_y1,
+                             int num_threads, bool *aa_ok);
 void bp_clip_aa_set_color(bp_clip_aa *aa, const float color[3]);
+bool bp_clip_aa_get_color(const bp_clip_aa *aa, float color[3]);
 void bp_clip_aa_finish(bp_clip_aa *aa, bp_surface *surf);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h);
+void bp_rast_clip_path_mt(const bp_path *path, bp_mat ctm, bool even_odd,
+                          uint8_t *clip_mask, int w, int h, int num_threads);
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase,

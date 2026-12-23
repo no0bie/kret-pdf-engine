@@ -4,7 +4,7 @@
 static void ps_int_run_compile(bp_ps_prog *p) {
     if (p->code_len < 128) return;
     enum { X=-1, Y=-2, IX=-3, IY=-4, SQUARE=-5, OFFSET=-6, SUM=-7, LINEAR=-8 };
-    int st[16]={X,Y}, sp=2, bias=-1, start=0, count=0, div=0, resume=0;
+    int st[16]={X,Y}, sp=2, bias=-1, start=0, count=0, cap=0, div=0, resume=0;
     /* ac/bc carry the multiplier and bias attached to OFFSET and SUM values:
      * ac = -1 means the product is b*b (quadratic), ac >= 0 is the constant
      * multiplier of a linear step a + ac*b + bc. */
@@ -91,10 +91,16 @@ static void ps_int_run_compile(bp_ps_prog *p) {
             if (sp!=3 || st[0]!=IY || b!=SUM || a<18 || a>32768+16 || (div && div!=a-16)) goto done;
             int dd=a-16, k=ac[1], c2=bc[1];
             if ((k!=-1 && (k<0 || k>=dd)) || c2<0 || c2>=dd) goto done;
-            if (!values) {
-                values=malloc((size_t)p->code_len*sizeof(int));
-                coefs=malloc((size_t)p->code_len*sizeof(int));
-                if (!values || !coefs) { free(values); free(coefs); return; }
+            if (count >= cap) {
+                int new_cap = cap ? (cap * 2) : (p->code_len / 6 + 64);
+                if (new_cap < count + 1) new_cap = count + 64;
+                int *nv = (int *)realloc(values, (size_t)new_cap * sizeof(int));
+                if (!nv) { free(values); free(coefs); return; }
+                values = nv;
+                int *nc = (int *)realloc(coefs, (size_t)new_cap * sizeof(int));
+                if (!nc) { free(values); free(coefs); return; }
+                coefs = nc;
+                cap = new_cap;
             }
             div=dd; values[count]=c2; coefs[count]=k; count++; resume=start=i+1;
             bias=-1; sp=2; st[0]=IX; st[1]=IY;
@@ -114,4 +120,16 @@ done:
     for (int i=1;i<count;i++) { if(values[i]<bmin) bmin=values[i]; if(values[i]>bmax) bmax=values[i]; }
     for (int i=0;i<count;i++) if (coefs[i]>=0) lin=1;
     p->steps_bmin=bmin; p->steps_bmax=bmax; p->has_linear=lin;
+    if (!lin && div >= 2 && div <= 8100) {
+        float *bf = (float *)malloc((size_t)count * sizeof(float));
+        if (bf) {
+            int half_d = div >> 1;
+            for (int i = 0; i < count; i++) {
+                int bv = values[i];
+                if (bv > half_d) bv -= div;
+                bf[i] = (float)bv;
+            }
+            p->bias_f = bf;
+        }
+    }
 }

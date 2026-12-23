@@ -77,6 +77,9 @@ static void psf_build(bp_ps_prog *prog, psf_plan *pl) {
             if (k == BC_JZ || k == BC_JMP) {
                 int t = prog->code[i].u.target;
                 if (t <= i || t < start || t > end) return;
+            } else if (k >= BC_JZ_LT_K && k <= BC_JZ_GE_K) {
+                int t = prog->code[i].aux;
+                if (t <= i || t < start || t > end) return;
             }
         }
         if (nseg + 2 > PSF_MAXSEG) return;

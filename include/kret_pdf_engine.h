@@ -64,8 +64,9 @@ const char *bp_version(void);
  * "password".
  *
  * The _password variants authorize Standard security handler documents
- * (revision 2 RC4-40 /V 1, revision 3 RC4-128 and revision 4 RC4-128/AES-128
- * crypt filters) using the caller-supplied password. NULL or "" means the
+ * (revision 2 RC4-40 /V 1, revision 3 RC4-128, revision 4 RC4-128/AES-128,
+ * and revision 5/6 AES-256 /V 5 AESV3 crypt filters) using the caller-supplied
+ * password. NULL or "" means the
  * empty password. A valid user or owner password opens the document; a
  * missing, incorrect or unsupported password returns NULL, fills err_buf when
  * err_buf/err_cap are non-NULL/nonzero (the message mentions "password" and

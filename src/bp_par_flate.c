@@ -22,6 +22,8 @@
 
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -428,9 +430,28 @@ static void pf_init_fixed_trees(void) {
     pf_pack_lit_pairs(pf_fixed_huff_lit2.ltab);
 }
 
-static int pf_parse_dynamic_trees(const uint8_t *buf, size_t buf_len,
-                                  size_t *bit_pos, size_t bit_limit,
-                                  pf_huff_pair *hp) {
+static bool pf_huff_lens_valid(const uint8_t *lens, int num_syms, int mode) {
+    uint16_t bl_count[16] = {0};
+    for (int i = 0; i < num_syms; i++) {
+        if (lens[i] > 15u) return false;
+        bl_count[lens[i]]++;
+    }
+    bl_count[0] = 0;
+    int left = 1, max_len = 0, non_zero = 0;
+    for (int l = 1; l <= 15; l++) {
+        if (bl_count[l] > 0) max_len = l;
+        non_zero += bl_count[l];
+        left = (left << 1) - bl_count[l];
+        if (left < 0) return false;
+    }
+    if (mode == 1)
+        return non_zero == 0 || (non_zero == 1 && max_len == 1) || left == 0;
+    return non_zero > 0 && (left == 0 || (non_zero == 1 && max_len == 1));
+}
+
+static int pf_parse_dynamic_trees_ex(const uint8_t *buf, size_t buf_len,
+                                     size_t *bit_pos, size_t bit_limit,
+                                     pf_huff_pair *hp, bool build_tables) {
     if (*bit_pos + 14u > bit_limit) return -1;
     uint64_t hdr = pf_peek57(buf, buf_len, *bit_pos);
     *bit_pos += 14u;
@@ -544,11 +565,24 @@ slow_cl_loop:
     }
 
     if (lens[256] == 0) return -1;
+    if (!build_tables) {
+        /* A candidate header is only worth a full decode when both trees pass
+         * the same completeness rules that pf_huff_build_common enforces. */
+        if (!pf_huff_lens_valid(lens, hlit, 2)) return -1;
+        if (!pf_huff_lens_valid(lens + hlit, hdist, 1)) return -1;
+        return 0;
+    }
     if (pf_huff_build_common(hp->ltab, PF_LIT_MAX, PF_LIT_BITS,
                              lens, hlit, 2, false, &hp->lit_nz) != 0) return -1;
     if (pf_huff_build_common(hp->dtab, PF_DIST_MAX, PF_DIST_BITS,
                              lens + hlit, hdist, 1, true, &hp->dist_nz) != 0) return -1;
     return 0;
+}
+
+static int pf_parse_dynamic_trees(const uint8_t *buf, size_t buf_len,
+                                  size_t *bit_pos, size_t bit_limit,
+                                  pf_huff_pair *hp) {
+    return pf_parse_dynamic_trees_ex(buf, buf_len, bit_pos, bit_limit, hp, true);
 }
 
 /* ==================== RFC 1951 Block Finder ==================== */
@@ -767,10 +801,15 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                 if (PF_UNLIKELY((acc & 2047u) == 128u)) {
                     uint32_t hlit_raw  = (uint32_t)((w >> 3) & 31u);
                     uint32_t hdist_raw = (uint32_t)((w >> 8) & 31u);
-                    if (hlit_raw <= 29u && hdist_raw <= 29u &&
-                        pf_verify_block(buf, buf_len, b + sh, bit_limit, 2, 4096u, hp_tmp)) {
-                        *found_bit = b + sh;
-                        return true;
+                    if (hlit_raw <= 29u && hdist_raw <= 29u) {
+                        size_t tp = b + sh + 3u;
+                        if (pf_parse_dynamic_trees_ex(buf, buf_len, &tp, bit_limit,
+                                                      hp_tmp, false) == 0 &&
+                            pf_verify_block(buf, buf_len, b + sh, bit_limit, 2,
+                                            4096u, hp_tmp)) {
+                            *found_bit = b + sh;
+                            return true;
+                        }
                     }
                 }
             }
@@ -1187,7 +1226,11 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+        static const uint32_t pf_bmask[16] = {
+            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
+            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
+        };
+        mlen += (uint32_t)(bb >> llen) & pf_bmask[lex & 15u];
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1215,10 +1258,143 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+        static const uint32_t pf_dmask[16] = {
+            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
+            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
+        };
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & pf_dmask[dex & 15u]);
 #endif
 
         const uint8_t *src_p = out_p - dist;
+#if defined(__AVX2__)
+        if (PF_LIKELY(dist >= 32u)) {
+            _mm256_storeu_si256((__m256i *)out_p, _mm256_loadu_si256((const __m256i *)src_p));
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do {
+                    _mm256_storeu_si256((__m256i *)(out_p + k), _mm256_loadu_si256((const __m256i *)(src_p + k)));
+                    k += 32u;
+                } while (k < mlen);
+            }
+        } else if (dist >= 16u) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            __m256i v = _mm256_set1_epi8((char)src_p[0]);
+            _mm256_storeu_si256((__m256i *)out_p, v);
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do {
+                    _mm256_storeu_si256((__m256i *)(out_p + k), v);
+                    k += 32u;
+                } while (k < mlen);
+            }
+        } else {
+            static const uint8_t repeat[16][16] = {
+#define PF_REP(i) (16-(i)), (16-(i)+1%(i)), (16-(i)+2%(i)), (16-(i)+3%(i)), \
+                  (16-(i)+4%(i)), (16-(i)+5%(i)), (16-(i)+6%(i)), (16-(i)+7%(i)), \
+                  (16-(i)+8%(i)), (16-(i)+9%(i)), (16-(i)+10%(i)), (16-(i)+11%(i)), \
+                  (16-(i)+12%(i)), (16-(i)+13%(i)), (16-(i)+14%(i)), (16-(i)+15%(i))
+                {0}, {PF_REP(1)}, {PF_REP(2)}, {PF_REP(3)}, {PF_REP(4)}, {PF_REP(5)},
+                {PF_REP(6)}, {PF_REP(7)}, {PF_REP(8)}, {PF_REP(9)}, {PF_REP(10)},
+                {PF_REP(11)}, {PF_REP(12)}, {PF_REP(13)}, {PF_REP(14)}, {PF_REP(15)}
+#undef PF_REP
+            };
+            static const uint8_t step_tbl[16] = {
+                0, 16, 16, 15, 16, 15, 12, 14, 16, 9, 10, 11, 12, 13, 14, 15
+            };
+            __m128i mask = _mm_loadu_si128((const __m128i *)repeat[dist]);
+            __m128i word = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(out_p - 16)), mask);
+            uint32_t step = step_tbl[dist];
+            uint32_t k = 0;
+            do {
+                _mm_storeu_si128((__m128i *)(out_p + k), word);
+                k += step;
+            } while (k < mlen);
+        }
+#elif defined(__SSE2__)
+        if (PF_LIKELY(dist >= 32u)) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            _mm_storeu_si128((__m128i *)(out_p + 16), _mm_loadu_si128((const __m128i *)(src_p + 16)));
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    _mm_storeu_si128((__m128i *)(out_p + k + 16), _mm_loadu_si128((const __m128i *)(src_p + k + 16)));
+                    k += 32u;
+                } while (k < mlen);
+            }
+        } else if (dist >= 16u) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            __m128i v = _mm_set1_epi8((char)src_p[0]);
+            _mm_storeu_si128((__m128i *)out_p, v);
+            _mm_storeu_si128((__m128i *)(out_p + 16), v);
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), v);
+                    _mm_storeu_si128((__m128i *)(out_p + k + 16), v);
+                    k += 32u;
+                } while (k < mlen);
+            }
+        } else if (dist == 3u) {
+            char v0 = (char)src_p[0], v1 = (char)src_p[1], v2 = (char)src_p[2];
+            __m128i w = _mm_setr_epi8(v0, v1, v2, v0, v1, v2, v0, v1, v2, v0, v1, v2, v0, v1, v2, v0);
+            uint32_t k = 0;
+            do {
+                _mm_storeu_si128((__m128i *)(out_p + k), w);
+                k += 15u;
+            } while (k < mlen);
+        } else if (dist >= 8u) {
+            uint64_t w;
+            memcpy(&w, src_p, 8u); memcpy(out_p, &w, 8u);
+            if (mlen > 8u) {
+                uint32_t k = 8u;
+                do { memcpy(&w, src_p + k, 8u); memcpy(out_p + k, &w, 8u); k += 8u; } while (k < mlen);
+            }
+        } else {
+            for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
+        }
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+        {
+            static const uint8_t pfn_rep[16][16] = {
+#define PF_REP(i) (16-(i)), (16-(i)+1%(i)), (16-(i)+2%(i)), (16-(i)+3%(i)), \
+                  (16-(i)+4%(i)), (16-(i)+5%(i)), (16-(i)+6%(i)), (16-(i)+7%(i)), \
+                  (16-(i)+8%(i)), (16-(i)+9%(i)), (16-(i)+10%(i)), (16-(i)+11%(i)), \
+                  (16-(i)+12%(i)), (16-(i)+13%(i)), (16-(i)+14%(i)), (16-(i)+15%(i))
+                {PF_REP(1)}, {PF_REP(2)}, {PF_REP(3)}, {PF_REP(4)}, {PF_REP(5)},
+                {PF_REP(6)}, {PF_REP(7)}, {PF_REP(8)}, {PF_REP(9)}, {PF_REP(10)},
+                {PF_REP(11)}, {PF_REP(12)}, {PF_REP(13)}, {PF_REP(14)}, {PF_REP(15)}
+#undef PF_REP
+            };
+            if (dist < 16u) {
+                uint8x16_t pmask = vld1q_u8(pfn_rep[dist - 1u]);
+                uint8x16_t word = vqtbl1q_u8(vld1q_u8(out_p - 16), pmask);
+                uint32_t step = 16u - (16u % dist);
+                for (uint32_t k = 0; k < mlen; k += step) vst1q_u8(out_p + k, word);
+            } else {
+                uint32_t k = 0;
+                do {
+                    vst1q_u8(out_p + k, vld1q_u8(src_p + k));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        }
+#else
         if (PF_LIKELY(dist >= 32u)) {
             memcpy(out_p, src_p, 32u);
             if (PF_UNLIKELY(mlen > 32u)) {
@@ -1252,11 +1428,15 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
                 memcpy(out_p + k + 16u, &p2, 8u);
                 k += 24u;
             } while (k < mlen);
+        } else if (dist >= 4u) {
+            uint32_t k = 0;
+            do { memcpy(out_p + k, src_p + k, 4u); k += 4u; } while (k < mlen);
         } else if (dist == 1u) {
             memset(out_p, src_p[0], mlen);
         } else {
             for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
         }
+#endif
         out_p += mlen;
     }
     *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
@@ -1365,7 +1545,11 @@ static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+        static const uint32_t pf_bmask[16] = {
+            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
+            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
+        };
+        mlen += (uint32_t)(bb >> llen) & pf_bmask[lex & 15u];
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1393,7 +1577,11 @@ static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+        static const uint32_t pf_dmask[16] = {
+            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
+            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
+        };
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & pf_dmask[dex & 15u]);
 #endif
 
         if (PF_UNLIKELY(dist > (size_t)(out_p - dst_base))) return -1;
@@ -1535,7 +1723,11 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+        static const uint32_t pf_bmask[16] = {
+            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
+            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
+        };
+        mlen += (uint32_t)(bb >> llen) & pf_bmask[lex & 15u];
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1565,10 +1757,122 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+        static const uint32_t pf_dmask[16] = {
+            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
+            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
+        };
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & pf_dmask[dex & 15u]);
 #endif
 
         const uint16_t *src_p = out_p - dist;
+#if defined(__AVX2__)
+        if (PF_LIKELY(dist >= 16u)) {
+            _mm256_storeu_si256((__m256i *)out_p, _mm256_loadu_si256((const __m256i *)src_p));
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    _mm256_storeu_si256((__m256i *)(out_p + k), _mm256_loadu_si256((const __m256i *)(src_p + k)));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else if (dist >= 8u) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            __m256i v = _mm256_set1_epi16((short)src_p[0]);
+            _mm256_storeu_si256((__m256i *)out_p, v);
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    _mm256_storeu_si256((__m256i *)(out_p + k), v);
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else {
+#define PF_PAIR(d,k) (16-2*(d)+2*((k)%(d))), (17-2*(d)+2*((k)%(d)))
+#define PF_ROW(d) { PF_PAIR(d,0), PF_PAIR(d,1), PF_PAIR(d,2), PF_PAIR(d,3), \
+                    PF_PAIR(d,4), PF_PAIR(d,5), PF_PAIR(d,6), PF_PAIR(d,7) }
+            static const uint8_t masks[8][16] = {
+                {0}, PF_ROW(1), PF_ROW(2), PF_ROW(3), PF_ROW(4),
+                PF_ROW(5), PF_ROW(6), PF_ROW(7)
+            };
+            static const uint8_t step_tbl[8] = { 0, 8, 8, 6, 8, 5, 6, 7 };
+#undef PF_ROW
+#undef PF_PAIR
+            __m128i mask = _mm_loadu_si128((const __m128i *)masks[dist]);
+            __m128i word = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(out_p - 8)), mask);
+            uint32_t step = step_tbl[dist];
+            uint32_t k = 0;
+            do {
+                _mm_storeu_si128((__m128i *)(out_p + k), word);
+                k += step;
+            } while (k < mlen);
+        }
+#elif defined(__SSE2__)
+        if (PF_LIKELY(dist >= 8u)) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            __m128i v = _mm_set1_epi16((short)src_p[0]);
+            _mm_storeu_si128((__m128i *)out_p, v);
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), v);
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 3u) {
+            uint16_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];
+            __m128i w = _mm_setr_epi16((short)v0, (short)v1, (short)v2, (short)v0,
+                                       (short)v1, (short)v2, (short)v0, (short)v1);
+            uint32_t k = 0;
+            do {
+                _mm_storeu_si128((__m128i *)(out_p + k), w);
+                k += 6u;
+            } while (k < mlen);
+        } else {
+            for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
+        }
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+        /* Same speculative semantics on NEON: a small distance repeats the
+         * last d 16-bit symbols through a byte-table lookup; larger ones copy
+         * through a register so overlapping forward copies stay exact. */
+#define PF_PAIR(d,k) (16-2*(d)+2*((k)%(d))), (17-2*(d)+2*((k)%(d)))
+#define PF_ROW(d) { PF_PAIR(d,0), PF_PAIR(d,1), PF_PAIR(d,2), PF_PAIR(d,3), \
+                    PF_PAIR(d,4), PF_PAIR(d,5), PF_PAIR(d,6), PF_PAIR(d,7) }
+        static const uint8_t pfn_masks[8][16] = {
+            PF_ROW(1), PF_ROW(2), PF_ROW(3), PF_ROW(4),
+            PF_ROW(5), PF_ROW(6), PF_ROW(7), PF_ROW(8)
+        };
+#undef PF_ROW
+#undef PF_PAIR
+        if (dist < 8u) {
+            uint8x16_t pmask = vld1q_u8(pfn_masks[dist - 1u]);
+            uint8x16_t hist = vld1q_u8((const uint8_t *)(out_p - 8));
+            uint16x8_t word = vreinterpretq_u16_u8(vqtbl1q_u8(hist, pmask));
+            uint32_t step = 8u - (8u % dist);
+            for (uint32_t k = 0; k < mlen; k += step) vst1q_u16(out_p + k, word);
+        } else {
+            uint32_t k = 0;
+            do {
+                vst1q_u16(out_p + k, vld1q_u16(src_p + k));
+                k += 8u;
+            } while (k < mlen);
+        }
+#else
         if (PF_LIKELY(dist >= 16u)) {
             memcpy(out_p, src_p, 32u);
             if (PF_UNLIKELY(mlen > 16u)) {
@@ -1611,6 +1915,7 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
         } else {
             for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
         }
+#endif
         out_p += mlen;
     }
     *in_pp = in_p; *out_pp = out_p; *bbp = bb; *cntp = (int)cnt;
@@ -2222,7 +2527,9 @@ typedef struct pf_pool {
     pthread_t      tids[PF_MAX_THREADS];
     uint8_t       *worker_rmap[PF_MAX_THREADS];
     uint8_t       *worker_slice[PF_MAX_THREADS];
-    pf_chunk_state chunks[PF_MAX_CHUNKS];
+    pf_chunk_state storage[PF_MAX_CHUNKS];
+    pf_chunk_state *chunks, *consume;
+    int consume_count;
 
     const uint8_t *wave_buf;
     size_t         wave_buf_len;
@@ -2418,6 +2725,16 @@ static PF_NOINLINE void pf_resolve_block16_pack64(uint8_t *dst, const uint16_t *
 }
 #endif
 
+static inline int pf_popcnt16(unsigned x) {
+#if defined(__POPCNT__) || defined(__AVX2__) || defined(__aarch64__) || defined(__ARM_NEON)
+    return __builtin_popcount(x);
+#else
+    x -= (x >> 1) & 0x5555u;
+    x = (x & 0x3333u) + ((x >> 2) & 0x3333u);
+    return (int)(((x + (x >> 4)) & 0x0F0Fu) * 0x0101u >> 8);
+#endif
+}
+
 static void pf_resolve_span_to(uint8_t *dst, const uint16_t *src, size_t n, const uint8_t *map) {
     size_t i = 0;
 #if defined(__AVX2__)
@@ -2468,6 +2785,45 @@ static void pf_resolve_span_to(uint8_t *dst, const uint16_t *src, size_t n, cons
             }
         }
     }
+#elif defined(__SSE2__)
+    {
+        for (; i + 16u <= n; i += 16u) {
+            __m128i v0 = _mm_loadu_si128((const __m128i *)(src + i));
+            __m128i v1 = _mm_loadu_si128((const __m128i *)(src + i + 8u));
+            __m128i vor = _mm_or_si128(v0, v1);
+            if (PF_LIKELY((_mm_movemask_epi8(vor) & 0xAAAA) == 0)) {
+                _mm_storeu_si128((__m128i *)(dst + i), _mm_packus_epi16(v0, v1));
+            } else {
+                uint32_t m0 = (uint32_t)_mm_movemask_epi8(v0) & 0xAAAAu;
+                uint32_t m1 = (uint32_t)_mm_movemask_epi8(v1) & 0xAAAAu;
+                if (pf_popcnt16(m0 | (m1 >> 1)) <= 5) {
+                    _mm_storeu_si128((__m128i *)(dst + i), _mm_packus_epi16(v0, v1));
+                    while (m0) {
+                        unsigned idx = (unsigned)__builtin_ctz(m0) >> 1;
+                        m0 &= m0 - 1u;
+                        dst[i + idx] = map[src[i + idx]];
+                    }
+                    while (m1) {
+                        unsigned idx = (unsigned)__builtin_ctz(m1) >> 1;
+                        m1 &= m1 - 1u;
+                        dst[i + 8u + idx] = map[src[i + 8u + idx]];
+                    }
+                } else {
+                    for (size_t q = 0; q < 16u; q += 8u) {
+                        uint64_t o = (uint64_t)map[src[i + q + 0u]]
+                                   | ((uint64_t)map[src[i + q + 1u]] << 8)
+                                   | ((uint64_t)map[src[i + q + 2u]] << 16)
+                                   | ((uint64_t)map[src[i + q + 3u]] << 24)
+                                   | ((uint64_t)map[src[i + q + 4u]] << 32)
+                                   | ((uint64_t)map[src[i + q + 5u]] << 40)
+                                   | ((uint64_t)map[src[i + q + 6u]] << 48)
+                                   | ((uint64_t)map[src[i + q + 7u]] << 56);
+                        memcpy(dst + i + q, &o, 8u);
+                    }
+                }
+            }
+        }
+    }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
     {
         const uint16x8_t hi_mask = vdupq_n_u16(0x8000u);
@@ -2508,7 +2864,7 @@ static void pf_resolve_span_to(uint8_t *dst, const uint16_t *src, size_t n, cons
 }
 
 static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
-    pf_chunk_state *c = &pool->chunks[k];
+    pf_chunk_state *c = &pool->consume[k];
     if (c->absorbed || c->out_len == 0) return;
 
     const uint8_t *final_ptr = NULL;
@@ -2596,7 +2952,7 @@ static void pf_run_consume_task(pf_pool *pool, int t) {
     if (pool->work_steal) {
         for (;;) {
             int k = atomic_fetch_add_explicit(&pool->next_cons, 1, memory_order_relaxed);
-            if (k >= pool->k_act) break;
+            if (k >= pool->consume_count) break;
             pf_consume_one_chunk(pool, t, k);
         }
     } else {
@@ -2632,6 +2988,7 @@ static void *pf_worker_main(void *arg) {
         if (t < t_act) {
             if (ph == PF_PHASE_DECODE) {
                 pf_run_decode_task(pool, t);
+                if (pool->consume_count) pf_run_consume_task(pool, t);
             } else if (ph == PF_PHASE_CONSUME) {
                 pf_run_consume_task(pool, t);
             }
@@ -2658,6 +3015,7 @@ static void pf_dispatch_phase(pf_pool *pool, pf_phase ph) {
 
     if (ph == PF_PHASE_DECODE) {
         pf_run_decode_task(pool, 0);
+        if (pool->consume_count) pf_run_consume_task(pool, 0);
     } else if (ph == PF_PHASE_CONSUME) {
         pf_run_consume_task(pool, 0);
     }
@@ -2706,8 +3064,19 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     if (!pool) return -1;
 
     bool use_ws = opts->work_steal && (nthreads >= 4);
-    int n_chunks = use_ws ? (nthreads + nthreads / 2) : nthreads;
-    if (n_chunks > PF_MAX_CHUNKS) n_chunks = PF_MAX_CHUNKS;
+    /* Four chunks per thread (capped at two banks): the chasing decoder runs
+     * at the same per-byte speed as the speculative decoder, so every chunk
+     * gets equal compressed size (thread 0 included); more small work units
+     * shorten the tail wait at each wave barrier. */
+    int n_chunks = use_ws ? (nthreads * 4) : nthreads;
+    if (n_chunks > PF_MAX_CHUNKS / 2) n_chunks = PF_MAX_CHUNKS / 2;
+    /* Two disjoint banks for large streamed images. The worker that finishes
+     * decoding first can process the previous bank with its own scratch. */
+    bool pipeline = use_ws && opts->stream_slice_align && !opts->pass_chunk_idx &&
+                    chunk_comp >= 1024u * 1024u && n_chunks <= PF_MAX_CHUNKS / 2;
+    /* Share the configured compressed chunk budget between the banks. */
+    if (pipeline) chunk_comp /= 2;
+    pool->chunks = pool->storage;
 
     pool->num_threads = nthreads;
     pool->work_steal = use_ws;
@@ -2732,6 +3101,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     for (int k = 0; k < n_chunks; k++) {
         pool->chunks[k].thread_idx = k;
+        if (pipeline) pool->storage[n_chunks + k].thread_idx = k;
     }
     for (int t = 0; t < nthreads; t++) {
         uint8_t *rmap = (uint8_t *)malloc(65536u + 4u);
@@ -2756,9 +3126,10 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     /* 64 KB sub-chunks keep the per-wave decode/scan buffers cache-friendly
      * and lower peak RSS without changing the parallel schedule. */
     if (sub_chunk < 64u * 1024u) sub_chunk = 64u * 1024u;
-    /* Thread 0 decodes the leading segment before the first boundary is known;
-     * 1.25x keeps it level with the other workers instead of being the straggler. */
-    size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 4u);
+    /* Thread 0 decodes the wave's first chunk from a real dictionary with the
+     * same u8 decoder kernel at the same speed as the speculative chunks, so
+     * it gets the same compressed size as every other chunk. */
+    size_t t0_chunk = use_ws ? sub_chunk : (sub_chunk + sub_chunk / 4u);
     size_t wave_comp_bytes = t0_chunk + (size_t)(n_chunks - 1) * sub_chunk;
     size_t wave_in_cap = wave_comp_bytes + PF_TAIL_BYTES + 256u * 1024u;
 
@@ -2947,6 +3318,14 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         atomic_store_explicit(&pool->next_dec, 1, memory_order_relaxed);
         if (pool->t_act > 1) pool->wave_bar_target = pool->bar_gen + 1u;
         pf_dispatch_phase(pool, PF_PHASE_DECODE);
+        /* Workers have joined. Only the previous wave is visible to the
+         * consumer; global_out still describes that wave, not the new one. */
+        if (pool->consume_count) {
+            if (pool->consume_err) { final_rc = -1; break; }
+            int rc = opts->on_wave ? opts->on_wave(global_out, opts->ctx) : 0;
+            if (rc) { final_rc = rc == 2 ? 0 : -1; break; }
+            pool->consume_count = 0;
+        }
 
         size_t cur_expected_bit = start_rel_bit;
         bool wave_stream_end = false;
@@ -3042,31 +3421,29 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
         if (final_rc != 0) break;
 
+        pool->consume = pool->chunks;
+        pool->consume_count = k_act;
         pool->consume_err = 0;
         atomic_store_explicit(&pool->next_cons, 0, memory_order_relaxed);
-        pf_dispatch_phase(pool, PF_PHASE_CONSUME);
-        if (pool->consume_err != 0) {
-            final_rc = -1;
-            break;
-        }
-
-        if (opts->on_wave) {
-            int wrc = opts->on_wave(global_out, opts->ctx);
-            if (wrc == 2) {
-                final_rc = 0;
-                break;
-            }
-            if (wrc != 0) {
-                final_rc = -1;
-                break;
-            }
+        /* Never queue the last or a partial wave: drain it synchronously.
+         * The dictionary above was copied before either bank can be reused. */
+        if (pipeline && !wave_stream_end && k_act == n_chunks &&
+            rem_bytes > 2 * wave_comp_bytes + PF_TAIL_BYTES) {
+            pool->chunks = pool->chunks == pool->storage ? pool->storage + n_chunks : pool->storage;
+        } else {
+            pf_dispatch_phase(pool, PF_PHASE_CONSUME);
+            pool->consume_count = 0;
+            if (pool->consume_err) { final_rc = -1; break; }
+            int rc = opts->on_wave ? opts->on_wave(global_out, opts->ctx) : 0;
+            if (rc) { final_rc = rc == 2 ? 0 : -1; break; }
         }
 
         size_t keep_out = chunk_comp * 16u;
         if (keep_out < 1u * 1024u * 1024u) keep_out = 1u * 1024u * 1024u;
         if (keep_out > 12u * 1024u * 1024u) keep_out = 12u * 1024u * 1024u;
         size_t keep_spec = keep_out / 2u;
-        for (int k = 0; k < k_act; k++) {
+        /* Trim the idle bank only, never the queued output. */
+        for (int k = 0; k < n_chunks; k++) {
             pf_chunk_state *c = &pool->chunks[k];
             if (c->out_cap > keep_out * 2u) {
                 uint8_t *shrunk = (uint8_t *)realloc(c->out_raw, PF_WIN_SIZE + keep_out + 32u);
@@ -3119,9 +3496,9 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         pthread_join(pool->tids[t], NULL);
     }
 
-    for (int k = 0; k < n_chunks; k++) {
-        free(pool->chunks[k].spec_raw);
-        free(pool->chunks[k].out_raw);
+    for (int k = 0; k < (pipeline ? 2 * n_chunks : n_chunks); k++) {
+        free(pool->storage[k].spec_raw);
+        free(pool->storage[k].out_raw);
     }
     for (int t = 0; t < nthreads; t++) {
         free(pool->worker_rmap[t]);

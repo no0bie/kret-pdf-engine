@@ -118,6 +118,14 @@ typedef struct bp_func_cache_slot {
 typedef struct bp_func_cache {
     bp_func_cache_slot slots[BP_FUNC_CACHE_SLOTS];
     int next_evict;
+    /* 1-entry soft-mask luminance cache so repeated fills/strokes/text under
+     * the same active /SMask reuse the rendered luminance plane instead of
+     * re-rendering and re-allocating w*h*4 bytes per drawing op. */
+    const bp_val *smask_key;
+    bp_mat smask_ctm;
+    int smask_w;
+    int smask_h;
+    float *smask_lum;
 } bp_func_cache;
 
 static bp_ps_func *bp_func_cache_get(bp_func_cache *fc, bp_doc *doc, bp_arena *arena, bp_val *fn_val) {
@@ -143,6 +151,11 @@ static void bp_func_cache_destroy(bp_func_cache *fc) {
             fc->slots[i].key = NULL;
         }
     }
+    free(fc->smask_lum);
+    fc->smask_lum = NULL;
+    fc->smask_key = NULL;
+    fc->smask_w = 0;
+    fc->smask_h = 0;
 }
 
 /* ==================== Resource Lookup Cache ==================== */
@@ -380,6 +393,8 @@ typedef struct bp_gstate {
 
     uint8_t *clip_mask;
     bool clip_owned;
+    bool clip_has_bbox;
+    int clip_x0, clip_y0, clip_x1, clip_y1;
 
     /* Text clipping (rendering modes 4-7): glyph outlines shown in the current
      * text object, accumulated in device space and intersected with clip_mask at
@@ -1828,6 +1843,27 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             lum[i] *= (float)clip_mask[i] * (1.0f / 255.0f);
         }
     }
+    return lum;
+}
+
+static const float *bp_get_smask_lum_cached(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                            const bp_val *smask_dict, const bp_val *parent_res,
+                                            bp_mat smask_ctm, int w, int h, int num_threads, int depth) {
+    if (!smask_dict || !fc) return NULL;
+    if (fc->smask_lum && fc->smask_key == smask_dict &&
+        fc->smask_w == w && fc->smask_h == h &&
+        memcmp(&fc->smask_ctm, &smask_ctm, sizeof(bp_mat)) == 0) {
+        return fc->smask_lum;
+    }
+    float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, parent_res,
+                                     smask_ctm, NULL, w, h, num_threads, depth);
+    if (!lum) return NULL;
+    free(fc->smask_lum);
+    fc->smask_lum = lum;
+    fc->smask_key = smask_dict;
+    fc->smask_ctm = smask_ctm;
+    fc->smask_w = w;
+    fc->smask_h = h;
     return lum;
 }
 
@@ -3451,7 +3487,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
             if (!pat_clip) return;
             if (gs->clip_mask) memcpy(pat_clip, gs->clip_mask, npx);
             else memset(pat_clip, 255, npx);
-            bp_rast_clip_path(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h);
+            bp_rast_clip_path_mt(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h, num_threads);
             eff_clip = pat_clip;
         }
 
@@ -3508,19 +3544,62 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         return;
     }
 
+    if (gs->clip_has_bbox) {
+        if (gs->clip_x0 >= gs->clip_x1 || gs->clip_y0 >= gs->clip_y1) return;
+        if (!gs->smask_dict && path->pt_len > 0 && path->pt_len <= 256) {
+            double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+            for (int i = 0; i < path->pt_len; i++) {
+                double dx, dy;
+                bp_mat_apply(gs->ctm, path->pts[i].x, path->pts[i].y, &dx, &dy);
+                if (dx < minx) minx = dx;
+                if (dx > maxx) maxx = dx;
+                if (dy < miny) miny = dy;
+                if (dy > maxy) maxy = dy;
+            }
+            if (maxx < (double)gs->clip_x0 || minx > (double)gs->clip_x1 ||
+                maxy < (double)gs->clip_y0 || miny > (double)gs->clip_y1) {
+                return;
+            }
+        }
+    }
     if (gs->smask_dict != NULL) {
-        size_t npx = (size_t)surf->w * (size_t)surf->h;
-        uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
+        int bx0 = 0, by0 = 0, bx1 = surf->w, by1 = surf->h;
+        if (!gs->clip_mask && path->pt_len > 0) {
+            double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+            for (int i = 0; i < path->pt_len; i++) {
+                double dx, dy;
+                bp_mat_apply(gs->ctm, path->pts[i].x, path->pts[i].y, &dx, &dy);
+                if (dx < minx) minx = dx;
+                if (dx > maxx) maxx = dx;
+                if (dy < miny) miny = dy;
+                if (dy > maxy) maxy = dy;
+            }
+            bx0 = (int)floor(minx) - 1; if (bx0 < 0) bx0 = 0;
+            by0 = (int)floor(miny) - 1; if (by0 < 0) by0 = 0;
+            bx1 = (int)ceil(maxx) + 1;  if (bx1 > surf->w) bx1 = surf->w;
+            by1 = (int)ceil(maxy) + 1;  if (by1 > surf->h) by1 = surf->h;
+            if (bx0 >= bx1 || by0 >= by1) return;
+        }
+        int tw = bx1 - bx0, th = by1 - by0;
+        size_t npx = (size_t)tw * (size_t)th;
+        bp_scratch_buf sbuf;
+        uint8_t *srgba = bp_scratch_calloc(npx * 4u, &sbuf);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
-        bp_rast_fill_path(path, gs->ctm, even_odd,
+        bp_surface ts = {tw, th, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+        bp_mat sub_ctm = gs->ctm;
+        sub_ctm.e -= (double)bx0;
+        sub_ctm.f -= (double)by0;
+        bp_rast_fill_path(path, sub_ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
                           BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
-        float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                         gs->smask_ctm, NULL, surf->w, surf->h, num_threads, depth);
-        bp_composite_surface(surf, &ts, lum, gs->fill_alpha, gs->bm, num_threads);
-        free(lum);
-        free(srgba);
+        const float *lum = bp_get_smask_lum_cached(doc, arena, fc, gs->smask_dict, resources,
+                                                   gs->smask_ctm, surf->w, surf->h, num_threads, depth);
+        bp_composite_surface_offset(surf, &ts, bx0, by0, lum, gs->fill_alpha, gs->bm, num_threads);
+        bp_scratch_free(&sbuf);
+    } else if (gs->clip_has_bbox) {
+        bp_rast_fill_path_clipped(path, gs->ctm, even_odd,
+                                  gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
+                                  gs->bm, gs->clip_mask, gs->clip_y0, gs->clip_y1, surf, num_threads);
     } else {
         bp_rast_fill_path(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
@@ -3532,22 +3611,65 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                             const bp_val *resources, const bp_gstate *gs, const bp_path *path,
                             bp_surface *surf, int num_threads, int depth) {
     if (path->pt_len <= 0) return;
+    if (gs->clip_has_bbox) {
+        if (gs->clip_x0 >= gs->clip_x1 || gs->clip_y0 >= gs->clip_y1) return;
+        if (!gs->smask_dict && path->pt_len <= 256) {
+            double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+            for (int i = 0; i < path->pt_len; i++) {
+                double dx, dy;
+                bp_mat_apply(gs->ctm, path->pts[i].x, path->pts[i].y, &dx, &dy);
+                if (dx < minx) minx = dx;
+                if (dx > maxx) maxx = dx;
+                if (dy < miny) miny = dy;
+                if (dy > maxy) maxy = dy;
+            }
+            double sc = bp_mat_scale(gs->ctm);
+            double pad = 0.5 * gs->line_width * sc * (gs->line_join == 0 ? fmax(gs->miter_limit, 1.0) : 1.5) + 2.0;
+            if (maxx + pad < (double)gs->clip_x0 || minx - pad > (double)gs->clip_x1 ||
+                maxy + pad < (double)gs->clip_y0 || miny - pad > (double)gs->clip_y1) {
+                return;
+            }
+        }
+    }
     bp_surface_ensure_bg(surf);
     if (gs->smask_dict != NULL) {
-        size_t npx = (size_t)surf->w * (size_t)surf->h;
-        uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
+        int bx0 = 0, by0 = 0, bx1 = surf->w, by1 = surf->h;
+        if (!gs->clip_mask && path->pt_len > 0) {
+            double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+            for (int i = 0; i < path->pt_len; i++) {
+                double dx, dy;
+                bp_mat_apply(gs->ctm, path->pts[i].x, path->pts[i].y, &dx, &dy);
+                if (dx < minx) minx = dx;
+                if (dx > maxx) maxx = dx;
+                if (dy < miny) miny = dy;
+                if (dy > maxy) maxy = dy;
+            }
+            double sc = bp_mat_scale(gs->ctm);
+            double pad = 0.5 * gs->line_width * sc * (gs->line_join == 0 ? fmax(gs->miter_limit, 1.0) : 1.5) + 2.0;
+            bx0 = (int)floor(minx - pad); if (bx0 < 0) bx0 = 0;
+            by0 = (int)floor(miny - pad); if (by0 < 0) by0 = 0;
+            bx1 = (int)ceil(maxx + pad);  if (bx1 > surf->w) bx1 = surf->w;
+            by1 = (int)ceil(maxy + pad);  if (by1 > surf->h) by1 = surf->h;
+            if (bx0 >= bx1 || by0 >= by1) return;
+        }
+        int tw = bx1 - bx0, th = by1 - by0;
+        size_t npx = (size_t)tw * (size_t)th;
+        bp_scratch_buf sbuf;
+        uint8_t *srgba = bp_scratch_calloc(npx * 4u, &sbuf);
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
-        bp_rast_stroke_path(path, gs->ctm,
+        bp_surface ts = {tw, th, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+        bp_mat sub_ctm = gs->ctm;
+        sub_ctm.e -= (double)bx0;
+        sub_ctm.f -= (double)by0;
+        bp_rast_stroke_path(path, sub_ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
                             gs->dash_arr, gs->dash_len, gs->dash_phase,
                             gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], 1.0f,
                             BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
-        float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                         gs->smask_ctm, NULL, surf->w, surf->h, num_threads, depth);
-        bp_composite_surface(surf, &ts, lum, gs->stroke_alpha, gs->bm, num_threads);
-        free(lum);
-        free(srgba);
+        const float *lum = bp_get_smask_lum_cached(doc, arena, fc, gs->smask_dict, resources,
+                                                   gs->smask_ctm, surf->w, surf->h, num_threads, depth);
+        bp_composite_surface_offset(surf, &ts, bx0, by0, lum, gs->stroke_alpha, gs->bm, num_threads);
+        bp_scratch_free(&sbuf);
     } else {
         bp_rast_stroke_path(path, gs->ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
@@ -3557,13 +3679,41 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
 }
 
-static void bp_apply_pending_clip(bp_surface *surf, bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
+static void bp_apply_pending_clip(bp_surface *surf, bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h, int num_threads) {
     if (pending_clip == 0 || path->pt_len <= 0) return;
     /* The clip mask is edited in place; settle queued zero-length strokes that
      * kept a reference to the previous mask first. */
     if (surf && surf->sbatch) bp_surface_flush_sbatch(surf, surf->sbatch_threads);
+    /* Update tight device-space clip bounding box (monotonically shrinking). */
+    double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+    for (int i = 0; i < path->pt_len; i++) {
+        double dx, dy;
+        bp_mat_apply(gs->ctm, path->pts[i].x, path->pts[i].y, &dx, &dy);
+        if (dx < minx) minx = dx;
+        if (dx > maxx) maxx = dx;
+        if (dy < miny) miny = dy;
+        if (dy > maxy) maxy = dy;
+    }
+    int px0 = (int)floor(minx) - 1; if (px0 < 0) px0 = 0;
+    int py0 = (int)floor(miny) - 1; if (py0 < 0) py0 = 0;
+    int px1 = (int)ceil(maxx) + 1;  if (px1 > w) px1 = w;
+    int py1 = (int)ceil(maxy) + 1;  if (py1 > h) py1 = h;
+    if (gs->clip_has_bbox) {
+        if (px0 > gs->clip_x0) gs->clip_x0 = px0;
+        if (py0 > gs->clip_y0) gs->clip_y0 = py0;
+        if (px1 < gs->clip_x1) gs->clip_x1 = px1;
+        if (py1 < gs->clip_y1) gs->clip_y1 = py1;
+    } else {
+        gs->clip_has_bbox = true;
+        gs->clip_x0 = px0; gs->clip_y0 = py0;
+        gs->clip_x1 = px1; gs->clip_y1 = py1;
+    }
     if (bp_gstate_ensure_clip_owned(gs, w, h)) {
-        bp_rast_clip_path(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h);
+        if (gs->clip_x0 >= gs->clip_x1 || gs->clip_y0 >= gs->clip_y1) {
+            memset(gs->clip_mask, 0, (size_t)w * (size_t)h);
+        } else {
+            bp_rast_clip_path_mt(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h, num_threads);
+        }
     }
 }
 
@@ -4560,7 +4710,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -4571,7 +4721,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -4585,7 +4735,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -4599,7 +4749,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -4614,7 +4764,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -4629,14 +4779,14 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
         break;
     case BP_OP1('n'):
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -5921,7 +6071,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_paint_fill(doc, arena, &rc, &fc, resources, gs, &path, false, base_ctm, surf, num_threads, depth);
             }
             if (pending_clip != 0) {
-                bp_apply_pending_clip(surf, gs, &path, pending_clip, surf->w, surf->h);
+                bp_apply_pending_clip(surf, gs, &path, pending_clip, surf->w, surf->h, num_threads);
                 pending_clip = 0;
             }
             bp_path_reset(&path);
@@ -5938,7 +6088,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_paint_stroke(doc, arena, &fc, resources, gs, &path, surf, num_threads, depth);
             }
             if (pending_clip != 0) {
-                bp_apply_pending_clip(surf, gs, &path, pending_clip, surf->w, surf->h);
+                bp_apply_pending_clip(surf, gs, &path, pending_clip, surf->w, surf->h, num_threads);
                 pending_clip = 0;
             }
             bp_path_reset(&path);
@@ -6586,6 +6736,153 @@ static inline bool bp_pbin_ensure_num(bp_pbin_slot *s, size_t need) {
     return true;
 }
 
+#define BP_PBIN_STAGE_CAP 32
+static inline int bp_pbin_stage_flush(bp_pbin_slot *s, bp_pbin_cmd *stg, int *st_n) {
+    int n = *st_n;
+    if (n <= 0) return 0;
+    if (!bp_pbin_ensure_cmd(s, (size_t)n)) return -1;
+    memcpy(s->cmds + s->cmds_len, stg, (size_t)n * sizeof(*stg));
+    s->cmds_len += (size_t)n;
+    *st_n = 0;
+    return 0;
+}
+static inline bp_pbin_cmd *bp_pbin_tail_at(bp_pbin_cmd *stg, bp_pbin_slot *s, size_t idx) {
+    if (idx < s->cmds_len) return &s->cmds[idx];
+    return &stg[idx - s->cmds_len];
+}
+
+/* Polygon with "faithful straight" curve sides: a cubic whose two control
+ * points both sit on the end points of its chord has both control distances
+ * 0, so the flattening test accepts it as flat on the first frame and it
+ * contributes exactly the straight segment between its end points.  That
+ * covers "c" with all four control coordinates equal to the endpoints, "v"
+ * whose implicit first control is the current point, and "y" whose implicit
+ * second control is the target.  Generators emit millions of 8-gon fills this
+ * way; folding them into BP_PBIN_POLY_FILL replays each as one command
+ * instead of move + 7-8 curve calls + close.  Straight l sides are accepted
+ * too, so the trailing command (cmds[tot-1]) may be a line or a curve;
+ * pure-l polygons are folded by the caller. */
+static bool bp_pbin_fold_curve_poly(bp_pbin_slot *s, bp_pbin_cmd *stg, int *stg_n,
+                                    size_t tot, uint32_t op_code) {
+    if (tot < 4) return false;
+    size_t idx = tot;
+    bp_pbin_cmd *last = bp_pbin_tail_at(stg, s, idx - 1);
+    if (last->op_code == BP_OP1('h') && last->kind == BP_PBIN_NUMS) idx--;
+    if (idx == 0) return false;
+    last = bp_pbin_tail_at(stg, s, idx - 1);
+    if (last->kind != BP_PBIN_NUMS ||
+        (last->op_code != BP_OP1('c') && last->op_code != BP_OP1('v') && last->op_code != BP_OP1('y') &&
+         last->op_code != BP_OP1('l'))) {
+        return false;
+    }
+    size_t scan = idx;
+    int nseg = 0;
+    while (scan > 0 && nseg < 15) {
+        const bp_pbin_cmd *sc = bp_pbin_tail_at(stg, s, scan - 1);
+        if (sc->kind != BP_PBIN_NUMS) break;
+        if (sc->op_code == BP_OP1('l') && sc->n_args == 2) { scan--; nseg++; }
+        else if (sc->op_code == BP_OP1('c') && sc->n_args == 6) { scan--; nseg++; }
+        else if ((sc->op_code == BP_OP1('v') || sc->op_code == BP_OP1('y')) && sc->n_args == 4) { scan--; nseg++; }
+        else break;
+    }
+    if (nseg < 2 || nseg > 15 || scan == 0) return false;
+    const bp_pbin_cmd *mcmd = bp_pbin_tail_at(stg, s, scan - 1);
+    if (mcmd->op_code != BP_OP1('m') || mcmd->kind != BP_PBIN_NUMS || mcmd->n_args != 2) return false;
+    size_t m_idx = scan - 1;
+    if (m_idx >= s->cmds_len) return false;
+    /* The argument block must be contiguous and end at nums_len. */
+    if (mcmd->arg_off + 2u > (uint32_t)s->nums_len) return false;
+    uint32_t pos = mcmd->arg_off + 2u;
+    for (size_t k = m_idx + 1; k < idx; k++) {
+        const bp_pbin_cmd *kc = bp_pbin_tail_at(stg, s, k);
+        if (kc->arg_off != pos) return false;
+        pos += kc->n_args;
+    }
+    if (pos != (uint32_t)s->nums_len) return false;
+    bool prev_clean = false;
+    if (m_idx > 0) {
+        const bp_pbin_cmd *pr = bp_pbin_tail_at(stg, s, m_idx - 1);
+        prev_clean = (pr->kind == BP_PBIN_POLY_FILL ||
+                      pr->kind == BP_PBIN_TEXT_BLOCK ||
+                      pr->op_code == BP_OP2('r', 'g') ||
+                      pr->op_code == BP_OP1('g') ||
+                      pr->op_code == BP_OP2('s', 'c') ||
+                      pr->op_code == BP_OP3('s', 'c', 'n') ||
+                      pr->op_code == BP_OP1('f') ||
+                      pr->op_code == BP_OP1('F') ||
+                      pr->op_code == BP_OP1('S') ||
+                      pr->op_code == BP_OP2('E', 'T'));
+    }
+    if (!prev_clean) return false;
+    /* Pass 1: verify every curve side is degenerate to its chord.  "On the
+     * end point" allows for the last-bit rounding of the fast decimal reader:
+     * equal coordinates written differently ("4123.74" vs "4123.7400") differ
+     * by 1-2 ulp.  The budget stays far below the smallest cubic flatness the
+     * replay uses (1e-6 user units), so a side passing this test is still
+     * accepted as flat on the first frame, which emits exactly one line to
+     * its end point. */
+    const double *mv = s->nums + mcmd->arg_off;
+    double sx = mv[0], sy = mv[1];
+    for (size_t k = m_idx + 1; k < idx; k++) {
+        const bp_pbin_cmd *kc = bp_pbin_tail_at(stg, s, k);
+        const double *v = s->nums + kc->arg_off;
+        if (kc->op_code == BP_OP1('l')) {
+            sx = v[0]; sy = v[1];
+            continue;
+        }
+        double ex, ey, c1x, c1y, c2x, c2y;
+        if (kc->op_code == BP_OP1('c')) {
+            c1x = v[0]; c1y = v[1]; c2x = v[2]; c2y = v[3];
+            ex = v[4]; ey = v[5];
+        } else if (kc->op_code == BP_OP1('v')) {
+            c1x = sx; c1y = sy; c2x = v[0]; c2y = v[1];
+            ex = v[2]; ey = v[3];
+        } else {
+            c1x = v[0]; c1y = v[1]; c2x = ex = v[2]; c2y = ey = v[3];
+        }
+        double m = fabs(sx);
+        if (fabs(sy) > m) m = fabs(sy);
+        if (fabs(ex) > m) m = fabs(ex);
+        if (fabs(ey) > m) m = fabs(ey);
+        double eps = 4e-15 * m;
+        if (eps < 1e-9) eps = 1e-9;
+        if (eps > 5e-7) eps = 5e-7;
+        bool at_start1 = fabs(c1x - sx) <= eps && fabs(c1y - sy) <= eps;
+        bool at_end1 = fabs(c1x - ex) <= eps && fabs(c1y - ey) <= eps;
+        bool at_start2 = fabs(c2x - sx) <= eps && fabs(c2y - sy) <= eps;
+        bool at_end2 = fabs(c2x - ex) <= eps && fabs(c2y - ey) <= eps;
+        if (!((at_start1 || at_end1) && (at_start2 || at_end2))) return false;
+        sx = ex; sy = ey;
+    }
+    /* Pass 2: compact vertices in place (dest <= source). */
+    size_t wr = mcmd->arg_off + 2u;
+    for (size_t k = m_idx + 1; k < idx; k++) {
+        const bp_pbin_cmd *kc = bp_pbin_tail_at(stg, s, k);
+        const double *v = s->nums + kc->arg_off;
+        if (kc->op_code == BP_OP1('l')) {
+            s->nums[wr++] = v[0];
+            s->nums[wr++] = v[1];
+        } else if (kc->op_code == BP_OP1('c')) {
+            s->nums[wr++] = v[4];
+            s->nums[wr++] = v[5];
+        } else {
+            s->nums[wr++] = v[2];
+            s->nums[wr++] = v[3];
+        }
+    }
+    bp_pbin_cmd *mc = &s->cmds[m_idx];
+    mc->op_code = op_code;
+    mc->kind = BP_PBIN_POLY_FILL;
+    mc->n_args = (uint8_t)(nseg + 1);
+    mc->str_off = 0;
+    mc->str_len = 0;
+    size_t keep = m_idx + 1;
+    if (keep >= s->cmds_len) *stg_n = (int)(keep - s->cmds_len);
+    else { s->cmds_len = keep; *stg_n = 0; }
+    s->nums_len = wr;
+    return true;
+}
+
 static bool bp_pbin_seam_reserve(bp_pbin_ctx *ctx, size_t need) {
     if (need <= ctx->seam_cap) return true;
     size_t ncap = ctx->seam_cap ? ctx->seam_cap * 2u : 4096u;
@@ -6868,7 +7165,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                           &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
         }
         if (ctx->pending_clip != 0) {
-            bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+            bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
             ctx->pending_clip = 0;
         }
         bp_path_reset(&ctx->path);
@@ -6886,7 +7183,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                             &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
         }
         if (ctx->pending_clip != 0) {
-            bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+            bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
             ctx->pending_clip = 0;
         }
         bp_path_reset(&ctx->path);
@@ -7125,18 +7422,23 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             size_t used = atomic_fetch_add_explicit(&ctx->bank_raw_used[bank], len, memory_order_relaxed);
             if (len > ctx->bank_raw_cap || used > ctx->bank_raw_cap - len) copy = false;
         }
-        uint8_t *nb = copy ? (uint8_t *)malloc(len) : NULL;
-        if (nb) {
-            memcpy(nb, data, len);
-            free(s->raw_own);
-            s->raw_own = nb;
-            s->raw_own_cap = len;
-            data = nb;
+        if (copy && s->raw_own && s->raw_own_cap >= len) {
+            memcpy(s->raw_own, data, len);
+            data = s->raw_own;
         } else {
-            /* No room in the bank (budget or allocator). Keep the chunk
-             * buffer pointer: it stays valid until the next decode, and the
-             * coordinator replays this wave before that happens. */
-            atomic_store_explicit(&ctx->bank_fallback[bank], 1, memory_order_relaxed);
+            uint8_t *nb = copy ? (uint8_t *)malloc(len) : NULL;
+            if (nb) {
+                memcpy(nb, data, len);
+                free(s->raw_own);
+                s->raw_own = nb;
+                s->raw_own_cap = len;
+                data = nb;
+            } else {
+                /* No room in the bank (budget or allocator). Keep the chunk
+                 * buffer pointer: it stays valid until the next decode, and the
+                 * coordinator replays this wave before that happens. */
+                atomic_store_explicit(&ctx->bank_fallback[bank], 1, memory_order_relaxed);
+            }
         }
     }
     s->raw = data;
@@ -7238,6 +7540,8 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     uint16_t last_tf_len = 0;
     bool have_last_tf = false;
     bool tf_repeat = false;
+    bp_pbin_cmd stg[BP_PBIN_STAGE_CAP];
+    int stg_n = 0;
 
     while (p < fast_end) {
         if (*p == ' ' || *p == '\n') p++;
@@ -7361,8 +7665,9 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             if (op_code == BP_OP2('B', 'I')) return 0; /* bail on inline image */
             p += oplen;
 
-            if (!bp_pbin_ensure_cmd(s, 1)) return -1;
             if (tmp_complex) {
+                if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                if (!bp_pbin_ensure_cmd(s, 1)) return -1;
                 size_t raw_span = (size_t)(p - op_start);
                 if (raw_span > 65535u) return 0;
                 bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
@@ -7374,7 +7679,209 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 cmd->kind = BP_PBIN_RAW_SEQ;
                 have_last_tf = false;
                 tf_repeat = false;
+            } else if (op_code == BP_OP1('m') || op_code == BP_OP1('l') || op_code == BP_OP1('h')) {
+                /* Stage short path-construction sequences (m/l/h) outside the command
+                 * array.  The vast majority collapse into a rect or small polygon at h/f;
+                 * deferring their command records avoids writing and discarding them. */
+                if (op_code == BP_OP1('h') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {
+                    size_t tot = s->cmds_len + (size_t)stg_n;
+                    if (tot >= 4) {
+                        bp_pbin_cmd *c0 = bp_pbin_tail_at(stg, s, tot - 4);
+                        bp_pbin_cmd *c1 = bp_pbin_tail_at(stg, s, tot - 3);
+                        bp_pbin_cmd *c2 = bp_pbin_tail_at(stg, s, tot - 2);
+                        bp_pbin_cmd *c3 = bp_pbin_tail_at(stg, s, tot - 1);
+                        bool prev_ok = (tot == 4);
+                        if (!prev_ok) {
+                            uint32_t po = bp_pbin_tail_at(stg, s, tot - 5)->op_code;
+                            prev_ok = (po != BP_OP1('m') && po != BP_OP1('l') && po != BP_OP1('c') &&
+                                       po != BP_OP1('v') && po != BP_OP1('y'));
+                        }
+                        if (prev_ok &&
+                            c0->op_code == BP_OP1('m') && c0->kind == BP_PBIN_NUMS && c0->n_args == 2 &&
+                            c1->op_code == BP_OP1('l') && c1->kind == BP_PBIN_NUMS && c1->n_args == 2 &&
+                            c2->op_code == BP_OP1('l') && c2->kind == BP_PBIN_NUMS && c2->n_args == 2 &&
+                            c3->op_code == BP_OP1('l') && c3->kind == BP_PBIN_NUMS && c3->n_args == 2 &&
+                            c0->arg_off + 8u == (uint32_t)s->nums_len) {
+                            double *v = s->nums + c0->arg_off;
+                            double x0 = v[0], y0 = v[1], x1 = v[2], y1 = v[3];
+                            double x2 = v[4], y2 = v[5], x3 = v[6], y3 = v[7];
+                            bool e01_h = fabs(y0 - y1) < 1e-9;
+                            bool e01_v = fabs(x0 - x1) < 1e-9;
+                            bool is_rect = (e01_h && fabs(x1 - x2) < 1e-9 && fabs(y2 - y3) < 1e-9 && fabs(x3 - x0) < 1e-9) ||
+                                           (e01_v && fabs(y1 - y2) < 1e-9 && fabs(x2 - x3) < 1e-9 && fabs(y3 - y0) < 1e-9);
+                            if (is_rect) {
+                                double ux0 = x0 < x2 ? x0 : x2;
+                                double ux1 = x0 > x2 ? x0 : x2;
+                                double uy0 = y0 < y2 ? y0 : y2;
+                                double uy1 = y0 > y2 ? y0 : y2;
+                                v[0] = ux0; v[1] = uy0; v[2] = ux1 - ux0; v[3] = uy1 - uy0;
+                                c0->op_code = BP_OP2('r', 'e');
+                                c0->n_args = 4;
+                                size_t keep = tot - 3u;
+                                if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                                else { s->cmds_len = keep; stg_n = 0; }
+                                s->nums_len -= 4u;
+                                goto cmd_emitted;
+                            }
+                        }
+                    }
+                    /* Fold a closed pure-line subpath (m + 2..14 l + h) into
+                     * one BP_PBIN_POLY_STROKE command; the h below is still
+                     * staged and closes the path again, which is idempotent,
+                     * so strokes and clips are unchanged. */
+                    if (tot >= 3) {
+                        size_t scan = tot, nl = 0;
+                        while (scan > 0 && nl < 15) {
+                            const bp_pbin_cmd *cl = bp_pbin_tail_at(stg, s, scan - 1);
+                            if (cl->kind == BP_PBIN_NUMS && cl->op_code == BP_OP1('l')) { scan--; nl++; }
+                            else break;
+                        }
+                        if (nl >= 2 && nl <= 14 && scan > 0) {
+                            bp_pbin_cmd *mc = bp_pbin_tail_at(stg, s, scan - 1);
+                            if (mc->kind == BP_PBIN_NUMS && mc->op_code == BP_OP1('m') && mc->n_args == 2 &&
+                                mc->arg_off + (uint32_t)((nl + 1) * 2) == (uint32_t)s->nums_len) {
+                                mc->kind = BP_PBIN_POLY_STROKE;
+                                mc->op_code = op_code;
+                                mc->n_args = (uint8_t)((nl + 1) | 0x80u);
+                                size_t keep = scan;
+                                if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                                else { s->cmds_len = keep; stg_n = 0; }
+                            }
+                        }
+                    }
+                }
+                uint32_t aoff = (uint32_t)s->nums_len;
+                if (tmp_n > 0) {
+                    if (!bp_pbin_ensure_num(s, (size_t)tmp_n)) return -1;
+                    for (int k = 0; k < tmp_n; k++) s->nums[s->nums_len++] = tmp_nums[k];
+                }
+                if (stg_n >= BP_PBIN_STAGE_CAP) {
+                    if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                }
+                bp_pbin_cmd *cmd = &stg[stg_n++];
+                cmd->op_code = op_code;
+                cmd->arg_off = aoff;
+                cmd->str_off = tmp_str_off;
+                cmd->str_len = tmp_str_len;
+                cmd->n_args = (uint8_t)tmp_n;
+                cmd->kind = tmp_kind;
+            } else if ((op_code == BP_OP1('f') || op_code == BP_OP1('F')) &&
+                       tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {
+                size_t tot = s->cmds_len + (size_t)stg_n;
+                bool done = false;
+                if (tot >= 3) {
+                    size_t idx = tot;
+                    bp_pbin_cmd *last = bp_pbin_tail_at(stg, s, idx - 1);
+                    if (last->op_code == BP_OP1('h') && last->kind == BP_PBIN_NUMS) idx--;
+                    /* A folded stroke subpath closed by h and followed by f/F
+                     * is a polygon fill; its vertices are already compacted
+                     * in nums, so drop the redundant h and fill it directly. */
+                    if (idx > 0 && bp_pbin_tail_at(stg, s, idx - 1)->kind == BP_PBIN_POLY_STROKE) {
+                        size_t m_idx = idx - 1;
+                        bool prev_clean = false;
+                        if (m_idx > 0) {
+                            const bp_pbin_cmd *pr = bp_pbin_tail_at(stg, s, m_idx - 1);
+                            prev_clean = (pr->kind == BP_PBIN_POLY_FILL ||
+                                          pr->kind == BP_PBIN_TEXT_BLOCK ||
+                                          pr->op_code == BP_OP2('r', 'g') ||
+                                          pr->op_code == BP_OP1('g') ||
+                                          pr->op_code == BP_OP2('s', 'c') ||
+                                          pr->op_code == BP_OP3('s', 'c', 'n') ||
+                                          pr->op_code == BP_OP1('f') ||
+                                          pr->op_code == BP_OP1('F') ||
+                                          pr->op_code == BP_OP1('S') ||
+                                          pr->op_code == BP_OP2('E', 'T'));
+                        }
+                        if (prev_clean) {
+                            bp_pbin_cmd *mc = bp_pbin_tail_at(stg, s, m_idx);
+                            mc->kind = BP_PBIN_POLY_FILL;
+                            mc->op_code = op_code;
+                            mc->n_args &= 0x3fu;
+                            size_t keep = m_idx + 1;
+                            if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                            else { s->cmds_len = keep; stg_n = 0; }
+                            goto cmd_emitted;
+                        }
+                    }
+                    int nv = 0;
+                    while (idx > 0 && nv < 15) {
+                        bp_pbin_cmd *cl = bp_pbin_tail_at(stg, s, idx - 1);
+                        if (cl->op_code == BP_OP1('l') && cl->kind == BP_PBIN_NUMS && cl->n_args == 2) {
+                            idx--; nv++;
+                        } else break;
+                    }
+                    if (nv >= 2 && idx > 0) {
+                        bp_pbin_cmd *cm = bp_pbin_tail_at(stg, s, idx - 1);
+                        if (cm->op_code == BP_OP1('m') && cm->kind == BP_PBIN_NUMS && cm->n_args == 2) {
+                            size_t m_idx = idx - 1;
+                            bool prev_clean = false;
+                            if (m_idx > 0) {
+                                bp_pbin_cmd *pr = bp_pbin_tail_at(stg, s, m_idx - 1);
+                                prev_clean = (pr->kind == BP_PBIN_POLY_FILL ||
+                                 pr->kind == BP_PBIN_TEXT_BLOCK ||
+                                 pr->op_code == BP_OP2('r', 'g') ||
+                                 pr->op_code == BP_OP1('g') ||
+                                 pr->op_code == BP_OP2('s', 'c') ||
+                                 pr->op_code == BP_OP3('s', 'c', 'n') ||
+                                 pr->op_code == BP_OP1('f') ||
+                                 pr->op_code == BP_OP1('F') ||
+                                 pr->op_code == BP_OP1('S') ||
+                                 pr->op_code == BP_OP2('E', 'T'));
+                            }
+                            if (prev_clean &&
+                                cm->arg_off + (uint32_t)((nv + 1) * 2) == (uint32_t)s->nums_len) {
+                                cm->op_code = op_code;
+                                cm->kind = BP_PBIN_POLY_FILL;
+                                cm->n_args = (uint8_t)(nv + 1);
+                                size_t keep = m_idx + 1;
+                                if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                                else { s->cmds_len = keep; stg_n = 0; }
+                                done = true;
+                            }
+                        }
+                    }
+                }
+                if (!done && bp_pbin_fold_curve_poly(s, stg, &stg_n, tot, op_code)) done = true;
+                if (done) goto cmd_emitted;
+                if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                if (!bp_pbin_ensure_cmd(s, 1)) return -1;
+                bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
+                cmd->op_code = op_code;
+                cmd->arg_off = (uint32_t)s->nums_len;
+                cmd->str_off = tmp_str_off;
+                cmd->str_len = tmp_str_len;
+                cmd->n_args = 0;
+                cmd->kind = tmp_kind;
             } else {
+                /* Fold a stroked pure-line subpath (m + 2..14 l + S) into one
+                 * BP_PBIN_POLY_STROKE command; the S is still emitted below and
+                 * strokes the path that command lays down, so the paint order
+                 * is unchanged. */
+                if (op_code == BP_OP1('S') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {
+                    size_t tot = s->cmds_len + (size_t)stg_n;
+                    if (tot >= 3) {
+                        size_t scan = tot, nl = 0;
+                        while (scan > 0 && nl < 15) {
+                            const bp_pbin_cmd *cl = bp_pbin_tail_at(stg, s, scan - 1);
+                            if (cl->kind == BP_PBIN_NUMS && cl->op_code == BP_OP1('l')) { scan--; nl++; }
+                            else break;
+                        }
+                        if (nl >= 2 && nl <= 14 && scan > 0) {
+                            bp_pbin_cmd *mc = bp_pbin_tail_at(stg, s, scan - 1);
+                            if (mc->kind == BP_PBIN_NUMS && mc->op_code == BP_OP1('m') && mc->n_args == 2 &&
+                                mc->arg_off + (uint32_t)((nl + 1) * 2) == (uint32_t)s->nums_len) {
+                                mc->kind = BP_PBIN_POLY_STROKE;
+                                mc->op_code = op_code;
+                                mc->n_args = (uint8_t)(nl + 1);
+                                size_t keep = scan;
+                                if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                                else { s->cmds_len = keep; stg_n = 0; }
+                            }
+                        }
+                    }
+                }
+                if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                if (!bp_pbin_ensure_cmd(s, 1)) return -1;
                 if (op_code == BP_OP1('q') || op_code == BP_OP1('Q') || op_code == BP_OP2('D', 'o')) {
                     have_last_tf = false;
                     tf_repeat = false;
@@ -7417,271 +7924,6 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                         last_tf_off = tmp_str_off;
                         last_tf_len = tmp_str_len;
                         have_last_tf = true;
-                    }
-                }
-                /* Coalesce axis-aligned 4-vertex closed rect (m l l l h) -> re (4 doubles) */
-                if (op_code == BP_OP1('h') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS && s->cmds_len >= 4) {
-                    bp_pbin_cmd *c0 = &s->cmds[s->cmds_len - 4];
-                    bp_pbin_cmd *c1 = &s->cmds[s->cmds_len - 3];
-                    bp_pbin_cmd *c2 = &s->cmds[s->cmds_len - 2];
-                    bp_pbin_cmd *c3 = &s->cmds[s->cmds_len - 1];
-                    bool prev_ok = (s->cmds_len == 4) ||
-                                   (s->cmds[s->cmds_len - 5].op_code != BP_OP1('m') &&
-                                    s->cmds[s->cmds_len - 5].op_code != BP_OP1('l') &&
-                                    s->cmds[s->cmds_len - 5].op_code != BP_OP1('c') &&
-                                    s->cmds[s->cmds_len - 5].op_code != BP_OP1('v') &&
-                                    s->cmds[s->cmds_len - 5].op_code != BP_OP1('y'));
-                    if (prev_ok &&
-                        c0->op_code == BP_OP1('m') && c0->kind == BP_PBIN_NUMS && c0->n_args == 2 &&
-                        c1->op_code == BP_OP1('l') && c1->kind == BP_PBIN_NUMS && c1->n_args == 2 &&
-                        c2->op_code == BP_OP1('l') && c2->kind == BP_PBIN_NUMS && c2->n_args == 2 &&
-                        c3->op_code == BP_OP1('l') && c3->kind == BP_PBIN_NUMS && c3->n_args == 2 &&
-                        c0->arg_off + 8u == (uint32_t)s->nums_len) {
-                        double *v = s->nums + c0->arg_off;
-                        double x0 = v[0], y0 = v[1], x1 = v[2], y1 = v[3];
-                        double x2 = v[4], y2 = v[5], x3 = v[6], y3 = v[7];
-                        bool e01_h = fabs(y0 - y1) < 1e-9;
-                        bool e01_v = fabs(x0 - x1) < 1e-9;
-                        bool is_rect = (e01_h && fabs(x1 - x2) < 1e-9 && fabs(y2 - y3) < 1e-9 && fabs(x3 - x0) < 1e-9) ||
-                                       (e01_v && fabs(y1 - y2) < 1e-9 && fabs(x2 - x3) < 1e-9 && fabs(y3 - y0) < 1e-9);
-                        if (is_rect) {
-                            double ux0 = x0 < x2 ? x0 : x2;
-                            double ux1 = x0 > x2 ? x0 : x2;
-                            double uy0 = y0 < y2 ? y0 : y2;
-                            double uy1 = y0 > y2 ? y0 : y2;
-                            v[0] = ux0; v[1] = uy0; v[2] = ux1 - ux0; v[3] = uy1 - uy0;
-                            c0->op_code = BP_OP2('r', 'e');
-                            c0->n_args = 4;
-                            s->cmds_len -= 3u;
-                            s->nums_len -= 4u;
-                            goto cmd_emitted;
-                        }
-                    }
-                }
-                /* Fold a closed or stroked pure-line subpath (m + 2..14 l + h/S)
-                 * into one command. Replay appends the same points in the same
-                 * order to the current path, so strokes and clips are unchanged. */
-                if ((op_code == BP_OP1('h') || op_code == BP_OP1('S')) &&
-                    tmp_n == 0 && tmp_kind == BP_PBIN_NUMS && !tmp_complex && s->cmds_len >= 3) {
-                    size_t scan = s->cmds_len, nl = 0;
-                    while (scan > 0 && s->cmds[scan - 1].kind == BP_PBIN_NUMS &&
-                           s->cmds[scan - 1].op_code == BP_OP1('l')) {
-                        scan--;
-                        nl++;
-                    }
-                    if (nl >= 2 && nl <= 14 && scan > 0 && s->cmds[scan - 1].kind == BP_PBIN_NUMS &&
-                        s->cmds[scan - 1].op_code == BP_OP1('m') && s->cmds[scan - 1].n_args == 2) {
-                        bp_pbin_cmd *mc = &s->cmds[scan - 1];
-                        if (mc->arg_off + (uint32_t)((nl + 1) * 2) == (uint32_t)s->nums_len) {
-                            mc->kind = BP_PBIN_POLY_STROKE;
-                            mc->op_code = op_code;
-                            mc->n_args = (uint8_t)((nl + 1) | (op_code == BP_OP1('h') ? 0x80u : 0u));
-                            s->cmds_len = scan;
-                        }
-                    }
-                }
-
-                /* Coalesce small polygon fill (m + 2..15x l + [h] + f/F) -> BP_PBIN_POLY_FILL.
-                 * Per ISO 32000-1 §8.5.3.3.1, f/F implicitly closes open subpaths, so h is optional.
-                 * Segments may also be cubic "c" whose two control points sit exactly on the
-                 * end points of the chord: such a curve flattens to the straight segment
-                 * between its end points (distance 0 from the chord), so the polygon is the
-                 * same one a chain of "l" would describe.  Generators that emit every
-                 * polygon edge through one shared Bezier template produce millions of these;
-                 * folding them here lets the replay path handle each polygon as one command
-                 * instead of a move, 7-8 curve calls and a close. */
-                if ((op_code == BP_OP1('f') || op_code == BP_OP1('F')) &&
-                    tmp_n == 0 && tmp_kind == BP_PBIN_NUMS && s->cmds_len >= 3) {
-                    size_t idx = s->cmds_len;
-                    if (s->cmds[idx - 1].op_code == BP_OP1('h') &&
-                        s->cmds[idx - 1].kind == BP_PBIN_NUMS) {
-                        idx--;
-                    }
-                    /* A folded stroke subpath followed by f/F is a polygon fill;
-                     * its vertices are already compacted in nums. */
-                    if (idx > 0 && s->cmds[idx - 1].kind == BP_PBIN_POLY_STROKE) {
-                        size_t m_idx = idx - 1;
-                        uint8_t op_s = op_code;
-                        bool prev_clean = (m_idx > 0) &&
-                            (s->cmds[m_idx - 1].kind == BP_PBIN_POLY_FILL ||
-                             s->cmds[m_idx - 1].kind == BP_PBIN_TEXT_BLOCK ||
-                             s->cmds[m_idx - 1].op_code == BP_OP2('r', 'g') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('g') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP2('s', 'c') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP3('s', 'c', 'n') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('f') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('F') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('S') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP2('E', 'T'));
-                        if (prev_clean) {
-                            s->cmds[m_idx].kind = BP_PBIN_POLY_FILL;
-                            s->cmds[m_idx].op_code = op_s;
-                            s->cmds[m_idx].n_args &= 0x3fu;
-                            s->cmds_len = m_idx + 1;
-                            goto cmd_emitted;
-                        }
-                    }
-                    /* Polygon with "faithful straight" curve sides: a cubic whose two
-                     * control points both sit on the end points of its chord has both
-                     * control distances 0, so the flattening test accepts it as flat
-                     * on the first frame and it contributes exactly the straight
-                     * segment between its end points.  That covers every side written
-                     * through a shared edge template ("c" with all four control
-                     * coordinates equal to the endpoints, "v" whose implicit first
-                     * control is the current point, "y" whose implicit second control
-                     * is the target).  Generators emit millions of 8-gon fills this
-                     * way; folding them into the polygon command replays each as one
-                     * command instead of move + 7-8 curve calls + close.  Pure-l
-                     * polygons never reach this branch (see below). */
-                    if (idx > 0 && s->cmds[idx - 1].kind == BP_PBIN_NUMS &&
-                        (s->cmds[idx - 1].op_code == BP_OP1('c') ||
-                         s->cmds[idx - 1].op_code == BP_OP1('v') ||
-                         s->cmds[idx - 1].op_code == BP_OP1('y') ||
-                         s->cmds[idx - 1].op_code == BP_OP1('l'))) {
-                        size_t scan = idx;
-                        int nseg = 0;
-                        while (scan > 0 && nseg < 15) {
-                            const bp_pbin_cmd *sc = &s->cmds[scan - 1];
-                            if (sc->kind != BP_PBIN_NUMS) break;
-                            if (sc->op_code == BP_OP1('l') && sc->n_args == 2) { scan--; nseg++; }
-                            else if (sc->op_code == BP_OP1('c') && sc->n_args == 6) { scan--; nseg++; }
-                            else if ((sc->op_code == BP_OP1('v') || sc->op_code == BP_OP1('y')) &&
-                                     sc->n_args == 4) { scan--; nseg++; }
-                            else break;
-                        }
-                        if (nseg >= 2 && nseg <= 15 && scan > 0 &&
-                            s->cmds[scan - 1].op_code == BP_OP1('m') &&
-                            s->cmds[scan - 1].kind == BP_PBIN_NUMS &&
-                            s->cmds[scan - 1].n_args == 2) {
-                            size_t m_idx = scan - 1;
-                            /* The argument block must be contiguous and end at nums_len. */
-                            bool contiguous = (s->cmds[m_idx].arg_off + 2u <= (uint32_t)s->nums_len);
-                            uint32_t pos = s->cmds[m_idx].arg_off + 2u;
-                            for (size_t k = m_idx + 1; contiguous && k < idx; k++) {
-                                if (s->cmds[k].arg_off != pos) contiguous = false;
-                                else pos += s->cmds[k].n_args;
-                            }
-                            if (contiguous && pos == (uint32_t)s->nums_len) {
-                                /* Pass 1: verify every curve side is degenerate to its chord. */
-                                double sx = s->nums[s->cmds[m_idx].arg_off];
-                                double sy = s->nums[s->cmds[m_idx].arg_off + 1u];
-                                bool straight = true;
-                                for (size_t k = m_idx + 1; k < idx && straight; k++) {
-                                    const bp_pbin_cmd *kc = &s->cmds[k];
-                                    const double *v = s->nums + kc->arg_off;
-                                    if (kc->op_code == BP_OP1('l')) {
-                                        sx = v[0]; sy = v[1];
-                                        continue;
-                                    }
-                                    double ex, ey, c1x, c1y, c2x, c2y;
-                                    if (kc->op_code == BP_OP1('c')) {
-                                        c1x = v[0]; c1y = v[1]; c2x = v[2]; c2y = v[3];
-                                        ex = v[4]; ey = v[5];
-                                    } else if (kc->op_code == BP_OP1('v')) {
-                                        c1x = sx; c1y = sy; c2x = v[0]; c2y = v[1];
-                                        ex = v[2]; ey = v[3];
-                                    } else {
-                                        c1x = v[0]; c1y = v[1]; c2x = ex = v[2]; c2y = ey = v[3];
-                                    }
-                                    /* "On the end point" allows for the last-bit rounding of the
-                                     * fast decimal reader: equal coordinates written differently
-                                     * ("4123.74" vs "4123.7400") differ by 1-2 ulp.  The budget
-                                     * stays far below the smallest cubic flatness the raster
-                                     * code uses (1e-6 user units), so a side passing this test
-                                     * is still accepted as flat on the first frame, which emits
-                                     * exactly one line to its end point. */
-                                    double m = fabs(sx);
-                                    if (fabs(sy) > m) m = fabs(sy);
-                                    if (fabs(ex) > m) m = fabs(ex);
-                                    if (fabs(ey) > m) m = fabs(ey);
-                                    double eps = 4e-15 * m;
-                                    if (eps < 1e-9) eps = 1e-9;
-                                    if (eps > 5e-7) eps = 5e-7;
-                                    bool at_start1 = fabs(c1x - sx) <= eps && fabs(c1y - sy) <= eps;
-                                    bool at_end1 = fabs(c1x - ex) <= eps && fabs(c1y - ey) <= eps;
-                                    bool at_start2 = fabs(c2x - sx) <= eps && fabs(c2y - sy) <= eps;
-                                    bool at_end2 = fabs(c2x - ex) <= eps && fabs(c2y - ey) <= eps;
-                                    if (!((at_start1 || at_end1) && (at_start2 || at_end2))) straight = false;
-                                    sx = ex; sy = ey;
-                                }
-                                if (straight) {
-                                    bool prev_clean = (m_idx > 0) &&
-                                        (s->cmds[m_idx - 1].kind == BP_PBIN_POLY_FILL ||
-                                         s->cmds[m_idx - 1].kind == BP_PBIN_TEXT_BLOCK ||
-                                         s->cmds[m_idx - 1].op_code == BP_OP2('r', 'g') ||
-                                         s->cmds[m_idx - 1].op_code == BP_OP1('g') ||
-                                         s->cmds[m_idx - 1].op_code == BP_OP2('s', 'c') ||
-                                         s->cmds[m_idx - 1].op_code == BP_OP3('s', 'c', 'n') ||
-                                         s->cmds[m_idx - 1].op_code == BP_OP1('f') ||
-                                         s->cmds[m_idx - 1].op_code == BP_OP1('F') ||
-                                         s->cmds[m_idx - 1].op_code == BP_OP1('S') ||
-                                         s->cmds[m_idx - 1].op_code == BP_OP2('E', 'T'));
-                                    if (prev_clean) {
-                                        /* Pass 2: compact vertices in place (dest <= source). */
-                                        size_t wr = s->cmds[m_idx].arg_off + 2u;
-                                        int nv = 1;
-                                        for (size_t k = m_idx + 1; k < idx; k++) {
-                                            const bp_pbin_cmd *kc = &s->cmds[k];
-                                            const double *v = s->nums + kc->arg_off;
-                                            if (kc->op_code == BP_OP1('l')) {
-                                                s->nums[wr++] = v[0];
-                                                s->nums[wr++] = v[1];
-                                            } else if (kc->op_code == BP_OP1('c')) {
-                                                s->nums[wr++] = v[4];
-                                                s->nums[wr++] = v[5];
-                                            } else {
-                                                s->nums[wr++] = v[2];
-                                                s->nums[wr++] = v[3];
-                                            }
-                                            nv++;
-                                        }
-                                        bp_pbin_cmd *mc = &s->cmds[m_idx];
-                                        mc->op_code = op_code;
-                                        mc->kind = BP_PBIN_POLY_FILL;
-                                        mc->n_args = (uint8_t)nv;
-                                        mc->str_off = 0;
-                                        mc->str_len = 0;
-                                        s->cmds_len = m_idx + 1;
-                                        s->nums_len = wr;
-                                        goto cmd_emitted;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    int nv = 0;
-                    while (idx > 0 && nv < 15 &&
-                           s->cmds[idx - 1].op_code == BP_OP1('l') &&
-                           s->cmds[idx - 1].kind == BP_PBIN_NUMS &&
-                           s->cmds[idx - 1].n_args == 2) {
-                        idx--;
-                        nv++;
-                    }
-                    if (nv >= 2 && idx > 0 &&
-                        s->cmds[idx - 1].op_code == BP_OP1('m') &&
-                        s->cmds[idx - 1].kind == BP_PBIN_NUMS &&
-                        s->cmds[idx - 1].n_args == 2) {
-                        size_t m_idx = idx - 1;
-                        bool prev_clean = (m_idx > 0) &&
-                            (s->cmds[m_idx - 1].kind == BP_PBIN_POLY_FILL ||
-                             s->cmds[m_idx - 1].kind == BP_PBIN_TEXT_BLOCK ||
-                             s->cmds[m_idx - 1].op_code == BP_OP2('r', 'g') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('g') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP2('s', 'c') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP3('s', 'c', 'n') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('f') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('F') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP1('S') ||
-                             s->cmds[m_idx - 1].op_code == BP_OP2('E', 'T'));
-                        if (prev_clean &&
-                            s->cmds[m_idx].arg_off + (uint32_t)((nv + 1) * 2) == (uint32_t)s->nums_len) {
-                            bp_pbin_cmd *mc = &s->cmds[m_idx];
-                            mc->op_code = op_code;
-                            mc->kind = BP_PBIN_POLY_FILL;
-                            mc->n_args = (uint8_t)(nv + 1); /* vertex count (3..16), 2*n_args doubles */
-                            s->cmds_len = m_idx + 1;
-                            goto cmd_emitted;
-                        }
                     }
                 }
                 uint32_t aoff = (uint32_t)s->nums_len;
@@ -7839,6 +8081,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
         while (p < fast_end && !(bp_cc[*p] & BP_CC_STOP)) p++;
     }
 
+    if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
     s->tail_off = last_good_end;
     s->ok = true;
     return 0;
@@ -7921,6 +8164,37 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     int rows_ay0 = 0, rows_ay1 = sh_i;
     uint8_t color[4] = {0};
     float color_f[3] = {0};
+    enum { BP_CLIP_BATCH_CAP = 512 };
+    bp_clip_batch_item *cbatch = NULL;
+    int cbatch_n = 0;
+    double raw_c[32][6];
+    double raw_mx = 0.0, raw_my = 0.0, raw_flat = 0.25;
+    int raw_cn = 0;
+#define BP_MAT_RAW_C() do { \
+    if (raw_cn > 0) { \
+        bp_path_move(&ctx->path, raw_mx, raw_my); \
+        for (int _rc = 0; _rc < raw_cn; _rc++) { \
+            bp_path_cubic(&ctx->path, raw_c[_rc][0], raw_c[_rc][1], \
+                          raw_c[_rc][2], raw_c[_rc][3], raw_c[_rc][4], raw_c[_rc][5], raw_flat); \
+        } \
+        raw_cn = 0; \
+    } \
+} while (0)
+#define BP_FLUSH_CBATCH() do { \
+    if (cbatch_n > 0) { \
+        bool _aa_ok = true; \
+        if (rows && ctx->aa) { \
+            bp_clip_aa_shrink_batch(cbatch, cbatch_n, ctx->surf, ctx->aa, \
+                                    gs->clip_mask, rows, &rows_ay0, &rows_ay1, \
+                                    ctx->num_threads, &_aa_ok); \
+            if (!_aa_ok) { \
+                bp_clip_aa_destroy(ctx->aa); \
+                ctx->aa = NULL; \
+            } \
+        } \
+        cbatch_n = 0; \
+    } \
+} while (0)
     if (ctx->aa && rgba8) {
         rows = malloc(3u * (size_t)sh_i * sizeof(*rows));
         if (rows) for (int y = 0; y < sh_i; y++) rows[y] = (bp_clip_row){0,sw_i};
@@ -7971,7 +8245,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             if (op == BP_OP1('Q') && (ctx->gs_top <= 0 ||
                 ctx->gs_stack[ctx->gs_top - 1].clip_mask != gs->clip_mask))
                 safe = false;
-            if (simple && op == BP_OP1('n') && ctx->pending_clip && ctx->path.pt_len &&
+            if (simple && op == BP_OP1('n') && ctx->pending_clip && (ctx->path.pt_len || raw_cn > 0) &&
                 !ctx->stag_n && !ctx->rbatch.len && gs->fill_alpha == 1 && !gs->smask_dict &&
                 gs->bm == BP_BM_NORMAL && sw_i > 1 && sh_i > 1 && sh_i <= 65536 &&
                 bp_gstate_ensure_clip_owned(gs, sw_i, sh_i)) {
@@ -7983,6 +8257,36 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     }
                 }
                 if (rows && ctx->aa) {
+                    if (ctx->num_threads > 1 && sh_i >= 64 &&
+                        (raw_cn > 0 || (ctx->path.sub_len == 1 && ctx->path.pt_len >= 3))) {
+                        if (!cbatch) cbatch = (bp_clip_batch_item *)calloc(BP_CLIP_BATCH_CAP, sizeof(*cbatch));
+                        if (cbatch) {
+                            bp_clip_batch_item *it = &cbatch[cbatch_n++];
+                            if (raw_cn > 0) {
+                                it->raw_cn = raw_cn;
+                                it->raw_mx = raw_mx;
+                                it->raw_my = raw_my;
+                                it->raw_flat = raw_flat;
+                                memcpy(it->raw_c, raw_c, (size_t)raw_cn * 6u * sizeof(double));
+                                raw_cn = 0;
+                            } else {
+                                it->raw_cn = 0;
+                                bp_path tmp_p = it->path;
+                                it->path = ctx->path;
+                                ctx->path = tmp_p;
+                                bp_path_reset(&ctx->path);
+                            }
+                            it->ctm = gs->ctm;
+                            it->even_odd = (ctx->pending_clip == 2);
+                            it->have_color = bp_clip_aa_get_color(ctx->aa, it->prev_color_f);
+                            memcpy(it->prev_color, color, 4);
+                            ctx->pending_clip = 0;
+                            if (cbatch_n >= BP_CLIP_BATCH_CAP) BP_FLUSH_CBATCH();
+                            continue;
+                        }
+                    }
+                    BP_MAT_RAW_C();
+                    BP_FLUSH_CBATCH();
                     bool aa_ok = true;
                     if (bp_clip_aa_shrink_rows(&ctx->path, gs->ctm, ctx->pending_clip == 2,
                             ctx->surf, ctx->aa, gs->clip_mask, rows, color[3] ? color : NULL,
@@ -7999,12 +8303,16 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         bp_clip_aa_destroy(ctx->aa);
                         ctx->aa = NULL;
                     }
-                } else if (rows && bp_clip_shrink(&ctx->path, gs->ctm, ctx->pending_clip == 2,
+                } else if (rows) {
+                    BP_MAT_RAW_C();
+                    BP_FLUSH_CBATCH();
+                    if (bp_clip_shrink(&ctx->path, gs->ctm, ctx->pending_clip == 2,
                         gs->clip_mask, ctx->surf, rows, color[3] ? color : NULL,
                         &rows_ay0, &rows_ay1)) {
-                    ctx->pending_clip = 0;
-                    bp_path_reset(&ctx->path);
-                    continue;
+                        ctx->pending_clip = 0;
+                        bp_path_reset(&ctx->path);
+                        continue;
+                    }
                 }
             }
             bool fstar = (op == BP_OP2('f', '*'));
@@ -8058,6 +8366,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             bool raw_full_paint = false;
             if (rows && !safe) {
+                BP_MAT_RAW_C();
+                BP_FLUSH_CBATCH();
                 if (ctx->aa && (op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*')) &&
                     ctx->stag_n == 4 && ctx->path.pt_len == 0 && ctx->rbatch.len == 0) {
                     double qv[8];
@@ -8285,7 +8595,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                               &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
             }
             if (ctx->pending_clip != 0) {
-                bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
                 ctx->pending_clip = 0;
             }
             bp_path_reset(&ctx->path);
@@ -8331,8 +8641,34 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             continue;
         }
 
+        if (raw_cn > 0 && !(kind == BP_PBIN_NUMS &&
+            (cmd->op_code == BP_OP1('c') || cmd->op_code == BP_OP1('W') ||
+             cmd->op_code == BP_OP2('W', '*')))) {
+            BP_MAT_RAW_C();
+        }
         switch (cmd->op_code) {
         case BP_OP1('c'):
+            if (na >= 6 && rows && ctx->aa && ctx->num_threads > 1 && sh_i >= 64 &&
+                ctx->rbatch.len == 0 && ctx->path.pt_len == 0) {
+                double sc = bp_mat_scale(gs->ctm);
+                double flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
+                if (flat < 1e-6) flat = 1e-6;
+                if (flat > 100.0) flat = 100.0;
+                if (raw_cn == 0 && ctx->stag_n == 1) {
+                    raw_mx = ctx->stag_x[0];
+                    raw_my = ctx->stag_y[0];
+                    ctx->stag_n = 0;
+                    ctx->stag_closed = false;
+                    raw_flat = flat;
+                    memcpy(raw_c[0], a + (na - 6), 6u * sizeof(double));
+                    raw_cn = 1;
+                    break;
+                } else if (raw_cn > 0 && raw_cn < 32 && flat == raw_flat) {
+                    memcpy(raw_c[raw_cn++], a + (na - 6), 6u * sizeof(double));
+                    break;
+                }
+            }
+            BP_MAT_RAW_C();
             if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
             bp_pbin_flush_stag(ctx);
             if (na >= 6) {
@@ -8523,7 +8859,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                   &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
                 }
                 if (ctx->pending_clip != 0) {
-                    bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                    bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
                     ctx->pending_clip = 0;
                 }
                 bp_path_reset(&ctx->path);
@@ -8563,7 +8899,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                     &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
                 }
                 if (ctx->pending_clip != 0) {
-                    bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                    bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
                     ctx->pending_clip = 0;
                 }
                 bp_path_reset(&ctx->path);
@@ -8813,7 +9149,15 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         }
         }
     }
+    BP_MAT_RAW_C();
+    BP_FLUSH_CBATCH();
+    if (cbatch) {
+        for (int i = 0; i < BP_CLIP_BATCH_CAP; i++) bp_path_free(&cbatch[i].path);
+        free(cbatch);
+    }
     if (rows) bp_finish_clip_run(ctx->surf, gs, rows, color);
+#undef BP_MAT_RAW_C
+#undef BP_FLUSH_CBATCH
 #undef BP_PBIN_REFRESH_GS
 }
 
@@ -8839,13 +9183,18 @@ static int bp_pbin_replay_wave(bp_pbin_ctx *ctx, int bank) {
                     ctx->seam_len = 0;
                 }
                 bp_pbin_replay_slot(ctx, s);
-                if (s->cmds_cap > 8192u) {
-                    bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, 8192u * sizeof(bp_pbin_cmd));
-                    if (sc) { s->cmds = sc; s->cmds_cap = 8192u; }
+                size_t keep_cmds = 8192u, keep_nums = 32768u;
+                if (ctx->doc->mem_budget_bytes > 0 && ctx->doc->mem_budget_bytes <= 512u * 1024u * 1024u) {
+                    keep_cmds = 2048u;
+                    keep_nums = 8192u;
                 }
-                if (s->nums_cap > 32768u) {
-                    double *sn = (double *)realloc(s->nums, 32768u * sizeof(double));
-                    if (sn) { s->nums = sn; s->nums_cap = 32768u; }
+                if (s->cmds_cap > keep_cmds) {
+                    bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, keep_cmds * sizeof(bp_pbin_cmd));
+                    if (sc) { s->cmds = sc; s->cmds_cap = keep_cmds; }
+                }
+                if (s->nums_cap > keep_nums) {
+                    double *sn = (double *)realloc(s->nums, keep_nums * sizeof(double));
+                    if (sn) { s->nums = sn; s->nums_cap = keep_nums; }
                 }
                 size_t tlen = s->raw_len - s->tail_off;
                 if (tlen > 0) {
@@ -9057,7 +9406,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
 
     int nt = num_threads;
     if (nt > 14) nt = 14;
-    if (nt < 4) return 1;
+    if (nt < 2) return 1;
 
     bp_pbin_ctx *ctx = (bp_pbin_ctx *)calloc(1, sizeof(bp_pbin_ctx));
     if (!ctx) return 1;
@@ -9076,6 +9425,8 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
     ctx->bank_raw_cap = BP_PBIN_BANK_RAW_CAP;
     if (doc->mem_budget_bytes > 0) {
         size_t share = doc->mem_budget_bytes / 32u;
+        if (doc->mem_budget_bytes <= 256u * 1024u * 1024u && share > 4u * 1024u * 1024u)
+            share = 4u * 1024u * 1024u;
         if (share < ctx->bank_raw_cap) ctx->bank_raw_cap = share;
     }
     bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
@@ -9105,7 +9456,12 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
             o.num_threads = nt;
             o.work_steal = true;
             o.pass_chunk_idx = true;
-            o.chunk_comp_bytes = (doc->mem_budget_bytes >= 512u * 1024u * 1024u) ? (128u * 1024u) : (96u * 1024u);
+            if (doc->mem_budget_bytes >= 512u * 1024u * 1024u)
+                o.chunk_comp_bytes = 128u * 1024u;
+            else if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u)
+                o.chunk_comp_bytes = 64u * 1024u;
+            else
+                o.chunk_comp_bytes = 96u * 1024u;
             o.on_chunk = bp_pbin_on_chunk;
             o.on_wave = bp_pbin_on_wave;
             o.ctx = ctx;
@@ -9501,8 +9857,8 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
 
     if (n_stms > 0 && !done_dlist) {
         bool done_par = false;
-        if (total_raw >= 4u * 1024u * 1024u && num_threads >= 4 &&
-            (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
+        if (total_raw >= 4u * 1024u * 1024u && num_threads >= 2 &&
+            (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 96u * 1024u * 1024u)) {
             /* Parallel streams share the surface, so settle the background
              * before more than one thread can paint into it. */
             bp_surface_ensure_bg(&surf);

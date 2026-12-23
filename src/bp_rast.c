@@ -290,6 +290,11 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2,
     bp_cubic_frame stack[64];
     int sp = 0;
     stack[sp++] = (bp_cubic_frame){p->cur_x, p->cur_y, x1, y1, x2, y2, x3, y3, 0};
+    const double flat2 = flatness * flatness;
+    const double lim_lo_k = flat2 * (1.0 - 1e-5);
+    const double lim_hi_k = flat2 * (1.0 + 1e-5);
+    int sub_idx = p->sub_len - 1;
+    int added = 0;
 
     while (sp > 0) {
         bp_cubic_frame f = stack[--sp];
@@ -313,12 +318,10 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2,
                 if (dot1 >= 0.0 && dot1 <= d2 && dot2 >= 0.0 && dot2 <= d2) {
                     double c1 = v1x * dy - v1y * dx;
                     double c2 = v2x * dy - v2y * dx;
-                    double lim = (flatness * flatness) * d2;
                     double s1 = c1 * c1, s2 = c2 * c2;
-                    const double eps = 1e-5;
-                    if (s1 <= lim * (1.0 - eps) && s2 <= lim * (1.0 - eps)) {
+                    if (s1 <= lim_lo_k * d2 && s2 <= lim_lo_k * d2) {
                         flat = true; decided = true;
-                    } else if (s1 >= lim * (1.0 + eps) || s2 >= lim * (1.0 + eps)) {
+                    } else if (s1 >= lim_hi_k * d2 || s2 >= lim_hi_k * d2) {
                         decided = true; /* not flat */
                     }
                 }
@@ -343,7 +346,10 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2,
         }
 
         if (flat || sp + 2 > 64) {
-            bp_path_line(p, f.x3, f.y3);
+            if (p->pt_len < p->pt_cap || bp_path_grow_pts(p, 32)) {
+                p->pts[p->pt_len++] = (bp_pt){f.x3, f.y3};
+                added++;
+            }
         } else {
             double x01 = 0.5 * (f.x0 + f.x1);
             double y01 = 0.5 * (f.y0 + f.y1);
@@ -362,6 +368,11 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2,
             stack[sp++] = (bp_cubic_frame){xm, ym, x123, y123, x23, y23, f.x3, f.y3, f.depth + 1};
             stack[sp++] = (bp_cubic_frame){f.x0, f.y0, x01, y01, x012, y012, xm, ym, f.depth + 1};
         }
+    }
+    if (added > 0) {
+        p->subs[sub_idx].count_closed += (uint32_t)added;
+        p->cur_x = x3;
+        p->cur_y = y3;
     }
 }
 
@@ -629,6 +640,8 @@ static inline void composite_straight_px(float *dst, float sr, float sg, float s
 
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -789,12 +802,12 @@ static inline void comp_surf_u8_smask_spec(uint8_t * restrict dst_u8, int dst_w,
         size_t row_off = (size_t)(dy0 + y) * (size_t)dst_w + (size_t)dx0;
         const uint8_t * restrict sp = src_u8 + (size_t)y * (size_t)src_w * 4u;
         uint8_t * restrict dp = dst_u8 + row_off * 4u;
-        const float * restrict sm = clip8 ? NULL : smask_lum + row_off;
-        const uint8_t * restrict cm = clip8 ? clip8 + row_off : NULL;
+        const float * restrict sm = (!clip8 && smask_lum) ? (smask_lum + row_off) : NULL;
+        const uint8_t * restrict cm = clip8 ? (clip8 + row_off) : NULL;
         for (int x = 0; x < w; x++, sp += 4, dp += 4) {
             uint8_t sa8 = sp[3];
             if (sa8 == 0u) continue;
-            float m = cm ? (float)cm[x] * inv255 : sm[x];
+            float m = cm ? ((float)cm[x] * inv255) : (sm ? sm[x] : 1.0f);
             if (m <= 1e-7f) continue;
             if (m > 1.0f) m = 1.0f;
             float sa = (sa8 == 255u ? group_alpha : ((float)sa8 * inv255 * group_alpha)) * m;
@@ -868,6 +881,34 @@ static void *comp_surf_worker(void *arg) {
                         }
                     }
                 }
+#elif defined(__SSE2__)
+                const __m128i v_amask = _mm_set1_epi32((int)0xFF000000u);
+                const __m128i v_zero = _mm_setzero_si128();
+                for (; x + 4 <= w; x += 4, sp += 16, dp += 16) {
+                    __m128i vs = _mm_loadu_si128((const __m128i *)sp);
+                    __m128i va = _mm_and_si128(vs, v_amask);
+                    if (_mm_movemask_epi8(_mm_cmpeq_epi32(va, v_amask)) == 0xFFFF) {
+                        _mm_storeu_si128((__m128i *)dp, vs);
+                        continue;
+                    }
+                    if (_mm_movemask_epi8(_mm_cmpeq_epi32(va, v_zero)) == 0xFFFF) continue;
+                    for (int k = 0; k < 4; k++) {
+                        const uint8_t *up = sp + k * 4;
+                        uint8_t *q = dp + k * 4;
+                        uint8_t a = up[3];
+                        if (a == 0u) continue;
+                        if (a == 255u) { memcpy(q, up, 4u); continue; }
+                        if (q[3] == 255u) {
+                            uint32_t inv = 255u - a;
+                            q[0] = (uint8_t)((up[0] * (uint32_t)a + q[0] * inv + 127u) / 255u);
+                            q[1] = (uint8_t)((up[1] * (uint32_t)a + q[1] * inv + 127u) / 255u);
+                            q[2] = (uint8_t)((up[2] * (uint32_t)a + q[2] * inv + 127u) / 255u);
+                        } else {
+                            composite_straight_px_u8(q, (float)up[0] * inv255, (float)up[1] * inv255,
+                                                     (float)up[2] * inv255, (float)a * inv255, BP_BM_NORMAL);
+                        }
+                    }
+                }
 #endif
                 for (; x < w; x++, sp += 4, dp += 4) {
                     uint8_t a = sp[3];
@@ -916,8 +957,8 @@ static void *comp_surf_worker(void *arg) {
         }
     }
 
-    /* Fast path 2: straight u8 -> straight u8 with smask or 8-bit clip (compile-time blend mode specialization) */
-    if (src_u8 && dst_u8 && !src_premul && !dst_premul && (t->smask_lum || t->clip8)) {
+    /* Fast path 2: straight u8 -> straight u8 with smask, 8-bit clip, group_alpha < 1, or blend mode */
+    if (src_u8 && dst_u8 && !src_premul && !dst_premul) {
         switch (t->bm) {
         case BP_BM_NORMAL:     comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, BP_BM_NORMAL, dx0, dy0, w, t->y0, t->y1); return NULL;
         case BP_BM_MULTIPLY:   comp_surf_u8_smask_spec(t->dst->rgba8_direct, t->dst->w, t->src->rgba8_direct, t->src->w, t->smask_lum, t->clip8, t->group_alpha, BP_BM_MULTIPLY, dx0, dy0, w, t->y0, t->y1); return NULL;
@@ -1906,6 +1947,177 @@ static void comp_affine_u8pm_to_u8_loop(uint8_t *dst_u8, int dw,
     }
 }
 
+/* ==================== Optimized exact affine u8pm->u8 kernels ==================== */
+#if defined(__ARM_NEON) || defined(__aarch64__)
+
+static inline __attribute__((always_inline)) float32x4_t ni_cvt4(uint32_t d_i) {
+    return vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(d_i))))));
+}
+
+/* 4 float lanes -> 4 u8, identical to 4x bp_f32_to_u8 */
+static inline __attribute__((always_inline)) void ni_row(uint8_t * restrict dst_u8, int dw,
+                                              const uint8_t * restrict src_u8, int sw, int sh,
+                                              bp_mat m, const float * restrict smask_lum,
+                                              float alpha, bp_blend_mode bm, bool sepfast, bool has_smask,
+                                              int py, int x0, int x1) {
+    const float inv255 = 1.0f / 255.0f;
+    double cy = (double)py + 0.5;
+    double sx_row = m.c * cy + m.e;
+    double sy_row = m.d * cy + m.f;
+
+    int rx0 = x0, rx1 = x1;
+    if (fabs(m.a) > 1e-12) {
+        double xa = (-sx_row) / m.a - 0.5;
+        double xb = ((double)sw - sx_row) / m.a - 0.5;
+        int r0 = (m.a > 0.0) ? ((int)floor(xa) - 1) : ((int)floor(xb) - 1);
+        int r1 = (m.a > 0.0) ? ((int)ceil(xb) + 1) : ((int)ceil(xa) + 1);
+        if (r0 > rx0) rx0 = r0;
+        if (r1 < rx1) rx1 = r1;
+    }
+    if (fabs(m.b) > 1e-12) {
+        double ya = (-sy_row) / m.b - 0.5;
+        double yb = ((double)sh - sy_row) / m.b - 0.5;
+        int r0 = (m.b > 0.0) ? ((int)floor(ya) - 1) : ((int)floor(yb) - 1);
+        int r1 = (m.b > 0.0) ? ((int)ceil(yb) + 1) : ((int)ceil(ya) + 1);
+        if (r0 > rx0) rx0 = r0;
+        if (r1 < rx1) rx1 = r1;
+    }
+    if (rx0 >= rx1) return;
+
+    const size_t row_di = (size_t)py * (size_t)dw;
+    const size_t srow_bytes = (size_t)sw * 4u;
+    const double dsw = (double)sw, dsh = (double)sh;
+    double sx = m.a * ((double)rx0 + 0.5) + sx_row;
+    double sy = m.b * ((double)rx0 + 0.5) + sy_row;
+    uint8_t * restrict dp = dst_u8 + (row_di + (size_t)rx0) * 4u;
+    const float * restrict sm = has_smask ? (smask_lum + row_di + (size_t)rx0) : NULL;
+
+    const float32x4_t v_inv255 = vdupq_n_f32(inv255);
+    const float32x4_t v_255    = vdupq_n_f32(255.0f);
+    const float32x4_t v_half   = vdupq_n_f32(0.5f);
+    const float32x4_t v_zero   = vdupq_n_f32(0.0f);
+    const float32x4_t v_one    = vdupq_n_f32(1.0f);
+
+    for (int px = rx0; px < rx1; px++, sx += m.a, sy += m.b, dp += 4) {
+        if (sx < 0.0 || sx >= dsw || sy < 0.0 || sy >= dsh) continue;
+        float sm_v = 1.0f;
+        if (has_smask) {
+            sm_v = sm[px - rx0];
+            if (sm_v <= 1e-7f) continue;
+            if (sm_v > 1.0f) sm_v = 1.0f;
+        }
+        double fx = sx - 0.5;
+        double fy = sy - 0.5;
+        int ix0 = (int)(fx + 1.0) - 1;
+        int iy0 = (int)(fy + 1.0) - 1;
+        float tx = (float)(fx - (double)ix0);
+        float ty = (float)(fy - (double)iy0);
+        float otx = 1.0f - tx, oty = 1.0f - ty;
+        float w00 = otx * oty, w10 = tx * oty, w01 = otx * ty, w11 = tx * ty;
+
+        const uint8_t *u00, *u10, *u01, *u11;
+        if ((unsigned)ix0 < (unsigned)(sw - 1) && (unsigned)iy0 < (unsigned)(sh - 1)) {
+            u00 = src_u8 + (size_t)iy0 * srow_bytes + (size_t)ix0 * 4u;
+            u10 = u00 + 4u;
+            u01 = u00 + srow_bytes;
+            u11 = u01 + 4u;
+        } else {
+            int cx0 = ix0 < 0 ? 0 : (ix0 >= sw ? sw - 1 : ix0);
+            int cx1 = (ix0 + 1) < 0 ? 0 : ((ix0 + 1) >= sw ? sw - 1 : (ix0 + 1));
+            int cy0 = iy0 < 0 ? 0 : (iy0 >= sh ? sh - 1 : iy0);
+            int cy1 = (iy0 + 1) < 0 ? 0 : ((iy0 + 1) >= sh ? sh - 1 : (iy0 + 1));
+            u00 = src_u8 + (size_t)cy0 * srow_bytes + (size_t)cx0 * 4u;
+            u10 = src_u8 + (size_t)cy0 * srow_bytes + (size_t)cx1 * 4u;
+            u01 = src_u8 + (size_t)cy1 * srow_bytes + (size_t)cx0 * 4u;
+            u11 = src_u8 + (size_t)cy1 * srow_bytes + (size_t)cx1 * 4u;
+        }
+
+        uint8_t a_or = (uint8_t)(u00[3] | u10[3] | u01[3] | u11[3]);
+        if (a_or == 0u) continue;
+        uint8_t a_and = (uint8_t)(u00[3] & u10[3] & u01[3] & u11[3]);
+
+        uint32_t p00_i, p10_i, p01_i, p11_i;
+        memcpy(&p00_i, u00, 4u); memcpy(&p10_i, u10, 4u);
+        memcpy(&p01_i, u01, 4u); memcpy(&p11_i, u11, 4u);
+        float32x4_t v00 = ni_cvt4(p00_i);
+        float32x4_t v10 = ni_cvt4(p10_i);
+        float32x4_t v01 = ni_cvt4(p01_i);
+        float32x4_t v11 = ni_cvt4(p11_i);
+        float32x4_t vp = vfmaq_n_f32(vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(v00, w00), v10, w10), v01, w01), v11, w11);
+        float sa;
+        float32x4_t vs;
+        if (a_and == 255u) {
+            vs = vmulq_f32(vp, v_inv255);
+            sa = alpha * sm_v;
+        } else {
+            float pa255 = vgetq_lane_f32(vp, 3);
+            if (pa255 <= 2.55e-5f) continue;
+            vs = vminq_f32(vmaxq_f32(vmulq_n_f32(vp, 1.0f / pa255), v_zero), v_one);
+            float pa = pa255 * inv255;
+            if (pa > 1.0f) pa = 1.0f;
+            sa = pa * alpha * sm_v;
+        }
+        if (sa <= 1e-7f) continue;
+        if (sa > 1.0f) sa = 1.0f;
+
+        if (dp[3] == 255u) {
+            /* identical instruction sequence to the reference NEON fast path */
+            uint32_t d_i;
+            memcpy(&d_i, dp, 4u);
+            float32x4_t vd = vmulq_f32(ni_cvt4(d_i), v_inv255);
+            float32x4_t vbl;
+            if (bm == BP_BM_MULTIPLY) {
+                vbl = vmulq_f32(vd, vs);
+            } else if (bm == BP_BM_SCREEN) {
+                vbl = vsubq_f32(vaddq_f32(vd, vs), vmulq_f32(vd, vs));
+            } else {
+                vbl = vabdq_f32(vd, vs);
+            }
+            float32x4_t vout = vfmaq_n_f32(vmulq_n_f32(vd, 1.0f - sa), vbl, sa);
+            uint32x4_t vi = vcvtq_u32_f32(vfmaq_f32(v_half, vminq_f32(vmaxq_f32(vout, v_zero), v_one), v_255));
+            uint16x4_t v16 = vqmovn_u32(vi);
+            uint8x8_t v8 = vqmovn_u16(vcombine_u16(v16, v16));
+            uint32_t out_i = (vget_lane_u32(vreinterpret_u32_u8(v8), 0) & 0x00FFFFFFu) | 0xFF000000u;
+            memcpy(dp, &out_i, 4u);
+            continue;
+        }
+        float sc[4];
+        vst1q_f32(sc, vs);
+        composite_straight_px_u8(dp, sc[0], sc[1], sc[2], sa, bm);
+    }
+}
+
+#define NI_DEF_LOOP(NAME, BMVAL, SEPVAL, SMVAL) \
+static void ni_loop_##NAME(uint8_t * restrict dst_u8, int dw, const uint8_t * restrict src_u8, int sw, int sh, \
+                           bp_mat m, const float * restrict smask_lum, float alpha, bp_blend_mode bm, \
+                           int x0, int x1, int y0, int y1, bool has_smask) { \
+    (void)bm; (void)has_smask; \
+    for (int py = y0; py < y1; py++) \
+        ni_row(dst_u8, dw, src_u8, sw, sh, m, smask_lum, alpha, (SEPVAL ? BMVAL : bm), SEPVAL, SMVAL, py, x0, x1); \
+}
+NI_DEF_LOOP(mul0, BP_BM_MULTIPLY, true, false)
+NI_DEF_LOOP(mul1, BP_BM_MULTIPLY, true, true)
+NI_DEF_LOOP(scr0, BP_BM_SCREEN, true, false)
+NI_DEF_LOOP(scr1, BP_BM_SCREEN, true, true)
+NI_DEF_LOOP(dif0, BP_BM_DIFFERENCE, true, false)
+NI_DEF_LOOP(dif1, BP_BM_DIFFERENCE, true, true)
+
+#else
+#define NI_DEF_LOOP(NAME, BMVAL, SEPVAL, SMVAL) \
+static void ni_loop_##NAME(uint8_t * restrict dst_u8, int dw, const uint8_t * restrict src_u8, int sw, int sh, \
+                           bp_mat m, const float * restrict smask_lum, float alpha, bp_blend_mode bm, \
+                           int x0, int x1, int y0, int y1, bool has_smask) { \
+    (void)has_smask; \
+    comp_affine_u8pm_to_u8_loop(dst_u8, dw, src_u8, sw, sh, m, smask_lum, alpha, (SEPVAL ? BMVAL : bm), x0, x1, y0, y1, SMVAL); \
+}
+NI_DEF_LOOP(mul0, BP_BM_MULTIPLY, true, false)
+NI_DEF_LOOP(mul1, BP_BM_MULTIPLY, true, true)
+NI_DEF_LOOP(scr0, BP_BM_SCREEN, true, false)
+NI_DEF_LOOP(scr1, BP_BM_SCREEN, true, true)
+NI_DEF_LOOP(dif0, BP_BM_DIFFERENCE, true, false)
+NI_DEF_LOOP(dif1, BP_BM_DIFFERENCE, true, true)
+#endif
+
 static void *comp_affine_worker(void *arg) {
     comp_affine_task *t = (comp_affine_task *)arg;
     const bp_surface *src = t->src;
@@ -1925,18 +2137,18 @@ static void *comp_affine_worker(void *arg) {
         if (!has_smask) {
             switch (bm) {
             case BP_BM_NORMAL:     comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_NORMAL, t->x0, t->x1, t->y0, t->y1, false); return NULL;
-            case BP_BM_MULTIPLY:   comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_MULTIPLY, t->x0, t->x1, t->y0, t->y1, false); return NULL;
-            case BP_BM_SCREEN:     comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_SCREEN, t->x0, t->x1, t->y0, t->y1, false); return NULL;
-            case BP_BM_DIFFERENCE: comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_DIFFERENCE, t->x0, t->x1, t->y0, t->y1, false); return NULL;
+            case BP_BM_MULTIPLY:   ni_loop_mul0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_MULTIPLY, t->x0, t->x1, t->y0, t->y1, false); return NULL;
+            case BP_BM_SCREEN:     ni_loop_scr0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_SCREEN, t->x0, t->x1, t->y0, t->y1, false); return NULL;
+            case BP_BM_DIFFERENCE: ni_loop_dif0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_DIFFERENCE, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             case BP_BM_LUMINOSITY: comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_LUMINOSITY, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             default:               comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, bm, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             }
         } else {
             switch (bm) {
             case BP_BM_NORMAL:     comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_NORMAL, t->x0, t->x1, t->y0, t->y1, true); return NULL;
-            case BP_BM_MULTIPLY:   comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_MULTIPLY, t->x0, t->x1, t->y0, t->y1, true); return NULL;
-            case BP_BM_SCREEN:     comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_SCREEN, t->x0, t->x1, t->y0, t->y1, true); return NULL;
-            case BP_BM_DIFFERENCE: comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_DIFFERENCE, t->x0, t->x1, t->y0, t->y1, true); return NULL;
+            case BP_BM_MULTIPLY:   ni_loop_mul1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_MULTIPLY, t->x0, t->x1, t->y0, t->y1, true); return NULL;
+            case BP_BM_SCREEN:     ni_loop_scr1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_SCREEN, t->x0, t->x1, t->y0, t->y1, true); return NULL;
+            case BP_BM_DIFFERENCE: ni_loop_dif1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_DIFFERENCE, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             case BP_BM_LUMINOSITY: comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_LUMINOSITY, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             default:               comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, bm, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             }
@@ -2102,6 +2314,7 @@ typedef struct thin_fill_shared {
     bp_blend_mode bm;
     int num_bands;
     int next_band;
+    int do_composite;
 } thin_fill_shared;
 
 static inline uint32_t thin_pack_ybounds(const thin_tri *t, int h) {
@@ -2252,8 +2465,9 @@ static void *thin_extract_worker(void *arg) {
         bp_pt p0 = {m.a * sp0.x + m.c * sp0.y + m.e, m.b * sp0.x + m.d * sp0.y + m.f};
         bp_pt p1 = {m.a * sp1.x + m.c * sp1.y + m.e, m.b * sp1.x + m.d * sp1.y + m.f};
         bp_pt p2 = {m.a * sp2.x + m.c * sp2.y + m.e, m.b * sp2.x + m.d * sp2.y + m.f};
-        build_thin_tri(p0, p1, p2, w, h, 0.0f, &tris[si]);
-        ypack[si] = thin_pack_ybounds(&tris[si], h);
+        int oi = si - t->s0;
+        build_thin_tri(p0, p1, p2, w, h, 0.0f, &tris[oi]);
+        ypack[oi] = thin_pack_ybounds(&tris[oi], h);
     }
     return NULL;
 }
@@ -2801,8 +3015,10 @@ static void thin_fill_band(const thin_fill_shared *sh, int y0, int y1) {
         thin_raster_tri(&tris[ti], (exact_buf && thin_tri_resolved(&tris[ti])) ? exact_buf : abuf,
                         w, y0, y1);
     }
-    thin_composite_band(abuf, exact_buf, sh->surf, sh->clip_mask, sh->r, sh->g, sh->b, sh->a, sh->bm,
-                        y0, y1);
+    if (sh->do_composite) {
+        thin_composite_band(abuf, exact_buf, sh->surf, sh->clip_mask, sh->r, sh->g, sh->b, sh->a, sh->bm,
+                            y0, y1);
+    }
 }
 
 static void *thin_fill_worker(void *arg) {
@@ -2963,7 +3179,7 @@ typedef struct thin_sub_task {
     uint32_t *ypack;
     int *actual;
     const int *offsets;
-    int w, h, s0, s1;
+    int w, h, s0, s1, s_base;
     int failed;
 } thin_sub_task;
 
@@ -2973,9 +3189,10 @@ static void *thin_sub_worker(void *arg) {
     bp_pt *heap_pts = NULL;
     int heap_cap = 0;
     for (int si = t->s0; si < t->s1; si++) {
+        int li = si - t->s_base;
         const bp_subpath *sub = &t->path->subs[si];
         int cnt = BP_SUB_COUNT(sub);
-        if (cnt < 3) { t->actual[si] = 0; continue; }
+        if (cnt < 3) { t->actual[li] = 0; continue; }
         bp_pt *dpts = stack_pts;
         if (cnt > 64) {
             if (cnt > heap_cap) {
@@ -2992,19 +3209,19 @@ static void *thin_sub_worker(void *arg) {
         }
         if (cnt == 4 && fabs(dpts[3].x - dpts[0].x) < 1e-9 &&
             fabs(dpts[3].y - dpts[0].y) < 1e-9) cnt = 3;
-        int base = t->offsets[si];
+        int base = t->offsets[li];
         if (cnt == 3) {
             build_thin_tri(dpts[0], dpts[1], dpts[2], t->w, t->h, 0.0f, &t->tris[base]);
             if (!thin_tri_accepted(&t->tris[base])) { t->failed = 1; break; }
             t->ypack[base] = thin_pack_ybounds(&t->tris[base], t->h);
-            t->actual[si] = 1;
+            t->actual[li] = 1;
         } else {
             thin_arr_dst adst = {t->tris + base, t->ypack + base, 0};
             if (!thin_emit_subpath(dpts, cnt, t->w, t->h, thin_emit_arr, &adst)) {
                 t->failed = 1;
                 break;
             }
-            t->actual[si] = adst.idx;
+            t->actual[li] = adst.idx;
         }
     }
     free(heap_pts);
@@ -3149,47 +3366,141 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
         return true;
     }
 
-    thin_tri *tris = (thin_tri *)malloc((size_t)total_tris * sizeof(thin_tri));
-    uint32_t *ypack = (uint32_t *)malloc((size_t)total_tris * sizeof(uint32_t));
-    if (!tris || !ypack) {
-        free(tris);
-        free(ypack);
+    /* Chunk triangle extraction and rasterization into ~64K-triangle batches
+     * (~3.5 MiB working set) so multi-million-triangle paths (e.g. ovillo) stay
+     * cache-hot and never allocate tens of megabytes of thin_tri/ypack arrays. */
+    const int chunk_limit = 65536;
+    int nt_band = nt > h ? h : nt;
+    int nb = (nt_band == 1) ? 1 : (nt_band * 2);
+    if (nb > h / 16) nb = h / 16;
+    if (nb < 1) nb = 1;
+
+    float *exact_buf = NULL;
+    if (all_simple_tris) {
+        int buf_cap = total_tris < chunk_limit ? total_tris : chunk_limit;
+        thin_tri *tris = (thin_tri *)malloc((size_t)buf_cap * sizeof(thin_tri));
+        uint32_t *ypack = (uint32_t *)malloc((size_t)buf_cap * sizeof(uint32_t));
+        if (!tris || !ypack) {
+            free(tris);
+            free(ypack);
+            free(area_buf);
+            return false;
+        }
+        for (int cs = 0; cs < path->sub_len; cs += buf_cap) {
+            int ce = cs + buf_cap;
+            if (ce > path->sub_len) ce = path->sub_len;
+            int cn = ce - cs;
+            if (nt == 1 || cn < 4096) {
+                thin_extract_task et = {path, ctm, tris, ypack, w, h, cs, ce};
+                thin_extract_worker(&et);
+            } else {
+                thin_extract_task etasks[64];
+                for (int i = 0; i < nt; i++) {
+                    int s0 = cs + (int)((int64_t)cn * i / nt);
+                    int s1 = cs + (int)((int64_t)cn * (i + 1) / nt);
+                    etasks[i] = (thin_extract_task){path, ctm, tris + (s0 - cs), ypack + (s0 - cs), w, h, s0, s1};
+                }
+                bp_pool_run_range(nt, thin_extract_worker, etasks, sizeof(etasks[0]));
+            }
+            for (int ti = 0; ti < cn; ti++) {
+                if (!thin_tri_accepted(&tris[ti])) {
+                    free(exact_buf);
+                    free(tris);
+                    free(ypack);
+                    free(area_buf);
+                    return false;
+                }
+            }
+            if (!exact_buf) {
+                for (int ti = 0; ti < cn; ti++) {
+                    if (thin_tri_resolved(&tris[ti])) {
+                        exact_buf = (float *)calloc((size_t)w * (size_t)h, sizeof(float));
+                        if (!exact_buf) {
+                            free(tris);
+                            free(ypack);
+                            free(area_buf);
+                            return false;
+                        }
+                        break;
+                    }
+                }
+            }
+            int is_last = (ce >= path->sub_len);
+            thin_fill_shared sh = {tris, ypack, cn, area_buf, exact_buf, surf, clip_mask, r, g, b, a, bm, nb, 0, is_last};
+            if (nt_band == 1) {
+                thin_fill_band(&sh, 0, h);
+            } else {
+                bp_pool_run_same(nt_band, thin_fill_worker, &sh);
+            }
+        }
+        free(exact_buf);
         free(area_buf);
+        free(ypack);
+        free(tris);
+        return true;
+    }
+
+    int max_sub_cap = 0;
+    for (int si = 0; si < path->sub_len; si++) {
+        int cnt = BP_SUB_COUNT(&path->subs[si]);
+        int cap = 0;
+        if (cnt == 3) cap = 1;
+        else if (cnt == 4) {
+            const bp_pt *pts = &path->pts[path->subs[si].start];
+            cap = (fabs(pts[3].x - pts[0].x) < 1e-9 && fabs(pts[3].y - pts[0].y) < 1e-9) ? 1 : 2;
+        } else if (cnt > 4) cap = cnt - 2;
+        if (cap > max_sub_cap) max_sub_cap = cap;
+    }
+    int buf_cap = total_tris < chunk_limit ? total_tris : chunk_limit;
+    if (buf_cap < max_sub_cap) buf_cap = max_sub_cap;
+
+    thin_tri *tris = (thin_tri *)malloc((size_t)buf_cap * sizeof(thin_tri));
+    uint32_t *ypack = (uint32_t *)malloc((size_t)buf_cap * sizeof(uint32_t));
+    int *offsets = NULL;
+    int *actual = NULL;
+    int sub_arr_cap = 0;
+    thin_sub_task *tasks = (thin_sub_task *)malloc((size_t)nt * sizeof(thin_sub_task));
+    int *bounds = (int *)malloc((size_t)(nt + 1) * sizeof(int));
+    if (!tris || !ypack || !tasks || !bounds) {
+        free(tasks); free(bounds); free(tris); free(ypack); free(area_buf);
         return false;
     }
 
-    if (all_simple_tris) {
-        if (nt == 1 || path->sub_len < 4096) {
-            thin_extract_task et = {path, ctm, tris, ypack, w, h, 0, path->sub_len};
-            thin_extract_worker(&et);
-        } else {
-            thin_extract_task etasks[64];
-            for (int i = 0; i < nt; i++) {
-                int s0 = (int)((int64_t)path->sub_len * i / nt);
-                int s1 = (int)((int64_t)path->sub_len * (i + 1) / nt);
-                etasks[i] = (thin_extract_task){path, ctm, tris, ypack, w, h, s0, s1};
-            }
-            bp_pool_run_range(nt, thin_extract_worker, etasks, sizeof(etasks[0]));
+    int ok = 1;
+    int cs = 0;
+    while (cs < path->sub_len && ok) {
+        int ce = cs;
+        int cap_total = 0;
+        while (ce < path->sub_len) {
+            int cnt = BP_SUB_COUNT(&path->subs[ce]);
+            int cap = 0;
+            if (cnt == 3) cap = 1;
+            else if (cnt == 4) {
+                const bp_pt *pts = &path->pts[path->subs[ce].start];
+                cap = (fabs(pts[3].x - pts[0].x) < 1e-9 && fabs(pts[3].y - pts[0].y) < 1e-9) ? 1 : 2;
+            } else if (cnt > 4) cap = cnt - 2;
+            if (ce > cs && cap_total + cap > buf_cap) break;
+            cap_total += cap;
+            ce++;
         }
-        for (int ti = 0; ti < total_tris; ti++) {
-            if (!thin_tri_accepted(&tris[ti])) {
-                free(tris);
-                free(ypack);
-                free(area_buf);
-                return false;
+        int nsub = ce - cs;
+        if (nsub > sub_arr_cap) {
+            int *no = (int *)realloc(offsets, (size_t)(nsub + 1) * sizeof(int));
+            int *na = (int *)realloc(actual, (size_t)nsub * sizeof(int));
+            if (!no || !na) {
+                if (no) offsets = no;
+                if (na) actual = na;
+                ok = 0;
+                break;
             }
-        }
-    } else {
-        int *offsets = (int *)malloc((size_t)(path->sub_len + 1) * sizeof(int));
-        int *actual = (int *)calloc((size_t)path->sub_len, sizeof(int));
-        if (!offsets || !actual) {
-            free(offsets); free(actual);
-            free(tris); free(ypack); free(area_buf);
-            return false;
+            offsets = no;
+            actual = na;
+            sub_arr_cap = nsub;
         }
         offsets[0] = 0;
-        int cap_total = 0;
-        for (int si = 0; si < path->sub_len; si++) {
+        int acc_cap = 0;
+        for (int li = 0; li < nsub; li++) {
+            int si = cs + li;
             int cnt = BP_SUB_COUNT(&path->subs[si]);
             int cap = 0;
             if (cnt == 3) cap = 1;
@@ -3197,81 +3508,68 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                 const bp_pt *pts = &path->pts[path->subs[si].start];
                 cap = (fabs(pts[3].x - pts[0].x) < 1e-9 && fabs(pts[3].y - pts[0].y) < 1e-9) ? 1 : 2;
             } else if (cnt > 4) cap = cnt - 2;
-            cap_total += cap;
-            offsets[si + 1] = cap_total;
+            acc_cap += cap;
+            offsets[li + 1] = acc_cap;
+            actual[li] = 0;
         }
-        int nsub = path->sub_len;
         int ntask = nt < nsub ? nt : nsub;
         if (ntask < 1) ntask = 1;
-        thin_sub_task *tasks = (thin_sub_task *)malloc((size_t)ntask * sizeof(thin_sub_task));
-        int *bounds = (int *)malloc((size_t)(ntask + 1) * sizeof(int));
-        int ok = tasks && bounds;
-        if (ok) {
-            bounds[0] = 0; bounds[ntask] = nsub;
-            int b = 0;
-            for (int i = 1; i < ntask; i++) {
-                int target = (int)((int64_t)cap_total * i / ntask);
-                while (b < nsub && offsets[b] < target) b++;
-                bounds[i] = b;
-            }
-            for (int i = 0; i < ntask; i++) {
-                tasks[i] = (thin_sub_task){path, ctm, tris, ypack, actual, offsets,
-                                           w, h, bounds[i], bounds[i + 1], 0};
-            }
-            if (ntask == 1) thin_sub_worker(&tasks[0]);
-            else bp_pool_run_range(ntask, thin_sub_worker, tasks, sizeof(tasks[0]));
-            for (int i = 0; i < ntask; i++) if (tasks[i].failed) ok = 0;
+        bounds[0] = cs;
+        bounds[ntask] = ce;
+        int bi = 0;
+        for (int i = 1; i < ntask; i++) {
+            int target = (int)((int64_t)acc_cap * i / ntask);
+            while (bi < nsub && offsets[bi] < target) bi++;
+            bounds[i] = cs + bi;
         }
-        if (ok) {
-            int out_idx = 0;
-            for (int si = 0; si < nsub; si++) {
-                int c = actual[si];
-                if (c <= 0) continue;
-                int base = offsets[si];
-                if (out_idx != base) {
-                    memmove(&tris[out_idx], &tris[base], (size_t)c * sizeof(thin_tri));
-                    memmove(&ypack[out_idx], &ypack[base], (size_t)c * sizeof(uint32_t));
+        for (int i = 0; i < ntask; i++) {
+            tasks[i] = (thin_sub_task){path, ctm, tris, ypack, actual, offsets,
+                                       w, h, bounds[i], bounds[i + 1], cs, 0};
+        }
+        if (ntask == 1) thin_sub_worker(&tasks[0]);
+        else bp_pool_run_range(ntask, thin_sub_worker, tasks, sizeof(tasks[0]));
+        for (int i = 0; i < ntask; i++) if (tasks[i].failed) ok = 0;
+        if (!ok) break;
+
+        int out_idx = 0;
+        for (int li = 0; li < nsub; li++) {
+            int c = actual[li];
+            if (c <= 0) continue;
+            int base = offsets[li];
+            if (out_idx != base) {
+                memmove(&tris[out_idx], &tris[base], (size_t)c * sizeof(thin_tri));
+                memmove(&ypack[out_idx], &ypack[base], (size_t)c * sizeof(uint32_t));
+            }
+            out_idx += c;
+        }
+        if (!exact_buf) {
+            for (int ti = 0; ti < out_idx; ti++) {
+                if (thin_tri_resolved(&tris[ti])) {
+                    exact_buf = (float *)calloc((size_t)w * (size_t)h, sizeof(float));
+                    if (!exact_buf) { ok = 0; break; }
+                    break;
                 }
-                out_idx += c;
             }
-            total_tris = out_idx;
+            if (!ok) break;
         }
-        free(tasks); free(bounds); free(offsets); free(actual);
-        if (!ok) {
-            free(tris); free(ypack); free(area_buf);
-            return false;
+        int is_last = (ce >= path->sub_len);
+        if (out_idx > 0 || is_last) {
+            thin_fill_shared sh = {tris, ypack, out_idx, area_buf, exact_buf, surf, clip_mask, r, g, b, a, bm, nb, 0, is_last};
+            if (nt_band == 1) {
+                thin_fill_band(&sh, 0, h);
+            } else {
+                bp_pool_run_same(nt_band, thin_fill_worker, &sh);
+            }
         }
+        cs = ce;
     }
 
-    float *exact_buf = NULL;
-    for (int ti = 0; ti < total_tris; ti++) {
-        if (thin_tri_resolved(&tris[ti])) {
-            exact_buf = (float *)calloc((size_t)w * (size_t)h, sizeof(float));
-            if (!exact_buf) {
-                free(area_buf);
-                free(ypack);
-                free(tris);
-                return false;
-            }
-            break;
-        }
-    }
-
-    if (nt > h) nt = h;
-    int nb = (nt == 1) ? 1 : (nt * 2);
-    if (nb > h / 16) nb = h / 16;
-    if (nb < 1) nb = 1;
-    thin_fill_shared sh = {tris, ypack, total_tris, area_buf, exact_buf, surf, clip_mask, r, g, b, a, bm, nb, 0};
-    if (nt == 1) {
-        thin_fill_band(&sh, 0, h);
-    } else {
-        bp_pool_run_same(nt, thin_fill_worker, &sh);
-    }
+    free(tasks); free(bounds); free(offsets); free(actual);
     free(exact_buf);
     free(area_buf);
     free(ypack);
     free(tris);
-    return true;
+    return ok != 0;
 }
 
 /* Standard Scanline Edge Structure (compact 16B pixel-space float; dir packed in sign of ymax_s) */
@@ -3538,13 +3836,6 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
     return edges;
 }
 
-static bp_edge *build_clipped_edges(const bp_path *path, bp_mat ctm, int w, int h,
-                                    int *out_len, int *out_y0, int *out_y1,
-                                    int **out_left_w) {
-    return build_clipped_edges_band(path, ctm, w, 0, h, out_len, out_y0, out_y1, out_left_w,
-                                    NULL, 0, NULL);
-}
-
 typedef struct scanline_fill_task {
     const bp_edge *edges;
     int num_edges;
@@ -3561,6 +3852,35 @@ typedef struct scanline_fill_task {
     bp_blend_mode bm;
 } scanline_fill_task;
 
+static inline void scanline_blend_row_u8(uint8_t * restrict dst_row, float * restrict row_cov,
+                                         const uint8_t * restrict cm_row, int min_tx, int max_tx,
+                                         float sr, float sg, float sb, float ta, bp_blend_mode bm) {
+    const float inv255 = 1.0f / 255.0f;
+    for (int px = min_tx; px <= max_tx; px++) {
+        float cov = row_cov[px] * 0.25f;
+        row_cov[px] = 0.0f;
+        if (cov <= 1e-6f) continue;
+        if (cm_row && !cm_row[px]) continue;
+        if (cov > 1.0f) cov = 1.0f;
+        float sa = ta * cov;
+        if (sa <= 1e-7f) continue;
+        uint8_t *dst = dst_row + (size_t)px * 4u;
+        if (dst[3] == 255u) {
+            float br = (float)dst[0] * inv255;
+            float bg = (float)dst[1] * inv255;
+            float bb = (float)dst[2] * inv255;
+            float bl_r, bl_g, bl_b;
+            blend_rgb_inline(bm, br, bg, bb, sr, sg, sb, &bl_r, &bl_g, &bl_b);
+            float inv = 1.0f - sa;
+            dst[0] = bp_f32_to_u8(br * inv + bl_r * sa);
+            dst[1] = bp_f32_to_u8(bg * inv + bl_g * sa);
+            dst[2] = bp_f32_to_u8(bb * inv + bl_b * sa);
+        } else {
+            composite_straight_px_u8(dst, sr, sg, sb, sa, bm);
+        }
+    }
+}
+
 static void *scanline_fill_worker(void *arg) {
     scanline_fill_task *t = (scanline_fill_task *)arg;
     int w = t->w;
@@ -3576,18 +3896,23 @@ static void *scanline_fill_worker(void *arg) {
     const uint8_t full_g = bp_f32_to_u8(t->g);
     const uint8_t full_b = bp_f32_to_u8(t->b);
 
-    float *row_cov = (float *)calloc((size_t)w, sizeof(float));
-    if (!row_cov) return NULL;
-
-    int act_cap = 256;
-    int *act = (int *)malloc((size_t)act_cap * sizeof(int));
-    bp_act_x *xs = (bp_act_x *)malloc((size_t)act_cap * sizeof(bp_act_x));
-    if (!act || !xs) {
-        free(row_cov);
-        free(act);
-        free(xs);
-        return NULL;
+    float row_cov_stk[2048];
+    float *row_cov_heap = NULL;
+    float *row_cov = row_cov_stk;
+    if (w <= 2048) {
+        memset(row_cov_stk, 0, (size_t)w * sizeof(float));
+    } else {
+        row_cov_heap = (float *)calloc((size_t)w, sizeof(float));
+        if (!row_cov_heap) return NULL;
+        row_cov = row_cov_heap;
     }
+
+    int act_stk[256];
+    bp_act_x xs_stk[256];
+    int act_cap = 256;
+    int *act = act_stk;
+    bp_act_x *xs = xs_stk;
+    bool act_on_heap = false;
 
     /* Seed active edges that cross band_y0 */
     int act_len = 0;
@@ -3595,9 +3920,23 @@ static void *scanline_fill_worker(void *arg) {
     while (next_e < ne && edges[next_e].ymin < (double)t->band_y0) {
         if (bp_edge_ymax(&edges[next_e]) > (double)t->band_y0) {
             if (act_len == act_cap) {
-                act_cap *= 2;
-                act = (int *)realloc(act, (size_t)act_cap * sizeof(int));
-                xs = (bp_act_x *)realloc(xs, (size_t)act_cap * sizeof(bp_act_x));
+                int new_cap = act_cap * 2;
+                int *na = act_on_heap ? (int *)realloc(act, (size_t)new_cap * sizeof(int))
+                                      : (int *)malloc((size_t)new_cap * sizeof(int));
+                bp_act_x *nx = act_on_heap ? (bp_act_x *)realloc(xs, (size_t)new_cap * sizeof(bp_act_x))
+                                           : (bp_act_x *)malloc((size_t)new_cap * sizeof(bp_act_x));
+                if (!na || !nx) {
+                    free(row_cov_heap);
+                    if (act_on_heap) { free(na ? na : act); free(nx ? nx : xs); }
+                    else { free(na); free(nx); }
+                    return NULL;
+                }
+                if (!act_on_heap) {
+                    memcpy(na, act_stk, (size_t)act_len * sizeof(int));
+                    memcpy(nx, xs_stk, (size_t)act_len * sizeof(bp_act_x));
+                    act_on_heap = true;
+                }
+                act = na; xs = nx; act_cap = new_cap;
             }
             act[act_len++] = next_e;
         }
@@ -3610,9 +3949,23 @@ static void *scanline_fill_worker(void *arg) {
         /* Add edges starting in [y, y+1) */
         while (next_e < ne && edges[next_e].ymin < (double)(y + 1)) {
             if (act_len == act_cap) {
-                act_cap *= 2;
-                act = (int *)realloc(act, (size_t)act_cap * sizeof(int));
-                xs = (bp_act_x *)realloc(xs, (size_t)act_cap * sizeof(bp_act_x));
+                int new_cap = act_cap * 2;
+                int *na = act_on_heap ? (int *)realloc(act, (size_t)new_cap * sizeof(int))
+                                      : (int *)malloc((size_t)new_cap * sizeof(int));
+                bp_act_x *nx = act_on_heap ? (bp_act_x *)realloc(xs, (size_t)new_cap * sizeof(bp_act_x))
+                                           : (bp_act_x *)malloc((size_t)new_cap * sizeof(bp_act_x));
+                if (!na || !nx) {
+                    free(row_cov_heap);
+                    if (act_on_heap) { free(na ? na : act); free(nx ? nx : xs); }
+                    else { free(na); free(nx); }
+                    return NULL;
+                }
+                if (!act_on_heap) {
+                    memcpy(na, act_stk, (size_t)act_len * sizeof(int));
+                    memcpy(nx, xs_stk, (size_t)act_len * sizeof(bp_act_x));
+                    act_on_heap = true;
+                }
+                act = na; xs = nx; act_cap = new_cap;
             }
             act[act_len++] = next_e;
             next_e++;
@@ -3789,6 +4142,35 @@ static void *scanline_fill_worker(void *arg) {
                         }
                     }
                 }
+#elif defined(__SSE2__)
+                uint32_t full_px = (uint32_t)full_r | ((uint32_t)full_g << 8) |
+                                   ((uint32_t)full_b << 16) | 0xFF000000u;
+                const __m128 quarter = _mm_set1_ps(0.25f);
+                const __m128 one = _mm_set1_ps(1.0f);
+                const __m128 full_thresh = _mm_set1_ps(0.9999f);
+                const __m128i fill_px = _mm_set1_epi32((int)full_px);
+                const int end = max_tx + 1;
+                for (; px + 4 <= end; px += 4) {
+                    __m128 raw = _mm_loadu_ps(&row_cov[px]);
+                    _mm_storeu_ps(&row_cov[px], _mm_setzero_ps());
+                    __m128 cov = _mm_mul_ps(raw, quarter);
+                    if (_mm_movemask_ps(_mm_cmpge_ps(_mm_min_ps(cov, one), full_thresh)) == 0xF) {
+                        _mm_storeu_si128((__m128i *)(void *)(dst_row + (size_t)px * 4u), fill_px);
+                        continue;
+                    }
+                    float cv[4];
+                    _mm_storeu_ps(cv, cov);
+                    for (int k = 0; k < 4; k++) {
+                        if (cv[k] <= 1e-6f) continue;
+                        float c = cv[k] > 1.0f ? 1.0f : cv[k];
+                        uint8_t *dst = dst_row + ((size_t)px + (size_t)k) * 4u;
+                        if (c >= 0.9999f) {
+                            dst[0] = full_r; dst[1] = full_g; dst[2] = full_b; dst[3] = 255u;
+                        } else {
+                            composite_straight_px_u8(dst, t->r, t->g, t->b, c, BP_BM_NORMAL);
+                        }
+                    }
+                }
 #endif
                 for (; px <= max_tx; px++) {
                     float cov = row_cov[px] * 0.25f;
@@ -3804,6 +4186,136 @@ static void *scanline_fill_worker(void *arg) {
                     } else {
                         composite_straight_px_u8(dst, t->r, t->g, t->b, cov, BP_BM_NORMAL);
                     }
+                }
+            } else if (plain_u8) {
+                uint8_t *dst_row = &t->surf->rgba8_direct[row_off * 4u];
+                const uint8_t *cm_row = t->clip_mask ? &t->clip_mask[row_off] : NULL;
+                const float ta = t->a;
+                const float inv_ta = 1.0f - ta;
+                const float sr_ta255 = t->r * ta * 255.0f + 0.5f;
+                const float sg_ta255 = t->g * ta * 255.0f + 0.5f;
+                const float sb_ta255 = t->b * ta * 255.0f + 0.5f;
+                int px = min_tx;
+#if defined(__SSE2__)
+                {
+                    const uint32_t full_px_u = (uint32_t)full_r | ((uint32_t)full_g << 8) |
+                                               ((uint32_t)full_b << 16) | 0xFF000000u;
+                    const uint16_t a16 = (uint16_t)(ta * 255.0f + 0.5f);
+                    const uint16_t inv16 = (uint16_t)(255u - a16);
+                    const __m128 quarter = _mm_set1_ps(0.25f);
+                    const __m128 one = _mm_set1_ps(1.0f);
+                    const __m128 full_thresh = _mm_set1_ps(0.9999f);
+                    const __m128i zero = _mm_setzero_si128();
+                    const __m128i v_amask = _mm_set1_epi32((int)0xFF000000u);
+                    const __m128i v_fill = _mm_set1_epi32((int)full_px_u);
+                    const __m128i v_inv = _mm_set1_epi16((short)inv16);
+                    const __m128i v_src_a = _mm_setr_epi16(
+                        (short)((uint16_t)full_r * a16 + 128u),
+                        (short)((uint16_t)full_g * a16 + 128u),
+                        (short)((uint16_t)full_b * a16 + 128u),
+                        (short)(255u * a16 + 128u),
+                        (short)((uint16_t)full_r * a16 + 128u),
+                        (short)((uint16_t)full_g * a16 + 128u),
+                        (short)((uint16_t)full_b * a16 + 128u),
+                        (short)(255u * a16 + 128u));
+                    const bool is_opaque = (ta >= 0.9999f);
+                    const int end = max_tx + 1;
+                    for (; px + 4 <= end; px += 4) {
+                        uint32_t cm4 = 0xFFFFFFFFu;
+                        if (cm_row) {
+                            memcpy(&cm4, cm_row + px, 4u);
+                            if (cm4 == 0u) {
+                                _mm_storeu_ps(&row_cov[px], _mm_setzero_ps());
+                                continue;
+                            }
+                        }
+                        if (cm4 == 0xFFFFFFFFu) {
+                            __m128 raw = _mm_loadu_ps(&row_cov[px]);
+                            __m128 cov = _mm_mul_ps(raw, quarter);
+                            if (_mm_movemask_ps(_mm_cmpge_ps(_mm_min_ps(cov, one), full_thresh)) == 0xF) {
+                                if (is_opaque) {
+                                    _mm_storeu_ps(&row_cov[px], _mm_setzero_ps());
+                                    _mm_storeu_si128((__m128i *)(void *)(dst_row + (size_t)px * 4u), v_fill);
+                                    continue;
+                                }
+                                __m128i vd = _mm_loadu_si128((const __m128i *)(const void *)(dst_row + (size_t)px * 4u));
+                                __m128i va = _mm_and_si128(vd, v_amask);
+                                if (_mm_movemask_epi8(_mm_cmpeq_epi32(va, v_amask)) == 0xFFFF) {
+                                    _mm_storeu_ps(&row_cov[px], _mm_setzero_ps());
+                                    __m128i lo = _mm_unpacklo_epi8(vd, zero);
+                                    __m128i hi = _mm_unpackhi_epi8(vd, zero);
+                                    lo = _mm_add_epi16(_mm_mullo_epi16(lo, v_inv), v_src_a);
+                                    hi = _mm_add_epi16(_mm_mullo_epi16(hi, v_inv), v_src_a);
+                                    lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), 8);
+                                    hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
+                                    __m128i res = _mm_or_si128(_mm_packus_epi16(lo, hi), v_amask);
+                                    _mm_storeu_si128((__m128i *)(void *)(dst_row + (size_t)px * 4u), res);
+                                    continue;
+                                }
+                            }
+                        }
+                        for (int k = 0; k < 4; k++) {
+                            int p = px + k;
+                            float c = row_cov[p] * 0.25f;
+                            row_cov[p] = 0.0f;
+                            if (c <= 1e-6f) continue;
+                            if (cm_row && !cm_row[p]) continue;
+                            uint8_t *dst = dst_row + (size_t)p * 4u;
+                            if (c >= 0.9999f) {
+                                if (is_opaque) {
+                                    dst[0] = full_r; dst[1] = full_g; dst[2] = full_b; dst[3] = 255u;
+                                } else if (dst[3] == 255u) {
+                                    float cr = sr_ta255 + (float)dst[0] * inv_ta;
+                                    float cg = sg_ta255 + (float)dst[1] * inv_ta;
+                                    float cb = sb_ta255 + (float)dst[2] * inv_ta;
+                                    dst[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                                    dst[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                                    dst[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                                } else {
+                                    composite_straight_px_u8(dst, t->r, t->g, t->b, ta, BP_BM_NORMAL);
+                                }
+                            } else {
+                                composite_straight_px_u8(dst, t->r, t->g, t->b, ta * c, BP_BM_NORMAL);
+                            }
+                        }
+                    }
+                }
+#endif
+                for (; px <= max_tx; px++) {
+                    float cov = row_cov[px] * 0.25f;
+                    row_cov[px] = 0.0f;
+                    if (cov <= 1e-6f) continue;
+                    if (cm_row && !cm_row[px]) continue;
+                    uint8_t *dst = dst_row + (size_t)px * 4u;
+                    if (cov >= 0.9999f) {
+                        if (ta >= 0.9999f) {
+                            dst[0] = full_r; dst[1] = full_g; dst[2] = full_b; dst[3] = 255u;
+                        } else if (dst[3] == 255u) {
+                            float cr = sr_ta255 + (float)dst[0] * inv_ta;
+                            float cg = sg_ta255 + (float)dst[1] * inv_ta;
+                            float cb = sb_ta255 + (float)dst[2] * inv_ta;
+                            dst[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                            dst[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                            dst[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                        } else {
+                            composite_straight_px_u8(dst, t->r, t->g, t->b, ta, BP_BM_NORMAL);
+                        }
+                    } else {
+                        composite_straight_px_u8(dst, t->r, t->g, t->b, ta * cov, BP_BM_NORMAL);
+                    }
+                }
+            } else if (!t->surf->premul && t->surf->rgba8_direct && !t->surf->rgba) {
+                uint8_t *dst_row = &t->surf->rgba8_direct[row_off * 4u];
+                const uint8_t *cm_row = t->clip_mask ? &t->clip_mask[row_off] : NULL;
+                switch (t->bm) {
+                case BP_BM_MULTIPLY:   scanline_blend_row_u8(dst_row, row_cov, cm_row, min_tx, max_tx, t->r, t->g, t->b, t->a, BP_BM_MULTIPLY); break;
+                case BP_BM_SCREEN:     scanline_blend_row_u8(dst_row, row_cov, cm_row, min_tx, max_tx, t->r, t->g, t->b, t->a, BP_BM_SCREEN); break;
+                case BP_BM_OVERLAY:    scanline_blend_row_u8(dst_row, row_cov, cm_row, min_tx, max_tx, t->r, t->g, t->b, t->a, BP_BM_OVERLAY); break;
+                case BP_BM_DARKEN:     scanline_blend_row_u8(dst_row, row_cov, cm_row, min_tx, max_tx, t->r, t->g, t->b, t->a, BP_BM_DARKEN); break;
+                case BP_BM_LIGHTEN:    scanline_blend_row_u8(dst_row, row_cov, cm_row, min_tx, max_tx, t->r, t->g, t->b, t->a, BP_BM_LIGHTEN); break;
+                case BP_BM_DIFFERENCE: scanline_blend_row_u8(dst_row, row_cov, cm_row, min_tx, max_tx, t->r, t->g, t->b, t->a, BP_BM_DIFFERENCE); break;
+                case BP_BM_EXCLUSION:  scanline_blend_row_u8(dst_row, row_cov, cm_row, min_tx, max_tx, t->r, t->g, t->b, t->a, BP_BM_EXCLUSION); break;
+                default:               scanline_blend_row_u8(dst_row, row_cov, cm_row, min_tx, max_tx, t->r, t->g, t->b, t->a, t->bm); break;
                 }
             } else {
                 for (int px = min_tx; px <= max_tx; px++) {
@@ -3840,19 +4352,25 @@ static void *scanline_fill_worker(void *arg) {
         }
     }
 
-    free(row_cov);
-    free(act);
-    free(xs);
+    free(row_cov_heap);
+    if (act_on_heap) {
+        free(act);
+        free(xs);
+    }
     return NULL;
 }
 
-void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
-                       float r, float g, float b, float a, bp_blend_mode bm,
-                       const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+void bp_rast_fill_path_clipped(const bp_path *path, bp_mat ctm, bool even_odd,
+                               float r, float g, float b, float a, bp_blend_mode bm,
+                               const uint8_t *clip_mask, int band_min_y, int band_max_y,
+                               bp_surface *surf, int num_threads) {
     if (!path || path->sub_len == 0 || !surf || (!surf->rgba && !surf->rgba8_direct) ||
         surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
         return;
     }
+    if (band_min_y < 0) band_min_y = 0;
+    if (band_max_y > surf->h) band_max_y = surf->h;
+    if (band_min_y >= band_max_y) return;
     bp_surface_ensure_bg(surf);
     if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
 
@@ -3904,20 +4422,23 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
     /* Standard Path: analytical 4x scanline AA winding rasterizer.
      * For massive paths on low-core/low-RAM systems, extract & scanline-fill in
      * horizontal bands so peak edge memory stays O(N / n_bands) instead of O(N). */
+    int total_h = band_max_y - band_min_y;
     int n_edge_bands = 1;
-    if (path->pt_len >= 200000 && surf->h >= 256 && num_threads <= 2) {
+    if (path->pt_len >= 200000 && total_h >= 256 && num_threads <= 2) {
         n_edge_bands = (path->pt_len >= 400000) ? 8 : 4;
     }
 
+    bp_edge edge_stk[256];
     for (int eb = 0; eb < n_edge_bands; eb++) {
-        int clip_y0 = (surf->h * eb) / n_edge_bands;
-        int clip_y1 = (surf->h * (eb + 1)) / n_edge_bands;
+        int clip_y0 = band_min_y + (total_h * eb) / n_edge_bands;
+        int clip_y1 = band_min_y + (total_h * (eb + 1)) / n_edge_bands;
         int ne = 0, y0 = 0, y1 = 0;
         int *left_w = NULL;
+        bool edge_heap = false;
         bp_edge *edges = build_clipped_edges_band(path, ctm, surf->w, clip_y0, clip_y1,
-                                                  &ne, &y0, &y1, &left_w, NULL, 0, NULL);
+                                                  &ne, &y0, &y1, &left_w, edge_stk, 256, &edge_heap);
         if ((!edges && !left_w) || y0 >= y1) {
-            free(edges);
+            if (edge_heap) free(edges);
             free(left_w);
             continue;
         }
@@ -3952,9 +4473,16 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
             bp_pool_run_range(nt, scanline_fill_worker, tasks, sizeof(tasks[0]));
         }
 
-        free(edges);
+        if (edge_heap) free(edges);
         free(left_w);
     }
+}
+
+void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
+                       float r, float g, float b, float a, bp_blend_mode bm,
+                       const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    bp_rast_fill_path_clipped(path, ctm, even_odd, r, g, b, a, bm,
+                              clip_mask, 0, surf ? surf->h : 0, surf, num_threads);
 }
 
 /* A single span per subsample needs no width-sized coverage buffer.
@@ -4538,6 +5066,14 @@ void bp_clip_aa_set_color(bp_clip_aa *aa, const float color[3]) {
     aa->have_color = true;
 }
 
+bool bp_clip_aa_get_color(const bp_clip_aa *aa, float color[3]) {
+    if (!aa || !aa->have_color) return false;
+    color[0] = aa->color[0];
+    color[1] = aa->color[1];
+    color[2] = aa->color[2];
+    return true;
+}
+
 static void bp_clip_aa_apply_color(bp_clip_aa *aa, bp_surface *surf, const float color[3]) {
     if (!aa || !surf || !surf->rgba8_direct) return;
     int w = aa->w, h = aa->h;
@@ -4557,7 +5093,7 @@ static void bp_clip_aa_apply_color(bp_clip_aa *aa, bp_surface *surf, const float
             continue;
         }
         for (size_t i = rowbase; i < rowbase + (size_t)w; i++) {
-            int cnt = __builtin_popcount((unsigned)aa->bits[i]);
+            int cnt = bp_popcnt16((unsigned)aa->bits[i]);
             const float *s = aa->sum + i * 3u;
             int bare = aa->bare[i];
             /* Samples retired before anything painted the transparent page canvas
@@ -4705,19 +5241,37 @@ static inline uint16_t aa_pixel_samples_scalar(const double l[4], const double r
     return bits;
 }
 
-#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#if !defined(__AVX2__) && (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 static int aa_avx2_state; /* 0 unknown, 1 scalar, 2 avx2 */
 #endif
 
 static inline void aa_clear_range(bp_clip_aa *aa, const bp_surface *surf, int w, int y,
                                   int x0, int x1) {
     if (x0 >= x1) return;
-    uint16_t *row = aa->bits + (size_t)y * (size_t)w;
     size_t base = (size_t)y * (size_t)w;
+    uint16_t * restrict row = aa->bits + base;
+    if (aa->have_color) {
+        const float r = aa->color[0], g = aa->color[1], b = aa->color[2];
+        const float r16 = 16.0f * r, g16 = 16.0f * g, b16 = 16.0f * b;
+        float * restrict sum = aa->sum + base * 3u;
+        for (int x = x0; x < x1; x++) {
+            uint16_t old = row[x];
+            if (!old) continue;
+            float *s = sum + (size_t)x * 3u;
+            if (old == 0xFFFFu) {
+                s[0] += r16; s[1] += g16; s[2] += b16;
+            } else {
+                float c = (float)bp_popcnt16((unsigned)old);
+                s[0] += c * r; s[1] += c * g; s[2] += c * b;
+            }
+            row[x] = 0;
+        }
+        return;
+    }
     for (int x = x0; x < x1; x++) {
         uint16_t old = row[x];
         if (!old) continue;
-        aa_retire(aa, surf, base + (size_t)x, __builtin_popcount((unsigned)old));
+        aa_retire(aa, surf, base + (size_t)x, bp_popcnt16((unsigned)old));
         row[x] = 0;
     }
 }
@@ -4734,15 +5288,15 @@ static inline void aa_scan_pixels_scalar(bp_clip_aa *aa, const bp_surface *surf,
         uint16_t now = (uint16_t)(old & nb);
         if (now == old) continue;
         aa_retire(aa, surf, base + (size_t)x,
-                  __builtin_popcount((unsigned)(old & (uint16_t)~nb)));
+                  bp_popcnt16((unsigned)(old & (uint16_t)~nb)));
         row[x] = now;
     }
 }
 
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2")))
-static void aa_scan_pixels_avx2(bp_clip_aa *aa, const bp_surface *surf, int w, int y,
-                                int x0, int x1, const double l[4], const double r[4]) {
+static inline void aa_scan_pixels_avx2(bp_clip_aa *aa, const bp_surface *surf, int w, int y,
+                                       int x0, int x1, const double l[4], const double r[4]) {
     if (x0 >= x1) return;
     size_t base = (size_t)y * (size_t)w;
     uint16_t *row = aa->bits + base;
@@ -4764,7 +5318,7 @@ static void aa_scan_pixels_avx2(bp_clip_aa *aa, const bp_surface *surf, int w, i
         uint16_t now = (uint16_t)(old & nb);
         if (now == old) continue;
         aa_retire(aa, surf, base + (size_t)x,
-                  __builtin_popcount((unsigned)(old & (uint16_t)~nb)));
+                  bp_popcnt16((unsigned)(old & (uint16_t)~nb)));
         row[x] = now;
     }
 }
@@ -4772,7 +5326,10 @@ static void aa_scan_pixels_avx2(bp_clip_aa *aa, const bp_surface *surf, int w, i
 
 static inline void aa_scan_pixels(bp_clip_aa *aa, const bp_surface *surf, int w, int y,
                                   int x0, int x1, const double l[4], const double r[4]) {
-#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#if defined(__AVX2__)
+    aa_scan_pixels_avx2(aa, surf, w, y, x0, x1, l, r);
+    return;
+#elif (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
     if (__builtin_expect(aa_avx2_state == 0, 0))
         aa_avx2_state = __builtin_cpu_supports("avx2") ? 2 : 1;
     if (aa_avx2_state == 2) { aa_scan_pixels_avx2(aa, surf, w, y, x0, x1, l, r); return; }
@@ -5371,19 +5928,491 @@ done:
     return ok;
 }
 
-void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
-                       uint8_t *clip_mask, int w, int h) {
+typedef struct bp_clip_built {
+    bp_edge *edges;
+    int ne, y0, y1;
+    int *left;
+    bool simple;
+    bool heap;
+} bp_clip_built;
+
+static bool bp_path_is_y_monotone(const bp_path *path, bp_mat ctm) {
+    if (!path || path->sub_len != 1) return false;
+    int n = (int)path->pt_len;
+    if (n < 3) return false;
+    const bp_pt *pts = path->pts;
+    int first_dir = 0, prev_dir = 0, flips = 0;
+    double y_prev = ctm.b * pts[0].x + ctm.d * pts[0].y + ctm.f;
+    double y_first = y_prev;
+    for (int i = 1; i <= n; i++) {
+        double y_cur = (i < n) ? (ctm.b * pts[i].x + ctm.d * pts[i].y + ctm.f) : y_first;
+        double dy = y_cur - y_prev;
+        y_prev = y_cur;
+        if (dy == 0.0) continue;
+        int dir = dy > 0.0 ? 1 : -1;
+        if (first_dir == 0) {
+            first_dir = prev_dir = dir;
+        } else if (dir != prev_dir) {
+            flips++;
+            if (flips > 2) return false;
+            prev_dir = dir;
+        }
+    }
+    if (first_dir == 0) return false;
+    if (prev_dir != first_dir) flips++;
+    return flips == 2;
+}
+
+static bool bp_edges_active_le16(const bp_edge *edges, int ne) {
+    if (ne <= 16) return true;
+    int active[16], n = 0;
+    for (int i = 0; i < ne; i++) {
+        int y = (int)floorf(edges[i].ymin);
+        int keep = 0;
+        for (int j = 0; j < n; j++) {
+            if (bp_edge_ymax(&edges[active[j]]) > (float)y) active[keep++] = active[j];
+        }
+        n = keep;
+        if (n >= 16) return false;
+        active[n++] = i;
+    }
+    return true;
+}
+
+enum { BP_CLIP_SLAB_EDGES = 256 };
+
+typedef struct bp_clip_build_job {
+    bp_clip_batch_item *items;
+    bp_clip_built *built;
+    bp_edge *slab;
+    int count, w, h, tid, nt;
+} bp_clip_build_job;
+
+static void *bp_clip_build_worker(void *arg) {
+    bp_clip_build_job *j = (bp_clip_build_job *)arg;
+    for (int k = j->tid; k < j->count; k += j->nt) {
+        bp_clip_batch_item *it = &j->items[k];
+        if (it->raw_cn > 0) {
+            bp_path_reset(&it->path);
+            bp_path_move(&it->path, it->raw_mx, it->raw_my);
+            for (int c = 0; c < it->raw_cn; c++) {
+                bp_path_cubic(&it->path,
+                              it->raw_c[c][0], it->raw_c[c][1],
+                              it->raw_c[c][2], it->raw_c[c][3],
+                              it->raw_c[c][4], it->raw_c[c][5], it->raw_flat);
+            }
+            it->raw_cn = 0;
+        }
+        bp_clip_built *b = &j->built[k];
+        bp_edge *sc = j->slab ? (j->slab + (size_t)k * BP_CLIP_SLAB_EDGES) : NULL;
+        int sc_cap = j->slab ? BP_CLIP_SLAB_EDGES : 0;
+        b->heap = false;
+        b->edges = build_clipped_edges_band(&it->path, it->ctm,
+                                            j->w, 0, j->h, &b->ne, &b->y0, &b->y1,
+                                            &b->left, sc, sc_cap, &b->heap);
+        b->simple = (b->edges != NULL && b->left == NULL &&
+                     bp_path_is_y_monotone(&it->path, it->ctm) &&
+                     bp_edges_active_le16(b->edges, b->ne));
+    }
+    return NULL;
+}
+
+typedef struct bp_clip_band_job {
+    const bp_clip_batch_item *items;
+    const bp_clip_built *built;
+    int k0, k1;
+    bp_surface *surf;
+    const bp_clip_aa *aa_template;
+    uint8_t *mask;
+    bp_clip_row *rows;
+    int band_y0, band_y1;
+    bool ok;
+} bp_clip_band_job;
+
+static void *bp_clip_band_worker(void *arg) {
+    bp_clip_band_job *jb = (bp_clip_band_job *)arg;
+    bp_clip_aa local_aa = *jb->aa_template;
+    int w = local_aa.w, h = local_aa.h;
+    local_aa.ay0 = jb->band_y0;
+    local_aa.ay1 = jb->band_y1;
+    bp_surface *surf = jb->surf;
+    uint8_t *mask = jb->mask;
+    bp_clip_row *rows = jb->rows;
+    bp_clip_row *dirty = rows + h + 2 * jb->band_y0;
+    uint8_t *rs = local_aa.rowstate;
+    jb->ok = true;
+
+    for (int k = jb->k0; k < jb->k1; k++) {
+        if (local_aa.ay0 >= local_aa.ay1) break;
+        const bp_clip_batch_item *it = &jb->items[k];
+        const bp_clip_built *b = &jb->built[k];
+        local_aa.have_color = it->have_color;
+        local_aa.color[0] = it->prev_color_f[0];
+        local_aa.color[1] = it->prev_color_f[1];
+        local_aa.color[2] = it->prev_color_f[2];
+        const uint8_t *previous = it->prev_color[3] ? it->prev_color : NULL;
+
+        int scan0 = local_aa.ay0 > b->y0 ? local_aa.ay0 : b->y0;
+        int scan1 = local_aa.ay1 < b->y1 ? local_aa.ay1 : b->y1;
+        if (scan0 > scan1) scan0 = scan1;
+        int ndirty = 0;
+
+        for (int y = local_aa.ay0; y < scan0; y++) {
+            if (rs[y] == 0) { rs[y] = 2; local_aa.lo[y] = local_aa.hi[y] = 0; }
+            else if (local_aa.lo[y] < local_aa.hi[y]) aa_clear_row(&local_aa, surf, w, y);
+            if (rows[y].lo < rows[y].hi) stage_binary_row(rows, dirty, &ndirty, y, rows[y].lo, rows[y].lo);
+        }
+        for (int y = scan1; y < local_aa.ay1; y++) {
+            if (rs[y] == 0) { rs[y] = 2; local_aa.lo[y] = local_aa.hi[y] = 0; }
+            else if (local_aa.lo[y] < local_aa.hi[y]) aa_clear_row(&local_aa, surf, w, y);
+            if (rows[y].lo < rows[y].hi) stage_binary_row(rows, dirty, &ndirty, y, rows[y].lo, rows[y].lo);
+        }
+        for (int y = scan0; y < scan1; y++) if (rs[y] == 0) rs[y] = 1;
+
+        if (scan0 < scan1) {
+            const bp_edge *edges = b->edges;
+            int ne = b->ne;
+            int active[16], n = 0, ei = 0;
+            while (ei < ne && edges[ei].ymin < (float)scan0) {
+                if (bp_edge_ymax(&edges[ei]) > (float)scan0) {
+                    if (n == 16) { jb->ok = false; return NULL; }
+                    active[n++] = ei;
+                }
+                ei++;
+            }
+            int y = scan0;
+            while (y < scan1) {
+                int keep = 0;
+                for (int j = 0; j < n; j++)
+                    if (bp_edge_ymax(&edges[active[j]]) > (float)y) active[keep++] = active[j];
+                n = keep;
+                while (ei < ne && edges[ei].ymin < (float)(y + 1)) {
+                    if (bp_edge_ymax(&edges[ei]) > (float)y) {
+                        if (n == 16) { jb->ok = false; return NULL; }
+                        active[n++] = ei;
+                    }
+                    ei++;
+                }
+                int R = scan1 - y;
+                if (ei < ne) {
+                    double t = edges[ei].ymin;
+                    int ya = t >= (double)scan1 ? scan1 : (int)floor(t);
+                    if (ya > y) { int r = ya - y; if (r < R) R = r; }
+                }
+                for (int j = 0; j < n; j++) {
+                    double ym = bp_edge_ymax(&edges[active[j]]);
+                    int yr = ym >= (double)scan1 ? scan1 : (int)ceil(ym);
+                    if (yr > y) { int r = yr - y; if (r < R) R = r; }
+                }
+                if (R < 1) R = 1;
+                bool linear2 = false;
+                const bp_edge *Le = NULL, *Re = NULL;
+                if (n == 2) {
+                    const bp_edge *p = &edges[active[0]], *q = &edges[active[1]];
+                    double yt = (double)y + 0.125, yb = (double)y + R - 0.125;
+                    if (bp_edge_dir(p) != bp_edge_dir(q) &&
+                        p->ymin <= yt && q->ymin <= yt &&
+                        bp_edge_ymax(p) > yb && bp_edge_ymax(q) > yb) {
+                        double px0 = (double)p->x0 + (yt - (double)p->ymin) * (double)p->dx_dy;
+                        double qx0 = (double)q->x0 + (yt - (double)q->ymin) * (double)q->dx_dy;
+                        double px1 = (double)p->x0 + (yb - (double)p->ymin) * (double)p->dx_dy;
+                        double qx1 = (double)q->x0 + (yb - (double)q->ymin) * (double)q->dx_dy;
+                        if (px0 != qx0 && px1 != qx1 && ((px0 < qx0) == (px1 < qx1))) {
+                            Le = px0 < qx0 ? p : q;
+                            Re = px0 < qx0 ? q : p;
+                            linear2 = true;
+                        }
+                    }
+                }
+                int yend = y + R;
+                int yy = y;
+                while (yy < yend) {
+                    int blk = yend - yy;
+                    if (blk > 16) blk = 16;
+                    if (linear2) {
+                        int min_a = 0x7fffffff, max_b = -0x7fffffff;
+                        bool any = false;
+                        for (int t = 0; t < blk; t++) {
+                            int ta = local_aa.lo[yy + t], tb = local_aa.hi[yy + t];
+                            if (ta >= tb) continue;
+                            any = true;
+                            if (ta < min_a) min_a = ta;
+                            if (tb > max_b) max_b = tb;
+                        }
+                        if (!any) { yy += blk; continue; }
+                        double yt = (double)yy + 0.125, yb = (double)yy + blk - 0.125;
+                        double l0 = (double)Le->x0 + (yt - (double)Le->ymin) * (double)Le->dx_dy;
+                        double l1 = (double)Le->x0 + (yb - (double)Le->ymin) * (double)Le->dx_dy;
+                        double lmaxb = l0 > l1 ? l0 : l1;
+                        double r0 = (double)Re->x0 + (yt - (double)Re->ymin) * (double)Re->dx_dy;
+                        double r1 = (double)Re->x0 + (yb - (double)Re->ymin) * (double)Re->dx_dy;
+                        double rminb = r0 < r1 ? r0 : r1;
+                        if (lmaxb <= (double)min_a + 0.125 && rminb >= (double)max_b - 0.125) {
+                            yy += blk;
+                            continue;
+                        }
+                    }
+                    for (int t = 0; t < blk; t++) {
+                        if (!aa_rows_apply(&local_aa, surf, w, yy + t, linear2, Le, Re,
+                                           edges, active, n, NULL, it->even_odd,
+                                           rows, dirty, &ndirty)) {
+                            jb->ok = false;
+                            return NULL;
+                        }
+                    }
+                    yy += blk;
+                }
+                y = yend;
+            }
+        }
+        {
+            int n0 = local_aa.ay0, n1 = local_aa.ay1;
+            while (n0 < n1 && local_aa.lo[n0] >= local_aa.hi[n0]) n0++;
+            while (n1 > n0 && local_aa.lo[n1 - 1] >= local_aa.hi[n1 - 1]) n1--;
+            local_aa.ay0 = n0;
+            local_aa.ay1 = n1;
+        }
+        for (int i = 0; i < ndirty; i++) {
+            int y2 = dirty[2 * i].lo;
+            int nlo = dirty[2 * i].hi, nhi = dirty[2 * i + 1].lo;
+            bp_clip_row old = rows[y2];
+            size_t off = (size_t)y2 * (size_t)w;
+            clip_retire(mask + off, surf->rgba8_direct + 4 * off, old.lo, nlo, previous);
+            clip_retire(mask + off, surf->rgba8_direct + 4 * off, nhi, old.hi, previous);
+            rows[y2] = (bp_clip_row){nlo, nhi};
+        }
+    }
+    return NULL;
+}
+
+bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
+                             bp_surface *surf, bp_clip_aa *aa, uint8_t *mask,
+                             bp_clip_row *rows, int *act_y0, int *act_y1,
+                             int num_threads, bool *aa_ok) {
+    if (aa_ok) *aa_ok = true;
+    if (count <= 0) return true;
+    if (!aa || !surf || !surf->rgba8_direct || !rows) {
+        if (aa_ok) *aa_ok = false;
+        return false;
+    }
+    bp_surface_ensure_bg(surf);
+
+    /* Save caller's latest color (it may have changed after the last queued clip). */
+    bool saved_have = aa->have_color;
+    float saved_col[3] = { aa->color[0], aa->color[1], aa->color[2] };
+
+    int nt = num_threads;
+    if (nt > BP_POOL_MAX_WORKERS + 1) nt = BP_POOL_MAX_WORKERS + 1;
+    if (nt <= 1 || count < 4 || aa->ay1 - aa->ay0 < 32) {
+        bool all_ok = true;
+        for (int k = 0; k < count; k++) {
+            if (items[k].raw_cn > 0) {
+                bp_path_reset(&items[k].path);
+                bp_path_move(&items[k].path, items[k].raw_mx, items[k].raw_my);
+                for (int c = 0; c < items[k].raw_cn; c++) {
+                    bp_path_cubic(&items[k].path,
+                                  items[k].raw_c[c][0], items[k].raw_c[c][1],
+                                  items[k].raw_c[c][2], items[k].raw_c[c][3],
+                                  items[k].raw_c[c][4], items[k].raw_c[c][5],
+                                  items[k].raw_flat);
+                }
+                items[k].raw_cn = 0;
+            }
+            aa->have_color = items[k].have_color;
+            aa->color[0] = items[k].prev_color_f[0];
+            aa->color[1] = items[k].prev_color_f[1];
+            aa->color[2] = items[k].prev_color_f[2];
+            bool ok_k = true;
+            if (!bp_clip_aa_shrink_rows(&items[k].path, items[k].ctm, items[k].even_odd,
+                                        surf, aa, mask, rows,
+                                        items[k].prev_color[3] ? items[k].prev_color : NULL,
+                                        act_y0, act_y1, &ok_k)) {
+                if (!ok_k && aa_ok) *aa_ok = false;
+                all_ok = false;
+                break;
+            }
+            if (!ok_k && aa_ok) *aa_ok = false;
+        }
+        aa->have_color = saved_have;
+        aa->color[0] = saved_col[0]; aa->color[1] = saved_col[1]; aa->color[2] = saved_col[2];
+        return all_ok;
+    }
+
+    bp_clip_built *built = (bp_clip_built *)calloc((size_t)count, sizeof(*built));
+    if (!built) {
+        aa->have_color = saved_have;
+        aa->color[0] = saved_col[0]; aa->color[1] = saved_col[1]; aa->color[2] = saved_col[2];
+        return bp_clip_aa_shrink_batch(items, count, surf, aa, mask, rows, act_y0, act_y1, 1, aa_ok);
+    }
+
+    bp_edge *slab = (bp_edge *)malloc((size_t)count * BP_CLIP_SLAB_EDGES * sizeof(bp_edge));
+    /* Phase 1: build clipped edges and verify y-monotonicity in parallel. */
+    int bnt = nt < count ? nt : count;
+    bp_clip_build_job bjobs[BP_POOL_MAX_WORKERS + 1];
+    for (int t = 0; t < bnt; t++) {
+        bjobs[t] = (bp_clip_build_job){ items, built, slab, count, surf->w, surf->h, t, bnt };
+    }
+    bp_pool_run_range(bnt, bp_clip_build_worker, bjobs, sizeof(bjobs[0]));
+
+    /* Phase 2: run contiguous runs of simple y-monotone clips in parallel across row bands;
+     * any non-simple clip runs sequentially through bp_clip_aa_shrink_rows. */
+    bool all_ok = true;
+    int k = 0;
+    while (k < count && all_ok) {
+        if (built[k].simple && aa->ay1 - aa->ay0 >= 32) {
+            int k0 = k;
+            while (k < count && built[k].simple) k++;
+            int span = aa->ay1 - aa->ay0;
+            int rnt = nt;
+            if (rnt > span / 16) rnt = span / 16;
+            if (rnt < 1) rnt = 1;
+            bp_clip_band_job rjobs[BP_POOL_MAX_WORKERS + 1];
+            for (int t = 0; t < rnt; t++) {
+                int y0 = aa->ay0 + (span * t) / rnt;
+                int y1 = aa->ay0 + (span * (t + 1)) / rnt;
+                rjobs[t] = (bp_clip_band_job){
+                    items, built, k0, k, surf, aa, mask, rows, y0, y1, true
+                };
+            }
+            bp_pool_run_range(rnt, bp_clip_band_worker, rjobs, sizeof(rjobs[0]));
+            for (int t = 0; t < rnt; t++) {
+                if (!rjobs[t].ok) {
+                    if (aa_ok) *aa_ok = false;
+                    all_ok = false;
+                }
+            }
+            int n0 = aa->ay0, n1 = aa->ay1;
+            while (n0 < n1 && aa->lo[n0] >= aa->hi[n0]) n0++;
+            while (n1 > n0 && aa->lo[n1 - 1] >= aa->hi[n1 - 1]) n1--;
+            aa->ay0 = n0;
+            aa->ay1 = n1;
+            int A0 = *act_y0, A1 = *act_y1;
+            if (A0 < 0) A0 = 0;
+            if (A1 > surf->h) A1 = surf->h;
+            int r0 = A0, r1 = A1;
+            while (r0 < r1 && rows[r0].lo >= rows[r0].hi) r0++;
+            while (r1 > r0 && rows[r1 - 1].lo >= rows[r1 - 1].hi) r1--;
+            *act_y0 = r0;
+            *act_y1 = r1;
+        } else {
+            aa->have_color = items[k].have_color;
+            aa->color[0] = items[k].prev_color_f[0];
+            aa->color[1] = items[k].prev_color_f[1];
+            aa->color[2] = items[k].prev_color_f[2];
+            bool ok_k = true;
+            if (!bp_clip_aa_shrink_rows(&items[k].path, items[k].ctm, items[k].even_odd,
+                                        surf, aa, mask, rows,
+                                        items[k].prev_color[3] ? items[k].prev_color : NULL,
+                                        act_y0, act_y1, &ok_k)) {
+                if (!ok_k && aa_ok) *aa_ok = false;
+                all_ok = false;
+                break;
+            }
+            if (!ok_k && aa_ok) *aa_ok = false;
+            k++;
+        }
+    }
+
+    for (int i = 0; i < count; i++) {
+        if (built[i].heap) free(built[i].edges);
+        free(built[i].left);
+    }
+    free(slab);
+    free(built);
+
+    aa->have_color = saved_have;
+    aa->color[0] = saved_col[0]; aa->color[1] = saved_col[1]; aa->color[2] = saved_col[2];
+    return all_ok;
+}
+
+void bp_rast_clip_path_mt(const bp_path *path, bp_mat ctm, bool even_odd,
+                          uint8_t *clip_mask, int w, int h, int num_threads) {
     if (!clip_mask || w <= 0 || h <= 0) return;
     if (!path || path->sub_len == 0) {
         memset(clip_mask, 0, (size_t)w * (size_t)h);
         return;
     }
 
+    /* Fast path: single axis-aligned rectangle clip (e.g. `x y w h re W n`).
+     * Exact match to 4x scanline coverage threshold (cov >= 0.5) with zero
+     * heap allocations and only two memsets per row. */
+    if (path->sub_len == 1) {
+        const bp_subpath *sub = &path->subs[0];
+        int cnt = BP_SUB_COUNT(sub);
+        if (cnt == 4 || cnt == 5) {
+            const bp_pt *sp = &path->pts[sub->start];
+            bool closed_5 = (cnt == 5 && fabs(sp[4].x - sp[0].x) < 1e-9 && fabs(sp[4].y - sp[0].y) < 1e-9);
+            if (cnt == 4 || closed_5) {
+                double dx[4], dy[4];
+                for (int i = 0; i < 4; i++) bp_mat_apply(ctm, sp[i].x, sp[i].y, &dx[i], &dy[i]);
+                bool axis_a = (fabs(dx[0] - dx[3]) < 1e-6 && fabs(dx[1] - dx[2]) < 1e-6 &&
+                               fabs(dy[0] - dy[1]) < 1e-6 && fabs(dy[2] - dy[3]) < 1e-6);
+                bool axis_b = (fabs(dy[0] - dy[3]) < 1e-6 && fabs(dy[1] - dy[2]) < 1e-6 &&
+                               fabs(dx[0] - dx[1]) < 1e-6 && fabs(dx[2] - dx[3]) < 1e-6);
+                if (axis_a || axis_b) {
+                    double rx0 = fmin(fmin(dx[0], dx[1]), fmin(dx[2], dx[3]));
+                    double rx1 = fmax(fmax(dx[0], dx[1]), fmax(dx[2], dx[3]));
+                    double ry0 = fmin(fmin(dy[0], dy[1]), fmin(dy[2], dy[3]));
+                    double ry1 = fmax(fmax(dy[0], dy[1]), fmax(dy[2], dy[3]));
+                    if (rx1 <= 0.0 || rx0 >= (double)w || ry1 <= 0.0 || ry0 >= (double)h ||
+                        rx1 - rx0 < 0.5 || ry1 - ry0 < 0.5) {
+                        memset(clip_mask, 0, (size_t)w * (size_t)h);
+                        return;
+                    }
+                    int iy0 = (int)floor(ry0); if (iy0 < 0) iy0 = 0;
+                    int iy1 = (int)ceil(ry1);  if (iy1 > h) iy1 = h;
+                    if (iy0 > 0) memset(clip_mask, 0, (size_t)iy0 * (size_t)w);
+                    if (iy1 < h) memset(&clip_mask[(size_t)iy1 * (size_t)w], 0, (size_t)(h - iy1) * (size_t)w);
+                    for (int py = iy0; py < iy1; py++) {
+                        uint8_t *cm = &clip_mask[(size_t)py * (size_t)w];
+                        /* Count how many of the 4 sub-scanlines (py + 0.125, 0.375, 0.625, 0.875) fall in [ry0, ry1) */
+                        int nsub = 0;
+                        for (int s = 0; s < 4; s++) {
+                            double sy = (double)py + ((double)s + 0.5) * 0.25;
+                            if (sy >= ry0 && sy < ry1) nsub++;
+                        }
+                        if (nsub < 2) {
+                            memset(cm, 0, (size_t)w);
+                            continue;
+                        }
+                        /* Pixel px kept iff (x_ov * nsub * 0.25) >= 0.5 => x_ov >= 2.0 / nsub */
+                        double need_x = 2.0 / (double)nsub;
+                        int kx0 = (int)floor(rx0);
+                        int kx1 = (int)ceil(rx1);
+                        if (kx0 < 0) kx0 = 0;
+                        if (kx1 > w) kx1 = w;
+                        while (kx0 < kx1) {
+                            double ov = fmin((double)(kx0 + 1), rx1) - fmax((double)kx0, rx0);
+                            if (ov + 1e-6 >= need_x) break;
+                            kx0++;
+                        }
+                        while (kx1 > kx0) {
+                            int px = kx1 - 1;
+                            double ov = fmin((double)(px + 1), rx1) - fmax((double)px, rx0);
+                            if (ov + 1e-6 >= need_x) break;
+                            kx1--;
+                        }
+                        if (kx0 >= kx1) {
+                            memset(cm, 0, (size_t)w);
+                        } else {
+                            if (kx0 > 0) memset(cm, 0, (size_t)kx0);
+                            if (kx1 < w) memset(cm + kx1, 0, (size_t)(w - kx1));
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
-    bp_edge *edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
+    bp_edge edge_stk[256];
+    bool edge_heap = false;
+    bp_edge *edges = build_clipped_edges_band(path, ctm, w, 0, h, &ne, &y0, &y1, &left_w,
+                                              edge_stk, 256, &edge_heap);
     if ((!edges && !left_w) || y0 >= y1) {
-        free(edges);
+        if (edge_heap) free(edges);
         free(left_w);
         memset(clip_mask, 0, (size_t)w * (size_t)h);
         return;
@@ -5392,13 +6421,40 @@ void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
     if (y0 > 0) memset(clip_mask, 0, (size_t)y0 * (size_t)w);
     if (y1 < h) memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(h - y1) * (size_t)w);
 
-    scanline_fill_task t = {
-        edges, ne, left_w, 0, even_odd, y0, y1, w,
-        NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL
-    };
-    scanline_fill_worker(&t);
-    free(edges);
+    int bh = y1 - y0;
+    int nt = num_threads > 1 ? num_threads : 1;
+    if (bh < 256 || ne < 64) nt = 1;
+    else if (ne <= 256) {
+        int max_nt = bh / 128;
+        if (max_nt < 1) max_nt = 1;
+        if (nt > max_nt) nt = max_nt;
+    }
+    if (nt > 64) nt = 64;
+    if (nt <= 1) {
+        scanline_fill_task t = {
+            edges, ne, left_w, 0, even_odd, y0, y1, w,
+            NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL
+        };
+        scanline_fill_worker(&t);
+    } else {
+        scanline_fill_task tasks[64];
+        for (int i = 0; i < nt; i++) {
+            int by0 = y0 + (int)((int64_t)bh * i / nt);
+            int by1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
+            tasks[i] = (scanline_fill_task){
+                edges, ne, left_w, 0, even_odd, by0, by1, w,
+                NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL
+            };
+        }
+        bp_pool_run_range(nt, scanline_fill_worker, tasks, sizeof(tasks[0]));
+    }
+    if (edge_heap) free(edges);
     free(left_w);
+}
+
+void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
+                       uint8_t *clip_mask, int w, int h) {
+    bp_rast_clip_path_mt(path, ctm, even_odd, clip_mask, w, h, 1);
 }
 
 /* ============================================================================
@@ -7593,6 +8649,8 @@ static uint8_t *read_entire_file(const char *path, size_t *out_len, bool *out_mm
     return buf;
 }
 
+#include "bp_builtin_font.h"
+
 static bool load_font_face(bp_font_face *face, const char *dir, const char *filename) {
     if (face->tried) return face->loaded;
     face->tried = true;
@@ -7601,6 +8659,22 @@ static bool load_font_face(bp_font_face *face, const char *dir, const char *file
     size_t len = 0;
     bool is_mmap = false;
     uint8_t *data = read_entire_file(path, &len, &is_mmap);
+#if !defined(_WIN32) && !defined(__APPLE__)
+    if (!data) {
+        static const char * const extra_dirs[] = {
+            "/usr/share/fonts/truetype/liberation",
+            "/usr/share/fonts/truetype/liberation2",
+            "/usr/share/fonts/TTF",
+            "/usr/share/fonts/liberation-sans",
+            "/usr/share/fonts/liberation-serif",
+            "/usr/share/fonts/liberation-mono"
+        };
+        for (size_t di = 0; di < sizeof(extra_dirs) / sizeof(extra_dirs[0]) && !data; di++) {
+            snprintf(path, sizeof(path), "%s/%s", extra_dirs[di], filename);
+            data = read_entire_file(path, &len, &is_mmap);
+        }
+    }
+#endif
     if (!data) return false;
     int off = stbtt_GetFontOffsetForIndex(data, 0);
     if (off < 0 || !stbtt_InitFont(&face->info, data, off)) {
@@ -7698,7 +8772,7 @@ static bool bp_strcasestr_has(const char *haystack, const char *needle) {
     return false;
 }
 
-static int select_font_id(bp_font_cache *fc, const char *base_font) {
+static int select_font_id_uncached(bp_font_cache *fc, const char *base_font) {
     bool is_bold = bp_strcasestr_has(base_font, "Bold") || bp_strcasestr_has(base_font, "Black") ||
                    bp_strcasestr_has(base_font, "Heavy");
     bool is_italic = bp_strcasestr_has(base_font, "Italic") || bp_strcasestr_has(base_font, "Oblique");
@@ -7724,6 +8798,46 @@ static int select_font_id(bp_font_cache *fc, const char *base_font) {
         if (ensure_font_face_loaded(fc, i)) return i;
     }
     return -1;
+}
+
+/* Memoise the face pick per thread: the result depends only on the cache and
+ * the BaseFont name, and text-heavy pages call this once per shown string.
+ * The first call for a name runs the full case-insensitive classification and
+ * loads the face; later calls matching the same name are a plain lookup. */
+static int select_font_id(bp_font_cache *fc, const char *base_font) {
+    enum { BP_SF_N = 8, BP_SF_KEY = 48 };
+    static _Thread_local struct {
+        const bp_font_cache *fc;
+        int id;
+        char key[BP_SF_KEY];
+    } memo[BP_SF_N];
+    if (base_font && fc) {
+        size_t n = 0;
+        uint32_t h = 2166136261u;
+        while (base_font[n] && n + 1 < BP_SF_KEY) {
+            h = (h ^ (uint8_t)base_font[n]) * 16777619u;
+            n++;
+        }
+        if (!base_font[n]) {
+            unsigned slot = (h ^ (h >> 16)) & (BP_SF_N - 1u);
+            /* A font cache is allocated per document and freed on close, so a
+             * new cache can land on the same address. The raw pointer alone
+             * does not prove the memo belongs to this cache: only trust it when
+             * the memoised face is actually loaded in the cache at hand. */
+            if (memo[slot].fc == fc && memo[slot].id >= 0 && fc->faces[memo[slot].id].loaded &&
+                strcmp(memo[slot].key, base_font) == 0) {
+                return memo[slot].id;
+            }
+            int id = select_font_id_uncached(fc, base_font);
+            if (id >= 0) {
+                memo[slot].fc = fc;
+                memo[slot].id = id;
+                memcpy(memo[slot].key, base_font, n + 1u);
+            }
+            return id;
+        }
+    }
+    return select_font_id_uncached(fc, base_font);
 }
 
 static uint32_t winansi_map_high(uint8_t b) {
@@ -7880,7 +8994,144 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
     bp_surface_ensure_bg(surf);
 
     int font_id = select_font_id(fc, base_font);
-    if (font_id < 0) return;
+    if (font_id < 0) {
+        /* No system TrueType fonts available (e.g. minimal container without
+         * /usr/share/fonts): render with the built-in vector stroke fallback
+         * font so text is never silently dropped. */
+        bool is_bold = bp_strcasestr_has(base_font, "Bold") || bp_strcasestr_has(base_font, "Black") ||
+                       bp_strcasestr_has(base_font, "Heavy");
+        bool is_italic = bp_strcasestr_has(base_font, "Italic") || bp_strcasestr_has(base_font, "Oblique");
+        bool is_mono = bp_strcasestr_has(base_font, "Courier") || bp_strcasestr_has(base_font, "Mono") ||
+                       bp_strcasestr_has(base_font, "Consolas") || bp_strcasestr_has(base_font, "Fixed");
+        bool utf16be_fb = (len >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF);
+        size_t pos_fb = utf16be_fb ? 2 : 0;
+        double px_w_fb = font_size * hypot(text_to_dev.a, text_to_dev.b);
+        double px_h_fb = font_size * hypot(text_to_dev.c, text_to_dev.d);
+        if (px_h_fb < 0.5 || !surf || (!surf->rgba && !surf->rgba8_direct) ||
+            surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
+            if (advance_out) {
+                double total_adv = 0.0;
+                while (pos_fb < len) {
+                    uint32_t cp = decode_next_cp(bytes, len, &pos_fb, utf16be_fb);
+                    total_adv += bp_builtin_adv_em(cp, is_mono) * font_size;
+                }
+                *advance_out = total_adv;
+            }
+            return;
+        }
+        uint8_t fb_id = (uint8_t)(BP_FONT_COUNT + (is_bold ? 1 : 0) + (is_italic ? 2 : 0));
+        int32_t q_sx = (int32_t)llround(px_w_fb * 4.0);
+        int32_t q_sy = (int32_t)llround(px_h_fb * 4.0);
+        if (q_sx < 1) q_sx = 1;
+        if (q_sy < 1) q_sy = 1;
+        const float a_scale_fb = a * (1.0f / 255.0f);
+        double cur_tx_fb = 0.0;
+        while (pos_fb < len) {
+            uint32_t cp = decode_next_cp(bytes, len, &pos_fb, utf16be_fb);
+            double adv_em = bp_builtin_adv_em(cp, is_mono);
+            double gx_dev, gy_dev;
+            bp_mat_apply(text_to_dev, cur_tx_fb, 0.0, &gx_dev, &gy_dev);
+            double g_margin = 2.2 * (px_w_fb > px_h_fb ? px_w_fb : px_h_fb) + 4.0;
+            if (cp > 0x20u &&
+                !(gx_dev + g_margin < 0.0 || gx_dev - g_margin > (double)surf->w ||
+                  gy_dev + g_margin < 0.0 || gy_dev - g_margin > (double)surf->h)) {
+                int gw = 0, gh = 0, xoff = 0, yoff = 0;
+                const uint8_t *bmp = NULL;
+                uint8_t *owned = NULL;
+                if (px_w_fb <= 128.0 && px_h_fb <= 128.0) {
+                    uint32_t slot = glyph_hash(fb_id, cp, q_sx, q_sy) & (BP_GLYPH_CACHE_SIZE - 1);
+                    pthread_mutex_lock(&fc->mu);
+                    bp_glyph_entry *e = &fc->cache[slot];
+                    if (e->occupied && e->font_id == fb_id && e->codepoint == cp &&
+                        e->q_sx == q_sx && e->q_sy == q_sy) {
+                        gw = e->w; gh = e->h; xoff = e->xoff; yoff = e->yoff; bmp = e->bitmap;
+                        pthread_mutex_unlock(&fc->mu);
+                    } else {
+                        pthread_mutex_unlock(&fc->mu);
+                        uint8_t *nbmp = bp_builtin_raster_glyph(cp, (double)q_sx * 0.25, (double)q_sy * 0.25,
+                                                                is_bold, is_italic, &gw, &gh, &xoff, &yoff);
+                        if (nbmp && gw > 0 && gh > 0) {
+                            pthread_mutex_lock(&fc->mu);
+                            e = &fc->cache[slot];
+                            size_t old_sz = (e->occupied && e->bitmap) ? ((size_t)e->w * (size_t)e->h) : 0;
+                            size_t new_sz = (size_t)gw * (size_t)gh;
+                            if (fc->glyph_bytes - old_sz + new_sz > BP_GLYPH_CACHE_MAX_BYTES) {
+                                for (int i = 0; i < BP_GLYPH_CACHE_SIZE; i++) {
+                                    free(fc->cache[i].bitmap);
+                                    fc->cache[i].bitmap = NULL;
+                                    fc->cache[i].occupied = false;
+                                }
+                                fc->glyph_bytes = 0;
+                            } else if (e->occupied) {
+                                free(e->bitmap);
+                                fc->glyph_bytes -= old_sz;
+                            }
+                            e->occupied = true;
+                            e->font_id = fb_id;
+                            e->codepoint = cp;
+                            e->q_sx = q_sx; e->q_sy = q_sy;
+                            e->w = gw; e->h = gh; e->xoff = xoff; e->yoff = yoff;
+                            e->bitmap = nbmp;
+                            fc->glyph_bytes += new_sz;
+                            bmp = nbmp;
+                            pthread_mutex_unlock(&fc->mu);
+                        } else {
+                            free(nbmp);
+                        }
+                    }
+                } else {
+                    owned = bp_builtin_raster_glyph(cp, px_w_fb, px_h_fb, is_bold, is_italic,
+                                                    &gw, &gh, &xoff, &yoff);
+                    bmp = owned;
+                }
+                if (bmp && gw > 0 && gh > 0) {
+                    int dst_x0 = (int)llround(gx_dev) + xoff;
+                    int dst_y0 = (int)llround(gy_dev) + yoff;
+                    int cx0 = dst_x0 < 0 ? 0 : dst_x0;
+                    int cy0 = dst_y0 < 0 ? 0 : dst_y0;
+                    int cx1 = (dst_x0 + gw) > surf->w ? surf->w : (dst_x0 + gw);
+                    int cy1 = (dst_y0 + gh) > surf->h ? surf->h : (dst_y0 + gh);
+                    if (cx0 < cx1 && cy0 < cy1) {
+                        const int bx_off = cx0 - dst_x0;
+                        const int span = cx1 - cx0;
+                        if (!clip_mask && !surf->premul && bm == BP_BM_NORMAL && surf->rgba8_direct) {
+                            for (int py = cy0; py < cy1; py++) {
+                                const uint8_t *brow = &bmp[(size_t)(py - dst_y0) * (size_t)gw + (size_t)bx_off];
+                                uint8_t *drow = &surf->rgba8_direct[((size_t)py * (size_t)surf->w + (size_t)cx0) * 4u];
+                                for (int i = 0; i < span; i++) {
+                                    uint8_t cov_u8 = brow[i];
+                                    if (cov_u8 == 0) continue;
+                                    composite_straight_px_u8(&drow[(size_t)i * 4u], r, g, b, (float)cov_u8 * a_scale_fb, BP_BM_NORMAL);
+                                }
+                            }
+                        } else {
+                            for (int py = cy0; py < cy1; py++) {
+                                const uint8_t *brow = &bmp[(size_t)(py - dst_y0) * (size_t)gw + (size_t)bx_off];
+                                size_t srow = (size_t)py * (size_t)surf->w + (size_t)cx0;
+                                for (int i = 0; i < span; i++) {
+                                    uint8_t cov_u8 = brow[i];
+                                    if (cov_u8 == 0) continue;
+                                    size_t idx = srow + (size_t)i;
+                                    if (clip_mask && !clip_mask[idx]) continue;
+                                    float sa = (float)cov_u8 * a_scale_fb;
+                                    if (!surf->premul && surf->rgba)
+                                        composite_straight_px(&surf->rgba[idx * 4], r, g, b, sa, bm);
+                                    else if (!surf->premul && surf->rgba8_direct)
+                                        composite_straight_px_u8(&surf->rgba8_direct[idx * 4], r, g, b, sa, bm);
+                                    else
+                                        bp_composite_pixel(surf, (int)idx, r, g, b, sa, bm);
+                                }
+                            }
+                        }
+                    }
+                }
+                free(owned);
+            }
+            cur_tx_fb += adv_em * font_size;
+        }
+        if (advance_out) *advance_out = cur_tx_fb;
+        return;
+    }
     /* The monospace substitute is taller than Courier; rounding its baseline
      * to nearest already matches Poppler better than flooring it. */
     if (font_id == BP_FONT_MONO || font_id == BP_FONT_MONO_BOLD)
@@ -7899,7 +9150,9 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
             double total_adv = 0.0;
             size_t pos = start_pos;
             while (pos < len) {
-                uint32_t cp = decode_next_cp(bytes, len, &pos, utf16be);
+                uint32_t cp;
+                if (!utf16be && bytes[pos] < 0x80u) cp = bytes[pos++];
+                else cp = decode_next_cp(bytes, len, &pos, utf16be);
                 if (cp < 256) {
                     total_adv += face->ascii_adv[cp] * font_size;
                 } else {
@@ -8026,22 +9279,47 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
                 int cx1 = (dst_x0 + gw) > surf->w ? surf->w : (dst_x0 + gw);
                 int cy1 = (dst_y0 + gh) > surf->h ? surf->h : (dst_y0 + gh);
 
-                for (int py = cy0; py < cy1; py++) {
-                    int by = py - dst_y0;
-                    const uint8_t *brow = &bmp[(size_t)by * (size_t)gw];
-                    size_t srow = (size_t)py * (size_t)surf->w;
-                    for (int px = cx0; px < cx1; px++) {
-                        uint8_t cov_u8 = brow[px - dst_x0];
-                        if (cov_u8 == 0) continue;
-                        size_t idx = srow + (size_t)px;
-                        if (clip_mask && !clip_mask[idx]) continue;
-                        float sa = a * ((float)cov_u8 / 255.0f);
-                        if (!surf->premul && surf->rgba) {
-                            composite_straight_px(&surf->rgba[idx * 4], r, g, b, sa, bm);
-                        } else if (!surf->premul && surf->rgba8_direct) {
-                            composite_straight_px_u8(&surf->rgba8_direct[idx * 4], r, g, b, sa, bm);
-                        } else {
-                            bp_composite_pixel(surf, (int)idx, r, g, b, sa, bm);
+                const float a_scale = a * (1.0f / 255.0f);
+                const int bx_off = cx0 - dst_x0;
+                const int span = cx1 - cx0;
+                if (!clip_mask && !surf->premul && bm == BP_BM_NORMAL && surf->rgba8_direct) {
+                    for (int py = cy0; py < cy1; py++) {
+                        const uint8_t *brow = &bmp[(size_t)(py - dst_y0) * (size_t)gw + (size_t)bx_off];
+                        uint8_t *drow = &surf->rgba8_direct[((size_t)py * (size_t)surf->w + (size_t)cx0) * 4u];
+                        for (int i = 0; i < span; i++) {
+                            uint8_t cov_u8 = brow[i];
+                            if (cov_u8 == 0) continue;
+                            composite_straight_px_u8(&drow[(size_t)i * 4u], r, g, b, (float)cov_u8 * a_scale, BP_BM_NORMAL);
+                        }
+                    }
+                } else if (!clip_mask && !surf->premul && bm == BP_BM_NORMAL && surf->rgba) {
+                    for (int py = cy0; py < cy1; py++) {
+                        const uint8_t *brow = &bmp[(size_t)(py - dst_y0) * (size_t)gw + (size_t)bx_off];
+                        float *drow = &surf->rgba[((size_t)py * (size_t)surf->w + (size_t)cx0) * 4u];
+                        for (int i = 0; i < span; i++) {
+                            uint8_t cov_u8 = brow[i];
+                            if (cov_u8 == 0) continue;
+                            composite_straight_px(&drow[(size_t)i * 4u], r, g, b, (float)cov_u8 * a_scale, BP_BM_NORMAL);
+                        }
+                    }
+                } else {
+                    for (int py = cy0; py < cy1; py++) {
+                        int by = py - dst_y0;
+                        const uint8_t *brow = &bmp[(size_t)by * (size_t)gw];
+                        size_t srow = (size_t)py * (size_t)surf->w;
+                        for (int px = cx0; px < cx1; px++) {
+                            uint8_t cov_u8 = brow[px - dst_x0];
+                            if (cov_u8 == 0) continue;
+                            size_t idx = srow + (size_t)px;
+                            if (clip_mask && !clip_mask[idx]) continue;
+                            float sa = (float)cov_u8 * a_scale;
+                            if (!surf->premul && surf->rgba) {
+                                composite_straight_px(&surf->rgba[idx * 4], r, g, b, sa, bm);
+                            } else if (!surf->premul && surf->rgba8_direct) {
+                                composite_straight_px_u8(&surf->rgba8_direct[idx * 4], r, g, b, sa, bm);
+                            } else {
+                                bp_composite_pixel(surf, (int)idx, r, g, b, sa, bm);
+                            }
                         }
                     }
                 }

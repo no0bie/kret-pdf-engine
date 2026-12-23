@@ -534,6 +534,19 @@ static void dl_skip_ws(bp_dlist_builder *b) {
  * (integer accumulation with overflow, fraction capped at 18 digits, then
  * pow(10, exponent)).  Mixing the two formulas was what changed a glyph edge
  * pixel on a real manual page. */
+/* Two-step multiply/add helpers: the streaming tokenizer's conversion is
+ * specified as separately rounded operations.  A fused multiply-add (which
+ * compilers may contract x * 10.0 + d into) changes the low bits, so the
+ * rounded product is forced through a volatile before the addition. */
+static double dl_add_rounded_mul(double addend, double factor, double scale) {
+    volatile double prod = factor * scale;
+    return addend + prod;
+}
+
+static double dl_mul10_add_digit(double v, double digit) {
+    return dl_add_rounded_mul(digit, v, 10.0);
+}
+
 static bool dl_parse_number(bp_dlist_builder *b, double *out) {
     static const double inv_pow10[19] = {
         1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
@@ -565,7 +578,7 @@ static bool dl_parse_number(bp_dlist_builder *b, double *out) {
                 slow_val = (double)int_part;
                 overflow = true;
             }
-            slow_val = slow_val * 10.0 + (double)(*q - '0');
+            slow_val = dl_mul10_add_digit(slow_val, (double)(*q - '0'));
         }
         q++;
     }
@@ -586,7 +599,9 @@ static bool dl_parse_number(bp_dlist_builder *b, double *out) {
             }
             q++;
         }
-        if (frac_int != 0) slow_val += (double)frac_int * inv_pow10[frac_digits];
+        if (frac_int != 0) {
+            slow_val = dl_add_rounded_mul(slow_val, (double)frac_int, inv_pow10[frac_digits]);
+        }
     }
     if (!has_digit) return false;
 
@@ -620,7 +635,7 @@ static bool dl_parse_number(bp_dlist_builder *b, double *out) {
         val = (double)mant * inv_pow10[frac_digits];
     } else {
         /* Fast paths with more than 15 mantissa digits: parts stay separate. */
-        val = (double)int_part + (double)frac_int * inv_pow10[frac_digits];
+        val = dl_add_rounded_mul((double)int_part, (double)frac_int, inv_pow10[frac_digits]);
     }
     b->p = q;
     *out = neg ? -val : val;
