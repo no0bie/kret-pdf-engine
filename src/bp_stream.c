@@ -4423,10 +4423,10 @@ static void bp_render_bilevel_rows(const bp_norm_worker_args *w) {
             float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
 
             if (downsample) {
-                int64_t ix0 = (int64_t)floor(sx - 0.5 * w->step_x);
-                int64_t ix1 = (int64_t)ceil(sx + 0.5 * w->step_x);
-                int64_t iy0 = (int64_t)floor(sy - 0.5 * w->step_y);
-                int64_t iy1 = (int64_t)ceil(sy + 0.5 * w->step_y);
+                int64_t ix0 = (int64_t)llround(sx - 0.5 * w->step_x);
+                int64_t ix1 = (int64_t)llround(sx + 0.5 * w->step_x);
+                int64_t iy0 = (int64_t)llround(sy - 0.5 * w->step_y);
+                int64_t iy1 = (int64_t)llround(sy + 0.5 * w->step_y);
                 if (ix0 < 0) ix0 = 0;
                 if (iy0 < 0) iy0 = 0;
                 if (ix1 > nw) ix1 = nw;

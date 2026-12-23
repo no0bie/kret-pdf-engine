@@ -46,6 +46,7 @@ struct bp_pdf_font {
                                    * embedded built-in encoding, NULL when unnamed */
     bool cid;
     bool cid_type0;    /* CIDFontType0: glyph index is the CID */
+    bool has_encoding; /* simple font explicitly declares /Encoding */
     bool identity_v;   /* /Encoding /Identity-V: native two-byte identity, vertical */
     bool face_loaded;  /* embedded program lookup already attempted */
     uint8_t *gids;
@@ -374,8 +375,11 @@ static void font_load_face(bp_doc *doc, bp_arena *arena, bp_pdf_font *f) {
     bp_val *file = NULL;
     if (fd && fd->type == BP_VAL_DICT) {
         if (f->cid && f->cid_type0) {
-            /* CIDFontType0 outlines live in FontFile3 (CIDFontType0C or OpenType CFF). */
+            /* CIDFontType0 outlines live in FontFile3 (CIDFontType0C or OpenType CFF),
+             * though some producers store them under FontFile or FontFile2. */
             file = bp_dict_get_resolved(doc, arena, fd, "FontFile3");
+            if (!file) file = bp_dict_get_resolved(doc, arena, fd, "FontFile");
+            if (!file) file = bp_dict_get_resolved(doc, arena, fd, "FontFile2");
         } else {
             file = bp_dict_get_resolved(doc, arena, fd, "FontFile2");
             if (!file) file = bp_dict_get_resolved(doc, arena, fd, "FontFile3");
@@ -504,7 +508,10 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     f->cid = cid;
     f->identity_v = identity_v;
     if (cid) f->cid_type0 = named(bp_dict_get_resolved(doc, arena, font, "Subtype"), "CIDFontType0");
-    else bp_encoding_init(doc, arena, font, f->encoding, f->glyph_names);
+    else {
+        f->has_encoding = (bp_dict_get(font, "Encoding") != NULL);
+        bp_encoding_init(doc, arena, font, f->encoding, f->glyph_names);
+    }
     f->widths = bp_widths_create(doc, arena, font, cid);
     size_t n = 0;
     bp_val *tu = bp_dict_get_resolved(doc, arena, dict, "ToUnicode");
@@ -731,8 +738,15 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
         }
         i += step;
 
-        uint32_t cp = f->unicode ? bp_cmap_lookup(f->unicode, code, (int)step) : 0;
-        cp = cp ? font_scalar(cp) : font_fallback_cp(f, code, cid);
+        /* For simple fonts with an explicit /Encoding, glyph rendering follows
+         * /Encoding (ISO 32000-1 9.6.6), never letting /ToUnicode override it. */
+        uint32_t cp = 0;
+        if (!f->cid && f->has_encoding && code < 256 && f->encoding[code]) {
+            cp = font_scalar(f->encoding[code]);
+        } else {
+            cp = f->unicode ? bp_cmap_lookup(f->unicode, code, (int)step) : 0;
+            cp = cp ? font_scalar(cp) : font_fallback_cp(f, code, cid);
+        }
         /* Horizontal writing: the glyph origin is the pen (x, 0). Vertical
          * writing: the pen (0, y) is the glyph's vertical origin and its
          * horizontal origin is translated by the negative position vector -v,

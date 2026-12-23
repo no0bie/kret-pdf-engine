@@ -3625,7 +3625,7 @@ static void bp_render_tiling_pattern_general(bp_doc *doc, bp_arena *arena, bp_fu
         seed.fill_rgb[2] = seed.stroke_rgb[2] = pat_rgb[2];
     }
 
-    bool need_bbox_clip = (bbox[2] - bbox[0] > xstep + 1e-6) || (bbox[3] - bbox[1] > ystep + 1e-6);
+    bool need_bbox_clip = true;
     uint8_t *cell_clip = need_bbox_clip ? (uint8_t *)malloc(tnpx) : NULL;
     bp_path clip_p;
     bp_path_init(&clip_p);
