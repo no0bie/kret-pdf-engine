@@ -2333,8 +2333,13 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
         size_t p = (size_t)cur_off;
         skip_ws_comments(buf, len, &p);
         int64_t prev = -1;
-        if (p + 4 <= len && memcmp(buf + p, "xref", 4) == 0 &&
-            (p + 4 >= len || is_pdf_sep(buf[p + 4]))) {
+        bool is_classic = (p + 4 <= len && memcmp(buf + p, "xref", 4) == 0 &&
+                           (p + 4 >= len || is_pdf_sep(buf[p + 4])));
+        if (n_visited == 1) {
+            doc->last_startxref = cur_off;
+            doc->last_xref_is_stream = !is_classic;
+        }
+        if (is_classic) {
             ok = parse_classic_xref(doc, &st, p, &prev, err_buf, err_cap);
         } else {
             ok = parse_xref_stream(doc, &st, p, &prev, false, err_buf, err_cap);
@@ -2728,6 +2733,7 @@ void bp_close(bp_doc *doc) {
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         free_objstm_slot(&doc->objstm_cache[i]);
     }
+    bp_form_edits_destroy(doc);
     /* Free the per-document decoded font-program cache before its document
      * mutex goes away: bp_docfonts_destroy() locks doc->cache_mu. It is a
      * no-op when the cache was never created (including early bp_close() on

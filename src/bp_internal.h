@@ -593,7 +593,14 @@ struct bp_doc {
     bool encrypt_owner;           /* authenticated with the owner password: no /P limits */
     uint8_t *trailer_id0;      /* owned copy of trailer /ID[0] until authentication */
     size_t trailer_id0_len;
+
+    /* Incremental update & AcroForm editing state (lazy; zero hot-path cost) */
+    int64_t last_startxref;
+    bool last_xref_is_stream;
+    struct bp_form_edits *form_edits;
 };
+
+void bp_form_edits_destroy(bp_doc *doc);
 
 /* Copy/extract authorization. An unencrypted document and an owner-password
  * session allow every operation. For a user-password session, ISO 32000-1

@@ -88,7 +88,7 @@ SRCS += src/bp_font.c src/bp_cmap.c src/bp_widths.c src/bp_encoding.c src/bp_emb
 SRCS += src/bp_cff.c src/bp_type1.c
 SRCS += src/bp_cidmap.c src/bp_jpx.c src/bp_fax.c src/bp_jbig2.c src/bp_layout.c
 SRCS += src/bp_docfonts.c src/bp_pagecache.c src/bp_prefetch.c src/bp_icc.c
-SRCS += src/bp_dlist.c src/bp_crypt.c
+SRCS += src/bp_dlist.c src/bp_crypt.c src/bp_save.c src/bp_form.c src/bp_sig.c
 OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
 .PHONY: all static shared clean

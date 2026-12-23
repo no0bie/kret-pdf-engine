@@ -312,6 +312,108 @@ int bp_doc_prefetch_note_manual_nav(bp_doc *doc, int page_idx, int wpx, int hpx,
 int bp_doc_prefetch_step(bp_doc *doc);
 void bp_doc_prefetch_cancel(bp_doc *doc);
 
+/* ==================== AcroForm Inspection, Editing & Saving ==================== */
+
+typedef enum bp_form_field_type {
+    BP_FIELD_UNKNOWN = 0,
+    BP_FIELD_TEXT,       /* /FT /Tx */
+    BP_FIELD_CHECKBOX,   /* /FT /Btn (not pushbutton, not radio) */
+    BP_FIELD_RADIO,      /* /FT /Btn with /Ff bit 16 (Radio) */
+    BP_FIELD_PUSHBUTTON, /* /FT /Btn with /Ff bit 17 (Pushbutton) */
+    BP_FIELD_CHOICE,     /* /FT /Ch (dropdown or list box) */
+    BP_FIELD_SIGNATURE   /* /FT /Sig */
+} bp_form_field_type;
+
+typedef struct bp_form_field {
+    char *name;              /* Full dot-separated field name (/T hierarchy) */
+    bp_form_field_type type;
+    char *value;             /* Current UTF-8 value (or staged edited value) */
+    char *on_state;          /* For checkbox/radio: "on" appearance state name, or NULL */
+    char **options;          /* For choice fields (/Opt): option strings */
+    int option_count;
+    uint32_t flags;          /* /Ff field flags (bit 0 = ReadOnly, bit 1 = Required, etc.) */
+    int page_idx;            /* 0-based page index of primary widget, or -1 if unplaced */
+    double x0, y0, x1, y1;   /* Normalized [0..1] top-down bbox on page_idx */
+    int obj_num;             /* Indirect object number of the field/widget */
+} bp_form_field;
+
+int bp_list_form_fields(bp_doc *doc, bp_form_field **out_fields, int *out_count);
+void bp_free_form_fields(bp_form_field *fields, int count);
+
+/* Stage a field value change in memory by full field name.
+ * Text/Choice: value is UTF-8 text.
+ * Checkbox: "true"/"1"/"Yes"/on_state checks it; ""/"false"/"0"/"Off" unchecks it.
+ * Radio: value is the state name to select (or "Off").
+ * Returns 0 on success, -1 on error (err_buf populated). */
+int bp_set_form_field(bp_doc *doc, const char *field_name, const char *value,
+                      char *err_buf, size_t err_cap);
+
+/* Save the document with all staged form edits appended as a PDF incremental
+ * update (preserving original bytes and any earlier digital signatures).
+ * Generates fresh /AP /N appearance streams for edited widgets. */
+int bp_save_file(bp_doc *doc, const char *out_path, char *err_buf, size_t err_cap);
+int bp_save_memory(bp_doc *doc, uint8_t **out_data, size_t *out_len,
+                   char *err_buf, size_t err_cap);
+void bp_free_buffer(void *buf);
+
+/* ==================== Digital Signature Verification & Signing ==================== */
+
+typedef enum bp_sig_status {
+    BP_SIG_VALID = 0,       /* Cryptographic signature valid AND certificate chain trusted */
+    BP_SIG_VALID_UNTRUSTED, /* Cryptographic signature valid over ByteRange, cert not trusted */
+    BP_SIG_INVALID_DIGEST,  /* Document bytes modified after signing or signature corrupted */
+    BP_SIG_MALFORMED,       /* Missing/invalid /ByteRange, /Contents, or CMS structure */
+    BP_SIG_UNSUPPORTED      /* Unsupported /SubFilter */
+} bp_sig_status;
+
+typedef struct bp_sig_info {
+    char *field_name;       /* Full signature field name */
+    char *sub_filter;       /* e.g. "adbe.pkcs7.detached", "ETSI.CAdES.detached", "adbe.pkcs7.sha1" */
+    char *signer_name;      /* Certificate Subject CN (or /Name fallback) */
+    char *signer_email;     /* Certificate email if present, else "" */
+    char *issuer_name;      /* Certificate Issuer CN */
+    char *reason;           /* /Reason from signature dict, or "" */
+    char *location;         /* /Location from signature dict, or "" */
+    char *signing_time;     /* /M from signature dict or CMS signingTime, or "" */
+    bp_sig_status status;
+    int covers_whole_doc;   /* 1 if /ByteRange reaches EOF, 0 if trailing modifications exist */
+    int cert_expired;       /* 1 if signing cert is outside validity window */
+    int cert_self_signed;   /* 1 if signer cert is self-signed */
+    int64_t byte_range[4];  /* [off0, len0, off1, len1] */
+    char detail[256];       /* Human-readable verification summary */
+} bp_sig_info;
+
+/* Verify all digital signatures in the document.
+ * ca_bundle_path: optional PEM CA bundle path (NULL = system default trust store). */
+int bp_verify_signatures(bp_doc *doc, const char *ca_bundle_path,
+                         bp_sig_info **out_sigs, int *out_count);
+void bp_free_signatures(bp_sig_info *sigs, int count);
+
+typedef struct bp_sign_opts {
+    const char *field_name;     /* Signature field name (default "Signature1") */
+    const char *reason;         /* Optional /Reason */
+    const char *location;       /* Optional /Location */
+    const char *contact_info;   /* Optional /ContactInfo */
+    /* Credential source: PEM (cert_pem_path + key_pem_path) OR PKCS#12 (p12_path) */
+    const char *cert_pem_path;
+    const char *key_pem_path;
+    const char *chain_pem_path; /* Optional extra intermediate CA chain PEM */
+    const char *p12_path;       /* Optional PKCS#12 (.p12 / .pfx) file */
+    const char *key_password;   /* Optional passphrase for private key or .p12 */
+    /* Optional visible signature box (set visible = 1) */
+    int visible;
+    int page_idx;               /* 0-based page index when visible != 0 */
+    double x0, y0, x1, y1;      /* Normalized [0..1] top-down rect on page_idx */
+} bp_sign_opts;
+
+/* Digitally sign the document (including any staged form edits) via a standard
+ * incremental update using SHA-256 CMS detached signature (adbe.pkcs7.detached). */
+int bp_sign_file(bp_doc *doc, const bp_sign_opts *opts, const char *out_path,
+                 char *err_buf, size_t err_cap);
+int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
+                   uint8_t **out_data, size_t *out_len,
+                   char *err_buf, size_t err_cap);
+
 #ifdef __cplusplus
 }
 #endif
