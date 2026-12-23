@@ -7008,7 +7008,7 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
 #define BP_PBIN_MAX_SLOTS 64
 /* Two banks are enough to overlap wave N's replay with wave N+1's decode and
  * bound what the pipeline may hold to one parsed wave plus one in replay. */
-#define BP_PBIN_REPLAY_BANKS 2
+#define BP_PBIN_REPLAY_BANKS 4
 /* Upper bound on the raw token bytes one bank may copy for the replay thread
  * (so at most 2 x this is ever held by the pipeline). Dense vector content
  * expands several times under Flate, and a full wave of 21 chunks has been
@@ -7017,7 +7017,7 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
  * serialised into the coordinator. A wave that does not fit, or any copy
  * that cannot be allocated, is still painted synchronously by the
  * coordinator instead of growing the bank. */
-#define BP_PBIN_BANK_RAW_CAP (24u * 1024u * 1024u)
+#define BP_PBIN_BANK_RAW_CAP (64u * 1024u * 1024u)
 
 enum {
     BP_PBIN_NUMS       = 0,
@@ -7052,9 +7052,12 @@ typedef struct bp_pbin_slot {
     size_t raw_own_cap;
     size_t head_off;
     size_t tail_off;
+    size_t tail_len;
     uint64_t global_off;
     bool active;
     bool ok;
+    bool has_full_raw;
+    bool tail_in_own;
     const bp_dlist_tj_elem *tjs; /* display-list TJ elements (wired replay only) */
 } bp_pbin_slot;
 
@@ -7424,6 +7427,44 @@ static inline void bp_pbin_flush_stag(bp_pbin_ctx *ctx) {
     }
 }
 
+static inline bool bp_stag_is_aa_rect(const double *sx, const double *sy, int n,
+                                      double *ux0, double *uy0, double *ux1, double *uy1) {
+    if (n < 4 || n > 8) return false;
+    double rx[8], ry[8];
+    int rn = 0;
+    if (n == 4) {
+        for (int k = 0; k < 4; k++) { rx[k] = sx[k]; ry[k] = sy[k]; }
+        rn = 4;
+    } else {
+        for (int k = 0; k < n; k++) {
+            double px = sx[k], py = sy[k];
+            int kp = (k + n - 1) % n;
+            int kn = (k + 1) % n;
+            double ax = sx[kp], ay = sy[kp];
+            double bx = sx[kn], by = sy[kn];
+            bool on_h = fabs(ay - py) < 1e-9 && fabs(by - py) < 1e-9 &&
+                        ((ax <= px && px <= bx) || (bx <= px && px <= ax));
+            bool on_v = fabs(ax - px) < 1e-9 && fabs(bx - px) < 1e-9 &&
+                        ((ay <= py && py <= by) || (by <= py && py <= ay));
+            if (on_h || on_v) continue;
+            if (fabs(ax - px) >= 1e-9 && fabs(ay - py) >= 1e-9) return false;
+            if (rn >= 8) return false;
+            rx[rn] = px; ry[rn] = py; rn++;
+        }
+        if (rn != 4) return false;
+    }
+    bool e01_h = fabs(ry[0] - ry[1]) < 1e-9;
+    bool e01_v = fabs(rx[0] - rx[1]) < 1e-9;
+    bool ok = (e01_h && fabs(rx[1] - rx[2]) < 1e-9 && fabs(ry[2] - ry[3]) < 1e-9 && fabs(rx[3] - rx[0]) < 1e-9) ||
+              (e01_v && fabs(ry[1] - ry[2]) < 1e-9 && fabs(rx[2] - rx[3]) < 1e-9 && fabs(ry[3] - ry[0]) < 1e-9);
+    if (!ok) return false;
+    *ux0 = rx[0] < rx[2] ? rx[0] : rx[2];
+    *ux1 = rx[0] > rx[2] ? rx[0] : rx[2];
+    *uy0 = ry[0] < ry[2] ? ry[0] : ry[2];
+    *uy1 = ry[0] > ry[2] ? ry[0] : ry[2];
+    return true;
+}
+
 /* Execute a single parsed operator (used for seams and fallback/raw slices). */
 static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                                 const bp_op_val *ops, int n_ops,
@@ -7506,23 +7547,10 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
         return;
     case BP_OP1('h'):
-        if (ctx->stag_n == 4 && !ctx->stag_closed && ctx->path.pt_len == 0 &&
+        if (ctx->stag_n >= 4 && ctx->stag_n <= 8 && !ctx->stag_closed && ctx->path.pt_len == 0 &&
             fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12) {
-            bool e01_h = fabs(ctx->stag_y[0] - ctx->stag_y[1]) < 1e-9;
-            bool e01_v = fabs(ctx->stag_x[0] - ctx->stag_x[1]) < 1e-9;
-            bool is_rect = false;
-            if (e01_h && fabs(ctx->stag_x[1] - ctx->stag_x[2]) < 1e-9 &&
-                fabs(ctx->stag_y[2] - ctx->stag_y[3]) < 1e-9 && fabs(ctx->stag_x[3] - ctx->stag_x[0]) < 1e-9) {
-                is_rect = true;
-            } else if (e01_v && fabs(ctx->stag_y[1] - ctx->stag_y[2]) < 1e-9 &&
-                       fabs(ctx->stag_x[2] - ctx->stag_x[3]) < 1e-9 && fabs(ctx->stag_y[3] - ctx->stag_y[0]) < 1e-9) {
-                is_rect = true;
-            }
-            if (is_rect) {
-                double ux0 = ctx->stag_x[0] < ctx->stag_x[2] ? ctx->stag_x[0] : ctx->stag_x[2];
-                double ux1 = ctx->stag_x[0] > ctx->stag_x[2] ? ctx->stag_x[0] : ctx->stag_x[2];
-                double uy0 = ctx->stag_y[0] < ctx->stag_y[2] ? ctx->stag_y[0] : ctx->stag_y[2];
-                double uy1 = ctx->stag_y[0] > ctx->stag_y[2] ? ctx->stag_y[0] : ctx->stag_y[2];
+            double ux0, uy0, ux1, uy1;
+            if (bp_stag_is_aa_rect(ctx->stag_x, ctx->stag_y, ctx->stag_n, &ux0, &uy0, &ux1, &uy1)) {
                 double dx0 = gs->ctm.a * ux0 + gs->ctm.e;
                 double dx1 = gs->ctm.a * ux1 + gs->ctm.e;
                 double dy0 = gs->ctm.d * uy0 + gs->ctm.f;
@@ -7813,38 +7841,111 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
     }
 }
 
-/* Worker callback: runs IN PARALLEL across 4..12 threads on decoded wave chunks. */
+/* Freeze the raw bytes needed by async replay for a parsed chunk.
+ * When s->ok==true and either full==false or referenced strings are small,
+ * compact only head + tail + referenced cmd->str slices into s->raw_own
+ * (~500 B instead of ~350 KB), avoiding hundreds of MB of memcpy traffic. */
+static void bp_pbin_freeze_raw(bp_pbin_ctx *ctx, int bank, bp_pbin_slot *s,
+                               const uint8_t *data, size_t len, bool full) {
+    bool can_compact = s->ok;
+    size_t str_bytes = 0;
+    if (can_compact && full) {
+        for (size_t i = 0; i < s->cmds_len; i++) {
+            if (s->cmds[i].str_len > 0) str_bytes += s->cmds[i].str_len;
+        }
+        size_t hlen0 = s->head_off;
+        size_t tlen0 = (len > s->tail_off) ? (len - s->tail_off) : 0u;
+        if (hlen0 + tlen0 + str_bytes >= len / 2u) can_compact = false;
+    }
+    if (can_compact) {
+        size_t hlen = s->head_off;
+        size_t tlen = (len > s->tail_off) ? (len - s->tail_off) : 0u;
+        size_t need = hlen + tlen + str_bytes;
+        s->has_full_raw = false;
+        s->tail_in_own = true;
+        s->tail_len = tlen;
+        if (need == 0) {
+            s->raw = NULL;
+            return;
+        }
+        bool copy = atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) == 0;
+        if (copy) {
+            size_t used = atomic_fetch_add_explicit(&ctx->bank_raw_used[bank], need, memory_order_relaxed);
+            if (need > ctx->bank_raw_cap || used > ctx->bank_raw_cap - need) copy = false;
+        }
+        if (copy) {
+            if (!s->raw_own || s->raw_own_cap < need) {
+                uint8_t *nb = (uint8_t *)malloc(need);
+                if (nb) {
+                    free(s->raw_own);
+                    s->raw_own = nb;
+                    s->raw_own_cap = need;
+                } else {
+                    copy = false;
+                }
+            }
+            if (copy) {
+                if (hlen > 0) memcpy(s->raw_own, data, hlen);
+                if (tlen > 0) memcpy(s->raw_own + hlen, data + s->tail_off, tlen);
+                if (str_bytes > 0) {
+                    size_t pos = hlen + tlen;
+                    for (size_t i = 0; i < s->cmds_len; i++) {
+                        uint16_t sl = s->cmds[i].str_len;
+                        if (sl > 0) {
+                            memcpy(s->raw_own + pos, data + s->cmds[i].str_off, sl);
+                            s->cmds[i].str_off = (uint32_t)pos;
+                            pos += sl;
+                        }
+                    }
+                }
+                s->raw = s->raw_own;
+                return;
+            }
+        }
+        atomic_store_explicit(&ctx->bank_fallback[bank], 1, memory_order_relaxed);
+        s->raw = data;
+        s->has_full_raw = true;
+        s->tail_in_own = false;
+        s->tail_len = 0;
+        return;
+    }
+    s->has_full_raw = true;
+    s->tail_in_own = false;
+    s->tail_len = 0;
+    if (len == 0) {
+        s->raw = data;
+        return;
+    }
+    bool copy = atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) == 0;
+    if (copy) {
+        size_t used = atomic_fetch_add_explicit(&ctx->bank_raw_used[bank], len, memory_order_relaxed);
+        if (len > ctx->bank_raw_cap || used > ctx->bank_raw_cap - len) copy = false;
+    }
+    if (copy && s->raw_own && s->raw_own_cap >= len) {
+        memcpy(s->raw_own, data, len);
+        s->raw = s->raw_own;
+        return;
+    }
+    uint8_t *nb = copy ? (uint8_t *)malloc(len) : NULL;
+    if (nb) {
+        memcpy(nb, data, len);
+        free(s->raw_own);
+        s->raw_own = nb;
+        s->raw_own_cap = len;
+        s->raw = nb;
+    } else {
+        atomic_store_explicit(&ctx->bank_fallback[bank], 1, memory_order_relaxed);
+        s->raw = data;
+    }
+}
+
+/* Worker callback: runs IN PARALLEL across 4..16 threads on decoded wave chunks. */
 static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             const uint8_t *data, size_t len, void *vctx) {
     bp_pbin_ctx *ctx = (bp_pbin_ctx *)vctx;
     if (tid < 0 || tid >= BP_PBIN_MAX_SLOTS) return -1;
     int bank = atomic_load_explicit(&ctx->slot_bank, memory_order_acquire);
     bp_pbin_slot *s = &ctx->slots[bank][tid];
-    if (len > 0) {
-        bool copy = atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) == 0;
-        if (copy) {
-            size_t used = atomic_fetch_add_explicit(&ctx->bank_raw_used[bank], len, memory_order_relaxed);
-            if (len > ctx->bank_raw_cap || used > ctx->bank_raw_cap - len) copy = false;
-        }
-        if (copy && s->raw_own && s->raw_own_cap >= len) {
-            memcpy(s->raw_own, data, len);
-            data = s->raw_own;
-        } else {
-            uint8_t *nb = copy ? (uint8_t *)malloc(len) : NULL;
-            if (nb) {
-                memcpy(nb, data, len);
-                free(s->raw_own);
-                s->raw_own = nb;
-                s->raw_own_cap = len;
-                data = nb;
-            } else {
-                /* No room in the bank (budget or allocator). Keep the chunk
-                 * buffer pointer: it stays valid until the next decode, and the
-                 * coordinator replays this wave before that happens. */
-                atomic_store_explicit(&ctx->bank_fallback[bank], 1, memory_order_relaxed);
-            }
-        }
-    }
     s->raw = data;
     s->raw_len = len;
     s->global_off = global_off;
@@ -7852,10 +7953,17 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     s->nums_len = 0;
     s->head_off = 0;
     s->tail_off = 0;
+    s->tail_len = 0;
     s->active = true;
     s->ok = false;
+    s->has_full_raw = true;
+    s->tail_in_own = false;
+    bool needs_raw = false;
 
-    if (len < 128u) return 0;
+    if (len < 128u) {
+        bp_pbin_freeze_raw(ctx, bank, s, data, len, true);
+        return 0;
+    }
 
     static const double inv_pow10[19] = {
         1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
@@ -7927,7 +8035,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 p++;
             }
         }
-        if (!found_op) return 0;
+        if (!found_op) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); return 0; }
     }
 
     p = data + s->head_off;
@@ -8064,16 +8172,17 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     tmp_complex = true;
                     continue;
                 }
+                bp_pbin_freeze_raw(ctx, bank, s, data, len, true);
                 return 0; /* bail to sequential */
             }
-            if (op_code == BP_OP2('B', 'I')) return 0; /* bail on inline image */
+            if (op_code == BP_OP2('B', 'I')) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); return 0; } /* bail on inline image */
             p += oplen;
 
             if (tmp_complex) {
                 if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
                 if (!bp_pbin_ensure_cmd(s, 1)) return -1;
                 size_t raw_span = (size_t)(p - op_start);
-                if (raw_span > 65535u) return 0;
+                if (raw_span > 65535u) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); return 0; }
                 bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
                 cmd->op_code = op_code;
                 cmd->arg_off = 0;
@@ -8144,6 +8253,57 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             bp_pbin_cmd *mc = bp_pbin_tail_at(stg, s, scan - 1);
                             if (mc->kind == BP_PBIN_NUMS && mc->op_code == BP_OP1('m') && mc->n_args == 2 &&
                                 mc->arg_off + (uint32_t)((nl + 1) * 2) == (uint32_t)s->nums_len) {
+                                /* Collapse collinear axis-aligned midpoints on closed 5..8 vertex
+                                 * polygons into a canonical `re` (e.g. subdivided rectangle edges). */
+                                if (nl >= 4 && nl <= 7) {
+                                    bool prev_ok = (scan == 1);
+                                    if (!prev_ok) {
+                                        uint32_t po = bp_pbin_tail_at(stg, s, scan - 2)->op_code;
+                                        prev_ok = (po != BP_OP1('m') && po != BP_OP1('l') && po != BP_OP1('c') &&
+                                                   po != BP_OP1('v') && po != BP_OP1('y'));
+                                    }
+                                    if (prev_ok) {
+                                        double *v = s->nums + mc->arg_off;
+                                        int nv = (int)(nl + 1);
+                                        double rx[8], ry[8];
+                                        int rn = 0;
+                                        bool all_aa = true;
+                                        for (int k = 0; k < nv; k++) {
+                                            double px = v[k * 2], py = v[k * 2 + 1];
+                                            int kp = (k + nv - 1) % nv;
+                                            int kn = (k + 1) % nv;
+                                            double ax = v[kp * 2], ay = v[kp * 2 + 1];
+                                            double bx = v[kn * 2], by = v[kn * 2 + 1];
+                                            bool on_h = fabs(ay - py) < 1e-9 && fabs(by - py) < 1e-9 &&
+                                                        ((ax <= px && px <= bx) || (bx <= px && px <= ax));
+                                            bool on_v = fabs(ax - px) < 1e-9 && fabs(bx - px) < 1e-9 &&
+                                                        ((ay <= py && py <= by) || (by <= py && py <= ay));
+                                            if (on_h || on_v) continue;
+                                            if (fabs(ax - px) >= 1e-9 && fabs(ay - py) >= 1e-9) { all_aa = false; break; }
+                                            rx[rn] = px; ry[rn] = py; rn++;
+                                        }
+                                        if (all_aa && rn == 4) {
+                                            bool e01_h = fabs(ry[0] - ry[1]) < 1e-9;
+                                            bool e01_v = fabs(rx[0] - rx[1]) < 1e-9;
+                                            bool is_rect = (e01_h && fabs(rx[1] - rx[2]) < 1e-9 && fabs(ry[2] - ry[3]) < 1e-9 && fabs(rx[3] - rx[0]) < 1e-9) ||
+                                                           (e01_v && fabs(ry[1] - ry[2]) < 1e-9 && fabs(rx[2] - rx[3]) < 1e-9 && fabs(ry[3] - ry[0]) < 1e-9);
+                                            if (is_rect) {
+                                                double ux0 = rx[0] < rx[2] ? rx[0] : rx[2];
+                                                double ux1 = rx[0] > rx[2] ? rx[0] : rx[2];
+                                                double uy0 = ry[0] < ry[2] ? ry[0] : ry[2];
+                                                double uy1 = ry[0] > ry[2] ? ry[0] : ry[2];
+                                                v[0] = ux0; v[1] = uy0; v[2] = ux1 - ux0; v[3] = uy1 - uy0;
+                                                mc->op_code = BP_OP2('r', 'e');
+                                                mc->n_args = 4;
+                                                size_t keep = scan;
+                                                if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                                                else { s->cmds_len = keep; stg_n = 0; }
+                                                s->nums_len = mc->arg_off + 4u;
+                                                goto cmd_emitted;
+                                            }
+                                        }
+                                    }
+                                }
                                 mc->kind = BP_PBIN_POLY_STROKE;
                                 mc->op_code = op_code;
                                 mc->n_args = (uint8_t)((nl + 1) | 0x80u);
@@ -8344,6 +8504,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 cmd->kind = tmp_kind;
             }
         cmd_emitted:
+            if (tmp_complex || tmp_kind != BP_PBIN_NUMS) needs_raw = true;
             tmp_n = 0;
             tmp_str_off = 0;
             tmp_str_len = 0;
@@ -8478,6 +8639,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             while (p < fast_end && *p != '\n' && *p != '\r') p++;
             continue;
         } else {
+            bp_pbin_freeze_raw(ctx, bank, s, data, len, true);
             return 0; /* unexpected delimiter (e.g. stray ')', ']', '>') -> bail */
         }
 
@@ -8488,6 +8650,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
     s->tail_off = last_good_end;
     s->ok = true;
+    bp_pbin_freeze_raw(ctx, bank, s, data, len, needs_raw);
     return 0;
 }
 
@@ -9148,23 +9311,10 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             break;
         case BP_OP1('h'):
-            if (ctx->stag_n == 4 && !ctx->stag_closed && ctx->path.pt_len == 0 &&
+            if (ctx->stag_n >= 4 && ctx->stag_n <= 8 && !ctx->stag_closed && ctx->path.pt_len == 0 &&
                 fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12) {
-                bool e01_h = fabs(ctx->stag_y[0] - ctx->stag_y[1]) < 1e-9;
-                bool e01_v = fabs(ctx->stag_x[0] - ctx->stag_x[1]) < 1e-9;
-                bool is_rect = false;
-                if (e01_h && fabs(ctx->stag_x[1] - ctx->stag_x[2]) < 1e-9 &&
-                    fabs(ctx->stag_y[2] - ctx->stag_y[3]) < 1e-9 && fabs(ctx->stag_x[3] - ctx->stag_x[0]) < 1e-9) {
-                    is_rect = true;
-                } else if (e01_v && fabs(ctx->stag_y[1] - ctx->stag_y[2]) < 1e-9 &&
-                           fabs(ctx->stag_x[2] - ctx->stag_x[3]) < 1e-9 && fabs(ctx->stag_y[3] - ctx->stag_y[0]) < 1e-9) {
-                    is_rect = true;
-                }
-                if (is_rect) {
-                    double ux0 = ctx->stag_x[0] < ctx->stag_x[2] ? ctx->stag_x[0] : ctx->stag_x[2];
-                    double ux1 = ctx->stag_x[0] > ctx->stag_x[2] ? ctx->stag_x[0] : ctx->stag_x[2];
-                    double uy0 = ctx->stag_y[0] < ctx->stag_y[2] ? ctx->stag_y[0] : ctx->stag_y[2];
-                    double uy1 = ctx->stag_y[0] > ctx->stag_y[2] ? ctx->stag_y[0] : ctx->stag_y[2];
+                double ux0, uy0, ux1, uy1;
+                if (bp_stag_is_aa_rect(ctx->stag_x, ctx->stag_y, ctx->stag_n, &ux0, &uy0, &ux1, &uy1)) {
                     double dx0 = gs->ctm.a * ux0 + gs->ctm.e;
                     double dx1 = gs->ctm.a * ux1 + gs->ctm.e;
                     double dy0 = gs->ctm.d * uy0 + gs->ctm.f;
@@ -9587,23 +9737,27 @@ static int bp_pbin_replay_wave(bp_pbin_ctx *ctx, int bank) {
                     ctx->seam_len = 0;
                 }
                 bp_pbin_replay_slot(ctx, s);
-                size_t keep_cmds = 2048u, keep_nums = 8192u;
-                if (s->cmds_cap > keep_cmds) {
-                    bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, keep_cmds * sizeof(bp_pbin_cmd));
-                    if (sc) { s->cmds = sc; s->cmds_cap = keep_cmds; }
+                if (ctx->doc->mem_budget_bytes > 0 && ctx->doc->mem_budget_bytes <= 512u * 1024u * 1024u) {
+                    size_t keep_cmds = 2048u, keep_nums = 8192u;
+                    if (s->cmds_cap > keep_cmds) {
+                        bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, keep_cmds * sizeof(bp_pbin_cmd));
+                        if (sc) { s->cmds = sc; s->cmds_cap = keep_cmds; }
+                    }
+                    if (s->nums_cap > keep_nums) {
+                        double *sn = (double *)realloc(s->nums, keep_nums * sizeof(double));
+                        if (sn) { s->nums = sn; s->nums_cap = keep_nums; }
+                    }
                 }
-                if (s->nums_cap > keep_nums) {
-                    double *sn = (double *)realloc(s->nums, keep_nums * sizeof(double));
-                    if (sn) { s->nums = sn; s->nums_cap = keep_nums; }
-                }
-                size_t tlen = s->raw_len - s->tail_off;
+                const uint8_t *tptr = s->tail_in_own ? (s->raw + s->head_off) : (s->raw + s->tail_off);
+                size_t tlen = s->tail_in_own ? s->tail_len : (s->raw_len - s->tail_off);
                 if (tlen > 0) {
                     if (!bp_pbin_seam_reserve(ctx, tlen)) return -1;
-                    memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
+                    memcpy(ctx->seam_buf, tptr, tlen);
                     ctx->seam_len = tlen;
                 }
                 goto slot_done;
             }
+            if (!s->has_full_raw) return -1;
             /* Seam was not clean (e.g. split inside string/comment/array): append remainder and execute sequentially */
             size_t rem_len = s->raw_len - s->head_off;
             if (rem_len > 0) {
@@ -9628,11 +9782,14 @@ static int bp_pbin_replay_wave(bp_pbin_ctx *ctx, int bank) {
             ctx->seam_len = left;
         }
 slot_done:;
-        /* The frozen raw copy is only needed until this slot is painted; free
-         * it now so an idle bank keeps no token bytes between waves. */
-        free(s->raw_own);
-        s->raw_own = NULL;
-        s->raw_own_cap = 0;
+        /* Under tight memory budgets, free the frozen raw copy immediately so
+         * an idle bank keeps no token bytes between waves. On normal hosts,
+         * keep raw_own allocated across waves to avoid mmap/munmap churn. */
+        if (ctx->doc->mem_budget_bytes > 0 && ctx->doc->mem_budget_bytes <= 512u * 1024u * 1024u) {
+            free(s->raw_own);
+            s->raw_own = NULL;
+            s->raw_own_cap = 0;
+        }
     }
     return 0;
 }
@@ -9805,7 +9962,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
     if (flate_bytes < 4u * 1024u * 1024u) return 1;
 
     int nt = num_threads;
-    if (nt > 14) nt = 14;
+    if (nt > 16) nt = 16;
     if (nt < 2) return 1;
 
     bp_pbin_ctx *ctx = (bp_pbin_ctx *)calloc(1, sizeof(bp_pbin_ctx));
@@ -9822,7 +9979,8 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
      * memory budget when that is tighter, so the async copies stay a minor
      * share of RAM and oversized waves fall back to synchronous replay on
      * their own. */
-    ctx->bank_raw_cap = 16u * 1024u * 1024u;
+    bool tight_mem = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 512u * 1024u * 1024u);
+    ctx->bank_raw_cap = tight_mem ? (16u * 1024u * 1024u) : BP_PBIN_BANK_RAW_CAP;
     if (doc->mem_budget_bytes > 0) {
         size_t share = doc->mem_budget_bytes / 32u;
         if (doc->mem_budget_bytes <= 256u * 1024u * 1024u && share > 4u * 1024u * 1024u)
@@ -9858,8 +10016,10 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
             o.pass_chunk_idx = true;
             if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u)
                 o.chunk_comp_bytes = 64u * 1024u;
-            else if (stm->u.stream.data_len >= 32u * 1024u * 1024u)
+            else if (tight_mem && stm->u.stream.data_len >= 32u * 1024u * 1024u)
                 o.chunk_comp_bytes = 60u * 1024u;
+            else if (stm->u.stream.data_len >= 32u * 1024u * 1024u)
+                o.chunk_comp_bytes = 128u * 1024u;
             else
                 o.chunk_comp_bytes = 96u * 1024u;
             o.on_chunk = bp_pbin_on_chunk;

@@ -3593,12 +3593,47 @@ typedef struct bp_act_x {
     int8_t dir;
 } bp_act_x;
 
-static int cmp_edge_ymin(const void *a, const void *b) {
-    const bp_edge *ea = (const bp_edge *)a;
-    const bp_edge *eb = (const bp_edge *)b;
-    if (ea->ymin < eb->ymin) return -1;
-    if (ea->ymin > eb->ymin) return 1;
-    return 0;
+static inline void sort_edges_ymin(bp_edge *arr, int n) {
+    int sp = 0;
+    int stack_lo[64], stack_hi[64];
+    int lo = 0, hi = n - 1;
+    for (;;) {
+        while (hi - lo > 24) {
+            int mid = lo + ((hi - lo) >> 1);
+            if (arr[mid].ymin < arr[lo].ymin) { bp_edge t = arr[lo]; arr[lo] = arr[mid]; arr[mid] = t; }
+            if (arr[hi].ymin < arr[lo].ymin)  { bp_edge t = arr[lo]; arr[lo] = arr[hi];  arr[hi] = t; }
+            if (arr[hi].ymin < arr[mid].ymin) { bp_edge t = arr[mid]; arr[mid] = arr[hi]; arr[hi] = t; }
+            float piv = arr[mid].ymin;
+            int i = lo, j = hi;
+            for (;;) {
+                while (arr[i].ymin < piv) i++;
+                while (arr[j].ymin > piv) j--;
+                if (i >= j) break;
+                bp_edge t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+                i++; j--;
+            }
+            if (j - lo < hi - j) {
+                if (j + 1 < hi && sp < 64) { stack_lo[sp] = j + 1; stack_hi[sp] = hi; sp++; }
+                hi = j;
+            } else {
+                if (lo < j && sp < 64) { stack_lo[sp] = lo; stack_hi[sp] = j; sp++; }
+                lo = j + 1;
+            }
+        }
+        for (int i = lo + 1; i <= hi; i++) {
+            bp_edge key = arr[i];
+            int j = i - 1;
+            while (j >= lo && arr[j].ymin > key.ymin) {
+                arr[j + 1] = arr[j];
+                j--;
+            }
+            arr[j + 1] = key;
+        }
+        if (sp == 0) break;
+        sp--;
+        lo = stack_lo[sp];
+        hi = stack_hi[sp];
+    }
 }
 
 static inline void sort_act_x(bp_act_x *arr, int n) {
@@ -3818,7 +3853,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
 
     if (ne > 1) {
         if (ne < 16 || !merge_edge_chains(edges, ne))
-            qsort(edges, (size_t)ne, sizeof(bp_edge), cmp_edge_ymin);
+            sort_edges_ymin(edges, ne);
     } else if (ne == 0) {
         if (owned) free(edges);
         edges = NULL;
@@ -6550,12 +6585,86 @@ static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
     cov_clamp_x(cov_buf, cov_x0, cov_w, &bx0, &bx1);
     if (bx0 >= bx1 || by0 >= by1) return;
 
-    /* Per-column x coverage is independent of the row: compute it once per
-     * block of at most 1024 columns (fixed stack buffer, no heap allocation). */
-    double xcov[1024];
     bool fast = (clip_mask == NULL && cov_buf == NULL && !surf->premul &&
                  surf->rgba8_direct != NULL && !surf->rgba && !surf->rgba16 &&
                  bm == BP_BM_NORMAL);
+    if (fast) {
+        const float r255 = r * 255.0f;
+        const float g255 = g * 255.0f;
+        const float b255 = b * 255.0f;
+        if (bx1 - bx0 == 1 && by1 - by0 == 1) {
+            double xlo = ((double)bx0 > xmin) ? (double)bx0 : xmin;
+            double xhi = ((double)bx1 < xmax) ? (double)bx1 : xmax;
+            double ylo = ((double)by0 > ymin) ? (double)by0 : ymin;
+            double yhi = ((double)by1 < ymax) ? (double)by1 : ymax;
+            double cx = xhi - xlo, cy = yhi - ylo;
+            if (cx > 0.0 && cy > 0.0) {
+                float cov = (float)(cx * cy);
+                if (cov > 1e-6f) {
+                    float sa = eff_a * cov;
+                    uint8_t *dst = surf->rgba8_direct + ((size_t)by0 * (size_t)surf->w + (size_t)bx0) * 4u;
+                    if (dst[3] == 255) {
+                        if (sa >= 0.9999f) {
+                            dst[0] = (uint8_t)(r255 + 0.5f);
+                            dst[1] = (uint8_t)(g255 + 0.5f);
+                            dst[2] = (uint8_t)(b255 + 0.5f);
+                        } else {
+                            dst[0] = (uint8_t)((float)dst[0] + (r255 - (float)dst[0]) * sa + 0.5f);
+                            dst[1] = (uint8_t)((float)dst[1] + (g255 - (float)dst[1]) * sa + 0.5f);
+                            dst[2] = (uint8_t)((float)dst[2] + (b255 - (float)dst[2]) * sa + 0.5f);
+                        }
+                    } else {
+                        composite_straight_px_u8(dst, r, g, b, sa, BP_BM_NORMAL);
+                    }
+                }
+            }
+            return;
+        }
+        double xcov[1024];
+        for (int cb = bx0; cb < bx1; cb += 1024) {
+            int cw = bx1 - cb;
+            if (cw > 1024) cw = 1024;
+            for (int i = 0; i < cw; i++) {
+                int px = cb + i;
+                double lo = ((double)px > xmin) ? (double)px : xmin;
+                double hi = ((double)(px + 1) < xmax) ? (double)(px + 1) : xmax;
+                double cx = hi - lo;
+                xcov[i] = cx > 0.0 ? cx : 0.0;
+            }
+            for (int py = by0; py < by1; py++) {
+                double ylo = ((double)py > ymin) ? (double)py : ymin;
+                double yhi = ((double)(py + 1) < ymax) ? (double)(py + 1) : ymax;
+                double cy = yhi - ylo;
+                if (cy <= 1e-7) continue;
+                float ef_cy = (float)((double)eff_a * cy);
+                uint8_t *dst = surf->rgba8_direct + ((size_t)py * (size_t)surf->w + (size_t)cb) * 4u;
+                for (int i = 0; i < cw; i++, dst += 4) {
+                    float cov = (float)(xcov[i] * cy);
+                    if (cov > 1e-6f) {
+                        float sa = (float)xcov[i] * ef_cy;
+                        if (dst[3] == 255) {
+                            if (sa >= 0.9999f) {
+                                dst[0] = (uint8_t)(r255 + 0.5f);
+                                dst[1] = (uint8_t)(g255 + 0.5f);
+                                dst[2] = (uint8_t)(b255 + 0.5f);
+                            } else {
+                                dst[0] = (uint8_t)((float)dst[0] + (r255 - (float)dst[0]) * sa + 0.5f);
+                                dst[1] = (uint8_t)((float)dst[1] + (g255 - (float)dst[1]) * sa + 0.5f);
+                                dst[2] = (uint8_t)((float)dst[2] + (b255 - (float)dst[2]) * sa + 0.5f);
+                            }
+                        } else {
+                            composite_straight_px_u8(dst, r, g, b, sa, BP_BM_NORMAL);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    /* Per-column x coverage is independent of the row: compute it once per
+     * block of at most 1024 columns (fixed stack buffer, no heap allocation). */
+    double xcov[1024];
     for (int cb = bx0; cb < bx1; cb += 1024) {
         int cw = bx1 - cb;
         if (cw > 1024) cw = 1024;
@@ -6571,21 +6680,11 @@ static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
             double yhi = ((double)(py + 1) < ymax) ? (double)(py + 1) : ymax;
             double cy = yhi - ylo;
             if (cy <= 1e-7) continue;
-            if (fast) {
-                uint8_t *dst = surf->rgba8_direct + ((size_t)py * (size_t)surf->w + (size_t)cb) * 4u;
-                for (int i = 0; i < cw; i++, dst += 4) {
-                    float cov = (float)(xcov[i] * cy);
-                    if (cov > 1e-6f) {
-                        composite_straight_px_u8(dst, r, g, b, eff_a * cov, BP_BM_NORMAL);
-                    }
-                }
-            } else {
-                for (int i = 0; i < cw; i++) {
-                    float cov = (float)(xcov[i] * cy);
-                    if (cov > 1e-6f) {
-                        stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                                      cb + i, py, cov, r, g, b, eff_a, bm);
-                    }
+            for (int i = 0; i < cw; i++) {
+                float cov = (float)(xcov[i] * cy);
+                if (cov > 1e-6f) {
+                    stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                                  cb + i, py, cov, r, g, b, eff_a, bm);
                 }
             }
         }
@@ -7178,12 +7277,33 @@ static void *stroke_path_worker(void *arg) {
     bp_pt stack_pts[128];
     bp_pt *heap_pts = NULL;
     int heap_cap = 0;
+    const double pad = t->half_w * 1.42 + 2.0;
+    const bool aa_y = (m.b == 0.0 && m.c == 0.0 && m.d != 0.0 &&
+                       (t->band_y0 > 0 || t->band_y1 < t->surf->h));
+    double uy_lo = 0.0, uy_hi = 0.0;
+    if (aa_y) {
+        double a0 = ((double)t->band_y0 - pad - m.f) / m.d;
+        double a1 = ((double)t->band_y1 + pad - m.f) / m.d;
+        uy_lo = a0 < a1 ? a0 : a1;
+        uy_hi = a0 > a1 ? a0 : a1;
+    }
 
     for (int si = 0; si < path->sub_len; si++) {
         const bp_subpath *sub = &path->subs[si];
         int cnt = BP_SUB_COUNT(sub);
         bool closed = BP_SUB_CLOSED(sub);
         if (cnt <= 0) continue;
+
+        if (aa_y) {
+            const bp_pt *sp = &path->pts[sub->start];
+            double smin = sp[0].y, smax = sp[0].y;
+            for (int i = 1; i < cnt; i++) {
+                double y = sp[i].y;
+                if (y < smin) smin = y;
+                else if (y > smax) smax = y;
+            }
+            if (smax < uy_lo || smin > uy_hi) continue;
+        }
 
         bp_pt *dpts = stack_pts;
         if (cnt > 128) {
@@ -7206,7 +7326,6 @@ static void *stroke_path_worker(void *arg) {
             if (dy < miny) miny = dy;
             if (dy > maxy) maxy = dy;
         }
-        double pad = t->half_w * 1.42 + 2.0;
         if (maxy + pad < (double)t->band_y0 || miny - pad >= (double)t->band_y1) {
             continue;
         }
@@ -8430,7 +8549,10 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         const bp_subpath *sub = &path->subs[si];
         if (BP_SUB_COUNT(sub) <= 0) continue;
         if (bp_subpath_is_dot(path, sub, ctm)) n_dots++;
-        else n_real++;
+        else {
+            n_real++;
+            if (path->sub_len >= 64) break;
+        }
     }
     const bool all_dots = (n_dots > 0 && n_real == 0);
     if (all_dots && line_cap != 1) return;
@@ -8651,7 +8773,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                           : (path->sub_len >= 512 || path->pt_len >= 2048);
     if (!many || h < 32) nt = 1;
     if (nt > h) nt = h;
-    if (nt > 64) nt = 64;
+    if (nt > BP_POOL_MAX_WORKERS + 1) nt = BP_POOL_MAX_WORKERS + 1;
 
     if (nt == 1) {
         stroke_path_task t = {

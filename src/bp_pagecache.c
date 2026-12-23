@@ -14,6 +14,7 @@
 #include "bp_internal.h"
 #endif
 #include "bp_pagecache.h"
+#include "bp_pool.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -524,6 +525,138 @@ static bool pc_tile_opaque(const uint8_t *p0, size_t row_bytes, int cw, int ch) 
  * allocation failure.  On success *storage_bytes is the retained stream size
  * and is never larger than ntiles * sizeof(tile) + raw bytes + ntiles (the raw
  * per-tile kind byte accounts for the last term). */
+typedef struct pc_enc_band {
+    const uint8_t *src;
+    int wpx, hpx, tw, ty0, ty1;
+    size_t row_bytes;
+    bool init_probe;
+    bp_pc_tile *tiles;  /* full tile descriptor array */
+    uint8_t *buf;       /* band stream buffer (owned by band) */
+    size_t sp;
+    size_t cap;
+    bool failed;
+} pc_enc_band;
+
+static void *pc_enc_band_worker(void *arg) {
+    pc_enc_band *b = (pc_enc_band *)arg;
+    const uint8_t *src = b->src;
+    int wpx = b->wpx, hpx = b->hpx, tw = b->tw;
+    size_t row_bytes = b->row_bytes;
+    int nrows = b->ty1 - b->ty0;
+    size_t band_tiles = (size_t)nrows * (size_t)tw;
+    size_t cap = band_tiles * 256u + 4096u;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { b->failed = true; return NULL; }
+    size_t sp = 0;
+
+    uint32_t colors[BP_PC_MAX_COLORS];
+    uint8_t idx[BP_PC_TILE_PIX];
+    bool probe_mode = b->init_probe;
+    unsigned pal_streak = 0;
+
+    for (int ty = b->ty0; ty < b->ty1; ty++) {
+        for (int tx = 0; tx < tw; tx++) {
+            int x0 = tx * BP_PC_TILE, y0 = ty * BP_PC_TILE;
+            int cw = wpx - x0 < BP_PC_TILE ? wpx - x0 : BP_PC_TILE;
+            int ch = hpx - y0 < BP_PC_TILE ? hpx - y0 : BP_PC_TILE;
+            int np = cw * ch;
+            size_t ti = (size_t)ty * (size_t)tw + (size_t)tx;
+            const uint8_t *p0 = src + ((size_t)y0 * (size_t)wpx + (size_t)x0) * 4u;
+
+            uint32_t c0 = pc_ld32(p0);
+            uint64_t c0pair = ((uint64_t)c0 << 32) | (uint64_t)c0;
+            bool uniform = true;
+            for (int y = 0; y < ch; y++) {
+                if (!pc_row_uniform(p0 + (size_t)y * row_bytes, cw, c0, c0pair)) {
+                    uniform = false;
+                    break;
+                }
+            }
+            if (uniform) {
+                b->tiles[ti].a = c0;
+                b->tiles[ti].off = BP_PC_TILE_NONE;
+                continue;
+            }
+
+            bool used_probe = probe_mode;
+            bool high = used_probe && pc_tile_high_color(p0, row_bytes, cw, ch);
+            unsigned ncol = 0;
+            if (!high) high = !pc_tile_palette(p0, row_bytes, cw, ch, colors, idx, &ncol);
+            if (high) {
+                probe_mode = true;
+                pal_streak = 0;
+            } else if (used_probe) {
+                if (++pal_streak >= 2u) { probe_mode = false; pal_streak = 0; }
+            } else {
+                pal_streak = 0;
+            }
+
+            bool raw_opaque = false;
+            if (high || np <= 513) raw_opaque = pc_tile_opaque(p0, row_bytes, cw, ch);
+            size_t raw_payload = 1u + (size_t)np * (raw_opaque ? 3u : 4u);
+            bool use_pal = false;
+            size_t payload = raw_payload;
+            if (!high) {
+                size_t pal_payload = 3u + (size_t)ncol * 4u +
+                                     ((ncol <= 16u) ? (size_t)((np + 1) / 2) : (size_t)np);
+                if (pal_payload < raw_payload) {
+                    use_pal = true;
+                    payload = pal_payload;
+                }
+            }
+            if (sp + payload > cap) {
+                size_t ncap = cap;
+                while (ncap < sp + payload) ncap = ncap + (ncap >> 1) + 4096u;
+                uint8_t *grown = (uint8_t *)realloc(buf, ncap);
+                if (!grown) { free(buf); b->failed = true; return NULL; }
+                buf = grown;
+                cap = ncap;
+            }
+            b->tiles[ti].off = (uint32_t)sp;
+            if (!use_pal) {
+                if (raw_opaque) {
+                    buf[sp++] = (uint8_t)BP_PC_KIND_RAW_OPAQUE;
+                    for (int y = 0; y < ch; y++) {
+                        const uint8_t *srow = p0 + (size_t)y * row_bytes;
+                        for (int x = 0; x < cw; x++) {
+                            buf[sp++] = srow[(size_t)x * 4u];
+                            buf[sp++] = srow[(size_t)x * 4u + 1u];
+                            buf[sp++] = srow[(size_t)x * 4u + 2u];
+                        }
+                    }
+                } else {
+                    buf[sp++] = (uint8_t)BP_PC_KIND_RAW;
+                    for (int y = 0; y < ch; y++) {
+                        memcpy(buf + sp, p0 + (size_t)y * row_bytes, (size_t)cw * 4u);
+                        sp += (size_t)cw * 4u;
+                    }
+                }
+            } else {
+                buf[sp++] = (ncol <= 16u) ? (uint8_t)BP_PC_KIND_PAL16
+                                          : (uint8_t)BP_PC_KIND_PAL256;
+                uint16_t nc = (uint16_t)ncol;
+                memcpy(buf + sp, &nc, 2);
+                sp += 2;
+                memcpy(buf + sp, colors, (size_t)ncol * 4u);
+                sp += (size_t)ncol * 4u;
+                if (ncol <= 16u) {
+                    for (int k = 0; k < np; k += 2) {
+                        uint8_t pb = (uint8_t)(idx[k] & 15u);
+                        if (k + 1 < np) pb |= (uint8_t)((idx[k + 1] & 15u) << 4);
+                        buf[sp++] = pb;
+                    }
+                } else {
+                    for (int k = 0; k < np; k++) buf[sp++] = idx[k];
+                }
+            }
+        }
+    }
+    b->buf = buf;
+    b->sp = sp;
+    b->cap = cap;
+    return NULL;
+}
+
 static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
                                 int *tw_out, int *th_out, size_t *storage_bytes) {
     int tw = 0, th = 0;
@@ -547,6 +680,61 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
         int ch = hpx - y0 < BP_PC_TILE ? hpx - y0 : BP_PC_TILE;
         const uint8_t *p0 = src + ((size_t)y0 * (size_t)wpx + (size_t)x0) * 4u;
         sample_sum += pc_sample_payload(p0, row_bytes, cw, ch, &sample_high, &sample_pal);
+    }
+
+    if (ntiles >= 128u && th >= 8) {
+        int nb = th >= 16 ? 4 : 2;
+        bp_pc_tile *tmp_tiles = (bp_pc_tile *)malloc(dstart);
+        if (tmp_tiles) {
+            pc_enc_band bands[4];
+            bool init_probe = sample_high > sample_pal;
+            for (int i = 0; i < nb; i++) {
+                bands[i].src = src;
+                bands[i].wpx = wpx;
+                bands[i].hpx = hpx;
+                bands[i].tw = tw;
+                bands[i].ty0 = (th * i) / nb;
+                bands[i].ty1 = (th * (i + 1)) / nb;
+                bands[i].row_bytes = row_bytes;
+                bands[i].init_probe = init_probe;
+                bands[i].tiles = tmp_tiles;
+                bands[i].buf = NULL;
+                bands[i].sp = 0;
+                bands[i].cap = 0;
+                bands[i].failed = false;
+            }
+            bp_pool_run_range(nb, pc_enc_band_worker, bands, sizeof(pc_enc_band));
+            bool ok = true;
+            size_t total_stream = 0;
+            for (int i = 0; i < nb; i++) {
+                if (bands[i].failed || bands[i].sp > upper - dstart - total_stream) { ok = false; break; }
+                total_stream += bands[i].sp;
+            }
+            uint8_t *out = ok ? (uint8_t *)malloc(dstart + total_stream) : NULL;
+            if (out) {
+                size_t base_off = 0;
+                for (int i = 0; i < nb; i++) {
+                    for (int ty = bands[i].ty0; ty < bands[i].ty1; ty++) {
+                        for (int tx = 0; tx < tw; tx++) {
+                            size_t ti = (size_t)ty * (size_t)tw + (size_t)tx;
+                            if (tmp_tiles[ti].off != BP_PC_TILE_NONE)
+                                tmp_tiles[ti].off += (uint32_t)base_off;
+                        }
+                    }
+                    if (bands[i].sp > 0) memcpy(out + dstart + base_off, bands[i].buf, bands[i].sp);
+                    base_off += bands[i].sp;
+                    free(bands[i].buf);
+                }
+                memcpy(out, tmp_tiles, dstart);
+                free(tmp_tiles);
+                *tw_out = tw;
+                *th_out = th;
+                *storage_bytes = dstart + total_stream;
+                return out;
+            }
+            for (int i = 0; i < nb; i++) free(bands[i].buf);
+            free(tmp_tiles);
+        }
     }
     size_t est_stream = nsample ? (sample_sum / nsample) * ntiles +
                                   ((sample_sum % nsample) * ntiles) / nsample : 0u;
