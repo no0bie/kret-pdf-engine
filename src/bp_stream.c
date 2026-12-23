@@ -3,6 +3,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "bp_internal.h"
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include "bp_par_flate.h"
 #include "bp_jpx.h"
 #include "bp_fax.h"
@@ -4906,8 +4909,34 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
      * /Mask); only colour samples come from the smaller decoded grid.  A
      * colour-key /Mask compares raw samples, so it keeps the full decode. */
     int jpx_target = 0;
-    if (info.is_jpx && !has_colorkey && !info.is_mask)
+    if (info.is_jpx && !has_colorkey && !info.is_mask) {
         jpx_target = bp_jpx_projected_target(info.img_w, info.img_h, ctm);
+        /* Under tight memory budgets (<= 256 MiB), OpenJPEG's full-resolution
+         * 32-bit component buffers (~16 bytes/pixel) can OOM on 300-400 DPI
+         * scanned books. Allow a small 1.15x tolerance toward native 2^r
+         * wavelet reduction and cap peak JPX pixel count to fit the cgroup. */
+        if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u) {
+            int max_side = info.img_w > info.img_h ? info.img_w : info.img_h;
+            if (jpx_target > 0) {
+                int relaxed = (int)((double)jpx_target * 0.86);
+                if (relaxed < 1) relaxed = 1;
+                jpx_target = relaxed;
+            }
+            /* OpenJPEG needs ~16 bytes/pixel across 3-4 int32 component planes;
+             * keep JPX working set within ~1/3 of the container budget.
+             * bp_jpx_decode_target() picks r such that decoded_max >= target,
+             * so pass half of the max allowed side to ensure decoded pixels <= max_pix. */
+            uint64_t npix = (uint64_t)info.img_w * (uint64_t)info.img_h;
+            uint64_t max_pix = (uint64_t)(doc->mem_budget_bytes / 48u);
+            if (max_pix < 500000u) max_pix = 500000u;
+            if (npix > max_pix) {
+                double ratio = sqrt((double)max_pix / (double)npix);
+                int cap_dim = (int)((double)max_side * ratio * 0.52);
+                if (cap_dim < 256) cap_dim = 256;
+                if (jpx_target == 0 || jpx_target > cap_dim) jpx_target = cap_dim;
+            }
+        }
+    }
     uint8_t *decoded = bp_decode_stream_depth(doc, arena, img_stm, &decoded_len, 0,
                                               &jpx_comps, jpx_target, &jpx_w, &jpx_h);
     if (!decoded) {
@@ -5148,6 +5177,12 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
     if (free_stbi) stbi_image_free(pixels);
     else free(pixels);
     if (smask_on) bp_free_image_mask(&smask);
+#if defined(__linux__) && defined(__GLIBC__)
+    if (info.is_jpx && doc->mem_budget_bytes > 0 &&
+        doc->mem_budget_bytes <= 256u * 1024u * 1024u) {
+        (void)malloc_trim(0);
+    }
+#endif
 
     return 0;
 }
