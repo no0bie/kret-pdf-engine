@@ -404,6 +404,16 @@ typedef struct bp_sign_opts {
     int visible;
     int page_idx;               /* 0-based page index when visible != 0 */
     double x0, y0, x1, y1;      /* Normalized [0..1] top-down rect on page_idx */
+    const char *header_label;   /* Optional right-column header (e.g. "Digitally signed by" / "Certificado por") */
+    const uint8_t *sig_image_rgba; /* Optional RGBA8888 handwritten signature/logo for left column */
+    int sig_image_w;            /* Width in pixels of sig_image_rgba */
+    int sig_image_h;            /* Height in pixels of sig_image_rgba */
+    /* Optional DocMDP certification level:
+     * 0 = normal approval signature (default),
+     * 1 = certify: no changes allowed,
+     * 2 = certify: form filling & signing allowed,
+     * 3 = certify: annotations, form filling & signing allowed */
+    int certify_mdp;
 } bp_sign_opts;
 
 /* Digitally sign the document (including any staged form edits) via a standard

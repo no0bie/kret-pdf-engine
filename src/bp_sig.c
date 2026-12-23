@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <zlib.h>
 
 #define BP_SIG_HEX_RESERVE 16384u /* 8192 raw DER bytes */
 
@@ -460,7 +461,7 @@ static bool load_signing_creds(const bp_sign_opts *opts,
     return true;
 }
 
-static void format_pdf_date_utc(char out[80], char display[80]) {
+static void format_pdf_date_utc(char out[80], char disp_date[40], char disp_time[40]) {
     time_t now = time(NULL);
     struct tm tm_utc;
 #ifdef _WIN32
@@ -471,66 +472,246 @@ static void format_pdf_date_utc(char out[80], char display[80]) {
     snprintf(out, 80, "D:%04d%02d%02d%02d%02d%02dZ",
              tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday,
              tm_utc.tm_hour, tm_utc.tm_min, tm_utc.tm_sec);
-    snprintf(display, 80, "%04d-%02d-%02d %02d:%02d UTC",
-             tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday,
-             tm_utc.tm_hour, tm_utc.tm_min);
+    snprintf(disp_date, 40, "%04d.%02d.%02d",
+             tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday);
+    snprintf(disp_time, 40, "%02d:%02d:%02d +00'00'",
+             tm_utc.tm_hour, tm_utc.tm_min, tm_utc.tm_sec);
 }
 
+static void sig_append_escaped_str(bp_buf *b, const char *s, size_t len) {
+    bp_buf_putc(b, '(');
+    for (size_t i = 0; i < len; i++) {
+        char c = s[i];
+        if (c == '(' || c == ')' || c == '\\') bp_buf_putc(b, '\\');
+        bp_buf_putc(b, c);
+    }
+    bp_buf_putc(b, ')');
+}
+
+/* Embed an RGBA8888 image as a Flate-compressed PDF /Image XObject + optional /SMask. */
+static int write_rgba_image_xobject(bp_inc_writer *w, const uint8_t *rgba, int iw, int ih) {
+    if (!rgba || iw <= 0 || ih <= 0) return 0;
+    size_t npix = (size_t)iw * (size_t)ih;
+    uint8_t *rgb = (uint8_t *)malloc(npix * 3u);
+    uint8_t *alpha = (uint8_t *)malloc(npix);
+    if (!rgb || !alpha) { free(rgb); free(alpha); return 0; }
+    bool has_alpha = false;
+    for (size_t i = 0; i < npix; i++) {
+        rgb[i * 3 + 0] = rgba[i * 4 + 0];
+        rgb[i * 3 + 1] = rgba[i * 4 + 1];
+        rgb[i * 3 + 2] = rgba[i * 4 + 2];
+        uint8_t a = rgba[i * 4 + 3];
+        alpha[i] = a;
+        if (a < 255) has_alpha = true;
+    }
+
+    int smask_obj = 0;
+    if (has_alpha) {
+        uLongf zlen = compressBound((uLong)npix);
+        uint8_t *zbuf = (uint8_t *)malloc(zlen);
+        if (zbuf && compress2(zbuf, &zlen, alpha, (uLong)npix, 6) == Z_OK) {
+            char ex[192];
+            snprintf(ex, sizeof(ex),
+                     "/Type /XObject /Subtype /Image /Width %d /Height %d "
+                     "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+                     iw, ih);
+            smask_obj = bp_inc_alloc_obj(w);
+            bp_inc_write_stream_obj(w, smask_obj, ex, zbuf, (size_t)zlen);
+        }
+        free(zbuf);
+    }
+
+    int img_obj = 0;
+    uLongf rlen = compressBound((uLong)(npix * 3u));
+    uint8_t *zrgb = (uint8_t *)malloc(rlen);
+    if (zrgb && compress2(zrgb, &rlen, rgb, (uLong)(npix * 3u), 6) == Z_OK) {
+        char ex[256];
+        if (smask_obj > 0) {
+            snprintf(ex, sizeof(ex),
+                     "/Type /XObject /Subtype /Image /Width %d /Height %d "
+                     "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask %d 0 R",
+                     iw, ih, smask_obj);
+        } else {
+            snprintf(ex, sizeof(ex),
+                     "/Type /XObject /Subtype /Image /Width %d /Height %d "
+                     "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+                     iw, ih);
+        }
+        img_obj = bp_inc_alloc_obj(w);
+        bp_inc_write_stream_obj(w, img_obj, ex, zrgb, (size_t)rlen);
+    }
+    free(zrgb);
+    free(rgb);
+    free(alpha);
+    return img_obj;
+}
+
+/* Classic two-column Adobe Acrobat-style visible signature appearance:
+ * - Subtle translucent center watermark emblem
+ * - Left half: custom RGBA signature/logo image (if provided) OR large auto-wrapped signer name
+ * - Right half: header label, signer name, date/time, optional reason & location */
 static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
-                                        const char *signer_cn, const char *date_disp,
-                                        const char *reason, const char *location) {
-    if (bw < 20.0) bw = 180.0;
-    if (bh < 12.0) bh = 50.0;
-    double fs = bh * 0.19;
-    if (fs < 6.0) fs = 6.0;
-    if (fs > 10.0) fs = 10.0;
+                                        const bp_sign_opts *opts,
+                                        const char *signer_cn,
+                                        const char *disp_date, const char *disp_time) {
+    if (bw < 20.0) bw = 220.0;
+    if (bh < 12.0) bh = 64.0;
+    if (!signer_cn || !signer_cn[0]) signer_cn = "Signer";
+
+    int img_obj = 0;
+    if (opts->sig_image_rgba && opts->sig_image_w > 0 && opts->sig_image_h > 0) {
+        img_obj = write_rgba_image_xobject(w, opts->sig_image_rgba,
+                                           opts->sig_image_w, opts->sig_image_h);
+    }
 
     bp_buf stm;
-    bp_buf_init(&stm, 512);
+    bp_buf_init(&stm, 1024);
+
+    /* Crisp white background + subtle light border */
     bp_buf_printf(&stm,
-                  "q\n0.97 0.98 1.0 rg 0 0 %.2f %.2f re f\n"
-                  "0.15 0.35 0.65 RG 0.8 w 0.4 0.4 %.2f %.2f re S\n"
-                  "BT\n/Helv %.2f Tf\n0.1 0.1 0.1 rg\n",
-                  bw, bh, bw - 0.8, bh - 0.8, fs);
+                  "q\n1 1 1 rg 0 0 %.2f %.2f re f\n"
+                  "0.86 0.88 0.91 RG 0.5 w 0.25 0.25 %.2f %.2f re S\n",
+                  bw, bh, bw - 0.5, bh - 0.5);
 
-    double y = bh - fs - 4.0;
-    double step = fs * 1.25;
-    bp_buf_printf(&stm, "4 %.2f Td ", y);
-    bp_buf_puts(&stm, "(Digitally signed by ");
-    for (const char *p = signer_cn; p && *p; p++) {
-        if (*p == '(' || *p == ')' || *p == '\\') bp_buf_putc(&stm, '\\');
-        bp_buf_putc(&stm, *p);
-    }
-    bp_buf_puts(&stm, ") Tj\n");
+    /* Subtle translucent center seal/ribbon watermark behind the two columns */
+    double cx = bw * 0.49, cy = bh * 0.50;
+    double sr = bh * 0.38;
+    bp_buf_printf(&stm,
+                  "q /GS1 gs 0.80 0.16 0.18 RG %.2f w 1 J 1 j\n"
+                  "%.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c "
+                  "%.2f %.2f %.2f %.2f %.2f %.2f c "
+                  "%.2f %.2f %.2f %.2f %.2f %.2f c "
+                  "%.2f %.2f %.2f %.2f %.2f %.2f c S\n"
+                  "%.2f %.2f m %.2f %.2f l %.2f %.2f l S Q\n",
+                  bh * 0.045,
+                  cx, cy + sr,
+                  cx + sr * 0.55, cy + sr, cx + sr, cy + sr * 0.55, cx + sr, cy,
+                  cx + sr, cy - sr * 0.55, cx + sr * 0.55, cy - sr, cx, cy - sr,
+                  cx - sr * 0.55, cy - sr, cx - sr, cy - sr * 0.55, cx - sr, cy,
+                  cx - sr, cy + sr * 0.55, cx - sr * 0.55, cy + sr, cx, cy + sr,
+                  cx - sr * 0.42, cy - sr * 0.02,
+                  cx - sr * 0.10, cy - sr * 0.36,
+                  cx + sr * 0.46, cy + sr * 0.34);
 
-    bp_buf_printf(&stm, "0 %.2f Td ", -step);
-    bp_buf_printf(&stm, "(Date: %s) Tj\n", date_disp);
+    /* Left column [pad .. 0.48*bw] */
+    double pad = bh * 0.08;
+    if (pad < 3.0) pad = 3.0;
+    double lw = bw * 0.48 - pad * 1.5;
+    double lh = bh - pad * 2.0;
 
-    if (reason && reason[0]) {
-        bp_buf_printf(&stm, "0 %.2f Td ", -step);
-        bp_buf_puts(&stm, "(Reason: ");
-        for (const char *p = reason; *p; p++) {
-            if (*p == '(' || *p == ')' || *p == '\\') bp_buf_putc(&stm, '\\');
-            bp_buf_putc(&stm, *p);
+    if (img_obj > 0) {
+        double iw = (double)opts->sig_image_w;
+        double ih = (double)opts->sig_image_h;
+        double scale = lw / iw;
+        if (ih * scale > lh) scale = lh / ih;
+        double dw = iw * scale;
+        double dh = ih * scale;
+        double dx = pad + (lw - dw) * 0.5;
+        double dy = pad + (lh - dh) * 0.5;
+        bp_buf_printf(&stm, "q %.2f 0 0 %.2f %.2f %.2f cm /SigImg Do Q\n",
+                      dw, dh, dx, dy);
+    } else {
+        /* Split signer name into 1 or 2 balanced lines for the large left-column name */
+        size_t slen = strlen(signer_cn);
+        const char *split = NULL;
+        if (slen > 6) {
+            size_t best_dist = slen;
+            for (size_t i = 1; i + 1 < slen; i++) {
+                if (signer_cn[i] == ' ') {
+                    size_t d = (i > slen / 2) ? (i - slen / 2) : (slen / 2 - i);
+                    if (d < best_dist) { best_dist = d; split = signer_cn + i; }
+                }
+            }
         }
-        bp_buf_puts(&stm, ") Tj\n");
-    }
-    if (location && location[0]) {
-        bp_buf_printf(&stm, "0 %.2f Td ", -step);
-        bp_buf_puts(&stm, "(Location: ");
-        for (const char *p = location; *p; p++) {
-            if (*p == '(' || *p == ')' || *p == '\\') bp_buf_putc(&stm, '\\');
-            bp_buf_putc(&stm, *p);
+        const char *l1 = signer_cn;
+        size_t l1_len = split ? (size_t)(split - signer_cn) : slen;
+        const char *l2 = split ? (split + 1) : NULL;
+        size_t l2_len = l2 ? strlen(l2) : 0;
+        size_t max_chars = (l2_len > l1_len) ? l2_len : l1_len;
+        if (max_chars < 1) max_chars = 1;
+
+        int n_left = l2 ? 2 : 1;
+        double fs_h = lh / (n_left * 1.18);
+        double fs_w = lw / ((double)max_chars * 0.56);
+        double lfs = fs_h < fs_w ? fs_h : fs_w;
+        if (lfs < 7.0) lfs = 7.0;
+
+        bp_buf_printf(&stm, "BT /Helv %.2f Tf 0.05 0.05 0.05 rg\n", lfs);
+        if (n_left == 1) {
+            double y0 = (bh - lfs * 0.72) * 0.5;
+            bp_buf_printf(&stm, "%.2f %.2f Td ", pad, y0);
+            sig_append_escaped_str(&stm, l1, l1_len);
+            bp_buf_puts(&stm, " Tj\n");
+        } else {
+            double lead = lfs * 1.12;
+            double block_h = lead + lfs * 0.72;
+            double y1 = (bh + block_h) * 0.5 - lfs * 0.78;
+            bp_buf_printf(&stm, "%.2f %.2f Td ", pad, y1);
+            sig_append_escaped_str(&stm, l1, l1_len);
+            bp_buf_printf(&stm, " Tj 0 %.2f Td ", -lead);
+            sig_append_escaped_str(&stm, l2, l2_len);
+            bp_buf_puts(&stm, " Tj\n");
         }
-        bp_buf_puts(&stm, ") Tj\n");
+        bp_buf_puts(&stm, "ET\n");
+    }
+
+    /* Right column [0.51*bw .. bw - pad] */
+    const char *hdr = (opts->header_label && opts->header_label[0])
+                      ? opts->header_label
+                      : (opts->certify_mdp > 0 ? "Certified by" : "Digitally signed by");
+    char lines[6][160];
+    int n_lines = 0;
+    snprintf(lines[n_lines++], 160, "%s", hdr);
+    snprintf(lines[n_lines++], 160, "%s", signer_cn);
+    snprintf(lines[n_lines++], 160, "Date: %s", disp_date);
+    snprintf(lines[n_lines++], 160, "%s", disp_time);
+    if (opts->reason && opts->reason[0] && n_lines < 6) {
+        snprintf(lines[n_lines++], 160, "Reason: %s", opts->reason);
+    }
+    if (opts->location && opts->location[0] && n_lines < 6) {
+        snprintf(lines[n_lines++], 160, "Location: %s", opts->location);
+    }
+
+    size_t max_rchars = 12;
+    for (int i = 0; i < n_lines; i++) {
+        size_t ll = strlen(lines[i]);
+        if (ll > max_rchars) max_rchars = ll;
+    }
+    double rx = bw * 0.51;
+    double rw = bw - rx - pad;
+    double rfs_h = lh / ((double)n_lines * 1.24);
+    double rfs_w = rw / ((double)max_rchars * 0.53);
+    double rfs = rfs_h < rfs_w ? rfs_h : rfs_w;
+    if (rfs < 4.5) rfs = 4.5;
+    if (rfs > 12.0) rfs = 12.0;
+
+    double rlead = rfs * 1.22;
+    double rblock_h = (double)(n_lines - 1) * rlead + rfs * 0.72;
+    double ry = (bh + rblock_h) * 0.5 - rfs * 0.78;
+
+    bp_buf_printf(&stm, "BT /Helv %.2f Tf 0.08 0.08 0.08 rg\n%.2f %.2f Td ", rfs, rx, ry);
+    for (int i = 0; i < n_lines; i++) {
+        if (i > 0) bp_buf_printf(&stm, "0 %.2f Td ", -rlead);
+        sig_append_escaped_str(&stm, lines[i], strlen(lines[i]));
+        bp_buf_puts(&stm, " Tj\n");
     }
     bp_buf_puts(&stm, "ET\nQ\n");
 
-    char extra[256];
-    snprintf(extra, sizeof(extra),
-             "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 %.2f %.2f] "
-             "/Resources << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
-             bw, bh);
+    char extra[512];
+    if (img_obj > 0) {
+        snprintf(extra, sizeof(extra),
+                 "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 %.2f %.2f] "
+                 "/Resources << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> "
+                 "/ExtGState << /GS1 << /Type /ExtGState /ca 0.14 /CA 0.14 >> >> "
+                 "/XObject << /SigImg %d 0 R >> >>",
+                 bw, bh, img_obj);
+    } else {
+        snprintf(extra, sizeof(extra),
+                 "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 %.2f %.2f] "
+                 "/Resources << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> "
+                 "/ExtGState << /GS1 << /Type /ExtGState /ca 0.14 /CA 0.14 >> >> >>",
+                 bw, bh);
+    }
     int ap_obj = bp_inc_alloc_obj(w);
     bp_inc_write_stream_obj(w, ap_obj, extra, stm.data, stm.len);
     bp_buf_free(&stm);
@@ -574,8 +755,8 @@ int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
     bp_arena arena;
     bp_arena_init(&arena, 65536);
 
-    char pdf_date[80], disp_date[80];
-    format_pdf_date_utc(pdf_date, disp_date);
+    char pdf_date[80], disp_date[40], disp_time[40];
+    format_pdf_date_utc(pdf_date, disp_date, disp_time);
     char *signer_cn = x509_name_nid_str(X509_get_subject_name(cert), NID_commonName);
     const char *fname = (opts->field_name && opts->field_name[0]) ? opts->field_name : "Signature1";
 
@@ -596,13 +777,13 @@ int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
             rect[1] = pb.y0 + (1.0 - opts->y1) * ph;
             rect[3] = pb.y0 + (1.0 - opts->y0) * ph;
             ap_obj = write_visible_sig_appearance(&w, rect[2] - rect[0], rect[3] - rect[1],
-                                                  signer_cn, disp_date,
-                                                  opts->reason, opts->location);
+                                                  opts, signer_cn, disp_date, disp_time);
         }
     }
 
     int sig_val_obj = bp_inc_alloc_obj(&w);
     int sig_field_obj = bp_inc_alloc_obj(&w);
+    int mdp_p = (opts->certify_mdp >= 1 && opts->certify_mdp <= 3) ? opts->certify_mdp : 0;
 
     /* Write signature value dictionary with exact fixed-width ByteRange & Contents placeholders */
     bp_inc_begin_obj(&w, sig_val_obj);
@@ -622,6 +803,12 @@ int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
     if (opts->contact_info && opts->contact_info[0]) {
         bp_buf_puts(&w.buf, " /ContactInfo ");
         bp_buf_append_pdf_str(&w.buf, (const uint8_t *)opts->contact_info, strlen(opts->contact_info));
+    }
+    if (mdp_p > 0) {
+        bp_buf_printf(&w.buf,
+                      " /Reference [<< /Type /SigRef /TransformMethod /DocMDP "
+                      "/TransformParams << /Type /TransformParams /P %d /V /1.2 >> >>]",
+                      mdp_p);
     }
     bp_buf_puts(&w.buf, " /ByteRange ");
     size_t br_pos = w.buf.len;
@@ -698,15 +885,29 @@ int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
         {"SigFlags", "3"}
     };
 
+    char perms_raw[64] = {0};
+    if (mdp_p > 0) {
+        snprintf(perms_raw, sizeof(perms_raw), "<< /DocMDP %d 0 R >>", sig_val_obj);
+    }
+
     if (acro_raw_ref && acro_raw_ref->type == BP_VAL_REF && acro_dict) {
         bp_inc_write_dict_obj(&w, acro_raw_ref->u.ref.num, acro_dict, ov_af, 2);
+        if (mdp_p > 0) {
+            bp_dict_override ov_cat[1] = {{"Perms", perms_raw}};
+            bp_inc_write_dict_obj(&w, doc->root_obj_num, cat, ov_cat, 1);
+        }
     } else {
         int af_obj = bp_inc_alloc_obj(&w);
         bp_inc_write_dict_obj(&w, af_obj, acro_dict, ov_af, 2);
         char af_ref_s[32];
         snprintf(af_ref_s, sizeof(af_ref_s), "%d 0 R", af_obj);
-        bp_dict_override ov_cat[1] = {{"AcroForm", af_ref_s}};
-        bp_inc_write_dict_obj(&w, doc->root_obj_num, cat, ov_cat, 1);
+        if (mdp_p > 0) {
+            bp_dict_override ov_cat[2] = {{"AcroForm", af_ref_s}, {"Perms", perms_raw}};
+            bp_inc_write_dict_obj(&w, doc->root_obj_num, cat, ov_cat, 2);
+        } else {
+            bp_dict_override ov_cat[1] = {{"AcroForm", af_ref_s}};
+            bp_inc_write_dict_obj(&w, doc->root_obj_num, cat, ov_cat, 1);
+        }
     }
     bp_buf_free(&fields_raw);
     free(signer_cn);

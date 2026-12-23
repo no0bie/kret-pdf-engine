@@ -71,6 +71,11 @@ class BpSignOpts(ctypes.Structure):
         ("page_idx", ctypes.c_int),
         ("x0", ctypes.c_double), ("y0", ctypes.c_double),
         ("x1", ctypes.c_double), ("y1", ctypes.c_double),
+        ("header_label", ctypes.c_char_p),
+        ("sig_image_rgba", ctypes.c_char_p),
+        ("sig_image_w", ctypes.c_int),
+        ("sig_image_h", ctypes.c_int),
+        ("certify_mdp", ctypes.c_int),
     ]
 
 
