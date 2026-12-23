@@ -580,16 +580,17 @@ static bool bp_crypt_file_key(const uint8_t user_padded[32], const uint8_t store
     return true;
 }
 
-static bool bp_crypt_filter_alg(const bp_val *cf, const char *name, int64_t v, bp_crypt_alg *alg_out) {
+static bool bp_crypt_filter_alg(bp_doc *doc, bp_arena *arena, const bp_val *cf,
+                                const char *name, int64_t v, bp_crypt_alg *alg_out) {
     if (!name) return false;
     if (strcmp(name, "Identity") == 0) {
         *alg_out = BP_CRYPT_ALG_NONE;
         return true;
     }
     if (!cf || cf->type != BP_VAL_DICT) return false;
-    bp_val *filter = bp_dict_get(cf, name);
+    bp_val *filter = bp_dict_get_resolved(doc, arena, cf, name);
     if (!filter || filter->type != BP_VAL_DICT) return false;
-    bp_val *cfm = bp_dict_get(filter, "CFM");
+    bp_val *cfm = bp_dict_get_resolved(doc, arena, filter, "CFM");
     bp_crypt_alg alg;
     int expected_len = BP_CRYPT_KEY_LEN;
     if (v == 5) {
@@ -605,12 +606,12 @@ static bool bp_crypt_filter_alg(const bp_val *cf, const char *name, int64_t v, b
         else return false;
     }
 
-    bp_val *auth = bp_dict_get(filter, "AuthEvent");
+    bp_val *auth = bp_dict_get_resolved(doc, arena, filter, "AuthEvent");
     if (auth && !bp_val_is_name(auth, "DocOpen")) return false;
 
     /* Crypt-filter /Length is in bytes (16 for R4, 32 for R5/R6); tolerate
      * bit counts (128 / 256) as well. */
-    bp_val *len_val = bp_dict_get(filter, "Length");
+    bp_val *len_val = bp_dict_get_resolved(doc, arena, filter, "Length");
     int64_t key_len = len_val ? bp_val_int(len_val, -1) : expected_len;
     if (key_len > 32) key_len /= 8;
     if (key_len != expected_len) return false;
@@ -765,13 +766,13 @@ bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
         stm_alg = BP_CRYPT_ALG_RC4;
         str_alg = BP_CRYPT_ALG_RC4;
     } else if ((v == 4 && r == 4) || (v == 5 && (r == 5 || r == 6))) {
-        bp_val *cf = bp_dict_get(enc, "CF");
+        bp_val *cf = bp_dict_get_resolved(doc, arena, enc, "CF");
         if (cf && cf->type != BP_VAL_DICT) {
             bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_UNSUPPORTED);
             return false;
         }
-        bp_val *stmf = bp_dict_get(enc, "StmF");
-        bp_val *strf = bp_dict_get(enc, "StrF");
+        bp_val *stmf = bp_dict_get_resolved(doc, arena, enc, "StmF");
+        bp_val *strf = bp_dict_get_resolved(doc, arena, enc, "StrF");
         const char *stm_name = "Identity";
         const char *str_name = "Identity";
         if (stmf) {
@@ -788,10 +789,22 @@ bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
             }
             str_name = strf->u.str.s;
         }
-        if (!bp_crypt_filter_alg(cf, stm_name, v, &stm_alg) ||
-            !bp_crypt_filter_alg(cf, str_name, v, &str_alg)) {
+        if (!bp_crypt_filter_alg(doc, arena, cf, stm_name, v, &stm_alg) ||
+            !bp_crypt_filter_alg(doc, arena, cf, str_name, v, &str_alg)) {
             bp_crypt_set_err(err_buf, err_cap, "%s", BP_CRYPT_ERR_UNSUPPORTED);
             return false;
+        }
+        /* ISO 32000-1 7.6.5: when both /StmF and /StrF are /Identity (e.g. only
+         * /EFF embedded files are encrypted), document content is unencrypted. */
+        if (stm_alg == BP_CRYPT_ALG_NONE && str_alg == BP_CRYPT_ALG_NONE) {
+            if (doc->trailer_id0) {
+                OPENSSL_cleanse(doc->trailer_id0, doc->trailer_id0_len);
+                free(doc->trailer_id0);
+                doc->trailer_id0 = NULL;
+                doc->trailer_id0_len = 0;
+            }
+            doc->encrypted = false;
+            return true;
         }
         key_len = (v == 5) ? 32 : BP_CRYPT_KEY_LEN;
     } else {

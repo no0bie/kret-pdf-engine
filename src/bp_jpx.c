@@ -175,20 +175,38 @@ static bool bp_jpx_dims_match(const opj_image_t *im, int width, int height) {
  * JPX images use are accepted: 1 component gray, 3 component RGB (declared
  * RGB or sYCC, converted later), and 4 component CMYK. Alpha channels and any
  * other component count are rejected. */
-static bp_jpx_kind bp_jpx_classify(const opj_image_t *im) {
+static bp_jpx_kind bp_jpx_classify(const opj_image_t *im, bool strip_alpha) {
     if (!im || !im->comps) return BP_JPX_INVALID;
     OPJ_UINT32 n = im->numcomps;
     if (n < 1 || n > 4) return BP_JPX_INVALID;
+    OPJ_UINT32 color_n = 0;
     for (OPJ_UINT32 i = 0; i < n; i++) {
-        if (im->comps[i].alpha) return BP_JPX_INVALID;
         if (im->comps[i].prec == 0 || im->comps[i].prec > 31) return BP_JPX_INVALID;
+        if (im->comps[i].alpha) {
+            if (!strip_alpha) return BP_JPX_INVALID;
+        } else {
+            color_n++;
+        }
     }
     int cs = (int)im->color_space;
+    if (strip_alpha && color_n != n) {
+        if (color_n == 1) return (cs == (int)OPJ_CLRSPC_CMYK) ? BP_JPX_INVALID : BP_JPX_GRAY;
+        if (color_n == 3) {
+            if (cs == (int)OPJ_CLRSPC_SYCC || cs == (int)OPJ_CLRSPC_EYCC) return BP_JPX_SYCC;
+            if (cs == (int)OPJ_CLRSPC_CMYK) return BP_JPX_INVALID;
+            return BP_JPX_RGB;
+        }
+        return BP_JPX_INVALID;
+    }
     if (n == 1) {
         if (cs == (int)OPJ_CLRSPC_CMYK) return BP_JPX_INVALID;
         return BP_JPX_GRAY;
     }
-    if (n == 2) return BP_JPX_INVALID; /* gray + alpha, or another unsupported pair */
+    if (n == 2) {
+        /* 2-component gray + opacity when strip_alpha is enabled */
+        if (strip_alpha && cs != (int)OPJ_CLRSPC_CMYK) return BP_JPX_GRAY;
+        return BP_JPX_INVALID;
+    }
     if (n == 3) {
         if (cs == (int)OPJ_CLRSPC_SYCC || cs == (int)OPJ_CLRSPC_EYCC) return BP_JPX_SYCC;
         if (cs == (int)OPJ_CLRSPC_CMYK) return BP_JPX_INVALID;
@@ -200,6 +218,10 @@ static bp_jpx_kind bp_jpx_classify(const opj_image_t *im) {
     if (cs == (int)OPJ_CLRSPC_CMYK || cs == (int)OPJ_CLRSPC_UNSPECIFIED ||
         cs == (int)OPJ_CLRSPC_UNKNOWN)
         return BP_JPX_CMYK;
+    if (strip_alpha && (cs == (int)OPJ_CLRSPC_SRGB || cs == (int)OPJ_CLRSPC_SYCC ||
+                        cs == (int)OPJ_CLRSPC_EYCC)) {
+        return (cs == (int)OPJ_CLRSPC_SRGB) ? BP_JPX_RGB : BP_JPX_SYCC;
+    }
     return BP_JPX_INVALID;
 }
 
@@ -218,6 +240,7 @@ static size_t bp_jpx_ceildiv_pow2(size_t v, unsigned int r) {
  * out_w/out_h and the component count in ncomp_out. */
 static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
                                   int height, unsigned int reduce,
+                                  bool strip_alpha,
                                   int *out_w, int *out_h, int *ncomp_out) {
     OPJ_CODEC_FORMAT fmt = bp_jpx_detect_format(data, len);
     if (fmt == OPJ_CODEC_UNKNOWN) return NULL;
@@ -278,7 +301,7 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
 
     /* Re-validate: palette/CDEF boxes may have rewritten the component list. */
     if (!bp_jpx_dims_match(image, width, height)) goto done;
-    bp_jpx_kind kind = bp_jpx_classify(image);
+    bp_jpx_kind kind = bp_jpx_classify(image, strip_alpha);
     if (kind == BP_JPX_INVALID) goto done;
 
     int ncomp = (kind == BP_JPX_GRAY) ? 1 : (kind == BP_JPX_CMYK) ? 4 : 3;
@@ -302,8 +325,10 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
             goto done;
         }
     } else {
-        for (int c = 0; c < ncomp; c++) {
-            const opj_image_comp_t *co = &image->comps[c];
+        int dst_c = 0;
+        for (OPJ_UINT32 src_c = 0; src_c < image->numcomps && dst_c < ncomp; src_c++) {
+            const opj_image_comp_t *co = &image->comps[src_c];
+            if (strip_alpha && co->alpha) continue;
             if (!co->data || co->w != (OPJ_UINT32)w ||
                 co->h != (OPJ_UINT32)h) {
                 free(out);
@@ -314,11 +339,17 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
              * only the bit depth is normalised to 8 bits. */
             for (size_t y = 0; y < h; y++) {
                 const OPJ_INT32 *srow = co->data + y * w;
-                uint8_t *drow = out + y * w * (size_t)ncomp + (size_t)c;
+                uint8_t *drow = out + y * w * (size_t)ncomp + (size_t)dst_c;
                 for (size_t x = 0; x < w; x++)
                     drow[x * (size_t)ncomp] =
                         bp_jpx_sample_u8(srow[x], co->prec, co->sgnd);
             }
+            dst_c++;
+        }
+        if (dst_c < ncomp) {
+            free(out);
+            out = NULL;
+            goto done;
         }
     }
     *ncomp_out = ncomp;
@@ -353,7 +384,7 @@ uint8_t *bp_jpx_decode(const uint8_t *data, size_t len, int width, int height,
 
 #ifdef BP_HAVE_OPENJPEG
     int ncomp = 0, w = 0, h = 0;
-    uint8_t *out = bp_jpx_decode_opj(data, len, width, height, 0, &w, &h, &ncomp);
+    uint8_t *out = bp_jpx_decode_opj(data, len, width, height, 0, false, &w, &h, &ncomp);
     if (out) {
         if (ncomp < 1 || ncomp > 4 || w != width || h != height) {
             free(out);
@@ -412,7 +443,7 @@ uint8_t *bp_jpx_decode_target(const uint8_t *data, size_t len, int width,
         size_t rw = bp_jpx_ceildiv_pow2((size_t)width, r);
         size_t rh = bp_jpx_ceildiv_pow2((size_t)height, r);
         if ((uint64_t)rw * (uint64_t)rh > BP_JPX_MAX_PIXELS) continue;
-        out = bp_jpx_decode_opj(data, len, width, height, r, &w, &h, &ncomp);
+        out = bp_jpx_decode_opj(data, len, width, height, r, true, &w, &h, &ncomp);
         if (out) break;
     }
     if (!out) return NULL;
