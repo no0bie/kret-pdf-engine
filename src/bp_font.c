@@ -402,7 +402,7 @@ static void font_load_face(bp_doc *doc, bp_arena *arena, bp_pdf_font *f) {
 #endif
         return;
     }
-    if (f->cid && !f->cid_type0) {
+    if (f->cid) {
         bp_val *map = bp_dict_get_resolved(doc, arena, f->cidfont, "CIDToGIDMap");
         if (map && !named(map, "Identity")) {
             f->gids = bp_decode_stream(doc, arena, map, &f->gids_len);
@@ -752,10 +752,11 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
         }
         i += step;
 
-        /* For simple fonts with an explicit /Encoding, glyph rendering follows
-         * /Encoding (ISO 32000-1 9.6.6), never letting /ToUnicode override it. */
+        /* For simple fonts with an explicit /Encoding, or non-embedded Standard-14
+         * fonts (whose built-in encoding is populated in f->encoding), glyph rendering
+         * follows the font encoding (ISO 32000-1 9.6.6), never /ToUnicode. */
         uint32_t cp = 0;
-        if (!f->cid && f->has_encoding && code < 256 && f->encoding[code]) {
+        if (!f->cid && (f->has_encoding || !f->face) && code < 256 && f->encoding[code]) {
             cp = font_scalar(f->encoding[code]);
         } else {
             cp = f->unicode ? bp_cmap_lookup(f->unicode, code, (int)step) : 0;
@@ -795,11 +796,11 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
                 int named = bp_embedded_named_gid(f->face, f->glyph_names[code]);
                 if (named > 0) gid = named;
             }
-        } else if (f->cid_type0) gid = cid <= 0x7fffffffu ? (int)cid : 0x7fffffff;
-        else if (f->gids) {
+        } else if (f->gids) {
             size_t at = (size_t)cid * 2;
             gid = at + 1 < f->gids_len ? (int)(((unsigned)f->gids[at] << 8) | f->gids[at + 1]) : 0;
-        } else gid = cid <= 0x7fffffffu ? (int)cid : 0x7fffffff;
+        } else if (f->cid_type0) gid = cid <= 0x7fffffffu ? (int)cid : 0x7fffffff;
+        else gid = cid <= 0x7fffffffu ? (int)cid : 0x7fffffff;
 
         bool drawn = false;
         double fallback = 0;

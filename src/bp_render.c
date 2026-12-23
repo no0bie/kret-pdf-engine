@@ -1630,7 +1630,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     bool has_bc = false;
     float bc_rgb[3] = {0.0f, 0.0f, 0.0f};
     bp_val *bc_val = bp_dict_get_resolved(doc, arena, smask_dict, "BC");
-    if (!is_alpha && bc_val && bc_val->type == BP_VAL_ARRAY && bc_val->u.arr.len > 0) {
+    if (bc_val && bc_val->type == BP_VAL_ARRAY && bc_val->u.arr.len > 0) {
         int n = bc_val->u.arr.len;
         if (n == 1) {
             float g = bp_clampf((float)bp_val_num(bp_resolve(doc, arena, bc_val->u.arr.items[0]), 0.0), 0.0f, 1.0f);
@@ -1853,7 +1853,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             int bh = by1 - by0;
             if (bh <= 0) continue;
             size_t bpx = (size_t)w * (size_t)bh;
-            if (has_bc) {
+            if (has_bc && !is_alpha) {
                 for (size_t i = 0; i < bpx; i++) memcpy(mrgba + i * 4u, &bc32, 4);
             } else {
                 memset(mrgba, 0, bpx * 4u);
@@ -1885,9 +1885,36 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         if (nb > 1) free(mrgba);
     }
 
-    /* Optional transfer function /TR */
+    /* Per ISO 32000-1 11.6.5.2, /TR applies only inside the soft-mask group's
+     * /BBox; outside /BBox the mask takes the untransformed backdrop value /BC
+     * (or 0 when /BC is omitted). */
     bp_val *tr_val = bp_dict_get_resolved(doc, arena, smask_dict, "TR");
-    if (tr_val && !bp_val_is_name(tr_val, "Identity")) {
+    bool has_tr = (tr_val && !bp_val_is_name(tr_val, "Identity"));
+    bool have_gbbox = false;
+    double gbx0 = 0.0, gby0 = 0.0, gbx1 = 0.0, gby1 = 0.0;
+    bp_mat inv_gctm = bp_mat_identity();
+    if (has_tr || (is_alpha && has_bc)) {
+        bp_val *fdict = g_stm->u.stream.dict;
+        double raw_bbox[4] = {0.0, 0.0, 0.0, 0.0};
+        bp_val *bbox_val = fdict ? bp_dict_get_resolved(doc, arena, fdict, "BBox") : NULL;
+        if (bbox_val && bp_read_rect(doc, arena, bbox_val, raw_bbox)) {
+            gbx0 = raw_bbox[0] < raw_bbox[2] ? raw_bbox[0] : raw_bbox[2];
+            gbx1 = raw_bbox[0] > raw_bbox[2] ? raw_bbox[0] : raw_bbox[2];
+            gby0 = raw_bbox[1] < raw_bbox[3] ? raw_bbox[1] : raw_bbox[3];
+            gby1 = raw_bbox[1] > raw_bbox[3] ? raw_bbox[1] : raw_bbox[3];
+            if (gbx1 > gbx0 && gby1 > gby0) {
+                bp_mat fmat = bp_mat_identity();
+                bp_val *mval = bp_dict_get_resolved(doc, arena, fdict, "Matrix");
+                if (mval) bp_read_matrix(doc, arena, mval, &fmat);
+                bp_mat form_ctm = bp_mat_mul(fmat, smask_ctm);
+                if (bp_mat_invert(form_ctm, &inv_gctm)) {
+                    have_gbbox = true;
+                }
+            }
+        }
+    }
+
+    if (has_tr) {
         bp_ps_func *tfn = bp_func_cache_get(fc, doc, arena, tr_val);
         if (tfn) {
             float lut[256];
@@ -1896,11 +1923,34 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                 bp_func_eval(tfn, &in, 1, &out, 1);
                 lut[k] = bp_clampf((float)out, 0.0f, 1.0f);
             }
-            for (size_t i = 0; i < npx; i++) {
-                int idx = (int)(lum[i] * 255.0f + 0.5f);
-                if (idx < 0) idx = 0;
-                if (idx > 255) idx = 255;
-                lum[i] = lut[idx];
+            for (int py = 0; py < h; py++) {
+                double dpy = (double)py + 0.5;
+                float *row = lum + (size_t)py * (size_t)w;
+                for (int px = 0; px < w; px++) {
+                    if (have_gbbox) {
+                        double dpx = (double)px + 0.5;
+                        double u = inv_gctm.a * dpx + inv_gctm.c * dpy + inv_gctm.e;
+                        double v = inv_gctm.b * dpx + inv_gctm.d * dpy + inv_gctm.f;
+                        if (u < gbx0 || u > gbx1 || v < gby0 || v > gby1) continue;
+                    }
+                    int idx = (int)(row[px] * 255.0f + 0.5f);
+                    if (idx < 0) idx = 0;
+                    if (idx > 255) idx = 255;
+                    row[px] = lut[idx];
+                }
+            }
+        }
+    }
+    if (is_alpha && has_bc && have_gbbox) {
+        float oob_a = bp_clampf(bc_rgb[0], 0.0f, 1.0f);
+        for (int py = 0; py < h; py++) {
+            double dpy = (double)py + 0.5;
+            float *row = lum + (size_t)py * (size_t)w;
+            for (int px = 0; px < w; px++) {
+                double dpx = (double)px + 0.5;
+                double u = inv_gctm.a * dpx + inv_gctm.c * dpy + inv_gctm.e;
+                double v = inv_gctm.b * dpx + inv_gctm.d * dpy + inv_gctm.f;
+                if (u < gbx0 || u > gbx1 || v < gby0 || v > gby1) row[px] = oob_a;
             }
         }
     }

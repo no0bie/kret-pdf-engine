@@ -336,13 +336,23 @@ static uint8_t *bp_jpx_decode_opj(const uint8_t *data, size_t len, int width,
                 goto done;
             }
             /* Gray, RGB and CMYK samples keep their native component order;
-             * only the bit depth is normalised to 8 bits. */
+             * only the bit depth is normalised to 8 bits.
+             * OpenJPEG's jp2_apply_pclr can emit 8-bit palette entries while
+             * leaving co->prec at the source index precision (e.g. 4); detect
+             * out-of-range unsigned values and treat them as 8-bit. */
+            OPJ_UINT32 eff_prec = co->prec;
+            if (eff_prec < 8u && !co->sgnd) {
+                OPJ_INT32 lim = (OPJ_INT32)((1u << eff_prec) - 1u);
+                for (size_t i = 0; i < pixels; i++) {
+                    if (co->data[i] > lim) { eff_prec = 8u; break; }
+                }
+            }
             for (size_t y = 0; y < h; y++) {
                 const OPJ_INT32 *srow = co->data + y * w;
                 uint8_t *drow = out + y * w * (size_t)ncomp + (size_t)dst_c;
                 for (size_t x = 0; x < w; x++)
                     drow[x * (size_t)ncomp] =
-                        bp_jpx_sample_u8(srow[x], co->prec, co->sgnd);
+                        bp_jpx_sample_u8(srow[x], eff_prec, co->sgnd);
             }
             dst_c++;
         }
