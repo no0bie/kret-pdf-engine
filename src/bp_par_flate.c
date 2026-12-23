@@ -3069,7 +3069,10 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
      * gets equal compressed size (thread 0 included); more small work units
      * shorten the tail wait at each wave barrier. */
     int n_chunks = use_ws ? (nthreads * 4) : nthreads;
-    if (n_chunks > PF_MAX_CHUNKS / 2) n_chunks = PF_MAX_CHUNKS / 2;
+    int max_chunks = (opts->pass_chunk_idx && chunk_comp <= 96u * 1024u)
+                     ? (chunk_comp <= 64u * 1024u ? 16 : 24)
+                     : (PF_MAX_CHUNKS / 2);
+    if (n_chunks > max_chunks) n_chunks = max_chunks;
     /* Two disjoint banks for large streamed images. The worker that finishes
      * decoding first can process the previous bank with its own scratch. */
     bool pipeline = use_ws && opts->stream_slice_align && !opts->pass_chunk_idx &&
@@ -3125,7 +3128,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
     /* 64 KB sub-chunks keep the per-wave decode/scan buffers cache-friendly
      * and lower peak RSS without changing the parallel schedule. */
-    if (sub_chunk < 64u * 1024u) sub_chunk = 64u * 1024u;
+    if (sub_chunk < 32u * 1024u) sub_chunk = 32u * 1024u;
     /* Thread 0 decodes the wave's first chunk from a real dictionary with the
      * same u8 decoder kernel at the same speed as the speculative chunks, so
      * it gets the same compressed size as every other chunk. */

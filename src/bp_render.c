@@ -9183,11 +9183,7 @@ static int bp_pbin_replay_wave(bp_pbin_ctx *ctx, int bank) {
                     ctx->seam_len = 0;
                 }
                 bp_pbin_replay_slot(ctx, s);
-                size_t keep_cmds = 8192u, keep_nums = 32768u;
-                if (ctx->doc->mem_budget_bytes > 0 && ctx->doc->mem_budget_bytes <= 512u * 1024u * 1024u) {
-                    keep_cmds = 2048u;
-                    keep_nums = 8192u;
-                }
+                size_t keep_cmds = 2048u, keep_nums = 8192u;
                 if (s->cmds_cap > keep_cmds) {
                     bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, keep_cmds * sizeof(bp_pbin_cmd));
                     if (sc) { s->cmds = sc; s->cmds_cap = keep_cmds; }
@@ -9422,7 +9418,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
      * memory budget when that is tighter, so the async copies stay a minor
      * share of RAM and oversized waves fall back to synchronous replay on
      * their own. */
-    ctx->bank_raw_cap = BP_PBIN_BANK_RAW_CAP;
+    ctx->bank_raw_cap = 16u * 1024u * 1024u;
     if (doc->mem_budget_bytes > 0) {
         size_t share = doc->mem_budget_bytes / 32u;
         if (doc->mem_budget_bytes <= 256u * 1024u * 1024u && share > 4u * 1024u * 1024u)
@@ -9456,10 +9452,10 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
             o.num_threads = nt;
             o.work_steal = true;
             o.pass_chunk_idx = true;
-            if (doc->mem_budget_bytes >= 512u * 1024u * 1024u)
-                o.chunk_comp_bytes = 128u * 1024u;
-            else if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u)
+            if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u)
                 o.chunk_comp_bytes = 64u * 1024u;
+            else if (stm->u.stream.data_len >= 32u * 1024u * 1024u)
+                o.chunk_comp_bytes = 60u * 1024u;
             else
                 o.chunk_comp_bytes = 96u * 1024u;
             o.on_chunk = bp_pbin_on_chunk;
