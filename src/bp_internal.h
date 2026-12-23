@@ -8,7 +8,7 @@
 
 #include "kret_pdf_engine.h"
 
-#define BP_MAX_CS_COMPS 8
+#define BP_MAX_CS_COMPS 32
 #include <math.h>
 #include <pthread.h>
 #include <stdbool.h>

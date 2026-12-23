@@ -5924,6 +5924,10 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     bp_val *mat_val = bp_dict_get_resolved(doc, arena, dict, "Matrix");
     if (mat_val) bp_read_matrix(doc, arena, mat_val, &mat);
 
+    /* Uncolored tiling patterns (PaintType 2) need the general content-stream renderer */
+    int paint_type = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "PaintType"), 1);
+    if (paint_type != 1) return NULL;
+
     bp_pat_node *node = (bp_pat_node *)bp_arena_alloc(arena, sizeof(bp_pat_node));
     if (!node) return NULL;
     memset(node, 0, sizeof(*node));
@@ -5953,6 +5957,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
 
     size_t stm_len = 0;
     uint8_t *stm_data = bp_decode_stream(doc, arena, resolved, &stm_len);
+    bool unsupported_op = false;
     if (stm_data) {
         bp_pat_gstate gs_stack[64];
         int gs_top = 0;
@@ -6162,6 +6167,12 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
                 bp_pp_reset(&path);
             } else if (strcmp(kw, "n") == 0) {
                 bp_pp_reset(&path);
+            } else if (strcmp(kw, "Do") == 0 || strcmp(kw, "sh") == 0 ||
+                       strcmp(kw, "BI") == 0 || strcmp(kw, "BT") == 0 ||
+                       strcmp(kw, "W") == 0 || strcmp(kw, "W*") == 0 ||
+                       strcmp(kw, "gs") == 0) {
+                unsupported_op = true;
+                break;
             }
 
             n_ops = 0;
@@ -6170,6 +6181,8 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         bp_pp_free(&path);
         free(stm_data);
     }
+
+    if (unsupported_op) return NULL;
 
     if (node->bx1 > node->bx0 + node->xstep + 1e-6 ||
         node->by1 > node->by0 + node->ystep + 1e-6) {
@@ -6184,6 +6197,9 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
             }
         }
     }
+
+    /* Overlapping cells (BBox > XStep/YStep) need ordered cell compositing */
+    if (!node->ops_within_cell) return NULL;
 
     bp_pat_compute_mean(node);
 

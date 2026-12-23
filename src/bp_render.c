@@ -338,6 +338,24 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         break;
     }
     case BP_CS_PATTERN:
+        if (n_comps > 0 && cs_obj && cs_obj->type == BP_VAL_ARRAY && cs_obj->u.arr.len >= 2) {
+            bp_val *under_val = bp_resolve(doc, arena, cs_obj->u.arr.items[1]);
+            bp_val *under_obj = NULL;
+            bp_cs_kind under_kind = bp_classify_cs(doc, arena, under_val, &under_obj);
+            if (under_kind != BP_CS_PATTERN) {
+                bp_eval_color_depth(doc, arena, fc, under_kind, under_obj, comps, n_comps, out_rgb, depth + 1);
+            }
+        } else if (n_comps == 1) {
+            float g = bp_clampf((float)comps[0], 0.0f, 1.0f);
+            out_rgb[0] = out_rgb[1] = out_rgb[2] = g;
+        } else if (n_comps == 3) {
+            out_rgb[0] = bp_clampf((float)comps[0], 0.0f, 1.0f);
+            out_rgb[1] = bp_clampf((float)comps[1], 0.0f, 1.0f);
+            out_rgb[2] = bp_clampf((float)comps[2], 0.0f, 1.0f);
+        } else if (n_comps >= 4) {
+            bp_cmyk_to_rgb((float)comps[0], (float)comps[1], (float)comps[2], (float)comps[3], out_rgb);
+        }
+        break;
     default:
         break;
     }
@@ -3459,6 +3477,162 @@ static bool bp_path_is_axis_rect_dev(const bp_path *p, bp_mat ctm,
     return true;
 }
 
+/* General content-stream fallback for PatternType 1 tiling patterns:
+ * handles PaintType 2 (uncolored), images/forms/text/shadings inside pattern
+ * cells, and overlapping cells (BBox > XStep/YStep) in strict PDF order. */
+static void bp_render_tiling_pattern_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                             const bp_val *pat_stm, const bp_val *parent_res,
+                                             bp_mat base_ctm, double rx0, double ry0, double rx1, double ry1,
+                                             const uint8_t *eff_clip, const bp_val *smask_dict,
+                                             bp_mat smask_ctm, const float pat_rgb[3],
+                                             float alpha, bp_blend_mode bm,
+                                             bp_surface *surf, int num_threads, int depth) {
+    if (!doc || !arena || !pat_stm || pat_stm->type != BP_VAL_STREAM || !pat_stm->u.stream.dict) return;
+    if (depth >= 12) return;
+    const bp_val *dict = pat_stm->u.stream.dict;
+
+    double bbox[4] = {0.0, 0.0, 0.0, 0.0};
+    bp_val *bbox_val = bp_dict_get_resolved(doc, arena, dict, "BBox");
+    if (!bbox_val || !bp_read_rect(doc, arena, bbox_val, bbox)) return;
+    if (bbox[0] > bbox[2]) { double t = bbox[0]; bbox[0] = bbox[2]; bbox[2] = t; }
+    if (bbox[1] > bbox[3]) { double t = bbox[1]; bbox[1] = bbox[3]; bbox[3] = t; }
+    if (bbox[2] - bbox[0] <= 1e-9 || bbox[3] - bbox[1] <= 1e-9) return;
+
+    double xstep = fabs(bp_val_num(bp_dict_get_resolved(doc, arena, dict, "XStep"), 0.0));
+    double ystep = fabs(bp_val_num(bp_dict_get_resolved(doc, arena, dict, "YStep"), 0.0));
+    if (xstep <= 1e-9 || ystep <= 1e-9) return;
+
+    int paint_type = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "PaintType"), 1);
+    bp_mat pmat = bp_mat_identity();
+    bp_val *mval = bp_dict_get_resolved(doc, arena, dict, "Matrix");
+    if (mval) bp_read_matrix(doc, arena, mval, &pmat);
+
+    bp_mat pat_ctm = bp_mat_mul(pmat, base_ctm);
+    bp_mat inv_pat;
+    if (!bp_mat_invert(pat_ctm, &inv_pat)) return;
+
+    if (rx0 > rx1) { double t = rx0; rx0 = rx1; rx1 = t; }
+    if (ry0 > ry1) { double t = ry0; ry0 = ry1; ry1 = t; }
+    int ix0 = (int)floor(rx0), iy0 = (int)floor(ry0);
+    int ix1 = (int)ceil(rx1),  iy1 = (int)ceil(ry1);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > surf->w) ix1 = surf->w;
+    if (iy1 > surf->h) iy1 = surf->h;
+    int tw = ix1 - ix0, th = iy1 - iy0;
+    if (tw <= 0 || th <= 0) return;
+
+    double cx[4] = {(double)ix0, (double)ix1, (double)ix0, (double)ix1};
+    double cy[4] = {(double)iy0, (double)iy0, (double)iy1, (double)iy1};
+    double pminx = 1e300, pminy = 1e300, pmaxx = -1e300, pmaxy = -1e300;
+    for (int i = 0; i < 4; i++) {
+        double px, py;
+        bp_mat_apply(inv_pat, cx[i], cy[i], &px, &py);
+        if (px < pminx) pminx = px;
+        if (px > pmaxx) pmaxx = px;
+        if (py < pminy) pminy = py;
+        if (py > pmaxy) pmaxy = py;
+    }
+
+    double fkx0 = floor((pminx - bbox[2]) / xstep);
+    double fkx1 = ceil((pmaxx - bbox[0]) / xstep);
+    double fky0 = floor((pminy - bbox[3]) / ystep);
+    double fky1 = ceil((pmaxy - bbox[1]) / ystep);
+
+    if (!isfinite(fkx0) || !isfinite(fkx1) || !isfinite(fky0) || !isfinite(fky1)) return;
+    if (fkx1 - fkx0 > 2000.0 || fky1 - fky0 > 2000.0) return;
+    int kx0 = (int)fkx0, kx1 = (int)fkx1;
+    int ky0 = (int)fky0, ky1 = (int)fky1;
+    int64_t ncells = (int64_t)(kx1 - kx0 + 1) * (int64_t)(ky1 - ky0 + 1);
+    if (ncells <= 0 || ncells > 65536) return;
+
+    size_t stm_len = 0;
+    uint8_t *stm_data = bp_decode_stream(doc, arena, pat_stm, &stm_len);
+    if (!stm_data || stm_len == 0) { free(stm_data); return; }
+
+    bp_val *pat_res = bp_dict_get_resolved(doc, arena, dict, "Resources");
+    if (!pat_res) pat_res = (bp_val *)parent_res;
+
+    size_t tnpx = (size_t)tw * (size_t)th;
+    uint8_t *trgba = (uint8_t *)calloc(tnpx * 4u, 1u);
+    if (!trgba) { free(stm_data); return; }
+    bp_surface ts = {tw, th, NULL, false, trgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+
+    bp_gstate seed;
+    bp_gstate_init_default(&seed, bp_mat_identity());
+    if (paint_type == 2 && pat_rgb) {
+        seed.fill_rgb[0] = seed.stroke_rgb[0] = pat_rgb[0];
+        seed.fill_rgb[1] = seed.stroke_rgb[1] = pat_rgb[1];
+        seed.fill_rgb[2] = seed.stroke_rgb[2] = pat_rgb[2];
+    }
+
+    bool need_bbox_clip = (bbox[2] - bbox[0] > xstep + 1e-6) || (bbox[3] - bbox[1] > ystep + 1e-6);
+    uint8_t *cell_clip = need_bbox_clip ? (uint8_t *)malloc(tnpx) : NULL;
+    bp_path clip_p;
+    bp_path_init(&clip_p);
+
+    for (int ky = ky0; ky <= ky1; ky++) {
+        for (int kx = kx0; kx <= kx1; kx++) {
+            double tx = (double)kx * xstep;
+            double ty = (double)ky * ystep;
+            bp_mat ctm = pat_ctm;
+            ctm.e += pat_ctm.a * tx + pat_ctm.c * ty - (double)ix0;
+            ctm.f += pat_ctm.b * tx + pat_ctm.d * ty - (double)iy0;
+            seed.ctm = ctm;
+            seed.clip_mask = NULL;
+            seed.clip_has_bbox = false;
+            if (cell_clip) {
+                memset(cell_clip, 255, tnpx);
+                bp_path_reset(&clip_p);
+                bp_path_rect(&clip_p, bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
+                bp_rast_clip_path_mt(&clip_p, ctm, false, cell_clip, tw, th, 1);
+                seed.clip_mask = cell_clip;
+            }
+            bp_exec_content_stream_impl(doc, arena, NULL, stm_data, stm_len,
+                                        pat_res, ctm, &ts, 1, depth + 1,
+                                        (paint_type == 2 || cell_clip) ? &seed : NULL, NULL, NULL);
+        }
+    }
+    bp_path_free(&clip_p);
+    free(cell_clip);
+    free(stm_data);
+
+    if (ts.sbatch) bp_surface_flush_sbatch(&ts, 1);
+    if (ts.rgba16) bp_surface_flush_rgba16(&ts);
+
+    float *smask_lum = smask_dict
+        ? bp_render_smask_lum(doc, arena, fc, smask_dict, parent_res, smask_ctm,
+                              NULL, surf->w, surf->h, num_threads, depth)
+        : NULL;
+
+    const float inv255 = 1.0f / 255.0f;
+    for (int y = 0; y < th; y++) {
+        int dy = iy0 + y;
+        for (int x = 0; x < tw; x++) {
+            int dx = ix0 + x;
+            size_t si = ((size_t)y * (size_t)tw + (size_t)x) * 4u;
+            uint8_t sa8 = trgba[si + 3u];
+            if (sa8 == 0) continue;
+            size_t di = (size_t)dy * (size_t)surf->w + (size_t)dx;
+            float a = (float)sa8 * inv255 * alpha;
+            if (eff_clip) {
+                uint8_t cm = eff_clip[di];
+                if (cm == 0) continue;
+                a *= (float)cm * inv255;
+            }
+            if (smask_lum) a *= smask_lum[di];
+            if (a <= 1e-7f) continue;
+            float sr = (float)trgba[si + 0u] * inv255;
+            float sg = (float)trgba[si + 1u] * inv255;
+            float sb = (float)trgba[si + 2u] * inv255;
+            bp_composite_pixel(surf, di, sr, sg, sb, a, bm);
+        }
+    }
+
+    free(smask_lum);
+    free(trgba);
+}
+
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                           const bp_val *resources, const bp_gstate *gs, const bp_path *path,
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
@@ -3493,9 +3667,18 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
 
         if (surf->rgba16 || surf->sbatch) bp_surface_flush_rgba16(surf);
         if (pat_val->type == BP_VAL_STREAM) {
-            bp_render_tiling_pattern_fill(doc, arena, pat_val, base_ctm, gs->ctm,
-                                          rx0, ry0, rx1, ry1, eff_clip,
-                                          gs->fill_alpha, gs->bm, surf, num_threads);
+            int trc = -1;
+            if (!gs->smask_dict) {
+                trc = bp_render_tiling_pattern_fill(doc, arena, pat_val, base_ctm, gs->ctm,
+                                                    rx0, ry0, rx1, ry1, eff_clip,
+                                                    gs->fill_alpha, gs->bm, surf, num_threads);
+            }
+            if (trc != 0) {
+                bp_render_tiling_pattern_general(doc, arena, fc, pat_val, resources, base_ctm,
+                                                 rx0, ry0, rx1, ry1, eff_clip, gs->smask_dict,
+                                                 gs->smask_ctm, gs->fill_rgb, gs->fill_alpha,
+                                                 gs->bm, surf, num_threads, depth);
+            }
         } else if (pat_val->type == BP_VAL_DICT) {
             int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
             if (ptype == 2) {
@@ -5004,6 +5187,14 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP3('s', 'c', 'n'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             snprintf(gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", bp_op_name(tb, &ops[n_ops - 1]));
+            if (n_ops > 1) {
+                double comps[16];
+                int nc = 0;
+                for (int k = 0; k < n_ops - 1 && nc < 16; k++) {
+                    if (ops[k].kind == TOK_NUM) comps[nc++] = ops[k].u.num;
+                }
+                if (nc > 0) bp_eval_color(doc, arena, fc, gs->fill_cs, gs->fill_cs_obj, comps, nc, gs->fill_rgb);
+            }
         } else {
             double comps[16];
             int nc = 0;
@@ -5017,6 +5208,14 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP3('S', 'C', 'N'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             snprintf(gs->stroke_pat_name, sizeof(gs->stroke_pat_name), "%s", bp_op_name(tb, &ops[n_ops - 1]));
+            if (n_ops > 1) {
+                double comps[16];
+                int nc = 0;
+                for (int k = 0; k < n_ops - 1 && nc < 16; k++) {
+                    if (ops[k].kind == TOK_NUM) comps[nc++] = ops[k].u.num;
+                }
+                if (nc > 0) bp_eval_color(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, comps, nc, gs->stroke_rgb);
+            }
         } else {
             double comps[16];
             int nc = 0;
@@ -6210,6 +6409,14 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 gs->fill_rgb[0] = gs->fill_rgb[1] = gs->fill_rgb[2] = gv;
             } else if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
                 snprintf(gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", bp_op_name(&tb, &ops[n_ops - 1]));
+                if (n_ops > 1) {
+                    double comps[16];
+                    int nc = 0;
+                    for (int k = 0; k < n_ops - 1 && nc < 16; k++) {
+                        if (ops[k].kind == TOK_NUM) comps[nc++] = ops[k].u.num;
+                    }
+                    if (nc > 0) bp_eval_color(doc, arena, &fc, gs->fill_cs, gs->fill_cs_obj, comps, nc, gs->fill_rgb);
+                }
             } else {
                 double comps[16];
                 int nc = 0;
@@ -6230,6 +6437,14 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 gs->stroke_rgb[0] = gs->stroke_rgb[1] = gs->stroke_rgb[2] = gv;
             } else if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
                 snprintf(gs->stroke_pat_name, sizeof(gs->stroke_pat_name), "%s", bp_op_name(&tb, &ops[n_ops - 1]));
+                if (n_ops > 1) {
+                    double comps[16];
+                    int nc = 0;
+                    for (int k = 0; k < n_ops - 1 && nc < 16; k++) {
+                        if (ops[k].kind == TOK_NUM) comps[nc++] = ops[k].u.num;
+                    }
+                    if (nc > 0) bp_eval_color(doc, arena, &fc, gs->stroke_cs, gs->stroke_cs_obj, comps, nc, gs->stroke_rgb);
+                }
             } else {
                 double comps[16];
                 int nc = 0;

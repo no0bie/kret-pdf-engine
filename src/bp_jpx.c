@@ -395,7 +395,8 @@ uint8_t *bp_jpx_decode_target(const uint8_t *data, size_t len, int width,
     if (out_width) *out_width = 0;
     if (out_height) *out_height = 0;
     if (components) *components = 0;
-    if (!components || !bp_jpx_args_ok(data, len, width, height)) return NULL;
+    if (!components || !data || len == 0 || width <= 0 || height <= 0) return NULL;
+    if (width > BP_JPX_MAX_DIM || height > BP_JPX_MAX_DIM) return NULL;
 
 #ifdef BP_HAVE_OPENJPEG
     int ncomp = 0, w = 0, h = 0;
@@ -405,8 +406,12 @@ uint8_t *bp_jpx_decode_target(const uint8_t *data, size_t len, int width,
      * reductions beyond the codestream's decomposition levels (or a rare
      * component layout may not match the reduced grid), so on any failure
      * step to the next finer native resolution and finally to full
-     * resolution. The r == 0 iteration is byte-for-byte the default path. */
+     * resolution. Skip resolutions whose decoded pixel count exceeds
+     * BP_JPX_MAX_PIXELS so giant JP2 images still decode when reduced. */
     for (unsigned int r = want + 1; r-- > 0;) {
+        size_t rw = bp_jpx_ceildiv_pow2((size_t)width, r);
+        size_t rh = bp_jpx_ceildiv_pow2((size_t)height, r);
+        if ((uint64_t)rw * (uint64_t)rh > BP_JPX_MAX_PIXELS) continue;
         out = bp_jpx_decode_opj(data, len, width, height, r, &w, &h, &ncomp);
         if (out) break;
     }

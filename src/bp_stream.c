@@ -1114,6 +1114,7 @@ typedef struct bp_image_info {
     bool is_default_decode;
     bool cs_missing;
     bool is_icc;       /* ColorSpace is ICCBased; cs_type is the /Alternate or N fallback */
+    bool is_tint_cs;   /* ColorSpace is Separation or DeviceN (tint transform to alternate) */
 
     bool is_dct;
     bool is_flate;
@@ -1522,6 +1523,17 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
             bp_val *head = bp_resolve(doc, arena, cs->u.arr.items[0]);
             if (bp_name_eq(head, "Indexed", "I")) {
                 bp_parse_indexed_cs(doc, arena, cs, info);
+            } else if (bp_name_eq(head, "Separation", NULL) || bp_name_eq(head, "DeviceN", NULL)) {
+                bp_pal_cs tcs;
+                if (bp_pal_cs_parse(doc, arena, cs, &tcs, 0) && tcs.comps > 0 && tcs.comps <= BP_PAL_MAX_COMPS) {
+                    info->is_tint_cs = true;
+                    info->comps = tcs.comps;
+                    info->cs_type = BP_CS_RGB;
+                    bp_pal_cs_destroy(&tcs);
+                } else {
+                    bp_pal_cs_destroy(&tcs);
+                    bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
+                }
             } else {
                 bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
                 if (bp_name_eq(head, "ICCBased", NULL) && cs->u.arr.len >= 2) {
@@ -4885,7 +4897,7 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
 
     if (!doc->encrypted &&
         (info.is_flate || info.is_raw) && info.bpc == 8 && !has_smask && !has_colorkey &&
-        !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
+        !info.is_mask && !info.is_tint_cs && info.cs_type != BP_CS_LAB && pred_ok &&
         !img_stm->u.stream.mem_data &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
         bp_icc_transform *gicc = NULL;
@@ -5119,6 +5131,70 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
                 free(in_buf);
                 bp_icc_close(xform);
             }
+        }
+    } else if (info.is_tint_cs && !info.is_mask && !free_stbi &&
+               info.comps > 0 && info.comps <= BP_PAL_MAX_COMPS &&
+               (uint64_t)info.img_w <= UINT64_MAX / (uint64_t)info.img_h) {
+        uint64_t tpx = (uint64_t)info.img_w * (uint64_t)info.img_h;
+        if (tpx > 0 && tpx <= BP_ICC_MAX_PIXELS) {
+            bp_val *cs_v = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "ColorSpace");
+            bp_pal_cs tcs;
+            if (bp_pal_cs_parse(doc, arena, cs_v, &tcs, 0) && tcs.comps == info.comps) {
+                size_t out_bytes = (size_t)tpx * 3u;
+                icc_rgb_buf = (uint8_t *)malloc(out_bytes);
+                if (icc_rgb_buf) {
+                    const double max_s = (double)((1u << info.bpc) - 1u);
+                    const double inv_s = (max_s > 0.0) ? (1.0 / max_s) : 1.0;
+                    const int nc = info.comps;
+                    const int bpc = info.bpc;
+                    for (int64_t y = 0; y < info.img_h; y++) {
+                        size_t roff = (size_t)y * row_bytes;
+                        uint8_t *dst = icc_rgb_buf + (size_t)y * (size_t)info.img_w * 3u;
+                        for (int64_t x = 0; x < info.img_w; x++) {
+                            double vals[BP_PAL_MAX_COMPS];
+                            for (int c = 0; c < nc; c++) {
+                                double s = 0.0;
+                                if (bpc == 8) {
+                                    size_t idx = roff + (size_t)x * (size_t)nc + (size_t)c;
+                                    if (idx < pixels_len) s = (double)pixels[idx];
+                                } else if (bpc == 16) {
+                                    size_t idx = roff + ((size_t)x * (size_t)nc + (size_t)c) * 2u;
+                                    if (idx + 1 < pixels_len)
+                                        s = (double)(((unsigned)pixels[idx] << 8) | pixels[idx + 1]);
+                                } else {
+                                    size_t bit = ((size_t)x * (size_t)nc + (size_t)c) * (size_t)bpc;
+                                    size_t byte_i = roff + (bit >> 3);
+                                    if (byte_i < pixels_len) {
+                                        unsigned shift = (unsigned)(8 - bpc - (bit & 7u));
+                                        unsigned mask = (1u << bpc) - 1u;
+                                        s = (double)((pixels[byte_i] >> shift) & mask);
+                                    }
+                                }
+                                double d0 = (c < 4) ? info.dmin[c] : 0.0;
+                                double d1 = (c < 4) ? info.dmax[c] : 1.0;
+                                vals[c] = d0 + (s * inv_s) * (d1 - d0);
+                            }
+                            bp_pal_to_rgb(&tcs, vals, nc, dst + (size_t)x * 3u, 0);
+                        }
+                    }
+                    icc_info = info;
+                    icc_info.cs_type = BP_CS_RGB;
+                    icc_info.base_cs = BP_CS_RGB;
+                    icc_info.comps = 3;
+                    icc_info.bpc = 8;
+                    for (int c = 0; c < 4; c++) {
+                        icc_info.dmin[c] = 0.0;
+                        icc_info.dmax[c] = 1.0;
+                    }
+                    icc_info.is_default_decode = true;
+                    icc_info.is_tint_cs = false;
+                    render_raw = icc_rgb_buf;
+                    render_raw_len = out_bytes;
+                    row_bytes = (size_t)info.img_w * 3u;
+                    render_info = &icc_info;
+                }
+            }
+            bp_pal_cs_destroy(&tcs);
         }
     }
     double step_x = hypot(inv_ctm.a, inv_ctm.c) * (double)native_w;
