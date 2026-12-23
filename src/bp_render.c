@@ -86,8 +86,10 @@ static inline void bp_cmyk_to_rgb(float c, float m, float y, float k, float rgb[
     y = bp_clampf(y, 0.0f, 1.0f);
     k = bp_clampf(k, 0.0f, 1.0f);
     float c1 = 1.0f - c, m1 = 1.0f - m, y1 = 1.0f - y, k1 = 1.0f - k;
+    float c1r = 1.0f - c * (1.0f + 0.35f * c);
+    if (c1r < 0.0f) c1r = 0.0f;
     float r, g, b, x;
-    x = c1 * m1 * y1 * k1; r = x; g = x; b = x;
+    x = c1 * m1 * y1 * k1; r = c1r * m1 * y1 * k1; g = x; b = x;
     x = c1 * m1 * y1 * k;  r += 0.1373f * x; g += 0.1216f * x; b += 0.1255f * x;
     x = c1 * m1 * y  * k1; r += x;           g += 0.9490f * x;
     x = c1 * m1 * y  * k;  r += 0.1098f * x; g += 0.1020f * x;
@@ -5782,17 +5784,55 @@ BP_ALWAYS_INLINE void bp_rect_batch_add_box_cov_band(uint16_t *cov, int w, int y
 
 static void bp_rect_batch_composite_band(bp_surface *surf, const uint8_t *clip_mask,
                                          const uint16_t *cov, int cov_y0, int y_lo, int y_hi,
+                                         int x_lo, int x_hi,
                                          float r, float g, float b, float alpha) {
-    size_t i0 = (size_t)y_lo * (size_t)surf->w;
-    size_t i1 = (size_t)y_hi * (size_t)surf->w;
-    size_t cbase = (size_t)cov_y0 * (size_t)surf->w;
+    int w = surf->w;
+    if (x_lo < 0) x_lo = 0;
+    if (x_hi > w) x_hi = w;
+    if (x_lo >= x_hi || y_lo >= y_hi) return;
     const float inv65535 = 1.0f / 65535.0f;
     if (!surf->rgba && surf->rgba8_direct) {
         uint8_t *dst8 = surf->rgba8_direct;
         uint8_t r8 = bp_f32_to_u8(r), g8 = bp_f32_to_u8(g), b8 = bp_f32_to_u8(b);
-        for (size_t i = i0; i < i1; i++) {
-            uint16_t cv = cov[i - cbase];
+        for (int py = y_lo; py < y_hi; py++) {
+            size_t row_off = (size_t)py * (size_t)w;
+            const uint16_t *crow = cov + (size_t)(py - cov_y0) * (size_t)w;
+            for (int px = x_lo; px < x_hi; px++) {
+                uint16_t cv = crow[px];
+                if (cv == 0u) continue;
+                size_t i = row_off + (size_t)px;
+                float c = (float)cv * inv65535;
+                if (clip_mask) {
+                    uint8_t cm = clip_mask[i];
+                    if (cm == 0) continue;
+                    c *= (float)cm * (1.0f / 255.0f);
+                }
+                float sa = c * alpha;
+                if (sa <= 0.0f) continue;
+                uint8_t *d = dst8 + i * 4u;
+                if (sa >= 0.9999f) {
+                    d[0] = r8; d[1] = g8; d[2] = b8; d[3] = 255u;
+                } else if (d[3] == 255u) {
+                    float inv = 1.0f - sa;
+                    float sa255 = sa * 255.0f;
+                    d[0] = (uint8_t)(r * sa255 + (float)d[0] * inv + 0.5f);
+                    d[1] = (uint8_t)(g * sa255 + (float)d[1] * inv + 0.5f);
+                    d[2] = (uint8_t)(b * sa255 + (float)d[2] * inv + 0.5f);
+                } else {
+                    bp_composite_pixel(surf, (int)i, r, g, b, sa, BP_BM_NORMAL);
+                }
+            }
+        }
+        return;
+    }
+    float *dst = surf->rgba;
+    for (int py = y_lo; py < y_hi; py++) {
+        size_t row_off = (size_t)py * (size_t)w;
+        const uint16_t *crow = cov + (size_t)(py - cov_y0) * (size_t)w;
+        for (int px = x_lo; px < x_hi; px++) {
+            uint16_t cv = crow[px];
             if (cv == 0u) continue;
+            size_t i = row_off + (size_t)px;
             float c = (float)cv * inv65535;
             if (clip_mask) {
                 uint8_t cm = clip_mask[i];
@@ -5801,46 +5841,20 @@ static void bp_rect_batch_composite_band(bp_surface *surf, const uint8_t *clip_m
             }
             float sa = c * alpha;
             if (sa <= 0.0f) continue;
-            uint8_t *d = dst8 + i * 4u;
+            float *d = dst + i * 4u;
+            float da = d[3];
             if (sa >= 0.9999f) {
-                d[0] = r8; d[1] = g8; d[2] = b8; d[3] = 255u;
-            } else if (d[3] == 255u) {
-                float inv = 1.0f - sa;
-                float sa255 = sa * 255.0f;
-                d[0] = (uint8_t)(r * sa255 + (float)d[0] * inv + 0.5f);
-                d[1] = (uint8_t)(g * sa255 + (float)d[1] * inv + 0.5f);
-                d[2] = (uint8_t)(b * sa255 + (float)d[2] * inv + 0.5f);
+                d[0] = r; d[1] = g; d[2] = b; d[3] = 1.0f;
             } else {
-                bp_composite_pixel(surf, (int)i, r, g, b, sa, BP_BM_NORMAL);
-            }
-        }
-        return;
-    }
-    float *dst = surf->rgba;
-    for (size_t i = i0; i < i1; i++) {
-        uint16_t cv = cov[i - cbase];
-        if (cv == 0u) continue;
-        float c = (float)cv * inv65535;
-        if (clip_mask) {
-            uint8_t cm = clip_mask[i];
-            if (cm == 0) continue;
-            c *= (float)cm * (1.0f / 255.0f);
-        }
-        float sa = c * alpha;
-        if (sa <= 0.0f) continue;
-        float *d = dst + i * 4u;
-        float da = d[3];
-        if (sa >= 0.9999f) {
-            d[0] = r; d[1] = g; d[2] = b; d[3] = 1.0f;
-        } else {
-            float inv = 1.0f - sa;
-            float oa = sa + da * inv;
-            if (oa > 1e-7f) {
-                float inv_oa = 1.0f / oa;
-                d[0] = (r * sa + d[0] * da * inv) * inv_oa;
-                d[1] = (g * sa + d[1] * da * inv) * inv_oa;
-                d[2] = (b * sa + d[2] * da * inv) * inv_oa;
-                d[3] = oa;
+                float inv = 1.0f - sa;
+                float oa = sa + da * inv;
+                if (oa > 1e-7f) {
+                    float inv_oa = 1.0f / oa;
+                    d[0] = (r * sa + d[0] * da * inv) * inv_oa;
+                    d[1] = (g * sa + d[1] * da * inv) * inv_oa;
+                    d[2] = (b * sa + d[2] * da * inv) * inv_oa;
+                    d[3] = oa;
+                }
             }
         }
     }
@@ -5855,6 +5869,8 @@ typedef struct bp_rb_band_task {
     int                  cov_y1;
     int                  y_lo;
     int                  y_hi;
+    int                  x_lo;
+    int                  x_hi;
     float                r, g, b, alpha;
     float                half_w;
     bool                 is_stroke;
@@ -5956,6 +5972,7 @@ static void *bp_rb_band_worker(void *arg) {
     }
 
     bp_rect_batch_composite_band(t->surf, t->clip_mask, cov, cov_y0, y_lo, y_hi,
+                                 t->x_lo, t->x_hi,
                                  t->r, t->g, t->b, t->alpha);
     return NULL;
 }
@@ -5989,9 +6006,68 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
     }
     bp_surface_ensure_bg(surf);
 
+    /* Fast path for a single small fill rectangle (e.g. millions of tiny squares
+     * in helipuerto): composite directly onto the 1..16 covered pixels without
+     * allocating a row coverage buffer or scanning the page width. */
+    if (!is_stroke && rb->len == 1 && !surf->rgba && surf->rgba8_direct && !surf->premul) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, 0, &x0, &y0, &x1, &y1);
+        if (x1 <= 0.0f || x0 >= (float)surf->w || y1 <= 0.0f || y0 >= (float)surf->h) return true;
+        if (x0 < 0.0f) x0 = 0.0f;
+        if (x1 > (float)surf->w) x1 = (float)surf->w;
+        if (y0 < 0.0f) y0 = 0.0f;
+        if (y1 > (float)surf->h) y1 = (float)surf->h;
+        int ix0 = (int)x0, iy0 = (int)y0;
+        int ix1 = (int)x1; if ((float)ix1 < x1) ix1++;
+        int iy1 = (int)y1; if ((float)iy1 < y1) iy1++;
+        if (ix1 > surf->w) ix1 = surf->w;
+        if (iy1 > surf->h) iy1 = surf->h;
+        if (ix1 - ix0 <= 4 && iy1 - iy0 <= 4) {
+            uint8_t *dst8 = surf->rgba8_direct;
+            uint8_t r8 = bp_f32_to_u8(r), g8 = bp_f32_to_u8(g), b8 = bp_f32_to_u8(b);
+            for (int py = iy0; py < iy1; py++) {
+                float cy0 = (float)py, cy1 = cy0 + 1.0f;
+                float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
+                if (oy <= 0.0f) continue;
+                size_t row_off = (size_t)py * (size_t)surf->w;
+                for (int px = ix0; px < ix1; px++) {
+                    float cx0 = (float)px, cx1 = cx0 + 1.0f;
+                    float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
+                    if (ox <= 0.0f) continue;
+                    size_t i = row_off + (size_t)px;
+                    uint32_t cv = (uint32_t)(ox * oy * 65535.0f + 0.5f);
+                    if (cv == 0u) continue;
+                    if (cv > 65535u) cv = 65535u;
+                    float c = (float)cv * (1.0f / 65535.0f);
+                    if (clip_mask) {
+                        uint8_t cm = clip_mask[i];
+                        if (cm == 0) continue;
+                        c *= (float)cm * (1.0f / 255.0f);
+                    }
+                    float sa = c * alpha;
+                    if (sa <= 0.0f) continue;
+                    uint8_t *d = dst8 + i * 4u;
+                    if (sa >= 0.9999f) {
+                        d[0] = r8; d[1] = g8; d[2] = b8; d[3] = 255u;
+                    } else if (d[3] == 255u) {
+                        float inv = 1.0f - sa;
+                        float sa255 = sa * 255.0f;
+                        d[0] = (uint8_t)(r * sa255 + (float)d[0] * inv + 0.5f);
+                        d[1] = (uint8_t)(g * sa255 + (float)d[1] * inv + 0.5f);
+                        d[2] = (uint8_t)(b * sa255 + (float)d[2] * inv + 0.5f);
+                    } else {
+                        bp_composite_pixel(surf, (int)i, r, g, b, sa, BP_BM_NORMAL);
+                    }
+                }
+            }
+            return true;
+        }
+    }
+
     /* Coverage is only written and read on rows the batch can reach.
      * Bounding the zeroed buffer to those rows avoids touching a full-page
      * coverage plane for small vector fills and keeps the temporary small. */
+    float bx_lo = (float)surf->w, bx_hi = 0.0f;
     float by_lo = (float)surf->h, by_hi = 0.0f;
     float pad = is_stroke ? half_w : 0.0f;
     for (int i = 0; i < rb->len; i++) {
@@ -6001,16 +6077,24 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
          * the surface can still paint inside it: test the expanded box. */
         if (x1 + pad <= 0.0f || x0 - pad >= (float)surf->w ||
             y1 + pad <= 0.0f || y0 - pad >= (float)surf->h) continue;
+        if (x0 - pad < bx_lo) bx_lo = x0 - pad;
+        if (x1 + pad > bx_hi) bx_hi = x1 + pad;
         if (y0 - pad < by_lo) by_lo = y0 - pad;
         if (y1 + pad > by_hi) by_hi = y1 + pad;
     }
+    if (bx_lo < 0.0f) bx_lo = 0.0f;
+    if (bx_hi > (float)surf->w) bx_hi = (float)surf->w;
     if (by_lo < 0.0f) by_lo = 0.0f;
     if (by_hi > (float)surf->h) by_hi = (float)surf->h;
+    int bx0 = (int)floorf(bx_lo);
+    int bx1 = (int)ceilf(bx_hi);
     int by0 = (int)floorf(by_lo);
     int by1 = (int)ceilf(by_hi);
+    if (bx0 < 0) bx0 = 0;
+    if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < 0) by0 = 0;
     if (by1 > surf->h) by1 = surf->h;
-    if (by0 >= by1) return true;
+    if (bx0 >= bx1 || by0 >= by1) return true;
     size_t band_px = (size_t)surf->w * (size_t)(by1 - by0);
     uint16_t *cov = (uint16_t *)calloc(band_px, sizeof(uint16_t));
     if (!cov) return false;
@@ -6018,7 +6102,7 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
     int nt = (rb->len >= 16384 && num_threads >= 2 && surf->h >= 32) ? num_threads : 1;
     if (nt > 16) nt = 16;
     if (nt == 1) {
-        bp_rb_band_task task = { rb, surf, clip_mask, cov, by0, by1, by0, by1, r, g, b, alpha, half_w, is_stroke };
+        bp_rb_band_task task = { rb, surf, clip_mask, cov, by0, by1, by0, by1, bx0, bx1, r, g, b, alpha, half_w, is_stroke };
         bp_rb_band_worker(&task);
     } else {
         bp_rb_band_task tasks[16];
@@ -6028,7 +6112,7 @@ static bool bp_rect_batch_dispatch(const bp_rect_batch *rb, bp_surface *surf,
             else { if (tlo < by0) tlo = by0; if (thi > by1) thi = by1; }
             tasks[t] = (bp_rb_band_task){
                 rb, surf, clip_mask, cov,
-                by0, by1, tlo, thi,
+                by0, by1, tlo, thi, bx0, bx1,
                 r, g, b, alpha, half_w, is_stroke
             };
         }

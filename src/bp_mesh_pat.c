@@ -284,8 +284,10 @@ static inline void bp_basic_to_rgb(bp_cs_kind kind, const double *c,
             float Y = bp_clampf((float)c[2], 0.0f, 1.0f);
             float K = bp_clampf((float)c[3], 0.0f, 1.0f);
             float c1 = 1.0f - C, m1 = 1.0f - M, y1 = 1.0f - Y, k1 = 1.0f - K;
+            float c1r = 1.0f - C * (1.0f + 0.35f * C);
+            if (c1r < 0.0f) c1r = 0.0f;
             float rr, gg, bb, x;
-            x = c1 * m1 * y1 * k1; rr = x; gg = x; bb = x;
+            x = c1 * m1 * y1 * k1; rr = c1r * m1 * y1 * k1; gg = x; bb = x;
             x = c1 * m1 * y1 * K;  rr += 0.1373f * x; gg += 0.1216f * x; bb += 0.1255f * x;
             x = c1 * m1 * Y  * k1; rr += x;           gg += 0.9490f * x;
             x = c1 * m1 * Y  * K;  rr += 0.1098f * x; gg += 0.1020f * x;
