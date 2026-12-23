@@ -5,6 +5,7 @@
 #endif
 #include "bp_internal.h"
 #include "bp_font.h"
+#include "bp_icc.h"
 #include "bp_layout.h"
 #include "bp_par_flate.h"
 #include "bp_dlist.h"
@@ -74,7 +75,9 @@ typedef enum bp_cs_kind {
     BP_CS_INDEXED,
     BP_CS_SEPARATION,
     BP_CS_DEVICEN,
-    BP_CS_LAB
+    BP_CS_LAB,
+    BP_CS_ICC,
+    BP_CS_CALRGB
 } bp_cs_kind;
 
 static inline void bp_cmyk_to_rgb(float c, float m, float y, float k, float rgb[3]) {
@@ -131,6 +134,79 @@ typedef struct bp_func_cache_slot {
     const bp_val *key;
     bp_ps_func *fn;
 } bp_func_cache_slot;
+
+#define BP_ICC_CACHE_SLOTS 8
+typedef struct bp_icc_cache_slot {
+    const bp_doc *doc;
+    size_t data_off;
+    size_t data_len;
+    int comps;
+    bp_icc_transform *xform;
+    bool failed;
+} bp_icc_cache_slot;
+
+static pthread_mutex_t g_vec_icc_mu = PTHREAD_MUTEX_INITIALIZER;
+static bp_icc_cache_slot g_vec_icc_slots[BP_ICC_CACHE_SLOTS];
+static int g_vec_icc_next = 0;
+
+static bool bp_vec_icc_eval(bp_doc *doc, bp_arena *arena, bp_val *stm, int comps,
+                            const double *in_c, int n_comps, float out_rgb[3]) {
+    if (!doc || !stm || stm->type != BP_VAL_STREAM || !bp_icc_available()) return false;
+    size_t doff = stm->u.stream.data_off;
+    size_t dlen = stm->u.stream.data_len;
+    uint8_t src[4] = {0}, dst[3] = {0};
+    for (int k = 0; k < comps && k < n_comps; k++) {
+        double v = bp_clampd(in_c[k], 0.0, 1.0);
+        src[k] = (uint8_t)(v * 255.0 + 0.5);
+    }
+    pthread_mutex_lock(&g_vec_icc_mu);
+    for (int i = 0; i < BP_ICC_CACHE_SLOTS; i++) {
+        if (g_vec_icc_slots[i].doc == doc && g_vec_icc_slots[i].data_len == dlen &&
+            g_vec_icc_slots[i].data_off == doff && g_vec_icc_slots[i].comps == comps &&
+            (g_vec_icc_slots[i].xform || g_vec_icc_slots[i].failed)) {
+            if (g_vec_icc_slots[i].failed) {
+                pthread_mutex_unlock(&g_vec_icc_mu);
+                return false;
+            }
+            int st = bp_icc_apply(g_vec_icc_slots[i].xform, src, 1, dst, 3);
+            pthread_mutex_unlock(&g_vec_icc_mu);
+            if (st != BP_ICC_OK) return false;
+            out_rgb[0] = (float)dst[0] * (1.0f / 255.0f);
+            out_rgb[1] = (float)dst[1] * (1.0f / 255.0f);
+            out_rgb[2] = (float)dst[2] * (1.0f / 255.0f);
+            return true;
+        }
+    }
+    pthread_mutex_unlock(&g_vec_icc_mu);
+
+    bp_icc_transform *xf = NULL;
+    size_t plen = 0;
+    uint8_t *prof = bp_decode_stream(doc, arena, stm, &plen);
+    if (prof && plen > 0) {
+        if (bp_icc_open(prof, plen, comps, &xf) != BP_ICC_OK) xf = NULL;
+    }
+    free(prof);
+
+    bool ok = false;
+    pthread_mutex_lock(&g_vec_icc_mu);
+    int idx = g_vec_icc_next;
+    g_vec_icc_next = (g_vec_icc_next + 1) % BP_ICC_CACHE_SLOTS;
+    if (g_vec_icc_slots[idx].xform) bp_icc_close(g_vec_icc_slots[idx].xform);
+    g_vec_icc_slots[idx].doc = doc;
+    g_vec_icc_slots[idx].data_off = doff;
+    g_vec_icc_slots[idx].data_len = dlen;
+    g_vec_icc_slots[idx].comps = comps;
+    g_vec_icc_slots[idx].xform = xf;
+    g_vec_icc_slots[idx].failed = (xf == NULL);
+    if (xf && bp_icc_apply(xf, src, 1, dst, 3) == BP_ICC_OK) ok = true;
+    pthread_mutex_unlock(&g_vec_icc_mu);
+    if (ok) {
+        out_rgb[0] = (float)dst[0] * (1.0f / 255.0f);
+        out_rgb[1] = (float)dst[1] * (1.0f / 255.0f);
+        out_rgb[2] = (float)dst[2] * (1.0f / 255.0f);
+    }
+    return ok;
+}
 
 typedef struct bp_func_cache {
     bp_func_cache_slot slots[BP_FUNC_CACHE_SLOTS];
@@ -245,7 +321,7 @@ static bp_cs_kind bp_classify_cs(bp_doc *doc, bp_arena *arena, bp_val *cs_val, b
     if (cs_val->type == BP_VAL_ARRAY && cs_val->u.arr.len > 0) {
         bp_val *tag = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
         if (bp_val_is_name(tag, "CalGray")) return BP_CS_GRAY;
-        if (bp_val_is_name(tag, "CalRGB")) return BP_CS_RGB;
+        if (bp_val_is_name(tag, "CalRGB")) { *out_obj = cs_val; return BP_CS_CALRGB; }
         if (bp_val_is_name(tag, "Lab")) { *out_obj = cs_val; return BP_CS_LAB; }
         if (bp_val_is_name(tag, "Pattern")) { *out_obj = cs_val; return BP_CS_PATTERN; }
         if (bp_val_is_name(tag, "Indexed")) { *out_obj = cs_val; return BP_CS_INDEXED; }
@@ -254,6 +330,10 @@ static bp_cs_kind bp_classify_cs(bp_doc *doc, bp_arena *arena, bp_val *cs_val, b
         if (bp_val_is_name(tag, "ICCBased") && cs_val->u.arr.len >= 2) {
             bp_val *stm = bp_resolve(doc, arena, cs_val->u.arr.items[1]);
             if (stm && stm->type == BP_VAL_STREAM) {
+                if (bp_icc_available()) {
+                    *out_obj = stm;
+                    return BP_CS_ICC;
+                }
                 bp_val *nv = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "N");
                 int64_t n = bp_val_int(nv, 3);
                 if (n == 1) return BP_CS_GRAY;
@@ -292,10 +372,71 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         }
         break;
     }
+    case BP_CS_CALRGB: {
+        double a = (n_comps >= 1) ? bp_clampd(comps[0], 0.0, 1.0) : 0.0;
+        double bb = (n_comps >= 2) ? bp_clampd(comps[1], 0.0, 1.0) : a;
+        double cc = (n_comps >= 3) ? bp_clampd(comps[2], 0.0, 1.0) : a;
+        double gam[3] = {1.0, 1.0, 1.0};
+        double mat[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+        double wp[3] = {0.9505, 1.0, 1.0890};
+        bp_val *cd = (cs_obj && cs_obj->type == BP_VAL_ARRAY && cs_obj->u.arr.len >= 2)
+                     ? bp_resolve(doc, arena, cs_obj->u.arr.items[1]) : NULL;
+        if (cd && cd->type == BP_VAL_DICT) {
+            bp_val *gv = bp_dict_get_resolved(doc, arena, cd, "Gamma");
+            if (gv && gv->type == BP_VAL_ARRAY && gv->u.arr.len >= 3) {
+                for (int i = 0; i < 3; i++) {
+                    double v = bp_val_num(bp_resolve(doc, arena, gv->u.arr.items[i]), 1.0);
+                    if (v > 0.0 && isfinite(v)) gam[i] = v;
+                }
+            }
+            bp_val *mv = bp_dict_get_resolved(doc, arena, cd, "Matrix");
+            if (mv && mv->type == BP_VAL_ARRAY && mv->u.arr.len >= 9) {
+                for (int i = 0; i < 9; i++) {
+                    double v = bp_val_num(bp_resolve(doc, arena, mv->u.arr.items[i]), mat[i]);
+                    if (isfinite(v)) mat[i] = v;
+                }
+            }
+            bp_val *wv = bp_dict_get_resolved(doc, arena, cd, "WhitePoint");
+            if (wv && wv->type == BP_VAL_ARRAY && wv->u.arr.len >= 3) {
+                for (int i = 0; i < 3; i++) {
+                    double v = bp_val_num(bp_resolve(doc, arena, wv->u.arr.items[i]), wp[i]);
+                    if (v > 1e-6 && isfinite(v)) wp[i] = v;
+                }
+            }
+        }
+        double ag = (gam[0] == 1.0) ? a : pow(a, gam[0]);
+        double bg = (gam[1] == 1.0) ? bb : pow(bb, gam[1]);
+        double cg = (gam[2] == 1.0) ? cc : pow(cc, gam[2]);
+        double X = (mat[0] * ag + mat[3] * bg + mat[6] * cg) * (0.9505 / wp[0]);
+        double Y = (mat[1] * ag + mat[4] * bg + mat[7] * cg) * (1.0000 / wp[1]);
+        double Z = (mat[2] * ag + mat[5] * bg + mat[8] * cg) * (1.0890 / wp[2]);
+        double rl =  3.2406 * X - 1.5372 * Y - 0.4986 * Z;
+        double gl = -0.9689 * X + 1.8758 * Y + 0.0415 * Z;
+        double bl =  0.0557 * X - 0.2040 * Y + 1.0570 * Z;
+        double lin[3] = {rl, gl, bl};
+        for (int i = 0; i < 3; i++) {
+            double v = lin[i] < 0.0 ? 0.0 : (lin[i] > 1.0 ? 1.0 : lin[i]);
+            out_rgb[i] = (float)((v <= 0.0031308) ? (12.92 * v) : (1.055 * pow(v, 1.0 / 2.4) - 0.055));
+        }
+        break;
+    }
     case BP_CS_LAB: {
         if (n_comps >= 3) {
             bp_lab_to_rgb((float)comps[0], (float)comps[1], (float)comps[2], out_rgb);
         }
+        break;
+    }
+    case BP_CS_ICC: {
+        int n = 3;
+        if (cs_obj && cs_obj->type == BP_VAL_STREAM) {
+            n = (int)bp_val_int(bp_dict_get_resolved(doc, arena, cs_obj->u.stream.dict, "N"), 3);
+            if ((n == 1 || n == 3 || n == 4) &&
+                bp_vec_icc_eval(doc, arena, cs_obj, n, comps, n_comps, out_rgb)) {
+                break;
+            }
+        }
+        bp_cs_kind fb = (n == 1) ? BP_CS_GRAY : ((n == 4) ? BP_CS_CMYK : BP_CS_RGB);
+        bp_eval_color_depth(doc, arena, fc, fb, NULL, comps, n_comps, out_rgb, depth + 1);
         break;
     }
     case BP_CS_SEPARATION:
@@ -310,6 +451,10 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_val *alt_obj = NULL;
         bp_cs_kind alt_kind = bp_classify_cs(doc, arena, alt_val, &alt_obj);
         int n_out = (alt_kind == BP_CS_CMYK) ? 4 : ((alt_kind == BP_CS_GRAY) ? 1 : 3);
+        if (alt_kind == BP_CS_ICC && alt_obj && alt_obj->type == BP_VAL_STREAM) {
+            int64_t n_icc = bp_val_int(bp_dict_get_resolved(doc, arena, alt_obj->u.stream.dict, "N"), 3);
+            if (n_icc == 1 || n_icc == 3 || n_icc == 4) n_out = (int)n_icc;
+        }
         double out_c[8] = {0};
         bp_ps_func *fn = bp_func_cache_get(fc, doc, arena, fn_val);
         if (fn) {
