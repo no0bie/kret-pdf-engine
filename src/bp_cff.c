@@ -958,6 +958,8 @@ typedef struct {
     int sp;
     double trans[CFF_MAX_TRANS];
     double x, y;
+    double off_x, off_y;
+    int seac_depth;
     double flat;
     unsigned nstems;
     bool have_width, in_header, done;
@@ -975,6 +977,8 @@ static bool cs_push(cff_cs *c, double v) {
 static bool cs_xform(const cff_cs *c, double x, double y, double *ox, double *oy) {
     const double *m = c->font->fm;
     double u = c->font->upem;
+    x += c->off_x;
+    y += c->off_y;
     *ox = (m[0] * x + m[2] * y + m[4]) * u;
     *oy = (m[1] * x + m[3] * y + m[5]) * u;
     return isfinite(*ox) && isfinite(*oy);
@@ -1221,8 +1225,72 @@ static bool cs_op(cff_cs *c, unsigned op) {
         int base = 0;
         if (!c->have_width) { base = (sp == 1 || sp == 5); c->have_width = true; }
         int n = sp - base;
+        double adx = 0.0, ady = 0.0;
+        int bchar = 0, achar = 0;
+        if (n == 4) {
+            adx = s[base + 0];
+            ady = s[base + 1];
+            bchar = (int)s[base + 2];
+            achar = (int)s[base + 3];
+        }
         c->sp = 0;
-        if (n != 0) return false; /* accented endchar (seac) is not supported */
+        if (n == 4 && c->seac_depth == 0) {
+            /* Adobe StandardEncoding code -> CFF Standard String name for seac */
+            static const char *const std_enc[256] = {
+                NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+                NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+                "space","exclam","quotedbl","numbersign","dollar","percent","ampersand","quoteright",
+                "parenleft","parenright","asterisk","plus","comma","hyphen","period","slash",
+                "zero","one","two","three","four","five","six","seven",
+                "eight","nine","colon","semicolon","less","equal","greater","question",
+                "at","A","B","C","D","E","F","G","H","I","J","K","L","M","N","O",
+                "P","Q","R","S","T","U","V","W","X","Y","Z","bracketleft","backslash","bracketright","asciicircum","underscore",
+                "quoteleft","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o",
+                "p","q","r","s","t","u","v","w","x","y","z","braceleft","bar","braceright","asciitilde",NULL,
+                NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+                NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+                NULL,"exclamdown","cent","sterling","fraction","yen","florin","section",
+                "currency","quotesingle","quotedblleft","guillemotleft","guilsinglleft","guilsinglright","fi","fl",
+                NULL,"endash","dagger","daggerdbl","periodcentered",NULL,"paragraph","bullet",
+                "quotesinglbase","quotedblbase","quotedblright","guillemotright","ellipsis","perthousand",NULL,"questiondown",
+                NULL,"grave","acute","circumflex","tilde","macron","breve","dotaccent",
+                "dieresis",NULL,"ring","cedilla",NULL,"hungarumlaut","ogonek","caron",
+                "emdash",NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+                NULL,"AE",NULL,"ordfeminine",NULL,NULL,NULL,NULL,"Lslash","Oslash","OE","ordmasculine",NULL,NULL,NULL,NULL,
+                NULL,"ae",NULL,NULL,NULL,"dotlessi",NULL,NULL,"lslash","oslash","oe","germandbls",NULL,NULL,NULL,NULL
+            };
+            cs_close(c);
+            int codes[2] = { bchar, achar };
+            double oxs[2] = { 0.0, adx };
+            double oys[2] = { 0.0, ady };
+            for (int k = 0; k < 2; k++) {
+                int code = codes[k];
+                if (code < 0 || code > 255 || !std_enc[code]) continue;
+                int g = bp_cff_named_gid(c->font, std_enc[code]);
+                if (g <= 0) continue;
+                const uint8_t *gcs = NULL;
+                size_t gcslen = 0;
+                if (!cff_index_get(&c->font->charstrings, (uint32_t)g, &gcs, &gcslen)) continue;
+                cff_cs sub;
+                memset(&sub, 0, sizeof sub);
+                sub.font = c->font;
+                sub.path = c->path;
+                sub.fd = c->fd;
+                sub.ip = gcs;
+                sub.end = gcs + gcslen;
+                sub.off_x = oxs[k];
+                sub.off_y = oys[k];
+                sub.seac_depth = 1;
+                sub.flat = c->flat;
+                sub.in_header = true;
+                sub.rng = c->rng;
+                (void)cs_run(&sub);
+            }
+            cs_close(c);
+            c->done = true;
+            return true;
+        }
+        if (n != 0) return false;
         cs_close(c);
         c->done = true;
         return true;

@@ -1732,6 +1732,11 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
                 return false;
             }
             uint8_t flag = buf[pos++];
+            /* Tolerate off-by-one classic xref subsections ("1 N") whose first
+             * entry is the object-0 free head ("0000000000 65535 f"). */
+            if (i == 0 && start_obj == 1 && eoff == 0 && egen == 65535 && flag == 'f') {
+                start_obj = 0;
+            }
             int obj_num = (int)(start_obj + i);
             if (!xref_is_seen(st, obj_num)) {
                 xref_mark_seen(st, obj_num);

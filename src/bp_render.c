@@ -386,6 +386,7 @@ typedef struct bp_t3_metrics {
 
 typedef struct bp_gstate {
     bp_mat ctm;
+    bp_mat base_ctm;
     float fill_rgb[3];
     float stroke_rgb[3];
     bp_cs_kind fill_cs;
@@ -449,6 +450,7 @@ typedef struct bp_gstate {
 static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
     memset(gs, 0, sizeof(*gs));
     gs->ctm = base_ctm;
+    gs->base_ctm = base_ctm;
     gs->fill_cs = BP_CS_GRAY;
     gs->stroke_cs = BP_CS_GRAY;
     gs->fill_alpha = 1.0f;
@@ -3815,6 +3817,55 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         }
     }
     bp_surface_ensure_bg(surf);
+    if (gs->stroke_cs == BP_CS_PATTERN && gs->stroke_pat_name[0]) {
+        bp_val *pat_dict = bp_dict_get_resolved(doc, arena, resources, "Pattern");
+        bp_val *pat_val = (pat_dict && pat_dict->type == BP_VAL_DICT)
+                          ? bp_dict_get_resolved(doc, arena, pat_dict, gs->stroke_pat_name)
+                          : NULL;
+        if (!pat_val) return;
+        size_t npx = (size_t)surf->w * (size_t)surf->h;
+        uint8_t *mrgba = (uint8_t *)calloc(npx * 4u, 1u);
+        uint8_t *sclip = (uint8_t *)malloc(npx);
+        if (!mrgba || !sclip) { free(mrgba); free(sclip); return; }
+        bp_surface msurf = {surf->w, surf->h, NULL, false, mrgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+        bp_rast_stroke_path(path, gs->ctm,
+                            gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
+                            gs->dash_arr, gs->dash_len, gs->dash_phase,
+                            1.0f, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL, gs->clip_mask, &msurf, num_threads);
+        if (msurf.sbatch) bp_surface_flush_sbatch(&msurf, num_threads);
+        if (msurf.rgba16) bp_surface_flush_rgba16(&msurf);
+        for (size_t i = 0; i < npx; i++) sclip[i] = mrgba[i * 4u + 3u];
+        free(mrgba);
+
+        if (surf->rgba16 || surf->sbatch) bp_surface_flush_rgba16(surf);
+        if (pat_val->type == BP_VAL_STREAM) {
+            int trc = -1;
+            if (!gs->smask_dict) {
+                trc = bp_render_tiling_pattern_fill(doc, arena, pat_val, gs->base_ctm, gs->ctm,
+                                                    0.0, 0.0, (double)surf->w, (double)surf->h, sclip,
+                                                    gs->stroke_alpha, gs->bm, surf, num_threads);
+            }
+            if (trc != 0) {
+                bp_render_tiling_pattern_general(doc, arena, fc, pat_val, resources, gs->base_ctm,
+                                                 0.0, 0.0, (double)surf->w, (double)surf->h, sclip,
+                                                 gs->smask_dict, gs->smask_ctm, gs->stroke_rgb,
+                                                 gs->stroke_alpha, gs->bm, surf, num_threads, depth);
+            }
+        } else if (pat_val->type == BP_VAL_DICT) {
+            int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
+            if (ptype == 2) {
+                bp_val *sh_val = bp_dict_get_resolved(doc, arena, pat_val, "Shading");
+                bp_mat pmat = bp_mat_identity();
+                bp_val *mval = bp_dict_get_resolved(doc, arena, pat_val, "Matrix");
+                if (mval) bp_read_matrix(doc, arena, mval, &pmat);
+                bp_mat sh_ctm = bp_mat_mul(pmat, gs->base_ctm);
+                bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
+                                  gs->smask_dict, sclip, gs->stroke_alpha, gs->bm, surf, num_threads, depth);
+            }
+        }
+        free(sclip);
+        return;
+    }
     if (gs->smask_dict != NULL) {
         int bx0 = 0, by0 = 0, bx1 = surf->w, by1 = surf->h;
         if (!gs->clip_mask && path->pt_len > 0) {
@@ -5240,7 +5291,59 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 if (!bp_oc_xobject_on(doc, arena, xobj->u.stream.dict)) break;
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
                 if (bp_val_is_name(sub, "Image")) {
-                    if (gs->clip_mask || gs->smask_dict) {
+                    bp_val *im_v = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask");
+                    bool is_stencil_pat = (gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] &&
+                                           im_v && im_v->type == BP_VAL_BOOL && im_v->u.b);
+                    if (is_stencil_pat) {
+                        bp_val *pat_val = bp_res_lookup(rc, doc, arena, resources, "Pattern", gs->fill_pat_name);
+                        if (pat_val) {
+                            size_t npx = (size_t)surf->w * (size_t)surf->h;
+                            uint8_t *mrgba = (uint8_t *)calloc(npx * 4u, 1u);
+                            uint8_t *sclip = (uint8_t *)malloc(npx);
+                            if (mrgba && sclip) {
+                                bp_surface msurf = {surf->w, surf->h, NULL, false, mrgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+                                bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &msurf, num_threads,
+                                                             1.0f, 1.0f, 1.0f);
+                                if (gs->clip_mask) {
+                                    for (size_t i = 0; i < npx; i++) {
+                                        sclip[i] = (uint8_t)(((unsigned)mrgba[i * 4u + 3u] * (unsigned)gs->clip_mask[i] + 127u) / 255u);
+                                    }
+                                } else {
+                                    for (size_t i = 0; i < npx; i++) sclip[i] = mrgba[i * 4u + 3u];
+                                }
+                                free(mrgba);
+                                mrgba = NULL;
+                                if (surf->rgba16 || surf->sbatch) bp_surface_flush_rgba16(surf);
+                                if (pat_val->type == BP_VAL_STREAM) {
+                                    int trc = -1;
+                                    if (!gs->smask_dict) {
+                                        trc = bp_render_tiling_pattern_fill(doc, arena, pat_val, gs->base_ctm, gs->ctm,
+                                                                            0.0, 0.0, (double)surf->w, (double)surf->h, sclip,
+                                                                            gs->fill_alpha, gs->bm, surf, num_threads);
+                                    }
+                                    if (trc != 0) {
+                                        bp_render_tiling_pattern_general(doc, arena, fc, pat_val, resources, gs->base_ctm,
+                                                                         0.0, 0.0, (double)surf->w, (double)surf->h, sclip,
+                                                                         gs->smask_dict, gs->smask_ctm, gs->fill_rgb,
+                                                                         gs->fill_alpha, gs->bm, surf, num_threads, depth);
+                                    }
+                                } else if (pat_val->type == BP_VAL_DICT) {
+                                    int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
+                                    if (ptype == 2) {
+                                        bp_val *sh_val = bp_dict_get_resolved(doc, arena, pat_val, "Shading");
+                                        bp_mat pmat = bp_mat_identity();
+                                        bp_val *mval = bp_dict_get_resolved(doc, arena, pat_val, "Matrix");
+                                        if (mval) bp_read_matrix(doc, arena, mval, &pmat);
+                                        bp_mat sh_ctm = bp_mat_mul(pmat, gs->base_ctm);
+                                        bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
+                                                          gs->smask_dict, sclip, gs->fill_alpha, gs->bm, surf, num_threads, depth);
+                                    }
+                                }
+                            }
+                            free(mrgba);
+                            free(sclip);
+                        }
+                    } else if (gs->clip_mask || gs->smask_dict) {
                         size_t npx = (size_t)surf->w * (size_t)surf->h;
                         bp_scratch_buf irbuf;
                         uint8_t *irgba = bp_scratch_calloc(npx * 4u, &irbuf);

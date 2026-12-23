@@ -5043,8 +5043,7 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
             free(decoded);
             return -1;
         }
-        bool infer_cs = info.cs_missing ||
-                        (info.cs_type != BP_CS_INDEXED && info.comps != jpx_comps);
+        bool infer_cs = info.cs_missing || (info.comps != jpx_comps);
         info.bpc = 8;
         info.comps = jpx_comps;
         if (jpx_w > 0 && jpx_h > 0) {
