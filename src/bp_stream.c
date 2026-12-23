@@ -4497,7 +4497,6 @@ static bool bp_direct8_fast_ok(const bp_norm_worker_args *w) {
     for (int c = 0; c < info->comps; c++) {
         if (info->dmin[c] != 0.0 || info->dmax[c] != 1.0) return false;
     }
-    if (w->native_w != info->img_w || w->native_h != info->img_h) return false;
     if (info->img_w <= 0 || info->img_h <= 0) return false;
     size_t rb = (size_t)info->img_w * (size_t)info->comps;
     if (w->row_bytes != rb || rb == 0) return false;
@@ -4509,17 +4508,21 @@ static void bp_render_direct8_rows(const bp_norm_worker_args *w) {
     const bp_image_info *info = w->info;
     const uint8_t *raw = w->raw;
     const size_t rb = w->row_bytes;
-    const int64_t nw = w->native_w, nh = w->native_h;
+    const int64_t nw = info->img_w, nh = info->img_h;
     const bp_mat inv = w->inv_ctm;
     const bool gray = (info->cs_type == BP_CS_GRAY);
     const int comps = info->comps;
-    const bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    const double eff_step_x = (w->native_w > 0 && w->native_w != nw)
+                              ? (w->step_x * (double)nw / (double)w->native_w) : w->step_x;
+    const double eff_step_y = (w->native_h > 0 && w->native_h != nh)
+                              ? (w->step_y * (double)nh / (double)w->native_h) : w->step_y;
+    const bool downsample = (eff_step_x > 1.5 || eff_step_y > 1.5);
     bp_surface *surf = w->surf;
     const bool fast_u8 = surf->rgba8_direct && !surf->rgba && !surf->rgba16 &&
                          !surf->premul && !surf->sbatch && w->bm == BP_BM_NORMAL;
     const bool opaque_u8 = fast_u8 && (w->alpha >= 0.9999f);
-    const double half_sx = 0.5 * w->step_x;
-    const double half_sy = 0.5 * w->step_y;
+    const double half_sx = 0.5 * eff_step_x;
+    const double half_sy = 0.5 * eff_step_y;
     const float inv255 = 1.0f / 255.0f;
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
@@ -4703,25 +4706,29 @@ static void *bp_render_normal_worker(void *arg) {
                 int cnt = 0;
                 for (int64_t iy = iy0; iy < iy1; iy += stepy) {
                     for (int64_t ix = ix0; ix < ix1; ix += stepx) {
-                        float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
-                        bp_sample_native_color(w, ix, iy, &pr, &pg, &pb, &pa);
                         float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                        if (ma <= 0.0f) { cnt++; continue; }
                         if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
                                                               w->ck_row_bytes, w->ck_info,
-                                                              w->colorkey, ix, iy)) ma = 0.0f;
+                                                              w->colorkey, ix, iy)) { cnt++; continue; }
+                        float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+                        bp_sample_native_color(w, ix, iy, &pr, &pg, &pb, &pa);
                         bp_box_add(&sr, &sg, &sb, &sa, pr, pg, pb, pa, ma);
                         cnt++;
                     }
                 }
+                if (sa <= 0.0f) continue;
                 bp_box_finish(sr, sg, sb, sa, cnt, &r, &g, &b, &a);
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
-                bp_sample_native_color(w, ix, iy, &r, &g, &b, &a);
-                a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                if (ma <= 0.0f) continue;
                 if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
                                                       w->ck_row_bytes, w->ck_info,
-                                                      w->colorkey, ix, iy)) a = 0.0f;
+                                                      w->colorkey, ix, iy)) continue;
+                bp_sample_native_color(w, ix, iy, &r, &g, &b, &a);
+                a *= ma;
             } else {
                 double fx = sx - 0.5;
                 double fy = sy - 0.5;
@@ -4730,17 +4737,19 @@ static void *bp_render_normal_worker(void *arg) {
                 float tx = (float)(fx - (double)x0);
                 float ty = (float)(fy - (double)y0);
 
-                bp_bilinear_taps taps;
-                bp_sample_native_color(w, x0,     y0,     &taps.r00, &taps.g00, &taps.b00, &taps.a00);
-                bp_sample_native_color(w, x0 + 1, y0,     &taps.r10, &taps.g10, &taps.b10, &taps.a10);
-                bp_sample_native_color(w, x0,     y0 + 1, &taps.r01, &taps.g01, &taps.b01, &taps.a01);
-                bp_sample_native_color(w, x0 + 1, y0 + 1, &taps.r11, &taps.g11, &taps.b11, &taps.a11);
+                float ma00 = 1.0f, ma10 = 1.0f, ma01 = 1.0f, ma11 = 1.0f;
                 if (w->smask && w->smask->raw) {
-                    taps.a00 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
-                    taps.a10 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
-                    taps.a01 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
-                    taps.a11 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
+                    ma00 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
+                    ma10 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
+                    ma01 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
+                    ma11 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
+                    if (ma00 + ma10 + ma01 + ma11 <= 0.0f) continue;
                 }
+                bp_bilinear_taps taps = {0};
+                if (ma00 > 0.0f) { bp_sample_native_color(w, x0,     y0,     &taps.r00, &taps.g00, &taps.b00, &taps.a00); taps.a00 *= ma00; }
+                if (ma10 > 0.0f) { bp_sample_native_color(w, x0 + 1, y0,     &taps.r10, &taps.g10, &taps.b10, &taps.a10); taps.a10 *= ma10; }
+                if (ma01 > 0.0f) { bp_sample_native_color(w, x0,     y0 + 1, &taps.r01, &taps.g01, &taps.b01, &taps.a01); taps.a01 *= ma01; }
+                if (ma11 > 0.0f) { bp_sample_native_color(w, x0 + 1, y0 + 1, &taps.r11, &taps.g11, &taps.b11, &taps.a11); taps.a11 *= ma11; }
                 if (w->colorkey) {
                     if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     taps.a00 = 0.0f;
                     if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     taps.a10 = 0.0f;
