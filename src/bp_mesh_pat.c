@@ -15,7 +15,8 @@ typedef enum bp_cs_kind {
     BP_CS_RGB  = 1,
     BP_CS_CMYK = 2,
     BP_CS_TINT = 3,
-    BP_CS_INDEXED = 4
+    BP_CS_INDEXED = 4,
+    BP_CS_CALRGB = 5
 } bp_cs_kind;
 
 typedef struct bp_cs_info {
@@ -27,6 +28,9 @@ typedef struct bp_cs_info {
     int hival;
     uint8_t *lookup;
     size_t lookup_len;
+    double cal_gamma[3];
+    double cal_mat[9];
+    double cal_wp[3];
 } bp_cs_info;
 
 static void bp_cs_destroy(bp_cs_info *cs) {
@@ -105,6 +109,73 @@ static bool bp_cs_parse_basic(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
     return false;
 }
 
+static bool bp_parse_calrgb_dict(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
+                                 double gamma_out[3], double mat_out[9], double wp_out[3]) {
+    gamma_out[0] = gamma_out[1] = gamma_out[2] = 1.0;
+    mat_out[0] = 1.0; mat_out[1] = 0.0; mat_out[2] = 0.0;
+    mat_out[3] = 0.0; mat_out[4] = 1.0; mat_out[5] = 0.0;
+    mat_out[6] = 0.0; mat_out[7] = 0.0; mat_out[8] = 1.0;
+    wp_out[0] = 0.9505; wp_out[1] = 1.0; wp_out[2] = 1.0890;
+    if (!cs_val || cs_val->type != BP_VAL_ARRAY || cs_val->u.arr.len < 2) return false;
+    bp_val *d = bp_resolve(doc, arena, cs_val->u.arr.items[1]);
+    if (!d || d->type != BP_VAL_DICT) return false;
+    bp_val *gv = bp_dict_get_resolved(doc, arena, d, "Gamma");
+    if (gv && gv->type == BP_VAL_ARRAY && gv->u.arr.len >= 3) {
+        for (int i = 0; i < 3; i++) {
+            double v = bp_val_num(bp_resolve(doc, arena, gv->u.arr.items[i]), 1.0);
+            if (v > 0.0 && isfinite(v)) gamma_out[i] = v;
+        }
+    }
+    bp_val *mv = bp_dict_get_resolved(doc, arena, d, "Matrix");
+    if (mv && mv->type == BP_VAL_ARRAY && mv->u.arr.len >= 9) {
+        for (int i = 0; i < 9; i++) {
+            double v = bp_val_num(bp_resolve(doc, arena, mv->u.arr.items[i]), mat_out[i]);
+            if (isfinite(v)) mat_out[i] = v;
+        }
+    }
+    bp_val *wv = bp_dict_get_resolved(doc, arena, d, "WhitePoint");
+    if (wv && wv->type == BP_VAL_ARRAY && wv->u.arr.len >= 3) {
+        for (int i = 0; i < 3; i++) {
+            double v = bp_val_num(bp_resolve(doc, arena, wv->u.arr.items[i]), wp_out[i]);
+            if (v > 1e-6 && isfinite(v)) wp_out[i] = v;
+        }
+    }
+    return true;
+}
+
+static inline float bp_linear_to_srgb(double v) {
+    if (v <= 0.0) return 0.0f;
+    if (v >= 1.0) return 1.0f;
+    if (v <= 0.0031308) return (float)(12.92 * v);
+    return (float)(1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+static inline void bp_calrgb_to_rgb(const bp_cs_info *cs, const double *c,
+                                    float *r, float *g, float *b) {
+    double a = c[0] < 0.0 ? 0.0 : (c[0] > 1.0 ? 1.0 : c[0]);
+    double bb = c[1] < 0.0 ? 0.0 : (c[1] > 1.0 ? 1.0 : c[1]);
+    double cc = c[2] < 0.0 ? 0.0 : (c[2] > 1.0 ? 1.0 : c[2]);
+    double ag = (cs->cal_gamma[0] == 1.0) ? a : pow(a, cs->cal_gamma[0]);
+    double bg = (cs->cal_gamma[1] == 1.0) ? bb : pow(bb, cs->cal_gamma[1]);
+    double cg = (cs->cal_gamma[2] == 1.0) ? cc : pow(cc, cs->cal_gamma[2]);
+    const double *m = cs->cal_mat;
+    double X = m[0] * ag + m[3] * bg + m[6] * cg;
+    double Y = m[1] * ag + m[4] * bg + m[7] * cg;
+    double Z = m[2] * ag + m[5] * bg + m[8] * cg;
+    /* Adapt whitepoint to D65 if needed */
+    if (cs->cal_wp[0] > 1e-6 && cs->cal_wp[1] > 1e-6 && cs->cal_wp[2] > 1e-6) {
+        X *= 0.9505 / cs->cal_wp[0];
+        Y *= 1.0000 / cs->cal_wp[1];
+        Z *= 1.0890 / cs->cal_wp[2];
+    }
+    double rl =  3.2406 * X - 1.5372 * Y - 0.4986 * Z;
+    double gl = -0.9689 * X + 1.8758 * Y + 0.0415 * Z;
+    double bl =  0.0557 * X - 0.2040 * Y + 1.0570 * Z;
+    *r = bp_linear_to_srgb(rl);
+    *g = bp_linear_to_srgb(gl);
+    *b = bp_linear_to_srgb(bl);
+}
+
 static bool bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info *out) {
     memset(out, 0, sizeof(*out));
     cs_val = bp_resolve(doc, arena, cs_val);
@@ -112,6 +183,17 @@ static bool bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
         out->kind = BP_CS_RGB;
         out->n_comps = 3;
         return false;
+    }
+
+    if (cs_val->type == BP_VAL_ARRAY && cs_val->u.arr.len >= 2) {
+        bp_val *t0 = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
+        if (t0 && t0->type == BP_VAL_NAME && strcmp(t0->u.str.s, "CalRGB") == 0) {
+            if (bp_parse_calrgb_dict(doc, arena, cs_val, out->cal_gamma, out->cal_mat, out->cal_wp)) {
+                out->kind = BP_CS_CALRGB;
+                out->n_comps = 3;
+                return true;
+            }
+        }
     }
 
     if (bp_cs_parse_basic(doc, arena, cs_val, &out->kind, &out->n_comps, 0)) {
@@ -134,10 +216,21 @@ static bool bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
                     }
                     n_in = names->u.arr.len;
                 }
-                bp_val *alt = cs_val->u.arr.items[2];
+                bp_val *alt = bp_resolve(doc, arena, cs_val->u.arr.items[2]);
                 bp_val *tint = cs_val->u.arr.items[3];
-                if (!bp_cs_parse_basic(doc, arena, alt, &out->alt_kind, &out->alt_comps, 0) ||
-                    out->alt_comps <= 0 || out->alt_comps > BP_MAX_CS_COMPS) {
+                bool alt_calrgb = false;
+                if (alt && alt->type == BP_VAL_ARRAY && alt->u.arr.len >= 2) {
+                    bp_val *at = bp_resolve(doc, arena, alt->u.arr.items[0]);
+                    if (at && at->type == BP_VAL_NAME && strcmp(at->u.str.s, "CalRGB") == 0 &&
+                        bp_parse_calrgb_dict(doc, arena, alt, out->cal_gamma, out->cal_mat, out->cal_wp)) {
+                        out->alt_kind = BP_CS_CALRGB;
+                        out->alt_comps = 3;
+                        alt_calrgb = true;
+                    }
+                }
+                if (!alt_calrgb &&
+                    (!bp_cs_parse_basic(doc, arena, alt, &out->alt_kind, &out->alt_comps, 0) ||
+                     out->alt_comps <= 0 || out->alt_comps > BP_MAX_CS_COMPS)) {
                     out->alt_kind = BP_CS_RGB;
                     out->alt_comps = 3;
                 }
@@ -206,6 +299,10 @@ static inline void bp_basic_to_rgb(bp_cs_kind kind, const double *c,
 
 static inline void bp_cs_to_rgb(const bp_cs_info *cs, const double *c,
                                 float *r, float *g, float *b) {
+    if (cs->kind == BP_CS_CALRGB) {
+        bp_calrgb_to_rgb(cs, c, r, g, b);
+        return;
+    }
     if (cs->kind == BP_CS_TINT && cs->tint_fn) {
         double alt[BP_MAX_CS_COMPS] = {0};
         int n_in = cs->n_comps;
@@ -215,7 +312,11 @@ static inline void bp_cs_to_rgb(const bp_cs_info *cs, const double *c,
         if (n_alt < 1) n_alt = 1;
         if (n_alt > BP_MAX_CS_COMPS) n_alt = BP_MAX_CS_COMPS;
         bp_func_eval(cs->tint_fn, c, n_in, alt, n_alt);
-        bp_basic_to_rgb(cs->alt_kind, alt, r, g, b);
+        if (cs->alt_kind == BP_CS_CALRGB) {
+            bp_calrgb_to_rgb(cs, alt, r, g, b);
+        } else {
+            bp_basic_to_rgb(cs->alt_kind, alt, r, g, b);
+        }
         return;
     }
     if (cs->kind == BP_CS_INDEXED && cs->lookup) {

@@ -4784,13 +4784,22 @@ static bool bp_oc_dict_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
     bp_val *pol_raw = bp_dict_get(dict, "P");
     if (ocgs_raw || pol_raw) {
         bp_val *ocgs = bp_resolve(doc, arena, ocgs_raw);
-        if (!ocgs || ocgs->type != BP_VAL_ARRAY || ocgs->u.arr.len <= 0) return true;
+        if (!ocgs) return true;
         bp_val *polv = bp_resolve(doc, arena, pol_raw);
         const char *pol = (polv && polv->type == BP_VAL_NAME) ? polv->u.str.s : "AnyOn";
-        int n = ocgs->u.arr.len;
+        int n = 0;
         int on = 0;
-        for (int i = 0; i < n; i++) {
-            if (bp_oc_val_on(doc, arena, defaults, ocgs->u.arr.items[i], depth + 1)) on++;
+        if (ocgs->type == BP_VAL_ARRAY) {
+            n = ocgs->u.arr.len;
+            if (n <= 0) return true;
+            for (int i = 0; i < n; i++) {
+                if (bp_oc_val_on(doc, arena, defaults, ocgs->u.arr.items[i], depth + 1)) on++;
+            }
+        } else if (ocgs->type == BP_VAL_DICT) {
+            n = 1;
+            on = bp_oc_val_on(doc, arena, defaults, ocgs_raw, depth + 1) ? 1 : 0;
+        } else {
+            return true;
         }
         if (strcmp(pol, "AllOn") == 0) return on == n;
         if (strcmp(pol, "AnyOff") == 0) return on < n;

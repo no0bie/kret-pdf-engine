@@ -1051,13 +1051,9 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
             int jh = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0);
             int comps = 0;
             int ow = jw, oh = jh;
-            uint8_t *out;
-            if (jpx_target_max > 0) {
-                out = bp_jpx_decode_target(cur, cur_len, jw, jh, jpx_target_max,
-                                           &ow, &oh, &comps);
-            } else {
-                out = bp_jpx_decode(cur, cur_len, jw, jh, &comps);
-            }
+            int target_lim = jpx_target_max > 0 ? jpx_target_max : (jw > jh ? jw : jh);
+            uint8_t *out = bp_jpx_decode_target(cur, cur_len, jw, jh, target_lim,
+                                                &ow, &oh, &comps);
             free(cur);
             if (!out) return NULL;
             if (jw <= 0 || jh <= 0 || ow <= 0 || oh <= 0 || comps <= 0 || comps > 16 ||

@@ -987,7 +987,18 @@ static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int dep
             (pos + 6 >= doc->data_len || is_pdf_sep(doc->data[pos + 6]))) {
             return alloc_val(arena, BP_VAL_NULL);
         }
-        bp_val *parsed = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, depth, obj_num);
+        bp_val *parsed = NULL;
+        /* Tolerate single-byte corrupted dict opener like "E< /Key ... >>" */
+        if (pos + 2 < doc->data_len && doc->data[pos] != '<' && doc->data[pos + 1] == '<') {
+            size_t probe = pos + 2;
+            skip_ws_comments(doc->data, doc->data_len, &probe);
+            if (probe < doc->data_len && doc->data[probe] == '/') {
+                parsed = parse_dict_and_stream(doc, arena, doc->data, doc->data_len, &pos, depth, obj_num);
+            }
+        }
+        if (!parsed) {
+            parsed = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, depth, obj_num);
+        }
         if (parsed && doc->encrypted && obj_num != doc->encrypt_obj_num) {
             if (parsed->type == BP_VAL_STREAM) {
                 parsed->u.stream.gen_num = (int)ogen;
@@ -2677,44 +2688,71 @@ static bp_doc *open_common(bp_doc *doc, const char *password, char *err_buf, siz
         bp_close(doc);
         return NULL;
     }
-    if (doc->encrypt_obj_num != 0) {
-        if (!bp_crypt_load_setup(doc, &doc->meta_arena, password, err_buf, err_cap)) {
+
+    bool xref_recovered = false;
+    bp_val *catalog = NULL;
+    bp_val *pages_root = NULL;
+    for (;;) {
+        if (doc->encrypt_obj_num != 0 && !doc->encrypted) {
+            if (!bp_crypt_load_setup(doc, &doc->meta_arena, password, err_buf, err_cap)) {
+                if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                    xref_recovered = true;
+                    continue;
+                }
+                bp_close(doc);
+                return NULL;
+            }
+        }
+        if (doc->root_obj_num <= 0) {
+            if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                xref_recovered = true;
+                continue;
+            }
+            set_err(err_buf, err_cap, "Missing /Root catalog reference");
             bp_close(doc);
             return NULL;
         }
-    }
-    if (doc->root_obj_num <= 0) {
-        set_err(err_buf, err_cap, "Missing /Root catalog reference");
-        bp_close(doc);
-        return NULL;
-    }
 
-    bp_val *catalog = bp_load_obj(doc, &doc->meta_arena, doc->root_obj_num);
-    if (!catalog || catalog->type != BP_VAL_DICT) {
-        set_err(err_buf, err_cap, "Invalid /Root catalog object");
-        bp_close(doc);
-        return NULL;
-    }
+        catalog = bp_load_obj(doc, &doc->meta_arena, doc->root_obj_num);
+        if (!catalog || catalog->type != BP_VAL_DICT) {
+            if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                xref_recovered = true;
+                continue;
+            }
+            set_err(err_buf, err_cap, "Invalid /Root catalog object");
+            bp_close(doc);
+            return NULL;
+        }
 
-    bp_val *pages_ref = bp_dict_get(catalog, "Pages");
-    if (!pages_ref || pages_ref->type != BP_VAL_REF) {
-        set_err(err_buf, err_cap, "Missing /Pages reference in catalog");
-        bp_close(doc);
-        return NULL;
-    }
-    doc->pages_root_obj_num = pages_ref->u.ref.num;
+        bp_val *pages_ref = bp_dict_get(catalog, "Pages");
+        if (!pages_ref || pages_ref->type != BP_VAL_REF) {
+            if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                xref_recovered = true;
+                continue;
+            }
+            set_err(err_buf, err_cap, "Missing /Pages reference in catalog");
+            bp_close(doc);
+            return NULL;
+        }
+        doc->pages_root_obj_num = pages_ref->u.ref.num;
 
-    bp_val *outlines_ref = bp_dict_get(catalog, "Outlines");
-    if (outlines_ref && outlines_ref->type == BP_VAL_REF) {
-        doc->outlines_obj_num = outlines_ref->u.ref.num;
-    }
+        bp_val *outlines_ref = bp_dict_get(catalog, "Outlines");
+        if (outlines_ref && outlines_ref->type == BP_VAL_REF) {
+            doc->outlines_obj_num = outlines_ref->u.ref.num;
+        }
 
-    /* Read /Count from /Pages root ONLY - O(1), no page tree traversal! */
-    bp_val *pages_root = bp_load_obj(doc, &doc->meta_arena, doc->pages_root_obj_num);
-    if (!pages_root || pages_root->type != BP_VAL_DICT) {
-        set_err(err_buf, err_cap, "Invalid /Pages root object");
-        bp_close(doc);
-        return NULL;
+        /* Read /Count from /Pages root ONLY - O(1), no page tree traversal! */
+        pages_root = bp_load_obj(doc, &doc->meta_arena, doc->pages_root_obj_num);
+        if (!pages_root || pages_root->type != BP_VAL_DICT) {
+            if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                xref_recovered = true;
+                continue;
+            }
+            set_err(err_buf, err_cap, "Invalid /Pages root object");
+            bp_close(doc);
+            return NULL;
+        }
+        break;
     }
 
     int64_t cnt = bp_val_int(bp_dict_get_resolved(doc, &doc->meta_arena, pages_root, "Count"), -1);
