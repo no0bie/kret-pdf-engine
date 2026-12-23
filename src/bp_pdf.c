@@ -5521,6 +5521,28 @@ static inline void pt_kid_cache_set(uint32_t *c, int kobj, uint32_t v) {
     __atomic_store_n(&c[kobj], v, __ATOMIC_RELAXED);
 }
 
+static void bp_intersect_crop_box(bp_page_resolved *out) {
+    if (!out || !out->has_crop_box) return;
+    double mx0 = out->media_box[0], my0 = out->media_box[1];
+    double mx1 = out->media_box[2], my1 = out->media_box[3];
+    if (mx0 > mx1) { double t = mx0; mx0 = mx1; mx1 = t; }
+    if (my0 > my1) { double t = my0; my0 = my1; my1 = t; }
+    double cx0 = out->crop_box[0], cy0 = out->crop_box[1];
+    double cx1 = out->crop_box[2], cy1 = out->crop_box[3];
+    if (cx0 > cx1) { double t = cx0; cx0 = cx1; cx1 = t; }
+    if (cy0 > cy1) { double t = cy0; cy0 = cy1; cy1 = t; }
+    if (cx0 < mx0) cx0 = mx0;
+    if (cy0 < my0) cy0 = my0;
+    if (cx1 > mx1) cx1 = mx1;
+    if (cy1 > my1) cy1 = my1;
+    if (cx1 <= cx0 || cy1 <= cy0) {
+        out->has_crop_box = false;
+    } else {
+        out->crop_box[0] = cx0; out->crop_box[1] = cy0;
+        out->crop_box[2] = cx1; out->crop_box[3] = cy1;
+    }
+}
+
 static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     if (page_idx < 0 || page_idx >= doc->tree_idx.count) return -1;
     int page_obj = doc->tree_idx.page_objs[page_idx];
@@ -5542,9 +5564,10 @@ static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, b
         }
     }
 
-    /* CropBox */
+    /* CropBox (ISO 32000-1 14.11.2.1: clipped to MediaBox) */
     if (bp_read_rect(doc, arena, bp_dict_get(pdict, "CropBox"), out->crop_box)) {
         out->has_crop_box = true;
+        bp_intersect_crop_box(out);
     } else {
         out->has_crop_box = false;
     }
@@ -5633,6 +5656,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
                 out->media_box[2] = 612.0; out->media_box[3] = 792.0;
             }
             out->has_crop_box = bp_read_rect(doc, arena, bp_dict_get(node, "CropBox"), out->crop_box);
+            bp_intersect_crop_box(out);
             out->user_unit = bp_val_num(bp_dict_get_resolved(doc, arena, node, "UserUnit"), 1.0);
             out->rotate = ((inh_rot % 360) + 360) % 360;
             return 0;
@@ -5692,6 +5716,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
                         memcpy(out->media_box, inh_mb, sizeof(inh_mb));
                     }
                     out->has_crop_box = bp_read_rect(doc, arena, bp_dict_get(kdict, "CropBox"), out->crop_box);
+                    bp_intersect_crop_box(out);
                     out->user_unit = bp_val_num(bp_dict_get_resolved(doc, arena, kdict, "UserUnit"), 1.0);
                     bp_val *prv = bp_dict_get_resolved(doc, arena, kdict, "Rotate");
                     int rot = prv ? (int)bp_val_int(prv, 0) : inh_rot;

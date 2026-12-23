@@ -1092,7 +1092,8 @@ typedef enum bp_cs_type {
     BP_CS_RGB,
     BP_CS_CMYK,
     BP_CS_LAB,
-    BP_CS_INDEXED
+    BP_CS_INDEXED,
+    BP_CS_CALRGB
 } bp_cs_type;
 
 typedef struct bp_image_info {
@@ -1107,6 +1108,10 @@ typedef struct bp_image_info {
     uint8_t palette[256 * 3];
     double dmin[4];
     double dmax[4];
+    double lab_range[4];
+    double cal_gamma[3];
+    double cal_mat[9];
+    double cal_wp[3];
     bool is_default_decode;
     bool cs_missing;
     bool is_icc;       /* ColorSpace is ICCBased; cs_type is the /Alternate or N fallback */
@@ -1455,8 +1460,8 @@ static void bp_image_set_decode(bp_doc *doc, bp_arena *arena, const bp_val *dict
             info->dmax[c] = (double)((1u << info->bpc) - 1u);
         } else if (info->cs_type == BP_CS_LAB && !info->is_icc) {
             info->dmin[0] = 0.0; info->dmax[0] = 100.0;
-            info->dmin[1] = -128.0; info->dmax[1] = 127.0;
-            info->dmin[2] = -128.0; info->dmax[2] = 127.0;
+            info->dmin[1] = info->lab_range[0]; info->dmax[1] = info->lab_range[1];
+            info->dmin[2] = info->lab_range[2]; info->dmax[2] = info->lab_range[3];
         }
     }
     info->is_default_decode = true;
@@ -1530,6 +1535,8 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
         return false;
     }
 
+    info->lab_range[0] = -100.0; info->lab_range[1] = 100.0;
+    info->lab_range[2] = -100.0; info->lab_range[3] = 100.0;
     if (info->is_mask) {
         info->cs_type = BP_CS_GRAY;
         info->comps = 1;
@@ -1553,7 +1560,49 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
                 }
             } else {
                 bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
-                if (bp_name_eq(head, "ICCBased", NULL) && cs->u.arr.len >= 2) {
+                if (bp_name_eq(head, "Lab", NULL) && cs->u.arr.len >= 2) {
+                    bp_val *ld = bp_resolve(doc, arena, cs->u.arr.items[1]);
+                    if (ld && ld->type == BP_VAL_DICT) {
+                        bp_val *rv = bp_dict_get_resolved(doc, arena, ld, "Range");
+                        if (rv && rv->type == BP_VAL_ARRAY && rv->u.arr.len >= 4) {
+                            for (int i = 0; i < 4; i++) {
+                                info->lab_range[i] = bp_val_num(bp_resolve(doc, arena, rv->u.arr.items[i]), info->lab_range[i]);
+                            }
+                        }
+                    }
+                } else if (bp_name_eq(head, "CalRGB", NULL) && cs->u.arr.len >= 2) {
+                    bp_val *cd = bp_resolve(doc, arena, cs->u.arr.items[1]);
+                    if (cd && cd->type == BP_VAL_DICT) {
+                        info->cal_gamma[0] = info->cal_gamma[1] = info->cal_gamma[2] = 1.0;
+                        info->cal_mat[0] = 1.0; info->cal_mat[1] = 0.0; info->cal_mat[2] = 0.0;
+                        info->cal_mat[3] = 0.0; info->cal_mat[4] = 1.0; info->cal_mat[5] = 0.0;
+                        info->cal_mat[6] = 0.0; info->cal_mat[7] = 0.0; info->cal_mat[8] = 1.0;
+                        info->cal_wp[0] = 0.9505; info->cal_wp[1] = 1.0; info->cal_wp[2] = 1.0890;
+                        bp_val *gv = bp_dict_get_resolved(doc, arena, cd, "Gamma");
+                        if (gv && gv->type == BP_VAL_ARRAY && gv->u.arr.len >= 3) {
+                            for (int i = 0; i < 3; i++) {
+                                double v = bp_val_num(bp_resolve(doc, arena, gv->u.arr.items[i]), 1.0);
+                                if (v > 0.0 && isfinite(v)) info->cal_gamma[i] = v;
+                            }
+                        }
+                        bp_val *mv = bp_dict_get_resolved(doc, arena, cd, "Matrix");
+                        if (mv && mv->type == BP_VAL_ARRAY && mv->u.arr.len >= 9) {
+                            for (int i = 0; i < 9; i++) {
+                                double v = bp_val_num(bp_resolve(doc, arena, mv->u.arr.items[i]), info->cal_mat[i]);
+                                if (isfinite(v)) info->cal_mat[i] = v;
+                            }
+                        }
+                        bp_val *wv = bp_dict_get_resolved(doc, arena, cd, "WhitePoint");
+                        if (wv && wv->type == BP_VAL_ARRAY && wv->u.arr.len >= 3) {
+                            for (int i = 0; i < 3; i++) {
+                                double v = bp_val_num(bp_resolve(doc, arena, wv->u.arr.items[i]), info->cal_wp[i]);
+                                if (v > 1e-6 && isfinite(v)) info->cal_wp[i] = v;
+                            }
+                        }
+                        info->cs_type = BP_CS_CALRGB;
+                        info->comps = 3;
+                    }
+                } else if (bp_name_eq(head, "ICCBased", NULL) && cs->u.arr.len >= 2) {
                     bp_val *icc_v = bp_resolve(doc, arena, cs->u.arr.items[1]);
                     if (icc_v && icc_v->type == BP_VAL_STREAM) {
                         info->is_icc = true;
@@ -3961,6 +4010,28 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
         case BP_CS_LAB:
             bp_lab_to_rgb((float)vals[0], (float)vals[1], (float)vals[2], out_r, out_g, out_b);
             break;
+        case BP_CS_CALRGB: {
+            double ca = vals[0] < 0.0 ? 0.0 : (vals[0] > 1.0 ? 1.0 : vals[0]);
+            double cb = vals[1] < 0.0 ? 0.0 : (vals[1] > 1.0 ? 1.0 : vals[1]);
+            double cc = vals[2] < 0.0 ? 0.0 : (vals[2] > 1.0 ? 1.0 : vals[2]);
+            double ag = (info->cal_gamma[0] == 1.0) ? ca : pow(ca, info->cal_gamma[0]);
+            double bg = (info->cal_gamma[1] == 1.0) ? cb : pow(cb, info->cal_gamma[1]);
+            double cg = (info->cal_gamma[2] == 1.0) ? cc : pow(cc, info->cal_gamma[2]);
+            const double *m = info->cal_mat;
+            double X = m[0] * ag + m[3] * bg + m[6] * cg;
+            double Y = m[1] * ag + m[4] * bg + m[7] * cg;
+            double Z = m[2] * ag + m[5] * bg + m[8] * cg;
+            X *= 0.9505 / info->cal_wp[0];
+            Y *= 1.0000 / info->cal_wp[1];
+            Z *= 1.0890 / info->cal_wp[2];
+            double rl =  3.2406 * X - 1.5372 * Y - 0.4986 * Z;
+            double gl = -0.9689 * X + 1.8758 * Y + 0.0415 * Z;
+            double bl =  0.0557 * X - 0.2040 * Y + 1.0570 * Z;
+            *out_r = bp_clampf(rl <= 0.0031308 ? (float)(12.92 * rl) : (float)(1.055 * pow(rl > 0 ? rl : 0, 1.0 / 2.4) - 0.055), 0.0f, 1.0f);
+            *out_g = bp_clampf(gl <= 0.0031308 ? (float)(12.92 * gl) : (float)(1.055 * pow(gl > 0 ? gl : 0, 1.0 / 2.4) - 0.055), 0.0f, 1.0f);
+            *out_b = bp_clampf(bl <= 0.0031308 ? (float)(12.92 * bl) : (float)(1.055 * pow(bl > 0 ? bl : 0, 1.0 / 2.4) - 0.055), 0.0f, 1.0f);
+            break;
+        }
         case BP_CS_INDEXED: {
             int idx = (int)floor(vals[0] + 0.5);
             if (idx < 0) idx = 0;
@@ -4976,7 +5047,7 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
 
     if (!doc->encrypted &&
         (info.is_flate || info.is_raw) && info.bpc == 8 && !has_smask && !has_colorkey &&
-        !info.is_mask && !info.is_tint_cs && info.cs_type != BP_CS_LAB && pred_ok &&
+        !info.is_mask && !info.is_tint_cs && info.cs_type != BP_CS_LAB && info.cs_type != BP_CS_CALRGB && pred_ok &&
         !img_stm->u.stream.mem_data &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
         bp_icc_transform *gicc = NULL;
