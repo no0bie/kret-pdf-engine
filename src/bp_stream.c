@@ -4052,6 +4052,50 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
     return true;
 }
 
+static inline float bp_smask_alpha_uv(const bp_image_mask *mask,
+                                      double u, double v,
+                                      double mstep_x, double mstep_y) {
+    if (!mask || !mask->raw || !mask->info.img_w || !mask->info.img_h) return 1.0f;
+    int64_t mw = mask->info.img_w;
+    int64_t mh = mask->info.img_h;
+    double sx = u * (double)mw;
+    double sy = (1.0 - v) * (double)mh;
+    if (mstep_x > 1.5 || mstep_y > 1.5) {
+        int64_t x0 = (int64_t)floor(sx - 0.5 * mstep_x);
+        int64_t x1 = (int64_t)ceil(sx + 0.5 * mstep_x);
+        int64_t y0 = (int64_t)floor(sy - 0.5 * mstep_y);
+        int64_t y1 = (int64_t)ceil(sy + 0.5 * mstep_y);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > mw) x1 = mw;
+        if (y1 > mh) y1 = mh;
+        if (x0 >= x1) x1 = (x0 + 1 <= mw) ? x0 + 1 : x0;
+        if (y0 >= y1) y1 = (y0 + 1 <= mh) ? y0 + 1 : y0;
+        int64_t stx = (x1 - x0 > 8) ? (x1 - x0) / 8 : 1;
+        int64_t sty = (y1 - y0 > 8) ? (y1 - y0) / 8 : 1;
+        float sum = 0.0f;
+        int cnt = 0;
+        for (int64_t my = y0; my < y1; my += sty) {
+            for (int64_t mx = x0; mx < x1; mx += stx) {
+                float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+                bp_sample_decoded_pixel(mask->raw, mask->raw_len, mask->row_bytes,
+                                        &mask->info, mx, my, &r, &g, &b, &a);
+                sum += bp_clampf(mask->stencil ? a : r, 0.0f, 1.0f);
+                cnt++;
+            }
+        }
+        return cnt > 0 ? (sum / (float)cnt) : 0.0f;
+    }
+    int64_t mx = (int64_t)floor(sx);
+    int64_t my = (int64_t)floor(sy);
+    if (mx < 0) mx = 0; else if (mx >= mw) mx = mw - 1;
+    if (my < 0) my = 0; else if (my >= mh) my = mh - 1;
+    float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+    bp_sample_decoded_pixel(mask->raw, mask->raw_len, mask->row_bytes,
+                            &mask->info, mx, my, &r, &g, &b, &a);
+    return bp_clampf(mask->stencil ? a : r, 0.0f, 1.0f);
+}
+
 static inline float bp_smask_alpha(const bp_image_mask *mask,
                                    int64_t main_w, int64_t main_h,
                                    int64_t ix, int64_t iy) {
@@ -4705,6 +4749,11 @@ static void *bp_render_normal_worker(void *arg) {
     bp_mat inv = w->inv_ctm;
     bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED);
     bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    bool highres_mask = (w->smask && w->smask->raw &&
+                         ((w->smask->info.img_w > w->native_w * 2 && w->smask->info.img_w >= 64) ||
+                          (w->smask->info.img_h > w->native_h * 2 && w->smask->info.img_h >= 64)));
+    double mstep_x = highres_mask ? (w->step_x * (double)w->smask->info.img_w / (double)w->native_w) : 0.0;
+    double mstep_y = highres_mask ? (w->step_y * (double)w->smask->info.img_h / (double)w->native_h) : 0.0;
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
         double py = (double)dy + 0.5;
@@ -4758,7 +4807,9 @@ static void *bp_render_normal_worker(void *arg) {
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
-                float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                float ma = highres_mask
+                    ? bp_smask_alpha_uv(w->smask, u, v, mstep_x, mstep_y)
+                    : bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
                 if (ma <= 0.0f) continue;
                 if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
                                                       w->ck_row_bytes, w->ck_info,
@@ -4774,7 +4825,11 @@ static void *bp_render_normal_worker(void *arg) {
                 float ty = (float)(fy - (double)y0);
 
                 float ma00 = 1.0f, ma10 = 1.0f, ma01 = 1.0f, ma11 = 1.0f;
-                if (w->smask && w->smask->raw) {
+                float hr_ma = 1.0f;
+                if (highres_mask) {
+                    hr_ma = bp_smask_alpha_uv(w->smask, u, v, mstep_x, mstep_y);
+                    if (hr_ma <= 0.0f) continue;
+                } else if (w->smask && w->smask->raw) {
                     ma00 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
                     ma10 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
                     ma01 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
@@ -4782,10 +4837,10 @@ static void *bp_render_normal_worker(void *arg) {
                     if (ma00 + ma10 + ma01 + ma11 <= 0.0f) continue;
                 }
                 bp_bilinear_taps taps = {0};
-                if (ma00 > 0.0f) { bp_sample_native_color(w, x0,     y0,     &taps.r00, &taps.g00, &taps.b00, &taps.a00); taps.a00 *= ma00; }
-                if (ma10 > 0.0f) { bp_sample_native_color(w, x0 + 1, y0,     &taps.r10, &taps.g10, &taps.b10, &taps.a10); taps.a10 *= ma10; }
-                if (ma01 > 0.0f) { bp_sample_native_color(w, x0,     y0 + 1, &taps.r01, &taps.g01, &taps.b01, &taps.a01); taps.a01 *= ma01; }
-                if (ma11 > 0.0f) { bp_sample_native_color(w, x0 + 1, y0 + 1, &taps.r11, &taps.g11, &taps.b11, &taps.a11); taps.a11 *= ma11; }
+                if (ma00 > 0.0f) { bp_sample_native_color(w, x0,     y0,     &taps.r00, &taps.g00, &taps.b00, &taps.a00); taps.a00 *= ma00 * hr_ma; }
+                if (ma10 > 0.0f) { bp_sample_native_color(w, x0 + 1, y0,     &taps.r10, &taps.g10, &taps.b10, &taps.a10); taps.a10 *= ma10 * hr_ma; }
+                if (ma01 > 0.0f) { bp_sample_native_color(w, x0,     y0 + 1, &taps.r01, &taps.g01, &taps.b01, &taps.a01); taps.a01 *= ma01 * hr_ma; }
+                if (ma11 > 0.0f) { bp_sample_native_color(w, x0 + 1, y0 + 1, &taps.r11, &taps.g11, &taps.b11, &taps.a11); taps.a11 *= ma11 * hr_ma; }
                 if (w->colorkey) {
                     if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     taps.a00 = 0.0f;
                     if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     taps.a10 = 0.0f;

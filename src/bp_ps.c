@@ -6388,6 +6388,10 @@ bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val) {
     return fn;
 }
 
+int bp_func_inputs(const bp_ps_func *fn) {
+    return fn ? fn->n_in : 0;
+}
+
 void bp_func_free(bp_ps_func *fn) {
     if (!fn) return;
     free(fn->domain);

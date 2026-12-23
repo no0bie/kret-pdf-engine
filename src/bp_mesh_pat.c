@@ -391,12 +391,19 @@ static bool bp_sh_func_init(bp_doc *doc, bp_arena *arena, bp_val *fn_val, bp_sh_
             bp_val *item = bp_resolve(doc, arena, fn_val->u.arr.items[i]);
             if (!item) { bp_sh_func_destroy(out); return false; }
             out->arr[i] = bp_func_compile(doc, arena, item);
-            if (!out->arr[i]) { bp_sh_func_destroy(out); return false; }
+            if (!out->arr[i] || bp_func_inputs(out->arr[i]) != 1) {
+                bp_sh_func_destroy(out);
+                return false;
+            }
         }
         return true;
     }
     out->single = bp_func_compile(doc, arena, fn_val);
-    return out->single != NULL;
+    if (!out->single || bp_func_inputs(out->single) != 1) {
+        bp_sh_func_destroy(out);
+        return false;
+    }
+    return true;
 }
 
 static inline void bp_sh_func_eval(const bp_sh_func_set *fs, double t,

@@ -723,6 +723,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
 /* bp_ps.c */
 typedef struct bp_ps_func bp_ps_func;
 bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val);
+int bp_func_inputs(const bp_ps_func *fn);
 void bp_func_free(bp_ps_func *fn);
 void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out, int n_out);
 int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,

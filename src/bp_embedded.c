@@ -423,6 +423,18 @@ bp_embedded *bp_embedded_open(const uint8_t *data, size_t len) {
         if (cm->encoding == FT_ENCODING_MS_SYMBOL && !f->symbol_cmap) f->symbol_cmap = cm;
         if (cm->encoding == FT_ENCODING_ADOBE_CUSTOM && !f->custom_cmap) f->custom_cmap = cm;
     }
+    if (!f->custom_cmap) {
+        for (FT_Int i = 0; i < f->face->num_charmaps; i++) {
+            FT_CharMap cm = f->face->charmaps[i];
+            if (cm && cm->encoding == FT_ENCODING_APPLE_ROMAN) {
+                f->custom_cmap = cm;
+                break;
+            }
+        }
+    }
+    if (!f->face->charmap && f->face->num_charmaps > 0) {
+        FT_Set_Charmap(f->face, f->face->charmaps[0]);
+    }
     if (!emb_init_cid(f)) {
         /* CID-keyed face whose table could not be allocated: refuse the face
          * rather than silently drawing glyph indices for CIDs. */
