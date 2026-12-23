@@ -430,7 +430,7 @@ static void font_load_face(bp_doc *doc, bp_arena *arena, bp_pdf_font *f) {
     }
 }
 
-bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool render) {
+static bp_pdf_font *pdf_font_get_impl(bp_doc *doc, bp_arena *arena, bp_val *dict, bool render, bool allow_plain_helv) {
     if (!dict || dict->type != BP_VAL_DICT) return NULL;
     /* The 128-entry walk bound stays: genuinely distinct fonts past it still
      * fall through to the generic path, while copies of an already cached
@@ -468,6 +468,12 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     bool cid = desc && desc->type == BP_VAL_ARRAY && desc->u.arr.len > 0;
     bp_val *font = cid ? bp_resolve(doc, arena, desc->u.arr.items[0]) : dict;
     if (!font || font->type != BP_VAL_DICT) return NULL;
+    /* Keep the fast stbtt bitmap path for plain filled /Helvetica labels;
+     * stroked/clipped/pattern text calls bp_pdf_font_get_outline() instead. */
+    if (render && !allow_plain_helv && !cid && !bp_dict_get(dict, "Widths") &&
+        !bp_dict_get(dict, "Encoding") && !bp_dict_get(dict, "FontDescriptor") &&
+        !bp_dict_get(dict, "ToUnicode") && named(bp_dict_get(dict, "BaseFont"), "Helvetica"))
+        return NULL;
     if (key_match) {
         if (render) font_load_face(doc, arena, key_match);
         return key_match;
@@ -547,6 +553,14 @@ bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool re
     }
     if (render) font_load_face(doc, arena, f);
     return f;
+}
+
+bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool render) {
+    return pdf_font_get_impl(doc, arena, dict, render, false);
+}
+
+bp_pdf_font *bp_pdf_font_get_outline(bp_doc *doc, bp_arena *arena, bp_val *dict) {
+    return pdf_font_get_impl(doc, arena, dict, true, true);
 }
 
 static size_t utf8(uint32_t c, uint8_t out[4]) {

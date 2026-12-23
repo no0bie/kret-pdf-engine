@@ -4227,6 +4227,12 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         bp_path_init(&gpath);
         double adv = 0.0;
         bool have_outline = false;
+        if (!gs->pdf_font && gs->font_name[0]) {
+            bp_val *fdict = bp_res_lookup(rc, doc, arena, resources, "Font", gs->font_name);
+            if (fdict && fdict->type == BP_VAL_DICT) {
+                gs->pdf_font = bp_pdf_font_get_outline(doc, arena, fdict);
+            }
+        }
         if (gs->pdf_font) {
             bp_font_paint paint;
             memset(&paint, 0, sizeof(paint));

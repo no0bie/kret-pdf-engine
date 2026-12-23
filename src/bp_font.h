@@ -10,6 +10,7 @@ typedef struct bp_pdf_font bp_pdf_font;
  * completed on the first drawing request. Type 3 fonts return NULL and are the
  * renderer's business. */
 bp_pdf_font *bp_pdf_font_get(bp_doc *doc, bp_arena *arena, bp_val *dict, bool render);
+bp_pdf_font *bp_pdf_font_get_outline(bp_doc *doc, bp_arena *arena, bp_val *dict);
 /* True when the font writes vertically: a composite font whose CMap has
  * WMode 1 (Identity-V, a named vertical CMap, or a custom CMap stream with
  * /WMode 1). False for horizontal fonts, simple fonts and NULL. */
