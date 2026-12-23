@@ -283,9 +283,26 @@ static inline void bp_basic_to_rgb(bp_cs_kind kind, const double *c,
             float M = bp_clampf((float)c[1], 0.0f, 1.0f);
             float Y = bp_clampf((float)c[2], 0.0f, 1.0f);
             float K = bp_clampf((float)c[3], 0.0f, 1.0f);
-            *r = bp_clampf(1.0f - (C + K), 0.0f, 1.0f);
-            *g = bp_clampf(1.0f - (M + K), 0.0f, 1.0f);
-            *b = bp_clampf(1.0f - (Y + K), 0.0f, 1.0f);
+            float c1 = 1.0f - C, m1 = 1.0f - M, y1 = 1.0f - Y, k1 = 1.0f - K;
+            float rr, gg, bb, x;
+            x = c1 * m1 * y1 * k1; rr = x; gg = x; bb = x;
+            x = c1 * m1 * y1 * K;  rr += 0.1373f * x; gg += 0.1216f * x; bb += 0.1255f * x;
+            x = c1 * m1 * Y  * k1; rr += x;           gg += 0.9490f * x;
+            x = c1 * m1 * Y  * K;  rr += 0.1098f * x; gg += 0.1020f * x;
+            x = c1 * M  * y1 * k1; rr += 0.9255f * x;                    bb += 0.5490f * x;
+            x = c1 * M  * y1 * K;  rr += 0.1412f * x;
+            x = c1 * M  * Y  * k1; rr += 0.9294f * x; gg += 0.1098f * x; bb += 0.1412f * x;
+            x = c1 * M  * Y  * K;  rr += 0.1333f * x;
+            x = C  * m1 * y1 * k1;                    gg += 0.6784f * x; bb += 0.9373f * x;
+            x = C  * m1 * y1 * K;                     gg += 0.0588f * x; bb += 0.1412f * x;
+            x = C  * m1 * Y  * k1;                    gg += 0.6510f * x; bb += 0.3137f * x;
+            x = C  * m1 * Y  * K;                     gg += 0.0745f * x;
+            x = C  * M  * y1 * k1; rr += 0.1804f * x; gg += 0.1922f * x; bb += 0.5725f * x;
+            x = C  * M  * y1 * K;                                        bb += 0.0078f * x;
+            x = C  * M  * Y  * k1; rr += 0.2118f * x; gg += 0.2119f * x; bb += 0.2235f * x;
+            *r = bp_clampf(rr, 0.0f, 1.0f);
+            *g = bp_clampf(gg, 0.0f, 1.0f);
+            *b = bp_clampf(bb, 0.0f, 1.0f);
             break;
         }
         default: {

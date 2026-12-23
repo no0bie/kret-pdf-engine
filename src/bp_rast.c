@@ -8492,6 +8492,76 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         }
     }
 
+    /* Anisotropic CTM stroke expansion in user space (e.g. non-uniform scale or shear):
+     * expand each segment by half line_width perpendicular in user space, then fill
+     * through ctm so the pen transforms into the exact skewed/elliptical device stroke. */
+    if (!dash_segs && line_width > 0.0 && lw_px >= 1.0 && !all_dots) {
+        double s1 = ctm.a * ctm.a + ctm.b * ctm.b;
+        double s2 = ctm.c * ctm.c + ctm.d * ctm.d;
+        double dot = ctm.a * ctm.c + ctm.b * ctm.d;
+        double ssum = s1 + s2;
+        if (ssum > 1e-18 && (fabs(s1 - s2) > 1e-3 * ssum || fabs(dot) > 1e-3 * ssum) &&
+            path->pt_len <= 1024) {
+            double hw = 0.5 * line_width;
+            bp_path sp;
+            bp_path_init(&sp);
+            for (int si = 0; si < path->sub_len; si++) {
+                const bp_subpath *sub = &path->subs[si];
+                int n = BP_SUB_COUNT(sub);
+                if (n < 2) continue;
+                bool closed = BP_SUB_CLOSED(sub);
+                int nseg = closed ? n : (n - 1);
+                for (int i = 0; i < nseg; i++) {
+                    bp_pt p0 = path->pts[sub->start + i];
+                    bp_pt p1 = path->pts[sub->start + ((i + 1) % n)];
+                    double dx = p1.x - p0.x, dy = p1.y - p0.y;
+                    double len = hypot(dx, dy);
+                    if (len <= 1e-12) continue;
+                    double tx = dx / len, ty = dy / len;
+                    double nx = -ty * hw, ny = tx * hw;
+                    double x0 = p0.x, y0 = p0.y, x1 = p1.x, y1 = p1.y;
+                    if (!closed && line_cap == 2) {
+                        if (i == 0) { x0 -= tx * hw; y0 -= ty * hw; }
+                        if (i == nseg - 1) { x1 += tx * hw; y1 += ty * hw; }
+                    }
+                    bp_path_move(&sp, x0 + nx, y0 + ny);
+                    bp_path_line(&sp, x1 + nx, y1 + ny);
+                    bp_path_line(&sp, x1 - nx, y1 - ny);
+                    bp_path_line(&sp, x0 - nx, y0 - ny);
+                    bp_path_close(&sp);
+                    if (line_cap == 1 && !closed) {
+                        const int n_arc = 16;
+                        if (i == 0) {
+                            for (int k = 0; k < n_arc; k++) {
+                                double ang = 2.0 * M_PI * (double)k / (double)n_arc;
+                                double cx = p0.x + hw * cos(ang), cy = p0.y + hw * sin(ang);
+                                if (k == 0) bp_path_move(&sp, cx, cy);
+                                else bp_path_line(&sp, cx, cy);
+                            }
+                            bp_path_close(&sp);
+                        }
+                        if (i == nseg - 1) {
+                            for (int k = 0; k < n_arc; k++) {
+                                double ang = 2.0 * M_PI * (double)k / (double)n_arc;
+                                double cx = p1.x + hw * cos(ang), cy = p1.y + hw * sin(ang);
+                                if (k == 0) bp_path_move(&sp, cx, cy);
+                                else bp_path_line(&sp, cx, cy);
+                            }
+                            bp_path_close(&sp);
+                        }
+                    }
+                }
+            }
+            if (sp.pt_len > 0) {
+                if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
+                bp_rast_fill_path_clipped(&sp, ctm, false, r, g, b, a, bm, clip_mask, 0, surf->h, surf, num_threads);
+                bp_path_free(&sp);
+                return;
+            }
+            bp_path_free(&sp);
+        }
+    }
+
     /* Fast path for single open straight segment (cannot self-overlap: zero allocation!) */
     if (!dash_segs && path->sub_len == 1 && !BP_SUB_CLOSED(&path->subs[0]) && BP_SUB_COUNT(&path->subs[0]) == 2) {
         bp_pt sp0 = path->pts[path->subs[0].start];

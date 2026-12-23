@@ -82,9 +82,26 @@ static inline void bp_cmyk_to_rgb(float c, float m, float y, float k, float rgb[
     m = bp_clampf(m, 0.0f, 1.0f);
     y = bp_clampf(y, 0.0f, 1.0f);
     k = bp_clampf(k, 0.0f, 1.0f);
-    rgb[0] = (1.0f - c) * (1.0f - k);
-    rgb[1] = (1.0f - m) * (1.0f - k);
-    rgb[2] = (1.0f - y) * (1.0f - k);
+    float c1 = 1.0f - c, m1 = 1.0f - m, y1 = 1.0f - y, k1 = 1.0f - k;
+    float r, g, b, x;
+    x = c1 * m1 * y1 * k1; r = x; g = x; b = x;
+    x = c1 * m1 * y1 * k;  r += 0.1373f * x; g += 0.1216f * x; b += 0.1255f * x;
+    x = c1 * m1 * y  * k1; r += x;           g += 0.9490f * x;
+    x = c1 * m1 * y  * k;  r += 0.1098f * x; g += 0.1020f * x;
+    x = c1 * m  * y1 * k1; r += 0.9255f * x;                   b += 0.5490f * x;
+    x = c1 * m  * y1 * k;  r += 0.1412f * x;
+    x = c1 * m  * y  * k1; r += 0.9294f * x; g += 0.1098f * x; b += 0.1412f * x;
+    x = c1 * m  * y  * k;  r += 0.1333f * x;
+    x = c  * m1 * y1 * k1;                   g += 0.6784f * x; b += 0.9373f * x;
+    x = c  * m1 * y1 * k;                    g += 0.0588f * x; b += 0.1412f * x;
+    x = c  * m1 * y  * k1;                   g += 0.6510f * x; b += 0.3137f * x;
+    x = c  * m1 * y  * k;                    g += 0.0745f * x;
+    x = c  * m  * y1 * k1; r += 0.1804f * x; g += 0.1922f * x; b += 0.5725f * x;
+    x = c  * m  * y1 * k;                                      b += 0.0078f * x;
+    x = c  * m  * y  * k1; r += 0.2118f * x; g += 0.2119f * x; b += 0.2235f * x;
+    rgb[0] = bp_clampf(r, 0.0f, 1.0f);
+    rgb[1] = bp_clampf(g, 0.0f, 1.0f);
+    rgb[2] = bp_clampf(b, 0.0f, 1.0f);
 }
 
 static inline void bp_lab_to_rgb(float L, float a, float b, float rgb[3]) {
@@ -394,8 +411,8 @@ typedef struct bp_gstate {
     bp_cs_kind stroke_cs;
     bp_val *fill_cs_obj;
     bp_val *stroke_cs_obj;
-    char fill_pat_name[64];
-    char stroke_pat_name[64];
+    char fill_pat_name[256];
+    char stroke_pat_name[256];
 
     float fill_alpha;
     float stroke_alpha;
@@ -424,7 +441,7 @@ typedef struct bp_gstate {
     bool text_clip_owned;
 
     /* Text state */
-    char font_name[64];
+    char font_name[256];
     char base_font[128];
     const bp_val *font_res_dict;
     bp_pdf_font *pdf_font;
@@ -11258,7 +11275,7 @@ static bool bp_resources_name_actualtext(bp_doc *doc, bp_arena *arena,
  * extraction fonts by (resources, name) so the structural fingerprint walk
  * only runs when a font is first seen in the stream. */
 #define BP_TEXT_TF_CACHE 8
-#define BP_TEXT_TF_NAME 64
+#define BP_TEXT_TF_NAME 256
 typedef struct bp_text_tf_slot {
     const bp_val *resources;
     uint32_t hash;

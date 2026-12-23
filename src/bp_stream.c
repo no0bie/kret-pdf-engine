@@ -1125,9 +1125,30 @@ typedef struct bp_image_info {
 } bp_image_info;
 
 static void bp_cmyk_to_rgb(float c, float m, float y, float k, float *r, float *g, float *b) {
-    *r = bp_clampf((1.0f - c) * (1.0f - k), 0.0f, 1.0f);
-    *g = bp_clampf((1.0f - m) * (1.0f - k), 0.0f, 1.0f);
-    *b = bp_clampf((1.0f - y) * (1.0f - k), 0.0f, 1.0f);
+    c = bp_clampf(c, 0.0f, 1.0f);
+    m = bp_clampf(m, 0.0f, 1.0f);
+    y = bp_clampf(y, 0.0f, 1.0f);
+    k = bp_clampf(k, 0.0f, 1.0f);
+    float c1 = 1.0f - c, m1 = 1.0f - m, y1 = 1.0f - y, k1 = 1.0f - k;
+    float rr, gg, bb, x;
+    x = c1 * m1 * y1 * k1; rr = x; gg = x; bb = x;
+    x = c1 * m1 * y1 * k;  rr += 0.1373f * x; gg += 0.1216f * x; bb += 0.1255f * x;
+    x = c1 * m1 * y  * k1; rr += x;           gg += 0.9490f * x;
+    x = c1 * m1 * y  * k;  rr += 0.1098f * x; gg += 0.1020f * x;
+    x = c1 * m  * y1 * k1; rr += 0.9255f * x;                    bb += 0.5490f * x;
+    x = c1 * m  * y1 * k;  rr += 0.1412f * x;
+    x = c1 * m  * y  * k1; rr += 0.9294f * x; gg += 0.1098f * x; bb += 0.1412f * x;
+    x = c1 * m  * y  * k;  rr += 0.1333f * x;
+    x = c  * m1 * y1 * k1;                    gg += 0.6784f * x; bb += 0.9373f * x;
+    x = c  * m1 * y1 * k;                     gg += 0.0588f * x; bb += 0.1412f * x;
+    x = c  * m1 * y  * k1;                    gg += 0.6510f * x; bb += 0.3137f * x;
+    x = c  * m1 * y  * k;                     gg += 0.0745f * x;
+    x = c  * m  * y1 * k1; rr += 0.1804f * x; gg += 0.1922f * x; bb += 0.5725f * x;
+    x = c  * m  * y1 * k;                                        bb += 0.0078f * x;
+    x = c  * m  * y  * k1; rr += 0.2118f * x; gg += 0.2119f * x; bb += 0.2235f * x;
+    *r = bp_clampf(rr, 0.0f, 1.0f);
+    *g = bp_clampf(gg, 0.0f, 1.0f);
+    *b = bp_clampf(bb, 0.0f, 1.0f);
 }
 
 static void bp_lab_to_rgb(float L, float a, float b_ch, float *r, float *g, float *b) {
@@ -2480,11 +2501,14 @@ static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, 
         }
     } else if (cs == BP_CS_CMYK) {
         const uint8_t * restrict p = row_ptr + (size_t)sx0 * 4u;
+        const float inv255 = 1.0f / 255.0f;
         for (int sx = 0; sx < n; sx++, p += 4) {
-            uint32_t ik = 255u - p[3];
-            sr64 += ((255u - p[0]) * ik + 127u) / 255u;
-            sg64 += ((255u - p[1]) * ik + 127u) / 255u;
-            sb64 += ((255u - p[2]) * ik + 127u) / 255u;
+            float rr, gg, bb;
+            bp_cmyk_to_rgb((float)p[0] * inv255, (float)p[1] * inv255,
+                           (float)p[2] * inv255, (float)p[3] * inv255, &rr, &gg, &bb);
+            sr64 += (uint64_t)(rr * 255.0f + 0.5f);
+            sg64 += (uint64_t)(gg * 255.0f + 0.5f);
+            sb64 += (uint64_t)(bb * 255.0f + 0.5f);
         }
     } else if (cs == BP_CS_INDEXED) {
         const uint8_t * restrict p = row_ptr + (size_t)sx0;
@@ -3067,10 +3091,12 @@ static void bp_par_process_row(bp_par_render_ctx *c, int t, int64_t r, const uin
                     r0 = g0 = b0 = row_ptr[col];
                 } else if (c->info->cs_type == BP_CS_CMYK) {
                     const uint8_t *p = row_ptr + (size_t)col * 4u;
-                    uint32_t ik = 255u - p[3];
-                    r0 = ((255u - p[0]) * ik + 127u) / 255u;
-                    g0 = ((255u - p[1]) * ik + 127u) / 255u;
-                    b0 = ((255u - p[2]) * ik + 127u) / 255u;
+                    float rr, gg, bb;
+                    bp_cmyk_to_rgb((float)p[0] / 255.0f, (float)p[1] / 255.0f,
+                                   (float)p[2] / 255.0f, (float)p[3] / 255.0f, &rr, &gg, &bb);
+                    r0 = (uint64_t)(rr * 255.0f + 0.5f);
+                    g0 = (uint64_t)(gg * 255.0f + 0.5f);
+                    b0 = (uint64_t)(bb * 255.0f + 0.5f);
                 } else if (c->info->cs_type == BP_CS_INDEXED) {
                     const uint8_t *rgb = c->info->palette + (size_t)row_ptr[col] * 3u;
                     r0 = rgb[0]; g0 = rgb[1]; b0 = rgb[2];
@@ -3792,10 +3818,12 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                                 cell[0] += g; cell[1] += g; cell[2] += g; cell[3] += 1;
                             } else if (rinfo->cs_type == BP_CS_CMYK) {
                                 const uint8_t *p = row_ptr + (size_t)col * 4u;
-                                uint32_t ik = 255u - p[3];
-                                cell[0] += ((255u - p[0]) * ik + 127u) / 255u;
-                                cell[1] += ((255u - p[1]) * ik + 127u) / 255u;
-                                cell[2] += ((255u - p[2]) * ik + 127u) / 255u;
+                                float rr, gg, bb;
+                                bp_cmyk_to_rgb((float)p[0] / 255.0f, (float)p[1] / 255.0f,
+                                               (float)p[2] / 255.0f, (float)p[3] / 255.0f, &rr, &gg, &bb);
+                                cell[0] += (uint64_t)(rr * 255.0f + 0.5f);
+                                cell[1] += (uint64_t)(gg * 255.0f + 0.5f);
+                                cell[2] += (uint64_t)(bb * 255.0f + 0.5f);
                                 cell[3] += 1;
                             } else if (rinfo->cs_type == BP_CS_INDEXED) {
                                 const uint8_t *rgb = rinfo->palette + (size_t)row_ptr[col] * 3u;
