@@ -7803,9 +7803,19 @@ typedef struct stroke_path_task {
 static void *stroke_path_worker(void *arg) {
     stroke_path_task *t = (stroke_path_task *)arg;
     if (t->segs) {
-        for (int i = 0; i < t->num_segs; i++) {
+        const double pad = (t->line_cap == 2 ? t->half_w * 1.41421356237 : t->half_w) + 1.0;
+        const double ylo = (double)t->band_y0 - pad;
+        const double yhi = (double)t->band_y1 + pad;
+        const double xhi = (double)t->surf->w + pad;
+        const bp_seg * restrict segs = t->segs;
+        const int n = t->num_segs;
+        for (int i = 0; i < n; i++) {
+            double y0 = segs[i].p0.y, y1 = segs[i].p1.y;
+            if ((y0 < ylo && y1 < ylo) || (y0 >= yhi && y1 >= yhi)) continue;
+            double x0 = segs[i].p0.x, x1 = segs[i].p1.x;
+            if ((x0 < -pad && x1 < -pad) || (x0 >= xhi && x1 >= xhi)) continue;
             raster_aa_segment(t->surf, t->clip_mask, NULL, 0, 0, 0,
-                              t->segs[i].p0, t->segs[i].p1, t->half_w, t->line_cap,
+                              segs[i].p0, segs[i].p1, t->half_w, t->line_cap,
                               t->band_y0, t->band_y1,
                               t->r, t->g, t->b, t->eff_a, t->bm);
         }
