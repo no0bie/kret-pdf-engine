@@ -648,6 +648,27 @@ int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code
     return emb_get_outline(f, gid, unicode, code, em_to_dev, out_path, out_upem);
 }
 
+bool bp_embedded_advance(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                         double *out_adv_1000) {
+    if (!f || !f->face || !out_adv_1000) return false;
+    FT_Face face = f->face;
+    FT_UInt gi;
+    if (gid < 0) {
+        gi = embedded_lookup(f, unicode, code);
+        if (gi == 0) return false;
+    } else if (f->cid_keyed) {
+        if (!emb_lookup_cid(f, (uint32_t)gid, &gi)) return false;
+    } else {
+        if ((FT_UInt)gid >= (FT_UInt)face->num_glyphs) return false;
+        gi = (FT_UInt)gid;
+    }
+    if (FT_Load_Glyph(face, gi, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) != 0)
+        return false;
+    double upem = face->units_per_EM ? (double)face->units_per_EM : 1000.0;
+    *out_adv_1000 = (double)face->glyph->metrics.horiAdvance * (1000.0 / upem);
+    return true;
+}
+
 
 /* ============================================================================
  * Small-glyph fill fast path
@@ -1580,6 +1601,12 @@ int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code
     return -1;
 }
 
+bool bp_embedded_advance(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                         double *out_adv_1000) {
+    (void)f; (void)gid; (void)unicode; (void)code; (void)out_adv_1000;
+    return false;
+}
+
 bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
                       bp_mat em_to_dev, float r, float g, float b, float a,
                       bp_blend_mode bm, const uint8_t *clip, bp_surface *surf) {
@@ -1654,6 +1681,12 @@ int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code
     if (out_path) *out_path = NULL;
     if (out_upem) *out_upem = 1000.0;
     return -1;
+}
+
+bool bp_embedded_advance(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                         double *out_adv_1000) {
+    (void)f; (void)gid; (void)unicode; (void)code; (void)out_adv_1000;
+    return false;
 }
 
 bool bp_embedded_is_cid_keyed(const bp_embedded *f) {

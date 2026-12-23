@@ -74,6 +74,10 @@ bool bp_embedded_draw(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
 int bp_embedded_outline(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
                         bp_mat em_to_dev, const bp_path **out_path, double *out_upem);
 
+/* Horizontal advance width in 1/1000 em units for a resolved glyph. */
+bool bp_embedded_advance(bp_embedded *f, int gid, uint32_t unicode, unsigned code,
+                         double *out_adv_1000);
+
 /* Glyph index `name` in a name-keyed face (0 when absent, for CID-keyed faces,
  * or in builds without FreeType).  A simple font's /Differences or built-in
  * encoding can name a glyph that Unicode lookup cannot reach because the name

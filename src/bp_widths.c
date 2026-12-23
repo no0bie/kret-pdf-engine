@@ -511,7 +511,8 @@ double bp_widths_get(const bp_widths *w, unsigned code) {
             if (v >= 0.0) return v;
         }
     }
-    return w->missing >= 0.0 ? w->missing : -1.0;
+    if (w->missing >= 0.0) return w->missing;
+    return w->simple ? 0.0 : -1.0;
 }
 
 void bp_widths_vertical(const bp_widths *w, unsigned cid, double *w1y, double *vx, double *vy) {

@@ -3538,6 +3538,15 @@ static void bp_render_tiling_pattern_general(bp_doc *doc, bp_arena *arena, bp_fu
                                              bp_surface *surf, int num_threads, int depth) {
     if (!doc || !arena || !pat_stm || pat_stm->type != BP_VAL_STREAM || !pat_stm->u.stream.dict) return;
     if (depth >= 12) return;
+    static _Thread_local int tl_pat_objs[16];
+    static _Thread_local int tl_pat_sp = 0;
+    int pat_obj_num = pat_stm->u.stream.obj_num;
+    if (tl_pat_sp >= 16) return;
+    if (pat_obj_num > 0) {
+        for (int i = 0; i < tl_pat_sp; i++) {
+            if (tl_pat_objs[i] == pat_obj_num) return;
+        }
+    }
     const bp_val *dict = pat_stm->u.stream.dict;
 
     double bbox[4] = {0.0, 0.0, 0.0, 0.0};
@@ -3621,6 +3630,7 @@ static void bp_render_tiling_pattern_general(bp_doc *doc, bp_arena *arena, bp_fu
     bp_path clip_p;
     bp_path_init(&clip_p);
 
+    tl_pat_objs[tl_pat_sp++] = pat_obj_num;
     for (int ky = ky0; ky <= ky1; ky++) {
         for (int kx = kx0; kx <= kx1; kx++) {
             double tx = (double)kx * xstep;
@@ -3643,6 +3653,7 @@ static void bp_render_tiling_pattern_general(bp_doc *doc, bp_arena *arena, bp_fu
                                         (paint_type == 2 || cell_clip) ? &seed : NULL, NULL, NULL);
         }
     }
+    tl_pat_sp--;
     bp_path_free(&clip_p);
     free(cell_clip);
     free(stm_data);
