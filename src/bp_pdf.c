@@ -582,6 +582,25 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
                 if (data_off + slen > doc->data_len) {
                     slen = (data_off < doc->data_len) ? (doc->data_len - data_off) : 0;
                 }
+                /* Verify that "endstream" actually appears after eol + slen; if
+                 * /Length was truncated in a malformed PDF, scan forward for it. */
+                size_t chk = eol + slen;
+                while (chk < len && (buf[chk] == '\r' || buf[chk] == '\n' ||
+                                     buf[chk] == ' '  || buf[chk] == '\t')) chk++;
+                if (!(chk + 9 <= len && memcmp(buf + chk, "endstream", 9) == 0)) {
+                    size_t scan = eol + slen;
+                    size_t scan_lim = (len - scan > 1024u * 1024u) ? (scan + 1024u * 1024u) : len;
+                    while (scan + 9 <= scan_lim) {
+                        if (memcmp(buf + scan, "endstream", 9) == 0) {
+                            size_t end_data = scan;
+                            if (end_data > eol && buf[end_data - 1] == '\n') end_data--;
+                            if (end_data > eol && buf[end_data - 1] == '\r') end_data--;
+                            slen = end_data - eol;
+                            break;
+                        }
+                        scan++;
+                    }
+                }
             } else {
                 /* Fallback scan for endstream */
                 size_t scan = eol;

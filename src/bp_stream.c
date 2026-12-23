@@ -5012,14 +5012,25 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
             }
             free_stbi = true;
         }
+        bool had_custom_dec = !info.is_default_decode;
+        int orig_comps = info.comps;
+        bool orig_icc = info.is_icc && (orig_comps == 3);
         info.img_w = jw;
         info.img_h = jh;
         info.bpc = 8;
         info.comps = 3;
         info.cs_type = BP_CS_RGB;
-        for (int c = 0; c < 3; c++) { info.dmin[c] = 0.0; info.dmax[c] = 1.0; }
-        info.is_default_decode = true;
-        info.is_icc = false;
+        if (had_custom_dec && orig_comps == 1) {
+            info.dmin[1] = info.dmin[2] = info.dmin[0];
+            info.dmax[1] = info.dmax[2] = info.dmax[0];
+            info.is_default_decode = false;
+        } else if (had_custom_dec && orig_comps == 3) {
+            info.is_default_decode = false;
+        } else {
+            for (int c = 0; c < 3; c++) { info.dmin[c] = 0.0; info.dmax[c] = 1.0; }
+            info.is_default_decode = true;
+        }
+        info.is_icc = orig_icc;
         pixels = jpeg_rgb;
         pixels_len = (size_t)jw * (size_t)jh * 3u;
     }
