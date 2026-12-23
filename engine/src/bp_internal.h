@@ -10,6 +10,53 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t off) {
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    size_t done = 0;
+    while (done < want) {
+        size_t rem = want - done;
+        DWORD chunk = rem > 0x40000000u ? 0x40000000u : (DWORD)rem;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        uint64_t cur = off + (uint64_t)done;
+        ov.Offset = (DWORD)(cur & 0xFFFFFFFFULL);
+        ov.OffsetHigh = (DWORD)(cur >> 32);
+        DWORD got = 0;
+        if (!ReadFile(h, dst + done, chunk, &got, &ov)) {
+            if (GetLastError() == ERROR_HANDLE_EOF) break;
+            return -1;
+        }
+        if (got == 0) break;
+        done += (size_t)got;
+    }
+    return (int64_t)done;
+}
+#else
+#include <errno.h>
+#include <unistd.h>
+static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t off) {
+    size_t done = 0;
+    while (done < want) {
+        ssize_t n = pread(fd, dst + done, want - done, (off_t)(off + (uint64_t)done));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) break;
+        done += (size_t)n;
+    }
+    return (int64_t)done;
+}
+#endif
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif

@@ -24,7 +24,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_BIN = os.path.join(ROOT, "engine", "build", "bestpdf_arena")
+DEFAULT_BIN = os.path.join(ROOT, "engine", "build", "bestpdf_arena.exe" if sys.platform == "win32" else "bestpdf_arena")
 PDFS_DIR = os.path.join(ROOT, "arena", "out")
 REF_DIR = os.path.join(ROOT, "arena", "out", "medidas")
 DEFAULT_OUT_DIR = os.path.join(ROOT, "bench", "out")
@@ -208,12 +208,10 @@ def run_session(bin_path: str, pdf: str, session: str, page: int, out_dir: str, 
     timed_out = False
 
     with open(log_path, "w", encoding="utf-8", errors="replace") as ferr:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=ferr,
-            start_new_session=True,
-        )
+        popen_kw = {"stdout": subprocess.PIPE, "stderr": ferr}
+        if sys.platform != "win32":
+            popen_kw["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kw)
 
         def read_stdout():
             assert proc.stdout is not None
@@ -236,30 +234,62 @@ def run_session(bin_path: str, pdf: str, session: str, page: int, out_dir: str, 
                     return
                 timed_out = True
             try:
-                os.kill(proc.pid, signal.SIGTERM)
-                for _ in range(25):
-                    time.sleep(0.1)
-                    with done_lock:
-                        if finished:
-                            return
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+                if sys.platform == "win32":
+                    proc.kill()
+                else:
+                    os.kill(proc.pid, signal.SIGTERM)
+                    for _ in range(25):
+                        time.sleep(0.1)
+                        with done_lock:
+                            if finished:
+                                return
+                    os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
                 pass
 
         timer = threading.Timer(timeout, kill_proc)
         t0 = time.perf_counter()
         timer.start()
-        _, status, usage = os.wait4(proc.pid, 0)
-        real_s = time.perf_counter() - t0
+        if sys.platform == "win32":
+            returncode = proc.wait()
+            real_s = time.perf_counter() - t0
+            cpu_s = 0.0
+            peak_rss_mib = 0.0
+            try:
+                import ctypes
+                class FILETIME(ctypes.Structure):
+                    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+                class PMC(ctypes.Structure):
+                    _fields_ = [
+                        ("cb", ctypes.c_uint32), ("PageFaultCount", ctypes.c_uint32),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                    ]
+                h = int(proc._handle)
+                ct, et, kt, ut = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+                if ctypes.windll.kernel32.GetProcessTimes(h, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
+                    k100 = (kt.dwHighDateTime << 32) | kt.dwLowDateTime
+                    u100 = (ut.dwHighDateTime << 32) | ut.dwLowDateTime
+                    cpu_s = (k100 + u100) * 1e-7
+                pmc = PMC()
+                pmc.cb = ctypes.sizeof(PMC)
+                if ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                    peak_rss_mib = pmc.PeakWorkingSetSize / (1024.0 * 1024.0)
+            except Exception:
+                pass
+        else:
+            _, status, usage = os.wait4(proc.pid, 0)
+            real_s = time.perf_counter() - t0
+            returncode = os.waitstatus_to_exitcode(status)
+            cpu_s = usage.ru_utime + usage.ru_stime
+            peak_rss_mib = rusage_maxrss_mib(usage.ru_maxrss)
 
         with done_lock:
             finished = True
         timer.cancel()
         reader.join(timeout=5.0)
-
-    returncode = os.waitstatus_to_exitcode(status)
-    cpu_s = usage.ru_utime + usage.ru_stime
-    peak_rss_mib = rusage_maxrss_mib(usage.ru_maxrss)
 
     result["returncode"] = returncode
     if returncode < 0 and not timed_out:

@@ -1,6 +1,64 @@
 #define _POSIX_C_SOURCE 200809L
 #include "bestpdf.h"
+#if defined(__has_include) && __has_include("comun.h")
 #include "comun.h"
+#else
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static inline double ahora(void) {
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER now;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart / (double)freq.QuadPart;
+}
+#else
+static inline double ahora(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+#endif
+static inline void encajar(double w, double h, int lado, int *wpx, int *hpx) {
+    if (w >= h) {
+        *wpx = lado;
+        *hpx = (int)llround((double)lado * (h / w));
+    } else {
+        *hpx = lado;
+        *wpx = (int)llround((double)lado * (w / h));
+    }
+    if (*wpx < 1) *wpx = 1;
+    if (*hpx < 1) *hpx = 1;
+}
+static inline void ruta_ppm(char *buf, size_t cap, const char *prefijo, int p) {
+    snprintf(buf, cap, "%s_p%d.ppm", prefijo, p);
+}
+static inline void evento_motor(const char *nombre, const char *version) {
+    printf("{\"paso\":\"motor\",\"nombre\":\"%s\",\"version\":\"%s\"}\n", nombre, version);
+    fflush(stdout);
+}
+static inline void evento_abrir(double s, int paginas) {
+    printf("{\"paso\":\"abrir\",\"s\":%.6f,\"paginas\":%d}\n", s, paginas);
+    fflush(stdout);
+}
+static inline void evento_pagina(int n, double s, double w, double h, int wpx, int hpx) {
+    printf("{\"paso\":\"pagina\",\"n\":%d,\"s\":%.6f,\"pt\":[%.3f,%.3f],\"px\":[%d,%d]}\n",
+           n, s, w, h, wpx, hpx);
+    fflush(stdout);
+}
+static inline void evento_error(const char *paso, int n, const char *msg) {
+    if (n > 0) printf("{\"paso\":\"%s\",\"n\":%d,\"error\":\"%s\"}\n", paso, n, msg);
+    else printf("{\"paso\":\"%s\",\"error\":\"%s\"}\n", paso, msg);
+    fflush(stdout);
+}
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,7 +110,7 @@ int main(int argc, char **argv) {
     if (lado < 1) lado = 1;
     const char *prefijo = argv[3];
 
-    evento_motor("BestPDF", bp_version());
+    evento_motor("kret-pdf-engine", bp_version());
 
     char err_buf[256] = {0};
     double t0 = ahora();

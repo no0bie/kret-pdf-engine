@@ -1,3 +1,8 @@
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#endif
 #ifdef __linux__
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -12,6 +17,7 @@
 #endif
 
 #include "bp_internal.h"
+#include "bp_par_flate.h"
 
 #ifdef BP_USE_ZLIB_NG
 #include <zlib-ng.h>
@@ -35,18 +41,32 @@ typedef z_stream bp_zstream;
 #include <fcntl.h>
 #include <limits.h>
 #include <stdatomic.h>
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
 static void *bp_vm_alloc(size_t sz) {
     if (sz == 0) sz = 4096;
+#ifdef _WIN32
+    return VirtualAlloc(NULL, sz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
     void *p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return (p == MAP_FAILED) ? NULL : p;
+#endif
 }
 
 static void bp_vm_free(void *p, size_t sz) {
+#ifdef _WIN32
+    (void)sz;
+    if (p) VirtualFree(p, 0, MEM_RELEASE);
+#else
     if (p && sz > 0) munmap(p, sz);
+#endif
 }
 
 static void *bp_vm_realloc(void *p, size_t old_sz, size_t new_sz) {
@@ -55,24 +75,14 @@ static void *bp_vm_realloc(void *p, size_t old_sz, size_t new_sz) {
     if (p && old_sz > 0) {
         size_t copy = old_sz < new_sz ? old_sz : new_sz;
         memcpy(np, p, copy);
-        munmap(p, old_sz);
+        bp_vm_free(p, old_sz);
     }
     return np;
 }
 
 static bool pread_all(int fd, uint8_t *dst, size_t n, size_t off) {
-    size_t got = 0;
-    while (got < n) {
-        ssize_t r = pread(fd, dst + got, n - got, (off_t)(off + got));
-        if (r > 0) {
-            got += (size_t)r;
-        } else if (r < 0 && errno == EINTR) {
-            continue;
-        } else {
-            return false;
-        }
-    }
-    return true;
+    int64_t r = bp_pread_fd(fd, dst, n, (uint64_t)off);
+    return r >= 0 && (size_t)r == n;
 }
 
 /* ==================== Character Classification & Helpers ==================== */
@@ -1339,6 +1349,206 @@ static bool xref_decode_fast_chunk32(bp_doc *doc, xref_state *st, const uint8_t 
     return true;
 }
 
+typedef struct bp_xref_par_frag {
+    uint64_t entry_idx;
+    uint8_t  bytes[24];
+    uint8_t  filled;
+    bool     active;
+} bp_xref_par_frag;
+
+#define BP_XREF_TC_SIZE 4096u
+#define BP_XREF_TC_MASK (BP_XREF_TC_SIZE - 1u)
+
+typedef struct bp_xref_par_tc {
+    int32_t  stm[BP_XREF_TC_SIZE];
+    uint32_t slot[BP_XREF_TC_SIZE];
+} bp_xref_par_tc;
+
+typedef struct bp_xref_par_ctx {
+    bp_doc *doc;
+    xref_state *st;
+    int64_t first;
+    int64_t cnt;
+    uint64_t total_bytes;
+    size_t stride;
+    int w1, w2, w3;
+    pthread_mutex_t mu;
+    bool aborted_promote;
+    bp_xref_par_tc *tc;
+    int n_tc;
+    bp_xref_par_frag *frags;
+    int n_frags;
+    int cap_frags;
+} bp_xref_par_ctx;
+
+static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_t *ep, size_t take, int obj_num) {
+    bp_doc *doc = xc->doc;
+    uint32_t *x32 = doc->xref32;
+    size_t stride = xc->stride;
+    int w1 = xc->w1, w2 = xc->w2, w3 = xc->w3;
+    bp_xref_par_tc *tc = (xc->tc && tid >= 0 && tid < xc->n_tc) ? &xc->tc[tid] : NULL;
+    int32_t last_stm = -1;
+    uint32_t last_slot = 0u;
+
+    for (size_t i = 0; i < take; i++, ep += stride, obj_num++) {
+        uint64_t type, f2, f3;
+        if (w1 == 1 && w2 == 6 && w3 == 2) {
+            type = ep[0];
+            f2 = ((uint64_t)ep[1] << 40) | ((uint64_t)ep[2] << 32) |
+                 ((uint64_t)ep[3] << 24) | ((uint64_t)ep[4] << 16) |
+                 ((uint64_t)ep[5] << 8)  | (uint64_t)ep[6];
+            f3 = ((uint64_t)ep[7] << 8) | (uint64_t)ep[8];
+        } else if (w1 == 1 && w2 == 4 && w3 == 2) {
+            type = ep[0];
+            f2 = ((uint64_t)ep[1] << 24) | ((uint64_t)ep[2] << 16) |
+                 ((uint64_t)ep[3] << 8)  | (uint64_t)ep[4];
+            f3 = ((uint64_t)ep[5] << 8) | (uint64_t)ep[6];
+        } else if (w1 == 1 && w2 == 4 && w3 == 1) {
+            type = ep[0];
+            f2 = ((uint64_t)ep[1] << 24) | ((uint64_t)ep[2] << 16) |
+                 ((uint64_t)ep[3] << 8)  | (uint64_t)ep[4];
+            f3 = ep[5];
+        } else {
+            type = (w1 == 0) ? 1 : read_be_uint(ep, w1);
+            f2 = (w2 == 0) ? 0 : read_be_uint(ep + w1, w2);
+            f3 = (w3 == 0) ? 0 : read_be_uint(ep + w1 + w2, w3);
+        }
+
+        if (type == 2) {
+            if (f2 > 0 && f2 < 0x7FFFFFFFULL && f3 < 16384u) {
+                uint32_t slot;
+                int32_t s32 = (int32_t)f2;
+                if (s32 == last_stm && last_slot != 0u) {
+                    slot = last_slot;
+                } else {
+                    uint32_t h = ((uint32_t)s32 * 2654435761u) & BP_XREF_TC_MASK;
+                    if (tc && tc->stm[h] == s32 && tc->slot[h] != 0u) {
+                        slot = tc->slot[h];
+                    } else {
+                        pthread_mutex_lock(&xc->mu);
+                        slot = bp_xref32_intern_stm(doc, xc->st, s32);
+                        pthread_mutex_unlock(&xc->mu);
+                        if (slot == 0u) {
+                            xc->aborted_promote = true;
+                            return false;
+                        }
+                        if (tc) {
+                            tc->stm[h] = s32;
+                            tc->slot[h] = slot;
+                        }
+                    }
+                    last_stm = s32;
+                    last_slot = slot;
+                }
+                x32[obj_num] = 0x80000000u | (slot << 14) | (uint32_t)f3;
+            } else {
+                xc->aborted_promote = true;
+                return false;
+            }
+        } else if (type == 1) {
+            if (f3 == 0 && f2 < 0x80000000ULL) {
+                x32[obj_num] = (uint32_t)f2;
+            } else {
+                xc->aborted_promote = true;
+                return false;
+            }
+        } else {
+            x32[obj_num] = 0u;
+        }
+    }
+    return true;
+}
+
+static int bp_xref_par_submit_frag(bp_xref_par_ctx *xc, uint64_t entry_idx, size_t off_in_ent,
+                                   const uint8_t *src, size_t flen) {
+    uint8_t complete[24];
+    bool done = false;
+
+    pthread_mutex_lock(&xc->mu);
+    int idx = -1;
+    for (int i = 0; i < xc->n_frags; i++) {
+        if (xc->frags[i].active && xc->frags[i].entry_idx == entry_idx) { idx = i; break; }
+    }
+    if (idx < 0) {
+        for (int i = 0; i < xc->n_frags; i++) {
+            if (!xc->frags[i].active) { idx = i; break; }
+        }
+        if (idx < 0) {
+            if (xc->n_frags >= xc->cap_frags) {
+                int nc = xc->cap_frags ? xc->cap_frags * 2 : 32;
+                bp_xref_par_frag *nf = (bp_xref_par_frag *)realloc(xc->frags, (size_t)nc * sizeof(bp_xref_par_frag));
+                if (!nf) { pthread_mutex_unlock(&xc->mu); return -1; }
+                xc->frags = nf;
+                xc->cap_frags = nc;
+            }
+            idx = xc->n_frags++;
+        }
+        xc->frags[idx].entry_idx = entry_idx;
+        xc->frags[idx].filled = 0;
+        xc->frags[idx].active = true;
+    }
+    memcpy(xc->frags[idx].bytes + off_in_ent, src, flen);
+    xc->frags[idx].filled = (uint8_t)(xc->frags[idx].filled + flen);
+    if ((size_t)xc->frags[idx].filled == xc->stride) {
+        memcpy(complete, xc->frags[idx].bytes, xc->stride);
+        xc->frags[idx].active = false;
+        done = true;
+    }
+    pthread_mutex_unlock(&xc->mu);
+
+    if (done && entry_idx < (uint64_t)xc->cnt) {
+        int obj_num = (int)(xc->first + (int64_t)entry_idx);
+        if (xc->doc->xref32) {
+            if (!bp_xref_par_decode_span32(xc, -1, complete, 1u, obj_num)) return -1;
+        } else {
+            xref_decode_fast_chunk(xc->doc->xref, complete, 1u, obj_num, xc->w1, xc->w2, xc->w3);
+        }
+    }
+    return 0;
+}
+
+static int bp_xref_par_on_chunk(int tid, uint64_t global_off,
+                                const uint8_t *data, size_t len, void *vctx) {
+    bp_xref_par_ctx *xc = (bp_xref_par_ctx *)vctx;
+    if (global_off >= xc->total_bytes || len == 0) return 0;
+    if (global_off + (uint64_t)len > xc->total_bytes) {
+        len = (size_t)(xc->total_bytes - global_off);
+    }
+
+    size_t stride = xc->stride;
+    size_t pos = 0;
+    size_t mod = (size_t)(global_off % (uint64_t)stride);
+    if (mod != 0) {
+        uint64_t ent_idx = global_off / (uint64_t)stride;
+        size_t need = stride - mod;
+        size_t take = len < need ? len : need;
+        if (bp_xref_par_submit_frag(xc, ent_idx, mod, data, take) != 0) return -1;
+        pos += take;
+        global_off += (uint64_t)take;
+    }
+
+    size_t rem = len - pos;
+    size_t n_ent = rem / stride;
+    if (n_ent > 0) {
+        uint64_t ent_idx = global_off / (uint64_t)stride;
+        int obj_num = (int)(xc->first + (int64_t)ent_idx);
+        if (xc->doc->xref32) {
+            if (!bp_xref_par_decode_span32(xc, tid, data + pos, n_ent, obj_num)) return -1;
+        } else {
+            xref_decode_fast_chunk(xc->doc->xref, data + pos, n_ent, obj_num, xc->w1, xc->w2, xc->w3);
+        }
+        pos += n_ent * stride;
+        global_off += (uint64_t)(n_ent * stride);
+    }
+
+    size_t tail = len - pos;
+    if (tail > 0) {
+        uint64_t ent_idx = global_off / (uint64_t)stride;
+        if (bp_xref_par_submit_frag(xc, ent_idx, 0, data + pos, tail) != 0) return -1;
+    }
+    return 0;
+}
+
 typedef struct xref_pipe_ctx {
     bp_xref_entry *xref;
     int w1, w2, w3;
@@ -1699,6 +1909,56 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                 if (carry > 0) memmove(out_buf, out_buf + consumed, carry);
             }
         } else {
+            bool par_xref_done = false;
+            if (is_plain_flate && fast_unseen && valid_pairs == 1 &&
+                stm_len >= 1024u * 1024u && stride > 0 && stride <= 24u &&
+                doc->num_threads >= 4 &&
+                (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 256u * 1024u * 1024u)) {
+                bp_xref_par_ctx xc;
+                memset(&xc, 0, sizeof(xc));
+                xc.doc = doc;
+                xc.st = st;
+                xc.first = pairs[0].first;
+                xc.cnt = pairs[0].cnt;
+                xc.total_bytes = (uint64_t)pairs[0].cnt * (uint64_t)stride;
+                xc.stride = stride;
+                xc.w1 = w1; xc.w2 = w2; xc.w3 = w3;
+                pthread_mutex_init(&xc.mu, NULL);
+
+                int pnt = doc->num_threads > 16 ? 16 : doc->num_threads;
+                xc.tc = (bp_xref_par_tc *)calloc((size_t)pnt, sizeof(bp_xref_par_tc));
+                xc.n_tc = xc.tc ? pnt : 0;
+                bp_par_flate_opts pfo;
+                memset(&pfo, 0, sizeof(pfo));
+                if (doc->fd >= 0) {
+                    pfo.use_pread = true;
+                    pfo.fd = doc->fd;
+                    pfo.file_off = stm_off;
+                } else {
+                    pfo.src = doc->data + stm_off;
+                }
+                pfo.src_len = stm_len;
+                pfo.work_steal = true;
+                pfo.num_threads = pnt;
+                pfo.chunk_comp_bytes = 512u * 1024u;
+                pfo.on_chunk = bp_xref_par_on_chunk;
+                pfo.ctx = &xc;
+
+                uint64_t pf_tot = 0;
+                int prc = bp_par_flate_run(&pfo, &pf_tot);
+                pthread_mutex_destroy(&xc.mu);
+                free(xc.tc);
+                free(xc.frags);
+                if (prc == 0 && !xc.aborted_promote) {
+                    int64_t dec_ent = (int64_t)(pf_tot / (uint64_t)stride);
+                    if (dec_ent > pairs[0].cnt) dec_ent = pairs[0].cnt;
+                    single_pair_decoded = dec_ent;
+                    stream_ok = true;
+                    par_xref_done = true;
+                }
+            }
+
+            if (!par_xref_done) {
             int wbits_try[2] = {0, -15};
             uint8_t *out_bufs[2] = {out_buf, out_buf2};
             for (int attempt = 0; attempt < 2; attempt++) {
@@ -1874,6 +2134,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                 bp_inflateEnd(&zs);
                 if (!retry_raw) break;
             }
+            }
         }
 
         free(in_buf);
@@ -2022,12 +2283,30 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
     }
 #endif
     if (cpus <= 0) {
+#ifdef _WIN32
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        long ncpu = (long)si.dwNumberOfProcessors;
+#else
         long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
         cpus = (ncpu >= 1 && ncpu <= 64) ? (int)ncpu : (ncpu > 64 ? 64 : 4);
     }
 
     size_t mem_limit = 0;
-#ifdef __linux__
+#ifdef _WIN32
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys > 0) {
+        mem_limit = (size_t)ms.ullTotalPhys;
+    }
+#elif defined(__APPLE__)
+    uint64_t mem_sz = 0;
+    size_t mem_sz_len = sizeof(mem_sz);
+    if (sysctlbyname("hw.memsize", &mem_sz, &mem_sz_len, NULL, 0) == 0 && mem_sz > 0) {
+        mem_limit = (size_t)mem_sz;
+    }
+#elif defined(__linux__)
     /* Cgroup v2 cpu.max: "<quota|max> <period>" */
     FILE *f = fopen("/sys/fs/cgroup/cpu.max", "r");
     if (f) {
@@ -2092,7 +2371,8 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
     }
 #endif
 
-    const char *env_mem = getenv("BESTPDF_MEM_MB");
+    const char *env_mem = getenv("KRET_PDF_MEM_MB");
+    if (!env_mem || !env_mem[0]) env_mem = getenv("BESTPDF_MEM_MB");
     if (env_mem && env_mem[0]) {
         long mb = strtol(env_mem, NULL, 10);
         if (mb >= 8) mem_limit = (size_t)mb * 1024u * 1024u;
@@ -2117,7 +2397,8 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
         }
     }
 
-    const char *env_th = getenv("BESTPDF_THREADS");
+    const char *env_th = getenv("KRET_PDF_THREADS");
+    if (!env_th || !env_th[0]) env_th = getenv("BESTPDF_THREADS");
     if (env_th && env_th[0]) {
         long t = strtol(env_th, NULL, 10);
         if (t >= 1 && t <= 64) cpus = (int)t;
@@ -2216,6 +2497,34 @@ bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
         set_err(err_buf, err_cap, "NULL file path");
         return NULL;
     }
+#ifdef _WIN32
+    int fd = open(path, O_RDONLY | O_BINARY);
+    if (fd < 0) {
+        set_err(err_buf, err_cap, strerror(errno));
+        return NULL;
+    }
+    struct _stat64 st;
+    if (_fstat64(fd, &st) != 0 || st.st_size < 8) {
+        close(fd);
+        set_err(err_buf, err_cap, "Invalid or too-small file");
+        return NULL;
+    }
+    size_t len = (size_t)st.st_size;
+    HANDLE fh = (HANDLE)_get_osfhandle(fd);
+    HANDLE hmap = CreateFileMappingA(fh, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!hmap) {
+        close(fd);
+        set_err(err_buf, err_cap, "CreateFileMapping failed");
+        return NULL;
+    }
+    void *mapped = MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(hmap);
+    if (!mapped) {
+        close(fd);
+        set_err(err_buf, err_cap, "MapViewOfFile failed");
+        return NULL;
+    }
+#else
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
         set_err(err_buf, err_cap, strerror(errno));
@@ -2235,10 +2544,15 @@ bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
         return NULL;
     }
     posix_madvise(mapped, len, POSIX_MADV_RANDOM);
+#endif
 
     bp_doc *doc = (bp_doc *)calloc(1, sizeof(bp_doc));
     if (!doc) {
+#ifdef _WIN32
+        UnmapViewOfFile(mapped);
+#else
         munmap(mapped, len);
+#endif
         close(fd);
         set_err(err_buf, err_cap, "Out of memory");
         return NULL;
@@ -2328,7 +2642,11 @@ void bp_close(bp_doc *doc) {
     free(doc->xref32_stms);
 
     if (doc->owns_mmap && doc->data) {
+#ifdef _WIN32
+        UnmapViewOfFile((const void *)doc->data);
+#else
         munmap((void *)doc->data, doc->data_len);
+#endif
     }
     if (doc->fd >= 0) {
         close(doc->fd);
@@ -3054,10 +3372,12 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
     size_t file_off = (size_t)BP_XREF_HIGH(se);
     if (file_off >= doc->data_len) return false;
 
+    size_t target_init = (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 256u * 1024u * 1024u)
+                         ? 262144u : 65536u;
     size_t init_read = doc->data_len - file_off;
-    if (init_read > 65536) init_read = 65536;
-    if (sc->io_cap < 65536) {
-        size_t nc = 65536;
+    if (init_read > target_init) init_read = target_init;
+    if (sc->io_cap < target_init) {
+        size_t nc = target_init;
         uint8_t *nb = (uint8_t *)bp_vm_realloc(sc->io_buf, sc->io_cap, nc);
         if (!nb) return false;
         sc->io_buf = nb;
@@ -3144,27 +3464,27 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
     size_t need_io = (size_t)slen;
     size_t avail = (init_read > eol) ? (init_read - eol) : 0;
     if (avail > need_io) avail = need_io;
-    if (avail > 0) memmove(sc->io_buf, sc->io_buf + eol, avail);
-
-    if (need_io > sc->io_cap) {
+    size_t total_need = eol + need_io;
+    if (total_need > sc->io_cap) {
         size_t nc = sc->io_cap;
-        while (nc < need_io) nc *= 2;
+        while (nc < total_need) nc *= 2;
         uint8_t *nb = (uint8_t *)bp_vm_realloc(sc->io_buf, sc->io_cap, nc);
         if (!nb) return false;
         sc->io_buf = nb;
         sc->io_cap = nc;
     }
     if (avail < need_io) {
-        if (!pread_all(doc->fd, sc->io_buf + avail, need_io - avail, data_off + avail)) {
+        if (!pread_all(doc->fd, sc->io_buf + eol + avail, need_io - avail, data_off + avail)) {
             return false;
         }
     }
 
+    const uint8_t *stm_bytes = sc->io_buf + eol;
     const uint8_t *dec_buf = NULL;
     size_t dec_len = 0;
 
     if (!has_filter) {
-        dec_buf = sc->io_buf;
+        dec_buf = stm_bytes;
         dec_len = need_io;
     } else {
         if (!sc->zs_init) {
@@ -3185,7 +3505,7 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
             sc->dec_cap = est;
         }
 
-        sc->zs.next_in = (Bytef *)sc->io_buf;
+        sc->zs.next_in = (Bytef *)(uintptr_t)stm_bytes;
         sc->zs.avail_in = (uInt)need_io;
         size_t out_pos = 0;
         bool ok = false;

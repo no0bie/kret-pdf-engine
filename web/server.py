@@ -17,6 +17,7 @@ import os
 import re
 import select
 import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -35,7 +36,8 @@ from PIL import Image
 
 WEB_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = WEB_DIR.parent
-DEFAULT_LIB_PATH = Path(os.environ.get("BESTPDF_LIB", PROJECT_ROOT / "engine" / "build" / "libbestpdf.so"))
+_DEFAULT_LIB_NAME = "libbestpdf.dll" if sys.platform == "win32" else ("libbestpdf.dylib" if sys.platform == "darwin" else "libbestpdf.so")
+DEFAULT_LIB_PATH = Path(os.environ.get("BESTPDF_LIB", PROJECT_ROOT / "engine" / "build" / _DEFAULT_LIB_NAME))
 SAMPLES_DIR = WEB_DIR / "samples"
 ARENA_OUT_DIR = PROJECT_ROOT / "arena" / "out"
 DATA_DIR = WEB_DIR / "data"
@@ -1365,10 +1367,25 @@ class BestPDFHandler(BaseHTTPRequestHandler):
     def _handle_stats(self) -> None:
         rss_bytes = 0
         try:
-            for line in Path("/proc/self/status").read_text().splitlines():
-                if line.startswith("VmRSS:"):
-                    rss_bytes = int(line.split()[1]) * 1024
-                    break
+            if sys.platform == "win32":
+                class PMC(ctypes.Structure):
+                    _fields_ = [
+                        ("cb", ctypes.c_uint32), ("PageFaultCount", ctypes.c_uint32),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                    ]
+                pmc = PMC()
+                pmc.cb = ctypes.sizeof(PMC)
+                h = ctypes.windll.kernel32.GetCurrentProcess()
+                if ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                    rss_bytes = int(pmc.WorkingSetSize)
+            else:
+                for line in Path("/proc/self/status").read_text().splitlines():
+                    if line.startswith("VmRSS:"):
+                        rss_bytes = int(line.split()[1]) * 1024
+                        break
         except Exception:
             pass
         with self.state.tile_cache._lock:

@@ -1,7 +1,5 @@
-# Build outputs & binaries
-engine/build/
-engine/build_lowspec/
-android/build/
+# Build outputs
+build/
 *.o
 *.a
 *.so
@@ -9,21 +7,20 @@ android/build/
 *.dll
 *.exe
 
-# Cloned third-party PDF Arena benchmark repo & 3 GB generated PDFs
+# Local workspace / scratch / benchmark directories.
 arena/
-
-# Local toolchains, scratch renders, and captures
-.tools/
-.figures/
-bench/out/
-bench/out_lowspec_*/
-*.ppm
-uploads/
+bench/*
+!bench/manuals/
+bench/manuals/*
+engine/
+web/
+android/
 screenshots/
 spec/
-
-# Python / runtime state
+uploads/
+.tools/
+.figures/
+*.ppm
 __pycache__/
 *.py[cod]
-web/data/
 .DS_Store

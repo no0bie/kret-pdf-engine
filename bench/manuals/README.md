@@ -48,6 +48,30 @@ whose versions are recorded in the report manifest too.
 `worker.py` and `metrics.py` are resolved as `run.py` siblings. Progress goes
 to stderr; stdout is reserved for `--plan-only` JSON and `--help`.
 
+## Corpus cache and the v2 alternate manifests
+
+The verified PDF corpus is cached inside the project at
+`bench/manuals/corpus/<category>/<filename>`. That directory is ignored by git
+and the PDFs are never staged or committed. `fetch.py` verifies or repairs it
+against the v1 manifests (with `--offline` it only reads the cache).
+
+Some v1 entries point at bytes publishers no longer serve (the nightly GDB
+manual and an onsemi datasheet replaced in place). They are not edited in v1.
+Instead `bench/manuals/v2/` holds an explicitly versioned overlay
+(`overlay.json`, schema `bestpdf-manuals-manifest-overlay/v2`, `"version": 2`)
+that replaces exactly those two entries with the official GDB 18.1 release
+manual and the current onsemi bytes, keeping the same filenames. Verify or
+reproduce the 100-document v2 corpus from the persistent local cache with:
+
+```sh
+python3 bench/manuals/v2/fetch_v2.py --corpus bench/manuals/corpus --offline \
+  --report-json bench/manuals/v2/verification-report.json
+```
+
+Online, the same command without `--offline` fetches only missing or drifted
+files. See `bench/manuals/v2/README.md` for the override provenance, the
+expected 100/100 output and the commands to rebuild a fresh cache.
+
 ## Paired Apple Silicon comparison (main vs feat/manuals)
 
 `mac_pair.py` is a one-command wrapper around the unchanged `run.py`, `worker.py`
