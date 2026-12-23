@@ -350,7 +350,7 @@ static int cff_builtin_encoding(const uint8_t *d, size_t n, bp_arena *arena,
     if ((uint64_t)t.charstrings >= n) return 0;
     if (!cff_read_index(d, n, (size_t)t.charstrings, &cs) || !cs.count) return 0;
     if (!(t.got & CFF_TOP_ENCODING) || t.encoding == 0) { /* StandardEncoding */
-        memcpy(out, standard, sizeof standard);
+        for (int k = 0; k < 256; k++) out[k] = standard[k];
         return 1;
     }
     if (t.encoding == 1) return 0; /* Expert encoding: no table here, keep U+FFFD */
@@ -424,7 +424,7 @@ static int type1_builtin_encoding(const uint8_t *d, size_t n, bp_arena *arena,
     size_t i = at;
     while (i < limit && ps_ws(p[i])) i++;
     if (limit - i >= 16 && !memcmp(p + i, "StandardEncoding", 16)) {
-        memcpy(out, standard, sizeof standard);
+        for (int k = 0; k < 256; k++) out[k] = standard[k];
         return 1;
     }
     size_t digits = i;

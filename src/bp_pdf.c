@@ -2895,6 +2895,12 @@ void bp_trim_caches(bp_doc *doc) {
         free(doc->sh_cache[i].rgba);
     }
     doc->sh_cache_len = 0;
+    for (int i = 0; i < 8; i++) {
+        if (doc->smask_cache[i].lum && doc->smask_cache[i].in_use == 0) {
+            free(doc->smask_cache[i].lum);
+            memset(&doc->smask_cache[i], 0, sizeof(doc->smask_cache[i]));
+        }
+    }
     if (doc->fonts) {
         bp_font_cache_trim(doc->fonts);
     }
@@ -2974,6 +2980,9 @@ void bp_close(bp_doc *doc) {
         free(doc->sh_cache[i].rgba);
     }
     free(doc->sh_cache);
+    for (int i = 0; i < 8; i++) {
+        free(doc->smask_cache[i].lum);
+    }
 
     if (doc->fonts) {
         bp_font_cache_destroy(doc->fonts);

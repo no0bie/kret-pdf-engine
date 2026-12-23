@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "bp_internal.h"
 #include "bp_par_flate.h"
+#include "bp_pool.h"
 #include <float.h>
 #ifdef __AVX2__
 #include <immintrin.h>
@@ -992,25 +993,12 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
         bp_sh23_worker(&base_job);
     } else {
         bp_sh23_job jobs[64];
-        pthread_t threads[64];
-        bool thread_ok[64];
-        memset(thread_ok, 0, sizeof(thread_ok));
         for (int t = 0; t < nt; t++) {
             jobs[t] = base_job;
             jobs[t].y0 = (surf->h * t) / nt;
             jobs[t].y1 = (surf->h * (t + 1)) / nt;
         }
-        for (int t = 1; t < nt; t++) {
-            if (pthread_create(&threads[t], NULL, bp_sh23_worker, &jobs[t]) == 0) {
-                thread_ok[t] = true;
-            } else {
-                bp_sh23_worker(&jobs[t]);
-            }
-        }
-        bp_sh23_worker(&jobs[0]);
-        for (int t = 1; t < nt; t++) {
-            if (thread_ok[t]) pthread_join(threads[t], NULL);
-        }
+        bp_pool_run_range(nt, bp_sh23_worker, jobs, sizeof(jobs[0]));
     }
 
     bp_sh_func_destroy(&fn);
@@ -5722,35 +5710,73 @@ static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
         }
     } else if (path->sub_len <= 64) {
         double rbox[64][4];
-        bool all_disjoint_rects = true;
+        bool is_rect[64];
+        bool all_disjoint = true;
         for (int s = 0; s < path->sub_len; s++) {
-            if (!bp_detect_axis_rect(path->pts + path->subs[s].start,
-                                     path->subs[s].count, true,
-                                     &rbox[s][0], &rbox[s][1], &rbox[s][2], &rbox[s][3])) {
-                all_disjoint_rects = false;
+            const bp_pat_subpath *sub = &path->subs[s];
+            const bp_pt *pts = path->pts + sub->start;
+            if (bp_detect_axis_rect(pts, sub->count, true,
+                                    &rbox[s][0], &rbox[s][1], &rbox[s][2], &rbox[s][3])) {
+                is_rect[s] = true;
+            } else if (sub->count >= 3) {
+                is_rect[s] = false;
+                double x0 = pts[0].x, y0 = pts[0].y, x1 = x0, y1 = y0;
+                for (int k = 1; k < sub->count; k++) {
+                    if (pts[k].x < x0) x0 = pts[k].x;
+                    if (pts[k].x > x1) x1 = pts[k].x;
+                    if (pts[k].y < y0) y0 = pts[k].y;
+                    if (pts[k].y > y1) y1 = pts[k].y;
+                }
+                rbox[s][0] = x0; rbox[s][1] = y0; rbox[s][2] = x1; rbox[s][3] = y1;
+            } else {
+                all_disjoint = false;
                 break;
             }
             for (int t = 0; t < s; t++) {
                 if (!(rbox[s][2] <= rbox[t][0] || rbox[t][2] <= rbox[s][0] ||
                       rbox[s][3] <= rbox[t][1] || rbox[t][3] <= rbox[s][1])) {
-                    all_disjoint_rects = false;
+                    all_disjoint = false;
                     break;
                 }
             }
-            if (!all_disjoint_rects) break;
+            if (!all_disjoint) break;
         }
-        if (all_disjoint_rects) {
+        if (all_disjoint) {
             for (int s = 0; s < path->sub_len; s++) {
                 bp_pat_op op;
                 memset(&op, 0, sizeof(op));
                 op.x0 = rbox[s][0]; op.y0 = rbox[s][1];
                 op.x1 = rbox[s][2]; op.y1 = rbox[s][3];
-                if (gs->fill_is_pat && gs->fill_pat) {
-                    op.kind = BP_PAT_OP_RECT_PAT;
-                    op.child = gs->fill_pat;
+                if (is_rect[s]) {
+                    if (gs->fill_is_pat && gs->fill_pat) {
+                        op.kind = BP_PAT_OP_RECT_PAT;
+                        op.child = gs->fill_pat;
+                    } else {
+                        op.kind = BP_PAT_OP_RECT_FILL;
+                        memcpy(op.rgb, gs->fill_rgb, sizeof(op.rgb));
+                    }
                 } else {
-                    op.kind = BP_PAT_OP_RECT_FILL;
-                    memcpy(op.rgb, gs->fill_rgb, sizeof(op.rgb));
+                    node->all_rects = false;
+                    const bp_pat_subpath *sub = &path->subs[s];
+                    bp_pt *pts_copy = (bp_pt *)bp_arena_alloc(arena, (size_t)sub->count * sizeof(bp_pt));
+                    bp_pat_subpath *sub_copy = (bp_pat_subpath *)bp_arena_alloc(arena, sizeof(bp_pat_subpath));
+                    if (!pts_copy || !sub_copy) continue;
+                    memcpy(pts_copy, path->pts + sub->start, (size_t)sub->count * sizeof(bp_pt));
+                    sub_copy[0].start = 0;
+                    sub_copy[0].count = sub->count;
+                    sub_copy[0].closed = sub->closed;
+                    op.pts = pts_copy;
+                    op.n_pts = sub->count;
+                    op.subs = sub_copy;
+                    op.n_subs = 1;
+                    op.even_odd = even_odd;
+                    if (gs->fill_is_pat && gs->fill_pat) {
+                        op.kind = BP_PAT_OP_POLY_PAT;
+                        op.child = gs->fill_pat;
+                    } else {
+                        op.kind = BP_PAT_OP_POLY_FILL;
+                        memcpy(op.rgb, gs->fill_rgb, sizeof(op.rgb));
+                    }
                 }
                 bp_pat_node_push_op(node, arena, &op);
             }
@@ -6753,7 +6779,12 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                                            double lvx, double lvy,
                                            double pstep,
                                            double hx, double hy,
-                                           float *out_pm_rgb, float *out_a) {
+                                           float *out_pm_rgb, float *out_a,
+                                           const bp_pat_node **out_dp,
+                                           double *out_du, double *out_dv,
+                                           double *out_dux, double *out_duy,
+                                           double *out_dvx, double *out_dvy,
+                                           double *out_dpstep) {
     for (int depth = 0; depth < 128; depth++) {
         if (pstep >= p->cutoff_pstep) {
             float ca = p->mean_a;
@@ -6763,7 +6794,7 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
             *out_a = ca;
             return true;
         }
-        if (!p->ops_within_cell) return false;
+        if (!p->ops_within_cell) break;
 
         double wu = bp_wrap_cell(u, p->bx0, p->cell_x1, p->xstep, p->inv_xstep);
         double wv = bp_wrap_cell(v, p->by0, p->cell_y1, p->ystep, p->inv_ystep);
@@ -6773,7 +6804,7 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
         if (vx0 <= p->bx0 || vx1 >= p->cell_x1 ||
             vy0 <= p->by0 || vy1 >= p->cell_y1 ||
             vx1 > p->bx1 || vy1 > p->by1) {
-            return false;
+            break;
         }
 
         bool descended = false;
@@ -6789,7 +6820,7 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                     *out_a = 1.0f;
                     return true;
                 }
-                return false;
+                goto fail;
             }
             if (op->kind == BP_PAT_OP_RECT_PAT) {
                 if (vx0 >= op->x0 && vx1 <= op->x1 && vy0 >= op->y0 && vy1 <= op->y1) {
@@ -6812,9 +6843,9 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
                         break;
                     }
                 }
-                return false;
+                goto fail;
             }
-            return false;
+            goto fail;
         }
 
         if (!descended) {
@@ -6824,6 +6855,14 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
             *out_a = 0.0f;
             return true;
         }
+    }
+fail:
+    if (out_dp) {
+        *out_dp = p;
+        *out_du = u; *out_dv = v;
+        *out_dux = lux; *out_duy = luy;
+        *out_dvx = lvx; *out_dvy = lvy;
+        *out_dpstep = pstep;
     }
     return false;
 }
@@ -7979,11 +8018,16 @@ static void *bp_pat_worker(void *arg) {
                 ca *= (float)cm * (1.0f / 255.0f);
             }
 
-            if (try_uniform && (y_inside && (j->exact_int_rect || ((double)px >= j->rx0 && (double)(px + 1) <= j->rx1)))) {
+            const bool px_inside = y_inside && (j->exact_int_rect || ((double)px >= j->rx0 && (double)(px + 1) <= j->rx1));
+            const bp_pat_node *dp = cur_pat;
+            double du = 0.0, dv = 0.0, dux = ux, duy = uy, dvx = vx, dvy = vy, dpstep = root_pstep;
+            bool have_dp = false;
+            if (try_uniform && px_inside) {
                 double cx_d = (double)px + 0.5 - scx;
                 float pm[3], sa;
                 if (bp_pat_eval_uniform_box(cur_pat, row_u + cx_d * ux, row_v + cx_d * uy,
-                                            ux, uy, vx, vy, root_pstep, px_hx, px_hy, pm, &sa)) {
+                                            ux, uy, vx, vy, root_pstep, px_hx, px_hy, pm, &sa,
+                                            &dp, &du, &dv, &dux, &duy, &dvx, &dvy, &dpstep)) {
                     if (sa > 1e-6f) {
                         float inv_sa = 1.0f / sa;
                         float sr = bp_clampf(pm[0] * inv_sa, 0.0f, 1.0f);
@@ -7993,6 +8037,95 @@ static void *bp_pat_worker(void *arg) {
                     }
                     continue;
                 }
+                have_dp = true;
+            }
+
+            if (have_dp) {
+                double dmin = dp->xstep < dp->ystep ? dp->xstep : dp->ystep;
+                if (dpstep <= 0.25 * dmin) {
+                    static const double rel4[4] = { -0.375, -0.125, 0.125, 0.375 };
+                    double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, sum_a = 0.0;
+                    for (int sj = 0; sj < 4; sj++) {
+                        double rdy = rel4[sj];
+                        double bu = du + rdy * dvx;
+                        double bv = dv + rdy * dvy;
+                        for (int si = 0; si < 4; si++) {
+                            double rdx = rel4[si];
+                            float pm[3], sa;
+                            bp_pat_eval_sample(dp, bu + rdx * dux, bv + rdx * duy,
+                                               dux, duy, dvx, dvy, dpstep, pm, &sa);
+                            sum_r += (double)pm[0];
+                            sum_g += (double)pm[1];
+                            sum_b += (double)pm[2];
+                            sum_a += (double)sa;
+                        }
+                    }
+                    if (sum_a <= 1e-6) continue;
+                    float cov_a = (float)(sum_a * (1.0 / 16.0));
+                    double inv_sa = 1.0 / sum_a;
+                    BP_PAT_OUT(bp_clampf((float)(sum_r * inv_sa), 0.0f, 1.0f),
+                               bp_clampf((float)(sum_g * inv_sa), 0.0f, 1.0f),
+                               bp_clampf((float)(sum_b * inv_sa), 0.0f, 1.0f), cov_a);
+                    continue;
+                }
+                if (dpstep <= 1.0 * dmin) {
+                    static const double rel8[8] = {
+                        -0.4375, -0.3125, -0.1875, -0.0625,
+                         0.0625,  0.1875,  0.3125,  0.4375
+                    };
+                    double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, sum_a = 0.0;
+                    for (int sj = 0; sj < 8; sj++) {
+                        double rdy = rel8[sj];
+                        double bu = du + rdy * dvx;
+                        double bv = dv + rdy * dvy;
+                        for (int si = 0; si < 8; si++) {
+                            double rdx = rel8[si];
+                            float pm[3], sa;
+                            bp_pat_eval_sample(dp, bu + rdx * dux, bv + rdx * duy,
+                                               dux, duy, dvx, dvy, dpstep, pm, &sa);
+                            sum_r += (double)pm[0];
+                            sum_g += (double)pm[1];
+                            sum_b += (double)pm[2];
+                            sum_a += (double)sa;
+                        }
+                    }
+                    if (sum_a <= 1e-6) continue;
+                    float cov_a = (float)(sum_a * (1.0 / 64.0));
+                    double inv_sa = 1.0 / sum_a;
+                    BP_PAT_OUT(bp_clampf((float)(sum_r * inv_sa), 0.0f, 1.0f),
+                               bp_clampf((float)(sum_g * inv_sa), 0.0f, 1.0f),
+                               bp_clampf((float)(sum_b * inv_sa), 0.0f, 1.0f), cov_a);
+                    continue;
+                }
+                static const double rel16[16] = {
+                    -0.46875, -0.40625, -0.34375, -0.28125,
+                    -0.21875, -0.15625, -0.09375, -0.03125,
+                     0.03125,  0.09375,  0.15625,  0.21875,
+                     0.28125,  0.34375,  0.40625,  0.46875
+                };
+                double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, sum_a = 0.0;
+                for (int sj = 0; sj < 16; sj++) {
+                    double rdy = rel16[sj];
+                    double bu = du + rdy * dvx;
+                    double bv = dv + rdy * dvy;
+                    for (int si = 0; si < 16; si++) {
+                        double rdx = rel16[si];
+                        float pm[3], sa;
+                        bp_pat_eval_sample(dp, bu + rdx * dux, bv + rdx * duy,
+                                           dux, duy, dvx, dvy, dpstep, pm, &sa);
+                        sum_r += (double)pm[0];
+                        sum_g += (double)pm[1];
+                        sum_b += (double)pm[2];
+                        sum_a += (double)sa;
+                    }
+                }
+                if (sum_a <= 1e-6) continue;
+                float cov_a = (float)(sum_a * (1.0 / 256.0));
+                double inv_sa = 1.0 / sum_a;
+                BP_PAT_OUT(bp_clampf((float)(sum_r * inv_sa), 0.0f, 1.0f),
+                           bp_clampf((float)(sum_g * inv_sa), 0.0f, 1.0f),
+                           bp_clampf((float)(sum_b * inv_sa), 0.0f, 1.0f), cov_a);
+                continue;
             }
 
             double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0, sum_a = 0.0;

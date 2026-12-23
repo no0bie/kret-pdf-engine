@@ -569,6 +569,18 @@ struct bp_doc {
     int sh_cache_len;
     int sh_cache_cap;
 
+    struct {
+        int g_obj_num;
+        bool is_alpha;
+        int w, h;
+        bp_mat ctm;
+        float bc[4];
+        int bc_n;
+        float *lum;
+        int in_use;
+    } smask_cache[8];
+    int smask_cache_next;
+
     bp_font_cache *fonts;
     bp_docfonts *docfonts;     /* LAZY decoded embedded-font program cache; NULL until first use */
     bp_pagecache *pagecache;   /* LAZY bounded exact page render cache; NULL until a repeat render */

@@ -2283,35 +2283,40 @@ static inline __attribute__((always_inline)) void ni_row(uint8_t * restrict dst_
         double fy = sy - 0.5;
         int ix0 = (int)(fx + 1.0) - 1;
         int iy0 = (int)(fy + 1.0) - 1;
-        float tx = (float)(fx - (double)ix0);
-        float ty = (float)(fy - (double)iy0);
-        float otx = 1.0f - tx, oty = 1.0f - ty;
-        float w00 = otx * oty, w10 = tx * oty, w01 = otx * ty, w11 = tx * ty;
 
-        const uint8_t *u00, *u10, *u01, *u11;
+        uint32_t p00_i, p10_i, p01_i, p11_i;
+        bool all_opaque;
         if ((unsigned)ix0 < (unsigned)(sw - 1) && (unsigned)iy0 < (unsigned)(sh - 1)) {
-            u00 = src_u8 + (size_t)iy0 * srow_bytes + (size_t)ix0 * 4u;
-            u10 = u00 + 4u;
-            u01 = u00 + srow_bytes;
-            u11 = u01 + 4u;
+            const uint8_t *u00 = src_u8 + (size_t)iy0 * srow_bytes + (size_t)ix0 * 4u;
+            uint64_t r0, r1;
+            memcpy(&r0, u00, 8u);
+            memcpy(&r1, u00 + srow_bytes, 8u);
+            if (((r0 | r1) & 0xFF000000FF000000ULL) == 0ULL) continue;
+            all_opaque = (((r0 & r1) & 0xFF000000FF000000ULL) == 0xFF000000FF000000ULL);
+            p00_i = (uint32_t)r0;
+            p10_i = (uint32_t)(r0 >> 32);
+            p01_i = (uint32_t)r1;
+            p11_i = (uint32_t)(r1 >> 32);
         } else {
             int cx0 = ix0 < 0 ? 0 : (ix0 >= sw ? sw - 1 : ix0);
             int cx1 = (ix0 + 1) < 0 ? 0 : ((ix0 + 1) >= sw ? sw - 1 : (ix0 + 1));
             int cy0 = iy0 < 0 ? 0 : (iy0 >= sh ? sh - 1 : iy0);
             int cy1 = (iy0 + 1) < 0 ? 0 : ((iy0 + 1) >= sh ? sh - 1 : (iy0 + 1));
-            u00 = src_u8 + (size_t)cy0 * srow_bytes + (size_t)cx0 * 4u;
-            u10 = src_u8 + (size_t)cy0 * srow_bytes + (size_t)cx1 * 4u;
-            u01 = src_u8 + (size_t)cy1 * srow_bytes + (size_t)cx0 * 4u;
-            u11 = src_u8 + (size_t)cy1 * srow_bytes + (size_t)cx1 * 4u;
+            const uint8_t *u00 = src_u8 + (size_t)cy0 * srow_bytes + (size_t)cx0 * 4u;
+            const uint8_t *u10 = src_u8 + (size_t)cy0 * srow_bytes + (size_t)cx1 * 4u;
+            const uint8_t *u01 = src_u8 + (size_t)cy1 * srow_bytes + (size_t)cx0 * 4u;
+            const uint8_t *u11 = src_u8 + (size_t)cy1 * srow_bytes + (size_t)cx1 * 4u;
+            if ((uint8_t)(u00[3] | u10[3] | u01[3] | u11[3]) == 0u) continue;
+            all_opaque = ((uint8_t)(u00[3] & u10[3] & u01[3] & u11[3]) == 255u);
+            memcpy(&p00_i, u00, 4u); memcpy(&p10_i, u10, 4u);
+            memcpy(&p01_i, u01, 4u); memcpy(&p11_i, u11, 4u);
         }
 
-        uint8_t a_or = (uint8_t)(u00[3] | u10[3] | u01[3] | u11[3]);
-        if (a_or == 0u) continue;
-        uint8_t a_and = (uint8_t)(u00[3] & u10[3] & u01[3] & u11[3]);
+        float tx = (float)(fx - (double)ix0);
+        float ty = (float)(fy - (double)iy0);
+        float otx = 1.0f - tx, oty = 1.0f - ty;
+        float w00 = otx * oty, w10 = tx * oty, w01 = otx * ty, w11 = tx * ty;
 
-        uint32_t p00_i, p10_i, p01_i, p11_i;
-        memcpy(&p00_i, u00, 4u); memcpy(&p10_i, u10, 4u);
-        memcpy(&p01_i, u01, 4u); memcpy(&p11_i, u11, 4u);
         float32x4_t v00 = ni_cvt4(p00_i);
         float32x4_t v10 = ni_cvt4(p10_i);
         float32x4_t v01 = ni_cvt4(p01_i);
@@ -2319,7 +2324,7 @@ static inline __attribute__((always_inline)) void ni_row(uint8_t * restrict dst_
         float32x4_t vp = vfmaq_n_f32(vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(v00, w00), v10, w10), v01, w01), v11, w11);
         float sa;
         float32x4_t vs;
-        if (a_and == 255u) {
+        if (all_opaque) {
             vs = vmulq_f32(vp, v_inv255);
             sa = alpha * sm_v;
         } else {
@@ -2345,8 +2350,39 @@ static inline __attribute__((always_inline)) void ni_row(uint8_t * restrict dst_
                 vbl = vmulq_f32(vd, vs);
             } else if (bm == BP_BM_SCREEN) {
                 vbl = vsubq_f32(vaddq_f32(vd, vs), vmulq_f32(vd, vs));
-            } else {
+            } else if (bm == BP_BM_DIFFERENCE) {
                 vbl = vabdq_f32(vd, vs);
+            } else {
+                /* BP_BM_LUMINOSITY: set_lum(dst, lum(src)) */
+                float dc[4], sc2[4];
+                vst1q_f32(dc, vd);
+                vst1q_f32(sc2, vs);
+                float ls = 0.3f * sc2[0] + 0.59f * sc2[1] + 0.11f * sc2[2];
+                float ld = 0.3f * dc[0] + 0.59f * dc[1] + 0.11f * dc[2];
+                float dl = ls - ld;
+                float r = dc[0] + dl, g = dc[1] + dl, b = dc[2] + dl;
+                float mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                float mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                if (mn < 0.0f) {
+                    float d = ls - mn;
+                    if (d > 1e-7f) {
+                        float k = ls / d;
+                        r = ls + (r - ls) * k;
+                        g = ls + (g - ls) * k;
+                        b = ls + (b - ls) * k;
+                    } else { r = g = b = ls; }
+                }
+                if (mx > 1.0f) {
+                    float d = mx - ls;
+                    if (d > 1e-7f) {
+                        float k = (1.0f - ls) / d;
+                        r = ls + (r - ls) * k;
+                        g = ls + (g - ls) * k;
+                        b = ls + (b - ls) * k;
+                    } else { r = g = b = ls; }
+                }
+                float bl4[4] = {r, g, b, 1.0f};
+                vbl = vld1q_f32(bl4);
             }
             float32x4_t vout = vfmaq_n_f32(vmulq_n_f32(vd, 1.0f - sa), vbl, sa);
             uint32x4_t vi = vcvtq_u32_f32(vfmaq_f32(v_half, vminq_f32(vmaxq_f32(vout, v_zero), v_one), v_255));
@@ -2378,6 +2414,8 @@ NI_DEF_LOOP(scr0, BP_BM_SCREEN, true, false)
 NI_DEF_LOOP(scr1, BP_BM_SCREEN, true, true)
 NI_DEF_LOOP(dif0, BP_BM_DIFFERENCE, true, false)
 NI_DEF_LOOP(dif1, BP_BM_DIFFERENCE, true, true)
+NI_DEF_LOOP(lum0, BP_BM_LUMINOSITY, true, false)
+NI_DEF_LOOP(lum1, BP_BM_LUMINOSITY, true, true)
 
 #else
 #define NI_DEF_LOOP(NAME, BMVAL, SEPVAL, SMVAL) \
@@ -2395,6 +2433,8 @@ NI_DEF_LOOP(scr0, BP_BM_SCREEN, true, false)
 NI_DEF_LOOP(scr1, BP_BM_SCREEN, true, true)
 NI_DEF_LOOP(dif0, BP_BM_DIFFERENCE, true, false)
 NI_DEF_LOOP(dif1, BP_BM_DIFFERENCE, true, true)
+NI_DEF_LOOP(lum0, BP_BM_LUMINOSITY, true, false)
+NI_DEF_LOOP(lum1, BP_BM_LUMINOSITY, true, true)
 #endif
 
 static void *comp_affine_worker(void *arg) {
@@ -2419,7 +2459,7 @@ static void *comp_affine_worker(void *arg) {
             case BP_BM_MULTIPLY:   ni_loop_mul0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_MULTIPLY, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             case BP_BM_SCREEN:     ni_loop_scr0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_SCREEN, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             case BP_BM_DIFFERENCE: ni_loop_dif0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_DIFFERENCE, t->x0, t->x1, t->y0, t->y1, false); return NULL;
-            case BP_BM_LUMINOSITY: comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_LUMINOSITY, t->x0, t->x1, t->y0, t->y1, false); return NULL;
+            case BP_BM_LUMINOSITY: ni_loop_lum0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_LUMINOSITY, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             default:               comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, bm, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             }
         } else {
@@ -2428,7 +2468,7 @@ static void *comp_affine_worker(void *arg) {
             case BP_BM_MULTIPLY:   ni_loop_mul1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_MULTIPLY, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             case BP_BM_SCREEN:     ni_loop_scr1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_SCREEN, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             case BP_BM_DIFFERENCE: ni_loop_dif1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_DIFFERENCE, t->x0, t->x1, t->y0, t->y1, true); return NULL;
-            case BP_BM_LUMINOSITY: comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_LUMINOSITY, t->x0, t->x1, t->y0, t->y1, true); return NULL;
+            case BP_BM_LUMINOSITY: ni_loop_lum1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_LUMINOSITY, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             default:               comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, bm, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             }
         }
@@ -5673,7 +5713,44 @@ static inline void aa_clear_range(bp_clip_aa *aa, const bp_surface *surf, int w,
         const float r = aa->color[0], g = aa->color[1], b = aa->color[2];
         const float r16 = 16.0f * r, g16 = 16.0f * g, b16 = 16.0f * b;
         float * restrict sum = aa->sum + base * 3u;
-        for (int x = x0; x < x1; x++) {
+        int x = x0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        const uint16x8_t vzero16 = vdupq_n_u16(0);
+        const float32x4_t vr16 = vdupq_n_f32(r16);
+        const float32x4_t vg16 = vdupq_n_f32(g16);
+        const float32x4_t vb16 = vdupq_n_f32(b16);
+        for (; x + 8 <= x1; x += 8) {
+            uint16x8_t v = vld1q_u16(row + x);
+            if (vmaxvq_u16(v) == 0u) continue;
+            if (vminvq_u16(v) == 0xFFFFu) {
+                float32x4x3_t s0 = vld3q_f32(sum + (size_t)x * 3u);
+                s0.val[0] = vaddq_f32(s0.val[0], vr16);
+                s0.val[1] = vaddq_f32(s0.val[1], vg16);
+                s0.val[2] = vaddq_f32(s0.val[2], vb16);
+                vst3q_f32(sum + (size_t)x * 3u, s0);
+                float32x4x3_t s1 = vld3q_f32(sum + (size_t)(x + 4) * 3u);
+                s1.val[0] = vaddq_f32(s1.val[0], vr16);
+                s1.val[1] = vaddq_f32(s1.val[1], vg16);
+                s1.val[2] = vaddq_f32(s1.val[2], vb16);
+                vst3q_f32(sum + (size_t)(x + 4) * 3u, s1);
+                vst1q_u16(row + x, vzero16);
+                continue;
+            }
+            for (int k = 0; k < 8; k++) {
+                uint16_t old = row[x + k];
+                if (!old) continue;
+                float *s = sum + (size_t)(x + k) * 3u;
+                if (old == 0xFFFFu) {
+                    s[0] += r16; s[1] += g16; s[2] += b16;
+                } else {
+                    float c = (float)bp_popcnt16((unsigned)old);
+                    s[0] += c * r; s[1] += c * g; s[2] += c * b;
+                }
+                row[x + k] = 0;
+            }
+        }
+#endif
+        for (; x < x1; x++) {
             uint16_t old = row[x];
             if (!old) continue;
             float *s = sum + (size_t)x * 3u;

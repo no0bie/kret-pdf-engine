@@ -117,6 +117,7 @@ typedef struct emb_act_x {
 struct bp_embedded {
     FT_Library lib;
     FT_Face face;
+    uint8_t *repaired_data;  /* owned copy when a malformed PFB stream was repaired */
     FT_CharMap unicode_cmap; /* Best Unicode charmap, or NULL if the face has none */
     FT_CharMap symbol_cmap;  /* Microsoft Symbol charmap, or NULL */
     FT_CharMap custom_cmap;  /* Adobe Custom charmap: character codes to glyphs in the
@@ -415,9 +416,41 @@ bp_embedded *bp_embedded_open_index(const uint8_t *data, size_t len, int face_in
         return NULL;
     }
     if (FT_New_Memory_Face(f->lib, (const FT_Byte *)data, (FT_Long)len, (FT_Long)face_index, &f->face) != 0) {
-        FT_Done_FreeType(f->lib);
-        free(f);
-        return NULL;
+        /* Some real-world Type 1 PFB streams end with a zero-length segment
+         * (80 01 00 00 00 00) followed by raw ASCII zeros instead of 80 03.
+         * Repair by keeping the valid PFB prefix and appending 80 03 (EOF). */
+        bool loaded = false;
+        if (face_index == 0 && len >= 12 && data[0] == 0x80 && (data[1] == 1 || data[1] == 2)) {
+            size_t pos = 0, valid_end = 0;
+            int nsegs = 0;
+            while (pos + 6 <= len && data[pos] == 0x80 && (data[pos + 1] == 1 || data[pos + 1] == 2)) {
+                uint32_t slen = (uint32_t)data[pos + 2] | ((uint32_t)data[pos + 3] << 8) |
+                                ((uint32_t)data[pos + 4] << 16) | ((uint32_t)data[pos + 5] << 24);
+                if (slen == 0 || pos + 6 + (size_t)slen > len) break;
+                pos += 6 + (size_t)slen;
+                valid_end = pos;
+                nsegs++;
+            }
+            if (nsegs >= 2 && valid_end > 0 && valid_end < len) {
+                uint8_t *rep = (uint8_t *)malloc(valid_end + 2);
+                if (rep) {
+                    memcpy(rep, data, valid_end);
+                    rep[valid_end] = 0x80;
+                    rep[valid_end + 1] = 0x03;
+                    if (FT_New_Memory_Face(f->lib, (const FT_Byte *)rep, (FT_Long)(valid_end + 2), 0, &f->face) == 0) {
+                        f->repaired_data = rep;
+                        loaded = true;
+                    } else {
+                        free(rep);
+                    }
+                }
+            }
+        }
+        if (!loaded) {
+            FT_Done_FreeType(f->lib);
+            free(f);
+            return NULL;
+        }
     }
     /* Prefer the Unicode charmap; otherwise keep FreeType's default choice. */
     if (FT_Select_Charmap(f->face, FT_ENCODING_UNICODE) == 0) f->unicode_cmap = f->face->charmap;
@@ -462,6 +495,7 @@ void bp_embedded_close(bp_embedded *f) {
     free(f->rast_xs);
     free(f->cid_map);
     if (f->face) FT_Done_Face(f->face);
+    free(f->repaired_data);
     if (f->lib) FT_Done_FreeType(f->lib);
     free(f);
 }
@@ -1214,6 +1248,10 @@ bool bp_embedded_is_cid_keyed(const bp_embedded *f) {
     return f && f->cid_keyed;
 }
 
+bool bp_embedded_has_custom_cmap(const bp_embedded *f) {
+    return f && f->custom_cmap != NULL;
+}
+
 int bp_embedded_named_gid(bp_embedded *f, const char *name) {
     if (!f || !f->face || f->cid_keyed || !name || !*name) return 0;
     if (!(f->face->face_flags & FT_FACE_FLAG_GLYPH_NAMES)) return 0;
@@ -1650,6 +1688,11 @@ bool bp_embedded_is_cid_keyed(const bp_embedded *f) {
     return f && f->kind == BP_EMB_CFF && bp_cff_is_cid(f->cff);
 }
 
+bool bp_embedded_has_custom_cmap(const bp_embedded *f) {
+    (void)f;
+    return false;
+}
+
 int bp_embedded_named_gid(bp_embedded *f, const char *name) {
     if (!f || !name || !*name) return 0;
     if (f->kind == BP_EMB_CFF) return bp_cff_named_gid(f->cff, name);
@@ -1716,6 +1759,11 @@ bool bp_embedded_advance(bp_embedded *f, int gid, uint32_t unicode, unsigned cod
 }
 
 bool bp_embedded_is_cid_keyed(const bp_embedded *f) {
+    (void)f;
+    return false;
+}
+
+bool bp_embedded_has_custom_cmap(const bp_embedded *f) {
     (void)f;
     return false;
 }

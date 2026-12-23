@@ -582,6 +582,23 @@ loaded: {
 }
 }
 
+static void cm_add_rksj(cm_build *b, bool vertical) {
+    cm_add_cs(b, 1, 0x00u, 0x7Fu);
+    cm_add_cs(b, 1, 0xA0u, 0xDFu);
+    cm_add_cs(b, 2, 0x8140u, 0x9FFCu);
+    cm_add_cs(b, 2, 0xE040u, 0xFCFCu);
+    /* 1-byte ASCII 0x20..0x7E -> Adobe-Japan1 CID 1..95 */
+    cm_add_raw(b, false, 1, 0x20u, 0x7Eu, 1u);
+    /* 2-byte Shift-JIS fullwidth digits, Latin, Hiragana, Katakana */
+    cm_add_raw(b, false, 2, 0x824Fu, 0x8258u, 771u);
+    cm_add_raw(b, false, 2, 0x8260u, 0x8279u, 781u);
+    cm_add_raw(b, false, 2, 0x8281u, 0x829Au, 807u);
+    cm_add_raw(b, false, 2, 0x829Fu, 0x82F1u, 842u);
+    cm_add_raw(b, false, 2, 0x8340u, 0x837Eu, 925u);
+    cm_add_raw(b, false, 2, 0x8380u, 0x8396u, 988u);
+    b->wmode = vertical ? 1 : 0;
+}
+
 static bool cm_load_named(cm_build *b, const char *name, size_t nlen, const char *rel_dir,
                           int depth) {
     if (b->failed || depth > CM_MAX_DEPTH) return false;
@@ -597,7 +614,16 @@ static bool cm_load_named(cm_build *b, const char *name, size_t nlen, const char
     char nm[CM_NAME_MAX + 1];
     memcpy(nm, name, nlen);
     nm[nlen] = '\0';
-    return cm_load_file(b, nm, rel_dir, depth);
+    if (cm_load_file(b, nm, rel_dir, depth)) return true;
+    if (cm_name_is(name, nlen, "90ms-RKSJ-V") || cm_name_is(name, nlen, "90msp-RKSJ-V")) {
+        cm_add_rksj(b, true);
+        return !b->failed;
+    }
+    if (cm_name_is(name, nlen, "90ms-RKSJ-H") || cm_name_is(name, nlen, "90msp-RKSJ-H")) {
+        cm_add_rksj(b, false);
+        return !b->failed;
+    }
+    return false;
 }
 
 /* Read a CMap stream: first its dictionary's /UseCMap base (name or stream),

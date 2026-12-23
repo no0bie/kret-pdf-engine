@@ -2061,6 +2061,94 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     return lum;
 }
 
+/* Acquire a cached SMask luminance plane from doc->smask_cache when the SMask
+ * is an indirect Form XObject without a /TR transfer function. Returns NULL if
+ * uncacheable (caller falls back to bp_render_smask_lum). Caller must call
+ * bp_doc_smask_release(doc, slot) when slot >= 0. */
+static const float *bp_doc_smask_acquire(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                         const bp_val *smask_dict, const bp_val *parent_res,
+                                         bp_mat smask_ctm, int w, int h, int num_threads, int depth,
+                                         int *out_slot) {
+    *out_slot = -1;
+    if (!doc || !smask_dict || smask_dict->type != BP_VAL_DICT || w <= 0 || h <= 0) return NULL;
+    if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u) return NULL;
+    if ((uint64_t)w * (uint64_t)h > (4u << 20)) return NULL;
+    bp_val *g_stm = bp_dict_get_resolved(doc, arena, smask_dict, "G");
+    if (!g_stm || g_stm->type != BP_VAL_STREAM || g_stm->u.stream.obj_num <= 0) return NULL;
+    bp_val *tr_val = bp_dict_get_resolved(doc, arena, smask_dict, "TR");
+    if (tr_val && !bp_val_is_name(tr_val, "Identity") && tr_val->type != BP_VAL_NULL) return NULL;
+    bp_val *s_val = bp_dict_get_resolved(doc, arena, smask_dict, "S");
+    bool is_alpha = (s_val && bp_val_is_name(s_val, "Alpha"));
+    float bc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    int bc_n = 0;
+    bp_val *bc_val = bp_dict_get_resolved(doc, arena, smask_dict, "BC");
+    if (bc_val && bc_val->type == BP_VAL_ARRAY) {
+        bc_n = bc_val->u.arr.len > 4 ? 4 : bc_val->u.arr.len;
+        for (int i = 0; i < bc_n; i++) bc[i] = (float)bp_val_num(bp_resolve(doc, arena, bc_val->u.arr.items[i]), 0.0);
+    }
+    int g_obj = g_stm->u.stream.obj_num;
+
+    pthread_mutex_lock(&doc->cache_mu);
+    for (int i = 0; i < 8; i++) {
+        if (doc->smask_cache[i].lum && doc->smask_cache[i].g_obj_num == g_obj &&
+            doc->smask_cache[i].is_alpha == is_alpha &&
+            doc->smask_cache[i].w == w && doc->smask_cache[i].h == h &&
+            doc->smask_cache[i].bc_n == bc_n &&
+            memcmp(doc->smask_cache[i].bc, bc, sizeof(bc)) == 0 &&
+            memcmp(&doc->smask_cache[i].ctm, &smask_ctm, sizeof(bp_mat)) == 0) {
+            doc->smask_cache[i].in_use++;
+            const float *ret = doc->smask_cache[i].lum;
+            pthread_mutex_unlock(&doc->cache_mu);
+            *out_slot = i;
+            return ret;
+        }
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+
+    float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, parent_res,
+                                     smask_ctm, NULL, w, h, num_threads, depth);
+    if (!lum) return NULL;
+
+    pthread_mutex_lock(&doc->cache_mu);
+    int slot = -1;
+    for (int k = 0; k < 8; k++) {
+        int idx = (doc->smask_cache_next + k) & 7;
+        if (!doc->smask_cache[idx].lum) { slot = idx; break; }
+    }
+    if (slot < 0) {
+        for (int k = 0; k < 8; k++) {
+            int idx = (doc->smask_cache_next + k) & 7;
+            if (doc->smask_cache[idx].in_use == 0) {
+                free(doc->smask_cache[idx].lum);
+                slot = idx;
+                break;
+            }
+        }
+    }
+    if (slot >= 0) {
+        doc->smask_cache[slot].g_obj_num = g_obj;
+        doc->smask_cache[slot].is_alpha = is_alpha;
+        doc->smask_cache[slot].w = w;
+        doc->smask_cache[slot].h = h;
+        doc->smask_cache[slot].ctm = smask_ctm;
+        memcpy(doc->smask_cache[slot].bc, bc, sizeof(bc));
+        doc->smask_cache[slot].bc_n = bc_n;
+        doc->smask_cache[slot].lum = lum;
+        doc->smask_cache[slot].in_use = 1;
+        doc->smask_cache_next = (slot + 1) & 7;
+        *out_slot = slot;
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    return lum;
+}
+
+static void bp_doc_smask_release(bp_doc *doc, int slot) {
+    if (!doc || slot < 0 || slot >= 8) return;
+    pthread_mutex_lock(&doc->cache_mu);
+    if (doc->smask_cache[slot].in_use > 0) doc->smask_cache[slot].in_use--;
+    pthread_mutex_unlock(&doc->cache_mu);
+}
+
 static const float *bp_get_smask_lum_cached(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                             const bp_val *smask_dict, const bp_val *parent_res,
                                             bp_mat smask_ctm, int w, int h, int num_threads, int depth) {
@@ -5602,15 +5690,24 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                         bp_exec_ko_plain_form(doc, arena, xobj, resources, gs, ko, num_threads, depth);
                     } else if (bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm,
                                                    surf->w, surf->h, NULL, NULL, NULL, NULL)) {
-                        float *lum = NULL;
+                        const float *lum = NULL;
+                        float *owned_lum = NULL;
+                        int sm_slot = -1;
                         if (gs->smask_dict) {
-                            lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                                      gs->smask_ctm, NULL, surf->w, surf->h, num_threads, depth);
+                            lum = bp_doc_smask_acquire(doc, arena, fc, gs->smask_dict, resources,
+                                                       gs->smask_ctm, surf->w, surf->h, num_threads, depth, &sm_slot);
+                            if (lum && sm_slot < 0) owned_lum = (float *)lum;
+                            if (!lum) {
+                                owned_lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
+                                                                gs->smask_ctm, NULL, surf->w, surf->h, num_threads, depth);
+                                lum = owned_lum;
+                            }
                         }
                         bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm,
                                                lum, gs->clip_mask, gs->fill_alpha, gs->bm,
                                                surf, num_threads, depth);
-                        free(lum);
+                        if (sm_slot >= 0) bp_doc_smask_release(doc, sm_slot);
+                        free(owned_lum);
                     }
                 }
             }

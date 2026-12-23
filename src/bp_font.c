@@ -48,6 +48,9 @@ struct bp_pdf_font {
     bool cid_type0;    /* CIDFontType0: glyph index is the CID */
     bool has_encoding; /* simple font explicitly declares /Encoding */
     bool is_sysfont;   /* face is a non-embedded system substitute font */
+    bool is_type1;     /* simple /Subtype /Type1 font */
+    bool is_symbolic;  /* FontDescriptor /Flags bit 2 (Symbolic) is set */
+    bool cid_japan1;   /* Adobe-Japan1 collection */
     bool identity_v;   /* /Encoding /Identity-V: native two-byte identity, vertical */
     bool face_loaded;  /* embedded program lookup already attempted */
     uint8_t *gids;
@@ -266,7 +269,7 @@ static bool font_key_same(const bp_pdf_font *f, bp_val *dict, const bp_font_key 
 /* Static process-wide cache of Standard-14 / URW Base-35 system font files
  * for non-embedded simple fonts (FreeType builds only). Loaded once on demand. */
 #ifdef BP_HAVE_FREETYPE
-enum { BP_SYSFONT_SLOTS = 16 };
+enum { BP_SYSFONT_SLOTS = 25 };
 static pthread_mutex_t g_sysfont_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     bool tried;
@@ -291,7 +294,16 @@ static const struct { const char *name; int face_index; } k_sysfont_files[BP_SYS
     {{"NimbusMonoPS-Italic.otf", 0},         {"LiberationMono-Italic.ttf", 0},       {"Courier.ttc", 2}},           /* 12: Courier-Oblique */
     {{"NimbusMonoPS-BoldItalic.otf", 0},     {"LiberationMono-BoldItalic.ttf", 0},   {"Courier.ttc", 3}},           /* 13: Courier-BoldOblique */
     {{"D050000L.otf", 0},                    {"ZapfDingbats.ttf", 0},                {NULL, 0}},                    /* 14: ZapfDingbats */
-    {{"Impact.ttf", 0},                      {"NimbusSansNarrow-Bold.otf", 0},       {"LiberationSans-Bold.ttf", 0}} /* 15: Impact */
+    {{"Impact.ttf", 0},                      {"NimbusSansNarrow-Bold.otf", 0},       {"LiberationSans-Bold.ttf", 0}}, /* 15: Impact */
+    {{"Times New Roman.ttf", 0},             {"LiberationSerif-Regular.ttf", 0},     {"NimbusRoman-Regular.otf", 0}}, /* 16: TimesNewRoman */
+    {{"Times New Roman Bold.ttf", 0},        {"LiberationSerif-Bold.ttf", 0},        {"NimbusRoman-Bold.otf", 0}},    /* 17: TimesNewRoman-Bold */
+    {{"Times New Roman Italic.ttf", 0},      {"LiberationSerif-Italic.ttf", 0},      {"NimbusRoman-Italic.otf", 0}},  /* 18: TimesNewRoman-Italic */
+    {{"Times New Roman Bold Italic.ttf", 0}, {"LiberationSerif-BoldItalic.ttf", 0},  {"NimbusRoman-BoldItalic.otf", 0}}, /* 19: TimesNewRoman-BoldItalic */
+    {{"Arial.ttf", 0},                       {"LiberationSans-Regular.ttf", 0},      {"NimbusSans-Regular.otf", 0}},  /* 20: Arial */
+    {{"Arial Bold.ttf", 0},                  {"LiberationSans-Bold.ttf", 0},         {"NimbusSans-Bold.otf", 0}},     /* 21: Arial-Bold */
+    {{"Arial Italic.ttf", 0},                {"LiberationSans-Italic.ttf", 0},       {"NimbusSans-Italic.otf", 0}},   /* 22: Arial-Italic */
+    {{"Arial Bold Italic.ttf", 0},           {"LiberationSans-BoldItalic.ttf", 0},   {"NimbusSans-BoldItalic.otf", 0}}, /* 23: Arial-BoldItalic */
+    {{"Hiragino Sans GB.ttc", 0},            {"NotoSansCJK-Regular.ttc", 0},         {"DroidSansFallbackFull.ttf", 0}} /* 24: CJK fallback */
 };
 
 static int sysfont_slot_for_name(const char *bf) {
@@ -312,13 +324,24 @@ static int sysfont_slot_for_name(const char *bf) {
     if (strstr(bf, "Narrow") || strstr(bf, "Condensed") || strstr(bf, "Cn")) {
         return bold ? 9 : 8;
     }
+    if (strstr(bf, "TimesNewRoman") || strstr(bf, "Times New Roman")) {
+        return 16 + (bold ? 1 : 0) + (ital ? 2 : 0);
+    }
+    if (strstr(bf, "Arial")) {
+        return 20 + (bold ? 1 : 0) + (ital ? 2 : 0);
+    }
     if (strstr(bf, "Times") || strstr(bf, "Serif") || strstr(bf, "Roman") ||
         strstr(bf, "Georgia") || strstr(bf, "Garamond") || strstr(bf, "Palatino")) {
         return (bold ? 1 : 0) + (ital ? 2 : 0);
     }
-    if (strstr(bf, "Helvetica") || strstr(bf, "Arial") || strstr(bf, "Sans") ||
+    if (strstr(bf, "Helvetica") || strstr(bf, "Sans") ||
         strstr(bf, "Verdana") || strstr(bf, "Calibri") || strstr(bf, "Tahoma")) {
         return 4 + (bold ? 1 : 0) + (ital ? 2 : 0);
+    }
+    if (strstr(bf, "KozMin") || strstr(bf, "KozGo") || strstr(bf, "Heisei") ||
+        strstr(bf, "Ryumin") || strstr(bf, "GothicBBB") || strstr(bf, "Mincho") ||
+        strstr(bf, "MS-Gothic") || strstr(bf, "HiraMin") || strstr(bf, "HiraKaku")) {
+        return 24;
     }
     return -1;
 }
@@ -530,7 +553,13 @@ static bp_pdf_font *pdf_font_get_impl(bp_doc *doc, bp_arena *arena, bp_val *dict
     f->identity_v = identity_v;
     if (cid) f->cid_type0 = named(bp_dict_get_resolved(doc, arena, font, "Subtype"), "CIDFontType0");
     else {
+        f->is_type1 = named(bp_dict_get_resolved(doc, arena, font, "Subtype"), "Type1");
         f->has_encoding = (bp_dict_get(font, "Encoding") != NULL);
+        bp_val *fd_s = bp_dict_get_resolved(doc, arena, font, "FontDescriptor");
+        if (fd_s && fd_s->type == BP_VAL_DICT) {
+            int64_t fl = bp_val_int(bp_dict_get_resolved(doc, arena, fd_s, "Flags"), 0);
+            f->is_symbolic = (fl & 4) != 0;
+        }
         bp_encoding_init(doc, arena, font, f->encoding, f->glyph_names);
     }
     f->widths = bp_widths_create(doc, arena, font, cid);
@@ -561,9 +590,13 @@ static bp_pdf_font *pdf_font_get_impl(bp_doc *doc, bp_arena *arena, bp_val *dict
             f->cid_collection = true;
             if (bp_cidmap_is_gb1(reg->u.str.s, reg->u.str.len, ord->u.str.s, ord->u.str.len))
                 f->cid_gb1 = true;
-            else
+            else {
+                if (reg->u.str.len == 5 && !memcmp(reg->u.str.s, "Adobe", 5) &&
+                    ord->u.str.len == 6 && !memcmp(ord->u.str.s, "Japan1", 6))
+                    f->cid_japan1 = true;
                 f->cid_unicode = bp_cidmap_collection_unicode(reg->u.str.s, reg->u.str.len,
                                                               ord->u.str.s, ord->u.str.len);
+            }
         }
     }
     if (render) font_load_face(doc, arena, f);
@@ -771,10 +804,33 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
          * fonts (whose built-in encoding is populated in f->encoding), glyph rendering
          * follows the font encoding (ISO 32000-1 9.6.6), never /ToUnicode. */
         uint32_t cp = 0;
+        bool t1_std = (f->is_type1 && f->face && !f->has_encoding && !f->is_sysfont &&
+                       !bp_embedded_has_custom_cmap(f->face));
+        bool tt_sym_raw = (!f->cid && !f->is_type1 && f->face && !f->is_sysfont &&
+                           !f->has_encoding && f->is_symbolic && !f->unicode);
         if (!f->cid && (f->has_encoding || !f->face || f->is_sysfont) && code < 256 && f->encoding[code]) {
             cp = font_scalar(f->encoding[code]);
+        } else if (t1_std && code < 256) {
+            cp = f->encoding[code] ? font_scalar(f->encoding[code]) : 0;
+        } else if (tt_sym_raw) {
+            /* ISO 32000-1 9.6.6.4: embedded symbolic TrueType without /Encoding
+             * maps raw byte codes directly through (3,0)/(1,0), never StandardEncoding. */
+            cp = 0;
         } else {
             cp = f->unicode ? bp_cmap_lookup(f->unicode, code, (int)step) : 0;
+            if (!cp && f->cid && f->cid_collection) {
+                uint32_t cseq[BP_CMAP_MAX_SCALARS];
+                if (font_cid_unicode_seq(f, cid, cseq, BP_CMAP_MAX_SCALARS) > 0)
+                    cp = cseq[0];
+                else if (f->cid_japan1) {
+                    if (cid >= 1 && cid <= 95) cp = 0x20u + (cid - 1u);
+                    else if (cid >= 771 && cid <= 780) cp = 0xFF10u + (cid - 771u);
+                    else if (cid >= 781 && cid <= 806) cp = 0xFF21u + (cid - 781u);
+                    else if (cid >= 807 && cid <= 832) cp = 0xFF41u + (cid - 807u);
+                    else if (cid >= 842 && cid <= 924) cp = 0x3041u + (cid - 842u);
+                    else if (cid >= 925 && cid <= 1010) cp = 0x30A1u + (cid - 925u);
+                }
+            }
             cp = cp ? font_scalar(cp) : font_fallback_cp(f, code, cid);
         }
         /* Horizontal writing: the glyph origin is the pen (x, 0). Vertical
@@ -810,6 +866,10 @@ static void font_paint_run(bp_pdf_font *f, const uint8_t *bytes, size_t len,
             if (f->face && code < 256 && f->glyph_names[code]) {
                 int named = bp_embedded_named_gid(f->face, f->glyph_names[code]);
                 if (named > 0) gid = named;
+            } else if (t1_std && code < 256 && !f->encoding[code]) {
+                /* Unencoded code in a StandardEncoding Type1 font maps to .notdef (gid 0),
+                 * never to a coincidental Latin-1 entry in the face's Unicode cmap. */
+                gid = 0;
             }
         } else if (f->is_sysfont) {
             gid = -1;

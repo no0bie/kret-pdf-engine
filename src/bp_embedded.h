@@ -86,6 +86,7 @@ bool bp_embedded_advance(bp_embedded *f, int gid, uint32_t unicode, unsigned cod
  * pass the returned glyph index as gid to bp_embedded_draw() /
  * bp_embedded_outline(). */
 int bp_embedded_named_gid(bp_embedded *f, const char *name);
+bool bp_embedded_has_custom_cmap(const bp_embedded *f);
 
 /* True when the opened face is CID-keyed, i.e. bp_embedded_draw() treats gid >= 0
  * as a CID. Covers raw CIDFontType0C as well as CID-keyed CFF wrapped in OpenType
