@@ -76,6 +76,21 @@ class BpSignOpts(ctypes.Structure):
         ("sig_image_w", ctypes.c_int),
         ("sig_image_h", ctypes.c_int),
         ("certify_mdp", ctypes.c_int),
+        ("show_email", ctypes.c_int),
+        ("hide_watermark", ctypes.c_int),
+    ]
+
+
+class BpDigitalIdOpts(ctypes.Structure):
+    _fields_ = [
+        ("common_name", ctypes.c_char_p),
+        ("email", ctypes.c_char_p),
+        ("organization", ctypes.c_char_p),
+        ("org_unit", ctypes.c_char_p),
+        ("country", ctypes.c_char_p),
+        ("key_bits", ctypes.c_int),
+        ("validity_days", ctypes.c_int),
+        ("password", ctypes.c_char_p),
     ]
 
 
@@ -115,6 +130,9 @@ def load_lib(path):
     lib.bp_sign_file.argtypes = [ctypes.c_void_p, ctypes.POINTER(BpSignOpts), ctypes.c_char_p,
                                  ctypes.c_char_p, ctypes.c_size_t]
     lib.bp_sign_file.restype = ctypes.c_int
+    lib.bp_create_digital_id.argtypes = [ctypes.POINTER(BpDigitalIdOpts), ctypes.c_char_p,
+                                         ctypes.c_char_p, ctypes.c_size_t]
+    lib.bp_create_digital_id.restype = ctypes.c_int
     return lib
 
 
@@ -348,6 +366,49 @@ def main():
         assert scnt_t.value == 1 and sigs_t[0].status == BP_SIG_INVALID_DIGEST, f"Tampered PDF not caught! status={sigs_t[0].status}"
         lib.bp_free_signatures(sigs_t, scnt_t.value)
         lib.bp_close(doc_t)
+        passed += 1
+
+        # 10. Create a brand-new Digital ID (.p12) directly with the engine, sign with it, and verify!
+        own_p12 = os.path.join(tmp, "own_id.p12")
+        own_signed = os.path.join(tmp, "own_signed.pdf")
+        id_opts = BpDigitalIdOpts(
+            common_name=b"Carlos Developer",
+            email=b"carlos@kret.dev",
+            organization=b"Kret Labs",
+            org_unit=b"Engineering",
+            country=b"ES",
+            key_bits=2048,
+            validity_days=365,
+            password=b"my_p12_pass",
+        )
+        assert lib.bp_create_digital_id(ctypes.byref(id_opts), own_p12.encode(), err, 256) == 0, f"create_digital_id failed: {err.value}"
+        doc_own = lib.bp_open_file(form_pdf.encode(), err, 256)
+        assert doc_own
+        sopts_own = BpSignOpts(
+            field_name=b"OwnIdSig",
+            reason=b"Self-issued Digital ID",
+            p12_path=own_p12.encode(),
+            key_password=b"my_p12_pass",
+            visible=1, page_idx=0, x0=0.1, y0=0.7, x1=0.6, y1=0.85,
+            show_email=1,
+        )
+        assert lib.bp_sign_file(doc_own, ctypes.byref(sopts_own), own_signed.encode(), err, 256) == 0, f"sign with own p12 failed: {err.value}"
+        lib.bp_close(doc_own)
+
+        doc_own_v = lib.bp_open_file(own_signed.encode(), err, 256)
+        sigs_o = ctypes.POINTER(BpSigInfo)()
+        scnt_o = ctypes.c_int(0)
+        assert lib.bp_verify_signatures(doc_own_v, None, ctypes.byref(sigs_o), ctypes.byref(scnt_o)) == 0
+        assert scnt_o.value == 1
+        assert sigs_o[0].status == BP_SIG_VALID_UNTRUSTED
+        assert sigs_o[0].cert_self_signed == 1
+        assert sigs_o[0].signer_name.decode() == "Carlos Developer"
+        assert sigs_o[0].signer_email.decode() == "carlos@kret.dev"
+        lib.bp_free_signatures(sigs_o, scnt_o.value)
+        lib.bp_close(doc_own_v)
+
+        out_pdfsig_own = subprocess.check_output(["pdfsig", "-nocert", own_signed], stderr=subprocess.STDOUT).decode()
+        assert "Signature is Valid." in out_pdfsig_own and "Carlos Developer" in out_pdfsig_own, out_pdfsig_own
         passed += 1
 
     print(f"PASS {SO_PATH}: {passed}/{passed} AcroForm + Signature + Poppler pdfsig checks passed")

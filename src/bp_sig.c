@@ -6,7 +6,9 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs12.h>
+#include <openssl/rand.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #include <openssl/x509_vfy.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -204,7 +206,8 @@ static void verify_one_sig(const bp_doc *doc, bp_arena *arena, const char *field
         free(info->issuer_name);
         info->issuer_name = x509_name_nid_str(X509_get_issuer_name(signer_cert), NID_commonName);
 
-        info->cert_self_signed = (X509_check_issued(signer_cert, signer_cert) == X509_V_OK) ? 1 : 0;
+        info->cert_self_signed = (X509_NAME_cmp(X509_get_subject_name(signer_cert),
+                                                X509_get_issuer_name(signer_cert)) == 0) ? 1 : 0;
         const ASN1_TIME *nb = X509_get0_notBefore(signer_cert);
         const ASN1_TIME *na = X509_get0_notAfter(signer_cert);
         time_t now_t = time(NULL);
@@ -552,7 +555,7 @@ static int write_rgba_image_xobject(bp_inc_writer *w, const uint8_t *rgba, int i
  * - Right half: header label, signer name, date/time, optional reason & location */
 static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
                                         const bp_sign_opts *opts,
-                                        const char *signer_cn,
+                                        const char *signer_cn, const char *signer_email,
                                         const char *disp_date, const char *disp_time) {
     if (bw < 20.0) bw = 220.0;
     if (bh < 12.0) bh = 64.0;
@@ -570,19 +573,27 @@ static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
     /* Clean white background (flush, matching Acrobat's signature box) */
     bp_buf_printf(&stm, "q\n1 1 1 rg 0 0 %.2f %.2f re f\n", bw, bh);
 
-    /* Subtle full-height ribbon/quill watermark in the center gap */
-    double cx = bw * 0.485;
-    double sw = bh * 0.62;
-    bp_buf_printf(&stm,
-                  "q /GS1 gs 0.88 0.22 0.28 RG %.2f w 1 J 1 j\n"
-                  "%.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c "
-                  "%.2f %.2f %.2f %.2f %.2f %.2f c "
-                  "%.2f %.2f %.2f %.2f %.2f %.2f c S Q\n",
-                  bh * 0.032,
-                  cx - sw * 0.48, bh * 0.06,
-                  cx - sw * 0.22, bh * 0.26, cx - sw * 0.04, bh * 0.62, cx + sw * 0.02, bh * 0.95,
-                  cx + sw * 0.06, bh * 0.64, cx + sw * 0.22, bh * 0.32, cx + sw * 0.46, bh * 0.18,
-                  cx + sw * 0.18, bh * 0.24, cx - sw * 0.18, bh * 0.22, cx - sw * 0.48, bh * 0.06);
+    /* Subtle smooth fountain-pen / verified seal watermark (omitted if hide_watermark != 0) */
+    if (!opts->hide_watermark) {
+        double cx = bw * 0.485, cy = bh * 0.50;
+        double r = bh * 0.41;
+        double k = r * 0.5523;
+        bp_buf_printf(&stm,
+                      "q /GS1 gs 0.16 0.42 0.72 RG %.2f w 1 J 1 j\n"
+                      "%.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c "
+                      "%.2f %.2f %.2f %.2f %.2f %.2f c "
+                      "%.2f %.2f %.2f %.2f %.2f %.2f c "
+                      "%.2f %.2f %.2f %.2f %.2f %.2f c S\n"
+                      "%.2f %.2f m %.2f %.2f l %.2f %.2f l S Q\n",
+                      bh * 0.024,
+                      cx, cy + r, cx + k, cy + r, cx + r, cy + k, cx + r, cy,
+                      cx + r, cy - k, cx + k, cy - r, cx, cy - r,
+                      cx - k, cy - r, cx - r, cy - k, cx - r, cy,
+                      cx - r, cy + k, cx - k, cy + r, cx, cy + r,
+                      cx - r * 0.36, cy - r * 0.02,
+                      cx - r * 0.08, cy - r * 0.32,
+                      cx + r * 0.42, cy + r * 0.30);
+    }
 
     /* Tight Adobe-style margins: text fills ~92% of box height */
     double pad_x = bw * 0.012;
@@ -651,16 +662,19 @@ static int write_visible_sig_appearance(bp_inc_writer *w, double bw, double bh,
     const char *hdr = (opts->header_label && opts->header_label[0])
                       ? opts->header_label
                       : (opts->certify_mdp > 0 ? "Certified by" : "Digitally signed by");
-    char lines[6][160];
+    char lines[7][160];
     int n_lines = 0;
     snprintf(lines[n_lines++], 160, "%s", hdr);
     snprintf(lines[n_lines++], 160, "%s", signer_cn);
+    if (opts->show_email && signer_email && signer_email[0] && n_lines < 7) {
+        snprintf(lines[n_lines++], 160, "%s", signer_email);
+    }
     snprintf(lines[n_lines++], 160, "Date: %s", disp_date);
     snprintf(lines[n_lines++], 160, "%s", disp_time);
-    if (opts->reason && opts->reason[0] && n_lines < 6) {
+    if (opts->reason && opts->reason[0] && n_lines < 7) {
         snprintf(lines[n_lines++], 160, "Reason: %s", opts->reason);
     }
-    if (opts->location && opts->location[0] && n_lines < 6) {
+    if (opts->location && opts->location[0] && n_lines < 7) {
         snprintf(lines[n_lines++], 160, "Location: %s", opts->location);
     }
 
@@ -749,6 +763,7 @@ int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
     char pdf_date[80], disp_date[40], disp_time[40];
     format_pdf_date_utc(pdf_date, disp_date, disp_time);
     char *signer_cn = x509_name_nid_str(X509_get_subject_name(cert), NID_commonName);
+    char *signer_email = x509_name_nid_str(X509_get_subject_name(cert), NID_pkcs9_emailAddress);
     const char *fname = (opts->field_name && opts->field_name[0]) ? opts->field_name : "Signature1";
 
     /* Target page for the signature widget */
@@ -768,7 +783,8 @@ int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
             rect[1] = pb.y0 + (1.0 - opts->y1) * ph;
             rect[3] = pb.y0 + (1.0 - opts->y0) * ph;
             ap_obj = write_visible_sig_appearance(&w, rect[2] - rect[0], rect[3] - rect[1],
-                                                  opts, signer_cn, disp_date, disp_time);
+                                                  opts, signer_cn, signer_email,
+                                                  disp_date, disp_time);
         }
     }
 
@@ -902,6 +918,7 @@ int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
     }
     bp_buf_free(&fields_raw);
     free(signer_cn);
+    free(signer_email);
     bp_arena_free(&arena);
 
     if (!bp_inc_finish(&w, doc->root_obj_num)) {
@@ -991,4 +1008,117 @@ int bp_sign_file(bp_doc *doc, const bp_sign_opts *opts, const char *out_path,
     bool ok = bp_write_file_bytes(out_path, data, len, err_buf, err_cap);
     free(data);
     return ok ? 0 : -1;
+}
+
+static bool add_x509_ext(X509 *cert, int nid, const char *val) {
+    X509V3_CTX ctx;
+    X509V3_set_ctx_nodb(&ctx);
+    X509V3_set_ctx(&ctx, cert, cert, NULL, NULL, 0);
+    X509_EXTENSION *ex = X509V3_EXT_conf_nid(NULL, &ctx, nid, val);
+    if (!ex) return false;
+    bool ok = (X509_add_ext(cert, ex, -1) == 1);
+    X509_EXTENSION_free(ex);
+    return ok;
+}
+
+int bp_create_digital_id(const bp_digital_id_opts *opts, const char *out_p12_path,
+                         char *err_buf, size_t err_cap) {
+    if (!opts || !opts->common_name || !opts->common_name[0] ||
+        !out_p12_path || !out_p12_path[0]) {
+        sig_set_err(err_buf, err_cap, "common_name and out_p12_path are required");
+        return -1;
+    }
+    int bits = (opts->key_bits == 4096) ? 4096 : 2048;
+    int days = (opts->validity_days > 0) ? opts->validity_days : 1825;
+
+    EVP_PKEY *pkey = EVP_RSA_gen((unsigned int)bits);
+    if (!pkey) {
+        sig_set_err(err_buf, err_cap, "Failed generating RSA key pair");
+        return -1;
+    }
+
+    X509 *cert = X509_new();
+    if (!cert) {
+        EVP_PKEY_free(pkey);
+        sig_set_err(err_buf, err_cap, "Out of memory");
+        return -1;
+    }
+
+    bool ok = true;
+    ok = ok && (X509_set_version(cert, 2) == 1); /* X.509 v3 */
+
+    uint64_t serial = 0;
+    if (RAND_bytes((unsigned char *)&serial, sizeof(serial)) != 1) serial = (uint64_t)time(NULL);
+    serial &= 0x7FFFFFFFFFFFFFFFULL;
+    if (serial == 0) serial = 1;
+    ASN1_INTEGER *ser = ASN1_INTEGER_new();
+    if (!ser || ASN1_INTEGER_set_uint64(ser, serial) != 1 || X509_set_serialNumber(cert, ser) != 1) {
+        ok = false;
+    }
+    ASN1_INTEGER_free(ser);
+
+    ok = ok && (X509_gmtime_adj(X509_getm_notBefore(cert), 0) != NULL);
+    ok = ok && (X509_gmtime_adj(X509_getm_notAfter(cert), (long)days * 86400L) != NULL);
+    ok = ok && (X509_set_pubkey(cert, pkey) == 1);
+
+    X509_NAME *subj = X509_NAME_new();
+    ok = ok && (subj != NULL);
+    if (ok) ok = (X509_NAME_add_entry_by_txt(subj, "CN", MBSTRING_UTF8,
+                                             (const unsigned char *)opts->common_name, -1, -1, 0) == 1);
+    if (ok && opts->email && opts->email[0]) {
+        ok = (X509_NAME_add_entry_by_txt(subj, "emailAddress", MBSTRING_UTF8,
+                                         (const unsigned char *)opts->email, -1, -1, 0) == 1);
+    }
+    if (ok && opts->organization && opts->organization[0]) {
+        ok = (X509_NAME_add_entry_by_txt(subj, "O", MBSTRING_UTF8,
+                                         (const unsigned char *)opts->organization, -1, -1, 0) == 1);
+    }
+    if (ok && opts->org_unit && opts->org_unit[0]) {
+        ok = (X509_NAME_add_entry_by_txt(subj, "OU", MBSTRING_UTF8,
+                                         (const unsigned char *)opts->org_unit, -1, -1, 0) == 1);
+    }
+    if (ok && opts->country && opts->country[0]) {
+        ok = (X509_NAME_add_entry_by_txt(subj, "C", MBSTRING_ASC,
+                                         (const unsigned char *)opts->country, -1, -1, 0) == 1);
+    }
+    if (ok) ok = (X509_set_subject_name(cert, subj) == 1);
+    if (ok) ok = (X509_set_issuer_name(cert, subj) == 1);
+    X509_NAME_free(subj);
+    if (ok) ok = add_x509_ext(cert, NID_basic_constraints, "critical,CA:FALSE");
+    if (ok) ok = add_x509_ext(cert, NID_key_usage, "critical,digitalSignature,nonRepudiation");
+    if (ok) ok = (X509_sign(cert, pkey, EVP_sha256()) > 0);
+
+    if (!ok) {
+        X509_free(cert);
+        EVP_PKEY_free(pkey);
+        ERR_clear_error();
+        sig_set_err(err_buf, err_cap, "Failed creating self-signed X.509 certificate");
+        return -1;
+    }
+
+    const char *pw = opts->password ? opts->password : "";
+    PKCS12 *p12 = PKCS12_create(pw, opts->common_name, pkey, cert, NULL, 0, 0, 0, 0, 0);
+    X509_free(cert);
+    EVP_PKEY_free(pkey);
+    if (!p12) {
+        ERR_clear_error();
+        sig_set_err(err_buf, err_cap, "Failed creating PKCS#12 Digital ID");
+        return -1;
+    }
+
+    FILE *fp = fopen(out_p12_path, "wb");
+    if (!fp) {
+        PKCS12_free(p12);
+        sig_set_err(err_buf, err_cap, "Cannot open output .p12 path for writing");
+        return -1;
+    }
+    int wrote = i2d_PKCS12_fp(fp, p12);
+    if (fclose(fp) != 0) wrote = 0;
+    PKCS12_free(p12);
+    if (wrote != 1) {
+        ERR_clear_error();
+        sig_set_err(err_buf, err_cap, "Failed writing PKCS#12 file");
+        return -1;
+    }
+    return 0;
 }

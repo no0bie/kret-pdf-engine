@@ -414,7 +414,26 @@ typedef struct bp_sign_opts {
      * 2 = certify: form filling & signing allowed,
      * 3 = certify: annotations, form filling & signing allowed */
     int certify_mdp;
+    int show_email;             /* 1 = include certificate email in visible signature box */
+    int hide_watermark;         /* 1 = omit center watermark emblem */
 } bp_sign_opts;
+
+typedef struct bp_digital_id_opts {
+    const char *common_name;    /* Required: signer full name (CN) */
+    const char *email;          /* Optional: emailAddress */
+    const char *organization;   /* Optional: Organization (O) */
+    const char *org_unit;       /* Optional: Organizational Unit (OU) */
+    const char *country;        /* Optional: 2-letter Country code (C), e.g. "ES" or "US" */
+    int key_bits;               /* RSA key size: 2048 (default) or 4096 */
+    int validity_days;          /* Certificate lifetime in days (default 1825 = 5 years) */
+    const char *password;       /* Passphrase to protect the output .p12 file (NULL or "" = empty) */
+} bp_digital_id_opts;
+
+/* Create a self-signed X.509 Digital ID (RSA key + certificate with digitalSignature
+ * key usage) saved as a standard PKCS#12 (.p12/.pfx) file ready for bp_sign_file().
+ * Returns 0 on success, -1 on error (err_buf populated). */
+int bp_create_digital_id(const bp_digital_id_opts *opts, const char *out_p12_path,
+                         char *err_buf, size_t err_cap);
 
 /* Digitally sign the document (including any staged form edits) via a standard
  * incremental update using SHA-256 CMS detached signature (adbe.pkcs7.detached). */
