@@ -387,6 +387,7 @@ typedef struct bp_t3_metrics {
 typedef struct bp_gstate {
     bp_mat ctm;
     bp_mat base_ctm;
+    bool lock_color; /* true after Type 3 d1 or inside PaintType 2 uncolored pattern */
     float fill_rgb[3];
     float stroke_rgb[3];
     bp_cs_kind fill_cs;
@@ -1314,6 +1315,23 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     bool g_iso = false, g_ko = false;
     bool is_group = bp_form_group_props(doc, arena, fdict, &g_iso, &g_ko);
     bool needs_group_path = (is_group && (!g_iso || g_ko));
+    if (!needs_group_path && !is_group) {
+        /* A plain (non-group) Form XObject whose own /ExtGState uses a
+         * non-Normal blend mode (e.g. /BM /Multiply in highlight annotations)
+         * depends on the enclosing backdrop and must not be isolated. */
+        bp_val *gsd = bp_dict_get_resolved(doc, arena, form_res, "ExtGState");
+        if (gsd && gsd->type == BP_VAL_DICT) {
+            for (int gi = 0; gi < gsd->u.dict.len; gi++) {
+                bp_val *gse = bp_resolve(doc, arena, gsd->u.dict.kvs[gi].val);
+                if (!gse || gse->type != BP_VAL_DICT) continue;
+                bp_val *bmv = bp_dict_get_resolved(doc, arena, gse, "BM");
+                if (bmv && !bp_val_is_name(bmv, "Normal") && !bp_val_is_name(bmv, "Compatible")) {
+                    needs_group_path = true;
+                    break;
+                }
+            }
+        }
+    }
     if (!needs_group_path) {
         bp_val *xod = bp_dict_get_resolved(doc, arena, form_res, "XObject");
         if (xod && xod->type == BP_VAL_DICT && xod->u.dict.len > 0) {
@@ -1588,7 +1606,10 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     size_t npx = (size_t)w * (size_t)h;
     float *lum = NULL;
 
-    /* Optional backdrop color /BC */
+    /* Optional backdrop color /BC.
+     * Per ISO 32000-1 Table 144, when /BC is omitted on a /Luminosity mask,
+     * the default is the group color space's initial value: black [0] for
+     * DeviceGray/DeviceRGB, or white [0 0 0 0] for DeviceCMYK. */
     bool has_bc = false;
     float bc_rgb[3] = {0.0f, 0.0f, 0.0f};
     bp_val *bc_val = bp_dict_get_resolved(doc, arena, smask_dict, "BC");
@@ -1610,6 +1631,15 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                 bc_rgb);
         }
         has_bc = true;
+    } else if (!is_alpha) {
+        bp_val *grp = bp_dict_get_resolved(doc, arena, g_stm->u.stream.dict, "Group");
+        if (grp && grp->type == BP_VAL_DICT) {
+            bp_val *gcs = bp_dict_get_resolved(doc, arena, grp, "CS");
+            if (bp_val_is_name(gcs, "DeviceCMYK")) {
+                bc_rgb[0] = bc_rgb[1] = bc_rgb[2] = 1.0f;
+                has_bc = true;
+            }
+        }
     }
 
     /* Fast path when !has_bc and g_stm aligns 1:1 with w x h */
@@ -3563,6 +3593,7 @@ static void bp_render_tiling_pattern_general(bp_doc *doc, bp_arena *arena, bp_fu
     bp_gstate seed;
     bp_gstate_init_default(&seed, bp_mat_identity());
     if (paint_type == 2 && pat_rgb) {
+        seed.lock_color = true;
         seed.fill_rgb[0] = seed.stroke_rgb[0] = pat_rgb[0];
         seed.fill_rgb[1] = seed.stroke_rgb[1] = pat_rgb[1];
         seed.fill_rgb[2] = seed.stroke_rgb[2] = pat_rgb[2];
@@ -5077,6 +5108,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         }
         break;
     case BP_OP2('d', '1'):
+        /* ISO 32000-1 9.6.5: color operators after d1 are ignored */
+        gs->lock_color = true;
         if (t3m && n_ops >= 6) {
             t3m->have_width = true;
             t3m->have_bbox = true;
@@ -5185,6 +5218,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         break;
     /* g, G, rg, RG handled in hot switch */
     case BP_OP1('k'):
+        if (gs->lock_color) break;
         if (n_ops >= 4) {
             gs->fill_cs = BP_CS_CMYK;
             gs->fill_cs_obj = NULL;
@@ -5197,6 +5231,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         }
         break;
     case BP_OP1('K'):
+        if (gs->lock_color) break;
         if (n_ops >= 4) {
             gs->stroke_cs = BP_CS_CMYK;
             gs->stroke_cs_obj = NULL;
@@ -6434,6 +6469,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         }
         case BP_OP1('g'): {
+            if (gs->lock_color) break;
             float g = bp_clampf((float)bp_op_num(ops, n_ops, n_ops - 1, 0.0), 0.0f, 1.0f);
             gs->fill_cs = BP_CS_GRAY;
             gs->fill_cs_obj = NULL;
@@ -6441,6 +6477,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         }
         case BP_OP1('G'): {
+            if (gs->lock_color) break;
             float g = bp_clampf((float)bp_op_num(ops, n_ops, n_ops - 1, 0.0), 0.0f, 1.0f);
             gs->stroke_cs = BP_CS_GRAY;
             gs->stroke_cs_obj = NULL;
@@ -6448,6 +6485,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         }
         case BP_OP2('r', 'g'):
+            if (gs->lock_color) break;
             if (n_ops >= 3) {
                 gs->fill_cs = BP_CS_RGB;
                 gs->fill_cs_obj = NULL;
@@ -6457,6 +6495,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             break;
         case BP_OP2('R', 'G'):
+            if (gs->lock_color) break;
             if (n_ops >= 3) {
                 gs->stroke_cs = BP_CS_RGB;
                 gs->stroke_cs_obj = NULL;
@@ -6466,6 +6505,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             break;
         case BP_OP2('c', 's'):
+            if (gs->lock_color) break;
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
                 const char *cname = bp_op_name(&tb, &ops[n_ops - 1]);
                 size_t clen = ops[n_ops - 1].u.str.len;
@@ -6484,6 +6524,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             break;
         case BP_OP2('C', 'S'):
+            if (gs->lock_color) break;
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
                 const char *cname = bp_op_name(&tb, &ops[n_ops - 1]);
                 size_t clen = ops[n_ops - 1].u.str.len;
@@ -6503,6 +6544,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP2('s', 'c'):
         case BP_OP3('s', 'c', 'n'):
+            if (gs->lock_color) break;
             if (gs->fill_cs == BP_CS_RGB && n_ops >= 3 && ops[n_ops - 1].kind == TOK_NUM) {
                 gs->fill_rgb[0] = bp_clampf((float)bp_op_num(ops, n_ops, n_ops - 3, 0.0), 0.0f, 1.0f);
                 gs->fill_rgb[1] = bp_clampf((float)bp_op_num(ops, n_ops, n_ops - 2, 0.0), 0.0f, 1.0f);
@@ -6531,6 +6573,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP2('S', 'C'):
         case BP_OP3('S', 'C', 'N'):
+            if (gs->lock_color) break;
             if (gs->stroke_cs == BP_CS_RGB && n_ops >= 3 && ops[n_ops - 1].kind == TOK_NUM) {
                 gs->stroke_rgb[0] = bp_clampf((float)bp_op_num(ops, n_ops, n_ops - 3, 0.0), 0.0f, 1.0f);
                 gs->stroke_rgb[1] = bp_clampf((float)bp_op_num(ops, n_ops, n_ops - 2, 0.0), 0.0f, 1.0f);
@@ -9930,6 +9973,7 @@ static void bp_render_annotations(bp_doc *doc, bp_arena *arena, const bp_page_re
         int64_t flags = (fv && (fv->type == BP_VAL_INT || fv->type == BP_VAL_REAL))
                             ? bp_val_int(fv, 0) : 0;
         if (flags & (int64_t)(2 | 32)) continue; /* Hidden or NoView */
+        if (!bp_oc_xobject_on(doc, arena, ad)) continue;
         double rect[4];
         if (!bp_read_rect(doc, arena, bp_dict_get(ad, "Rect"), rect)) continue;
         double rx0 = rect[0] < rect[2] ? rect[0] : rect[2];
