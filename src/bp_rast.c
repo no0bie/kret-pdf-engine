@@ -7292,9 +7292,57 @@ static void *stroke_path_worker(void *arg) {
     return NULL;
 }
 
+static void bp_dash_advance(const double *pat, int pat_len, double period,
+                            double dist, int *d_idx, double *d_left, bool *d_on) {
+    if (dist <= 1e-12) return;
+    double adv = fmod(dist, period);
+    int guard = 0;
+    while (adv > 1e-12 && guard++ < pat_len * 3) {
+        if (adv < *d_left - 1e-12) {
+            *d_left -= adv;
+            return;
+        }
+        adv -= *d_left;
+        int zguard = 0;
+        do {
+            *d_idx = (*d_idx + 1) % pat_len;
+            *d_left = pat[*d_idx];
+            *d_on = ((*d_idx & 1) == 0);
+        } while (*d_left <= 1e-12 && ++zguard < pat_len);
+    }
+}
+
+/* Liang-Barsky clip of device segment p0->p1 against [xmin,xmax]x[ymin,ymax].
+ * Returns true if any portion intersects the box, writing [t0, t1] in [0, 1]. */
+static bool bp_clip_seg_t(bp_pt p0, bp_pt p1, double xmin, double ymin,
+                          double xmax, double ymax, double *t0_out, double *t1_out) {
+    double dx = p1.x - p0.x, dy = p1.y - p0.y;
+    double t0 = 0.0, t1 = 1.0;
+    double p[4] = {-dx, dx, -dy, dy};
+    double q[4] = {p0.x - xmin, xmax - p0.x, p0.y - ymin, ymax - p0.y};
+    for (int i = 0; i < 4; i++) {
+        if (fabs(p[i]) < 1e-18) {
+            if (q[i] < 0.0) return false;
+        } else {
+            double t = q[i] / p[i];
+            if (p[i] < 0.0) {
+                if (t > t1) return false;
+                if (t > t0) t0 = t;
+            } else {
+                if (t < t0) return false;
+                if (t < t1) t1 = t;
+            }
+        }
+    }
+    *t0_out = t0;
+    *t1_out = t1;
+    return t0 <= t1;
+}
+
 static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                                       const double *dash_arr, int dash_len,
-                                      double dash_phase, int *out_len) {
+                                      double dash_phase, int surf_w, int surf_h,
+                                      double pad, int *out_len) {
     int pat_len = (dash_len % 2 == 1) ? (dash_len * 2) : dash_len;
     double *pat = (double *)malloc((size_t)pat_len * sizeof(double));
     if (!pat) { *out_len = 0; return NULL; }
@@ -7323,6 +7371,9 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
         return NULL;
     }
 
+    const double cxmin = -pad, cymin = -pad;
+    const double cxmax = (double)surf_w + pad, cymax = (double)surf_h + pad;
+
     for (int si = 0; si < path->sub_len; si++) {
         const bp_subpath *sub = &path->subs[si];
         int cnt = BP_SUB_COUNT(sub);
@@ -7348,9 +7399,23 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
             double seg_len = hypot(dx, dy);
             if (seg_len < 1e-12) continue;
 
-            double pos = 0.0;
-            while (pos < seg_len - 1e-12) {
-                double step = d_left < (seg_len - pos) ? d_left : (seg_len - pos);
+            bp_pt dp0, dp1;
+            bp_mat_apply(ctm, u0.x, u0.y, &dp0.x, &dp0.y);
+            bp_mat_apply(ctm, u1.x, u1.y, &dp1.x, &dp1.y);
+
+            double tc0 = 0.0, tc1 = 1.0;
+            if (!bp_clip_seg_t(dp0, dp1, cxmin, cymin, cxmax, cymax, &tc0, &tc1)) {
+                bp_dash_advance(pat, pat_len, period, seg_len, &d_idx, &d_left, &d_on);
+                continue;
+            }
+
+            double pos = tc0 * seg_len;
+            double pos_end = tc1 * seg_len;
+            if (pos > 1e-12) {
+                bp_dash_advance(pat, pat_len, period, pos, &d_idx, &d_left, &d_on);
+            }
+            while (pos < pos_end - 1e-12) {
+                double step = d_left < (pos_end - pos) ? d_left : (pos_end - pos);
                 if (d_on && step > 1e-12) {
                     double t0 = pos / seg_len;
                     double t1 = (pos + step) / seg_len;
@@ -7376,6 +7441,9 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                         d_on = ((d_idx & 1) == 0);
                     } while (d_left <= 1e-12 && ++zguard < pat_len);
                 }
+            }
+            if (seg_len - pos_end > 1e-12) {
+                bp_dash_advance(pat, pat_len, period, seg_len - pos_end, &d_idx, &d_left, &d_on);
             }
         }
     }
@@ -8416,7 +8484,8 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
-        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, &num_dash_segs);
+        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase,
+                                           surf->w, surf->h, half_w + 4.0, &num_dash_segs);
         if (!dash_segs || num_dash_segs == 0) {
             free(dash_segs);
             return;

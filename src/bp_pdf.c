@@ -968,7 +968,7 @@ static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int dep
             (pos + 6 >= doc->data_len || is_pdf_sep(doc->data[pos + 6]))) {
             return alloc_val(arena, BP_VAL_NULL);
         }
-        bp_val *parsed = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
+        bp_val *parsed = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, depth, obj_num);
         if (parsed && doc->encrypted && obj_num != doc->encrypt_obj_num) {
             if (parsed->type == BP_VAL_STREAM) {
                 parsed->u.stream.gen_num = (int)ogen;
