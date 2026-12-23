@@ -798,13 +798,92 @@ static inline void comp_surf_u8_smask_spec(uint8_t * restrict dst_u8, int dst_w,
                                            float group_alpha,
                                            bp_blend_mode bm, int dx0, int dy0, int w, int y0, int y1) {
     const float inv255 = 1.0f / 255.0f;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    const bool neon_bm = (bm == BP_BM_NORMAL || bm == BP_BM_MULTIPLY ||
+                          bm == BP_BM_SCREEN || bm == BP_BM_DIFFERENCE);
+    const float32x4_t v_inv255 = vdupq_n_f32(inv255);
+    const float32x4_t v_255    = vdupq_n_f32(255.0f);
+    const float32x4_t v_half   = vdupq_n_f32(0.5f);
+    const float32x4_t v_zero   = vdupq_n_f32(0.0f);
+    const float32x4_t v_one    = vdupq_n_f32(1.0f);
+    const float32x4_t v_ga     = vdupq_n_f32(group_alpha);
+#endif
     for (int y = y0; y < y1; y++) {
         size_t row_off = (size_t)(dy0 + y) * (size_t)dst_w + (size_t)dx0;
         const uint8_t * restrict sp = src_u8 + (size_t)y * (size_t)src_w * 4u;
         uint8_t * restrict dp = dst_u8 + row_off * 4u;
         const float * restrict sm = (!clip8 && smask_lum) ? (smask_lum + row_off) : NULL;
         const uint8_t * restrict cm = clip8 ? (clip8 + row_off) : NULL;
-        for (int x = 0; x < w; x++, sp += 4, dp += 4) {
+        int x = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        if (neon_bm) {
+            for (; x + 4 <= w; x += 4, sp += 16, dp += 16) {
+                /* Skip 4 fully-transparent source pixels in one check */
+                if ((sp[3] | sp[7] | sp[11] | sp[15]) == 0u) continue;
+                /* Fast 4-pixel SoA NEON path when all 4 destination pixels are opaque (alpha==255) */
+                if ((dp[3] & dp[7] & dp[11] & dp[15]) == 255u) {
+                    float32x4_t vm;
+                    if (cm) {
+                        uint32_t c4;
+                        memcpy(&c4, cm + x, 4u);
+                        vm = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(c4)))))), v_inv255);
+                    } else if (sm) {
+                        vm = vminq_f32(vmaxq_f32(vld1q_f32(sm + x), v_zero), v_one);
+                    } else {
+                        vm = v_one;
+                    }
+                    uint8x8x4_t s4 = vld4_u8(sp);
+                    uint8x8x4_t d4 = vld4_u8(dp);
+                    float32x4_t sa = vmulq_f32(vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(s4.val[3])))), v_inv255), vmulq_f32(v_ga, vm));
+                    float32x4_t sr = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(s4.val[0])))), v_inv255);
+                    float32x4_t sg = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(s4.val[1])))), v_inv255);
+                    float32x4_t sb = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(s4.val[2])))), v_inv255);
+                    float32x4_t br = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(d4.val[0])))), v_inv255);
+                    float32x4_t bg = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(d4.val[1])))), v_inv255);
+                    float32x4_t bb = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(d4.val[2])))), v_inv255);
+                    float32x4_t blr, blg, blb;
+                    if (bm == BP_BM_NORMAL) {
+                        blr = sr; blg = sg; blb = sb;
+                    } else if (bm == BP_BM_MULTIPLY) {
+                        blr = vmulq_f32(br, sr); blg = vmulq_f32(bg, sg); blb = vmulq_f32(bb, sb);
+                    } else if (bm == BP_BM_SCREEN) {
+                        blr = vsubq_f32(vaddq_f32(br, sr), vmulq_f32(br, sr));
+                        blg = vsubq_f32(vaddq_f32(bg, sg), vmulq_f32(bg, sg));
+                        blb = vsubq_f32(vaddq_f32(bb, sb), vmulq_f32(bb, sb));
+                    } else {
+                        blr = vabdq_f32(br, sr); blg = vabdq_f32(bg, sg); blb = vabdq_f32(bb, sb);
+                    }
+                    float32x4_t inv = vsubq_f32(v_one, sa);
+                    float32x4_t or_ = vminq_f32(vmaxq_f32(vfmaq_f32(vmulq_f32(br, inv), blr, sa), v_zero), v_one);
+                    float32x4_t og_ = vminq_f32(vmaxq_f32(vfmaq_f32(vmulq_f32(bg, inv), blg, sa), v_zero), v_one);
+                    float32x4_t ob_ = vminq_f32(vmaxq_f32(vfmaq_f32(vmulq_f32(bb, inv), blb, sa), v_zero), v_one);
+                    uint8x8_t r8 = vqmovn_u16(vcombine_u16(vqmovn_u32(vcvtq_u32_f32(vfmaq_f32(v_half, or_, v_255))), vdup_n_u16(0)));
+                    uint8x8_t g8 = vqmovn_u16(vcombine_u16(vqmovn_u32(vcvtq_u32_f32(vfmaq_f32(v_half, og_, v_255))), vdup_n_u16(0)));
+                    uint8x8_t b8 = vqmovn_u16(vcombine_u16(vqmovn_u32(vcvtq_u32_f32(vfmaq_f32(v_half, ob_, v_255))), vdup_n_u16(0)));
+                    uint8x8_t a8 = vdup_n_u8(255u);
+                    uint8x8x4_t out4 = {{ r8, g8, b8, a8 }};
+                    uint8_t tmp[32];
+                    vst4_u8(tmp, out4);
+                    memcpy(dp, tmp, 16u);
+                    continue;
+                }
+                for (int k = 0; k < 4; k++) {
+                    const uint8_t *spk = sp + k * 4;
+                    uint8_t *dpk = dp + k * 4;
+                    uint8_t sa8 = spk[3];
+                    if (sa8 == 0u) continue;
+                    float m = cm ? ((float)cm[x + k] * inv255) : (sm ? sm[x + k] : 1.0f);
+                    if (m <= 1e-7f) continue;
+                    if (m > 1.0f) m = 1.0f;
+                    float sa = (sa8 == 255u ? group_alpha : ((float)sa8 * inv255 * group_alpha)) * m;
+                    if (sa <= 1e-7f) continue;
+                    float sr = (float)spk[0] * inv255, sg = (float)spk[1] * inv255, sb = (float)spk[2] * inv255;
+                    composite_straight_px_u8(dpk, sr, sg, sb, sa, bm);
+                }
+            }
+        }
+#endif
+        for (; x < w; x++, sp += 4, dp += 4) {
             uint8_t sa8 = sp[3];
             if (sa8 == 0u) continue;
             float m = cm ? ((float)cm[x] * inv255) : (sm ? sm[x] : 1.0f);
@@ -1493,10 +1572,139 @@ static inline void aa_acc_to_straight(const float acc[4], float out[4]) {
     out[3] = bp_clampf(pa, 0.0f, 1.0f);
 }
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+static inline __attribute__((always_inline)) float32x4_t fpb_cvt4(uint32_t d_i) {
+    return vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(d_i))))));
+}
+
+/* Returns premultiplied RGBA scaled by 255 (caller multiplies sum by inv255 once). */
+static inline __attribute__((always_inline)) float32x4_t
+fetch_premul_bilinear_u8_255(const uint8_t * restrict u, int sw, int sh, size_t srow_bytes,
+                             bool premul, double sx, double sy) {
+    if (sx < 0.0 || sx >= (double)sw || sy < 0.0 || sy >= (double)sh) {
+        return vdupq_n_f32(0.0f);
+    }
+    double fx = sx - 0.5, fy = sy - 0.5;
+    int ix0 = (int)(fx + 1.0) - 1;
+    int iy0 = (int)(fy + 1.0) - 1;
+    float tx = (float)(fx - (double)ix0), ty = (float)(fy - (double)iy0);
+    float otx = 1.0f - tx, oty = 1.0f - ty;
+    float w00 = otx * oty, w10 = tx * oty, w01 = otx * ty, w11 = tx * ty;
+    if ((unsigned)ix0 < (unsigned)(sw - 1) && (unsigned)iy0 < (unsigned)(sh - 1)) {
+        const uint8_t *u00 = u + (size_t)iy0 * srow_bytes + (size_t)ix0 * 4u;
+        const uint8_t *u10 = u00 + 4u;
+        const uint8_t *u01 = u00 + srow_bytes;
+        const uint8_t *u11 = u01 + 4u;
+        if ((u00[3] | u10[3] | u01[3] | u11[3]) == 0u) return vdupq_n_f32(0.0f);
+        uint32_t p00_i, p10_i, p01_i, p11_i;
+        memcpy(&p00_i, u00, 4u); memcpy(&p10_i, u10, 4u);
+        memcpy(&p01_i, u01, 4u); memcpy(&p11_i, u11, 4u);
+        float32x4_t v00 = fpb_cvt4(p00_i);
+        float32x4_t v10 = fpb_cvt4(p10_i);
+        float32x4_t v01 = fpb_cvt4(p01_i);
+        float32x4_t v11 = fpb_cvt4(p11_i);
+        if (!premul) {
+            const float inv255 = 1.0f / 255.0f;
+            float a00 = vgetq_lane_f32(v00, 3) * inv255;
+            float a10 = vgetq_lane_f32(v10, 3) * inv255;
+            float a01 = vgetq_lane_f32(v01, 3) * inv255;
+            float a11 = vgetq_lane_f32(v11, 3) * inv255;
+            v00 = vsetq_lane_f32(vgetq_lane_f32(v00, 3), vmulq_n_f32(v00, a00), 3);
+            v10 = vsetq_lane_f32(vgetq_lane_f32(v10, 3), vmulq_n_f32(v10, a10), 3);
+            v01 = vsetq_lane_f32(vgetq_lane_f32(v01, 3), vmulq_n_f32(v01, a01), 3);
+            v11 = vsetq_lane_f32(vgetq_lane_f32(v11, 3), vmulq_n_f32(v11, a11), 3);
+        }
+        return vfmaq_n_f32(vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(v00, w00), v10, w10), v01, w01), v11, w11);
+    }
+    /* Border fallback: out-of-bounds taps are zero (transparent). */
+    float32x4_t sum = vdupq_n_f32(0.0f);
+    const float ws[4] = {w00, w10, w01, w11};
+    const int xs[4] = {ix0, ix0 + 1, ix0, ix0 + 1};
+    const int ys[4] = {iy0, iy0, iy0 + 1, iy0 + 1};
+    const float inv255 = 1.0f / 255.0f;
+    for (int k = 0; k < 4; k++) {
+        int xx = xs[k], yy = ys[k];
+        if ((unsigned)xx >= (unsigned)sw || (unsigned)yy >= (unsigned)sh) continue;
+        const uint8_t *q = u + (size_t)yy * srow_bytes + (size_t)xx * 4u;
+        if (q[3] == 0u) continue;
+        uint32_t pi;
+        memcpy(&pi, q, 4u);
+        float32x4_t vp = fpb_cvt4(pi);
+        if (!premul) {
+            float a = vgetq_lane_f32(vp, 3) * inv255;
+            vp = vsetq_lane_f32(vgetq_lane_f32(vp, 3), vmulq_n_f32(vp, a), 3);
+        }
+        sum = vfmaq_n_f32(sum, vp, ws[k]);
+    }
+    return sum;
+}
+#endif
+
 /* Reference 4x4 sampler kept for the fused fallback when a row buffer cannot
  * be allocated.  Works for arbitrary affine maps. */
 static void comp_affine_aa_row_ref(const bp_surface *src, bp_mat m, int py, int x0, int x1,
                                    float *out) {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    if (src->rgba8_direct && !src->rgba) {
+        const uint8_t * restrict u = src->rgba8_direct;
+        const int sw = src->w, sh = src->h;
+        const size_t srow_bytes = (size_t)sw * 4u;
+        const bool premul = src->premul;
+        const float32x4_t v_inv255 = vdupq_n_f32(1.0f / 255.0f);
+        /* Compute active x span [rx0, rx1) where any of the 16 subsamples can hit [0,sw)x[0,sh). */
+        int rx0 = x0, rx1 = x1;
+        double cy_lo = (double)py + 0.125, cy_hi = (double)py + 0.875;
+        double sx_min_c = fmin(m.c * cy_lo, m.c * cy_hi) + m.e;
+        double sx_max_c = fmax(m.c * cy_lo, m.c * cy_hi) + m.e;
+        double sy_min_d = fmin(m.d * cy_lo, m.d * cy_hi) + m.f;
+        double sy_max_d = fmax(m.d * cy_lo, m.d * cy_hi) + m.f;
+        if (fabs(m.a) > 1e-12) {
+            double xa = (m.a > 0.0) ? ((-sx_max_c) / m.a - 1.0) : (((double)sw - sx_min_c) / m.a - 1.0);
+            double xb = (m.a > 0.0) ? (((double)sw - sx_min_c) / m.a + 1.0) : ((-sx_max_c) / m.a + 1.0);
+            int r0 = (int)floor(xa), r1 = (int)ceil(xb);
+            if (r0 > rx0) rx0 = r0;
+            if (r1 < rx1) rx1 = r1;
+        }
+        if (fabs(m.b) > 1e-12) {
+            double ya = (m.b > 0.0) ? ((-sy_max_d) / m.b - 1.0) : (((double)sh - sy_min_d) / m.b - 1.0);
+            double yb = (m.b > 0.0) ? (((double)sh - sy_min_d) / m.b + 1.0) : ((-sy_max_d) / m.b + 1.0);
+            int r0 = (int)floor(ya), r1 = (int)ceil(yb);
+            if (r0 > rx0) rx0 = r0;
+            if (r1 < rx1) rx1 = r1;
+        }
+        if (rx0 >= rx1) {
+            memset(out, 0, (size_t)(x1 - x0) * 4u * sizeof(float));
+            return;
+        }
+        if (rx0 > x0) memset(out, 0, (size_t)(rx0 - x0) * 4u * sizeof(float));
+        if (rx1 < x1) memset(out + (size_t)(rx1 - x0) * 4u, 0, (size_t)(x1 - rx1) * 4u * sizeof(float));
+        double sx_rows[4], sy_rows[4];
+        for (int syi = 0; syi < 4; syi++) {
+            double cy = (double)py + (syi + 0.5) * 0.25;
+            sx_rows[syi] = m.c * cy + m.e;
+            sy_rows[syi] = m.d * cy + m.f;
+        }
+        const double ma0 = m.a * 0.125, ma1 = m.a * 0.375, ma2 = m.a * 0.625, ma3 = m.a * 0.875;
+        const double mb0 = m.b * 0.125, mb1 = m.b * 0.375, mb2 = m.b * 0.625, mb3 = m.b * 0.875;
+        for (int px = rx0; px < rx1; px++) {
+            double x_a = m.a * (double)px;
+            double x_b = m.b * (double)px;
+            float32x4_t vacc = vdupq_n_f32(0.0f);
+            for (int syi = 0; syi < 4; syi++) {
+                double bx = x_a + sx_rows[syi];
+                double by = x_b + sy_rows[syi];
+                vacc = vaddq_f32(vacc, fetch_premul_bilinear_u8_255(u, sw, sh, srow_bytes, premul, bx + ma0, by + mb0));
+                vacc = vaddq_f32(vacc, fetch_premul_bilinear_u8_255(u, sw, sh, srow_bytes, premul, bx + ma1, by + mb1));
+                vacc = vaddq_f32(vacc, fetch_premul_bilinear_u8_255(u, sw, sh, srow_bytes, premul, bx + ma2, by + mb2));
+                vacc = vaddq_f32(vacc, fetch_premul_bilinear_u8_255(u, sw, sh, srow_bytes, premul, bx + ma3, by + mb3));
+            }
+            float acc[4];
+            vst1q_f32(acc, vmulq_f32(vacc, v_inv255));
+            aa_acc_to_straight(acc, out + (size_t)(px - x0) * 4u);
+        }
+        return;
+    }
+#endif
     for (int px = x0; px < x1; px++) {
         float acc[4] = {0, 0, 0, 0};
         for (int syi = 0; syi < 4; syi++) {
@@ -1518,6 +1726,43 @@ static void comp_affine_aa_row_ref(const bp_surface *src, bp_mat m, int py, int 
  * once per row instead of once per pixel and sub-sample. */
 static void aa_sample_row_axis(const bp_surface *src, bp_mat m, int py, int x0, int x1,
                                float *out) {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    if (src->rgba8_direct && !src->rgba) {
+        const uint8_t * restrict u = src->rgba8_direct;
+        const int sw = src->w, sh = src->h;
+        const size_t srow_bytes = (size_t)sw * 4u;
+        const bool premul = src->premul;
+        const float32x4_t v_inv255 = vdupq_n_f32(1.0f / 255.0f);
+        double sy_arr[4];
+        bool any_y = false;
+        for (int syi = 0; syi < 4; syi++) {
+            sy_arr[syi] = m.d * ((double)py + (syi + 0.5) * 0.25) + m.f;
+            if (sy_arr[syi] >= 0.0 && sy_arr[syi] < (double)sh) any_y = true;
+        }
+        if (!any_y) {
+            memset(out, 0, (size_t)(x1 - x0) * 4u * sizeof(float));
+            return;
+        }
+        double bx[4];
+        for (int sxi = 0; sxi < 4; sxi++) bx[sxi] = m.e + m.a * (sxi + 0.5) * 0.25;
+        for (int px = x0; px < x1; px++) {
+            double xbase = m.a * (double)px;
+            float32x4_t vacc = vdupq_n_f32(0.0f);
+            for (int syi = 0; syi < 4; syi++) {
+                double sy = sy_arr[syi];
+                if (sy < 0.0 || sy >= (double)sh) continue;
+                vacc = vaddq_f32(vacc, fetch_premul_bilinear_u8_255(u, sw, sh, srow_bytes, premul, xbase + bx[0], sy));
+                vacc = vaddq_f32(vacc, fetch_premul_bilinear_u8_255(u, sw, sh, srow_bytes, premul, xbase + bx[1], sy));
+                vacc = vaddq_f32(vacc, fetch_premul_bilinear_u8_255(u, sw, sh, srow_bytes, premul, xbase + bx[2], sy));
+                vacc = vaddq_f32(vacc, fetch_premul_bilinear_u8_255(u, sw, sh, srow_bytes, premul, xbase + bx[3], sy));
+            }
+            float acc[4];
+            vst1q_f32(acc, vmulq_f32(vacc, v_inv255));
+            aa_acc_to_straight(acc, out + (size_t)(px - x0) * 4u);
+        }
+        return;
+    }
+#endif
     size_t n = (size_t)(x1 - x0);
     memset(out, 0, n * 4u * sizeof(float));
     double bx[4];
@@ -2094,7 +2339,9 @@ static inline __attribute__((always_inline)) void ni_row(uint8_t * restrict dst_
             memcpy(&d_i, dp, 4u);
             float32x4_t vd = vmulq_f32(ni_cvt4(d_i), v_inv255);
             float32x4_t vbl;
-            if (bm == BP_BM_MULTIPLY) {
+            if (bm == BP_BM_NORMAL) {
+                vbl = vs;
+            } else if (bm == BP_BM_MULTIPLY) {
                 vbl = vmulq_f32(vd, vs);
             } else if (bm == BP_BM_SCREEN) {
                 vbl = vsubq_f32(vaddq_f32(vd, vs), vmulq_f32(vd, vs));
@@ -2123,6 +2370,8 @@ static void ni_loop_##NAME(uint8_t * restrict dst_u8, int dw, const uint8_t * re
     for (int py = y0; py < y1; py++) \
         ni_row(dst_u8, dw, src_u8, sw, sh, m, smask_lum, alpha, (SEPVAL ? BMVAL : bm), SEPVAL, SMVAL, py, x0, x1); \
 }
+NI_DEF_LOOP(norm0, BP_BM_NORMAL, true, false)
+NI_DEF_LOOP(norm1, BP_BM_NORMAL, true, true)
 NI_DEF_LOOP(mul0, BP_BM_MULTIPLY, true, false)
 NI_DEF_LOOP(mul1, BP_BM_MULTIPLY, true, true)
 NI_DEF_LOOP(scr0, BP_BM_SCREEN, true, false)
@@ -2138,6 +2387,8 @@ static void ni_loop_##NAME(uint8_t * restrict dst_u8, int dw, const uint8_t * re
     (void)has_smask; \
     comp_affine_u8pm_to_u8_loop(dst_u8, dw, src_u8, sw, sh, m, smask_lum, alpha, (SEPVAL ? BMVAL : bm), x0, x1, y0, y1, SMVAL); \
 }
+NI_DEF_LOOP(norm0, BP_BM_NORMAL, true, false)
+NI_DEF_LOOP(norm1, BP_BM_NORMAL, true, true)
 NI_DEF_LOOP(mul0, BP_BM_MULTIPLY, true, false)
 NI_DEF_LOOP(mul1, BP_BM_MULTIPLY, true, true)
 NI_DEF_LOOP(scr0, BP_BM_SCREEN, true, false)
@@ -2164,7 +2415,7 @@ static void *comp_affine_worker(void *arg) {
         src->w <= 8192 && src->h <= 8192 && (t->x1 - t->x0) <= 4096) {
         if (!has_smask) {
             switch (bm) {
-            case BP_BM_NORMAL:     comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_NORMAL, t->x0, t->x1, t->y0, t->y1, false); return NULL;
+            case BP_BM_NORMAL:     ni_loop_norm0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_NORMAL, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             case BP_BM_MULTIPLY:   ni_loop_mul0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_MULTIPLY, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             case BP_BM_SCREEN:     ni_loop_scr0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_SCREEN, t->x0, t->x1, t->y0, t->y1, false); return NULL;
             case BP_BM_DIFFERENCE: ni_loop_dif0(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, NULL, alpha, BP_BM_DIFFERENCE, t->x0, t->x1, t->y0, t->y1, false); return NULL;
@@ -2173,7 +2424,7 @@ static void *comp_affine_worker(void *arg) {
             }
         } else {
             switch (bm) {
-            case BP_BM_NORMAL:     comp_affine_u8pm_to_u8_loop(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_NORMAL, t->x0, t->x1, t->y0, t->y1, true); return NULL;
+            case BP_BM_NORMAL:     ni_loop_norm1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_NORMAL, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             case BP_BM_MULTIPLY:   ni_loop_mul1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_MULTIPLY, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             case BP_BM_SCREEN:     ni_loop_scr1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_SCREEN, t->x0, t->x1, t->y0, t->y1, true); return NULL;
             case BP_BM_DIFFERENCE: ni_loop_dif1(dst->rgba8_direct, dst->w, src->rgba8_direct, src->w, src->h, m, smask, alpha, BP_BM_DIFFERENCE, t->x0, t->x1, t->y0, t->y1, true); return NULL;
@@ -5409,23 +5660,6 @@ static inline void aa_retire(bp_clip_aa *aa, const bp_surface *surf,
     s[2] += (float)count * b;
 }
 
-static inline uint16_t aa_pixel_samples_scalar(const double l[4], const double r[4], int x) {
-    static const double off[4] = { 0.125, 0.375, 0.625, 0.875 };
-    uint16_t bits = 0;
-    for (int k = 0; k < 4; k++) {
-        double xl = (double)x;
-        if (l[k] <= xl + off[0] && r[k] >= xl + off[3]) {
-            bits |= (uint16_t)(0xFu << (k * 4));
-            continue;
-        }
-        for (int j = 0; j < 4; j++) {
-            double xs = xl + off[j];
-            if (xs >= l[k] && xs <= r[k]) bits |= (uint16_t)(1u << (k * 4 + j));
-        }
-    }
-    return bits;
-}
-
 #if !defined(__AVX2__) && (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 static int aa_avx2_state; /* 0 unknown, 1 scalar, 2 avx2 */
 #endif
@@ -5464,12 +5698,61 @@ static inline void aa_clear_range(bp_clip_aa *aa, const bp_surface *surf, int w,
 static inline void aa_scan_pixels_scalar(bp_clip_aa *aa, const bp_surface *surf, int w, int y,
                                          int x0, int x1, const double l[4], const double r[4]) {
     if (x0 >= x1) return;
+    static const double off[4] = { 0.125, 0.375, 0.625, 0.875 };
+    int lx[4], rx[4];
+    unsigned lm[4], rm[4];
+    for (int k = 0; k < 4; k++) {
+        if (r[k] < l[k]) {
+            lx[k] = x1 + 1; lm[k] = 0u;
+            rx[k] = x0 - 1; rm[k] = 0u;
+        } else {
+            double fl = floor(l[k] - 0.125);
+            int lxi = (fl < (double)(x0 - 1)) ? (x0 - 1) : ((fl > (double)(x1 + 1)) ? (x1 + 1) : (int)fl);
+            lx[k] = lxi;
+            unsigned ml = 0u;
+            double dxl = (double)lxi;
+            for (int j = 0; j < 4; j++) if (dxl + off[j] >= l[k]) ml |= (1u << j);
+            lm[k] = ml;
+
+            double fr = floor(r[k] - 0.125);
+            int rxi = (fr < (double)(x0 - 1)) ? (x0 - 1) : ((fr > (double)(x1 + 1)) ? (x1 + 1) : (int)fr);
+            rx[k] = rxi;
+            unsigned mr = 0u;
+            double dxr = (double)rxi;
+            for (int j = 0; j < 4; j++) if (dxr + off[j] <= r[k]) mr |= (1u << j);
+            rm[k] = mr;
+        }
+    }
     size_t base = (size_t)y * (size_t)w;
-    uint16_t *row = aa->bits + base;
+    uint16_t * restrict row = aa->bits + base;
+    if (aa->have_color) {
+        const float cr = aa->color[0], cg = aa->color[1], cb = aa->color[2];
+        float * restrict sum = aa->sum + base * 3u;
+        for (int x = x0; x < x1; x++) {
+            uint16_t old = row[x];
+            if (!old) continue;
+            unsigned m0 = (x > lx[0] ? 0xFu : (x == lx[0] ? lm[0] : 0u)) & (x < rx[0] ? 0xFu : (x == rx[0] ? rm[0] : 0u));
+            unsigned m1 = (x > lx[1] ? 0xFu : (x == lx[1] ? lm[1] : 0u)) & (x < rx[1] ? 0xFu : (x == rx[1] ? rm[1] : 0u));
+            unsigned m2 = (x > lx[2] ? 0xFu : (x == lx[2] ? lm[2] : 0u)) & (x < rx[2] ? 0xFu : (x == rx[2] ? rm[2] : 0u));
+            unsigned m3 = (x > lx[3] ? 0xFu : (x == lx[3] ? lm[3] : 0u)) & (x < rx[3] ? 0xFu : (x == rx[3] ? rm[3] : 0u));
+            uint16_t nb = (uint16_t)(m0 | (m1 << 4) | (m2 << 8) | (m3 << 12));
+            uint16_t now = (uint16_t)(old & nb);
+            if (now == old) continue;
+            float c = (float)bp_popcnt16((unsigned)(old & (uint16_t)~nb));
+            float *s = sum + (size_t)x * 3u;
+            s[0] += c * cr; s[1] += c * cg; s[2] += c * cb;
+            row[x] = now;
+        }
+        return;
+    }
     for (int x = x0; x < x1; x++) {
         uint16_t old = row[x];
         if (!old) continue;
-        uint16_t nb = aa_pixel_samples_scalar(l, r, x);
+        unsigned m0 = (x > lx[0] ? 0xFu : (x == lx[0] ? lm[0] : 0u)) & (x < rx[0] ? 0xFu : (x == rx[0] ? rm[0] : 0u));
+        unsigned m1 = (x > lx[1] ? 0xFu : (x == lx[1] ? lm[1] : 0u)) & (x < rx[1] ? 0xFu : (x == rx[1] ? rm[1] : 0u));
+        unsigned m2 = (x > lx[2] ? 0xFu : (x == lx[2] ? lm[2] : 0u)) & (x < rx[2] ? 0xFu : (x == rx[2] ? rm[2] : 0u));
+        unsigned m3 = (x > lx[3] ? 0xFu : (x == lx[3] ? lm[3] : 0u)) & (x < rx[3] ? 0xFu : (x == rx[3] ? rm[3] : 0u));
+        uint16_t nb = (uint16_t)(m0 | (m1 << 4) | (m2 << 8) | (m3 << 12));
         uint16_t now = (uint16_t)(old & nb);
         if (now == old) continue;
         aa_retire(aa, surf, base + (size_t)x,
@@ -5579,7 +5862,8 @@ static inline bool aa_process_row_lr(bp_clip_aa *aa, const bp_surface *surf, int
     } else if (live_r > live_l) {
         aa_scan_pixels(aa, surf, w, y, live_l, live_r, l, r);
     }
-    int nlo = oldlo, nhi = oldhi;
+    int nlo = live_l, nhi = live_r;
+    if (nlo > nhi) nlo = nhi;
     while (nlo < nhi && !row[nlo]) nlo++;
     while (nhi > nlo && !row[nhi - 1]) nhi--;
     aa->lo[y] = nlo;
@@ -8027,29 +8311,56 @@ static void *bp_dot_worker(void *arg) {
     if (band->n <= 0 || y1 <= y0 || w <= 0) return NULL;
     uint8_t *dst = j->surf->rgba8_direct + (size_t)y0 * (size_t)w * 4u;
     const double rad = j->rad;
+    const double r_out = rad + 0.5;
+    const double r_out2 = r_out * r_out;
+    const double r_in = rad > 0.5 ? (rad - 0.5) : 0.0;
+    const double r_in2 = r_in * r_in;
     const float r = j->r, g = j->g, b = j->b, eff_a = j->a;
+    const uint8_t r8 = bp_f32_to_u8(r), g8 = bp_f32_to_u8(g), b8 = bp_f32_to_u8(b);
+    const bool full_opaque = (eff_a >= 1.0f - 1e-6f);
     const uint8_t *clip = j->clip;
     for (int i = 0; i < band->n; i++) {
         const double cx = band->d[i].x, cy = band->d[i].y;
-        int bx0 = (int)floor(cx - rad - 1.0);
-        int bx1 = (int)ceil(cx + rad + 1.0);
-        int by0 = (int)floor(cy - rad - 1.0);
-        int by1 = (int)ceil(cy + rad + 1.0);
+        int bx0 = (int)floor(cx - r_out);
+        int bx1 = (int)ceil(cx + r_out);
+        int by0 = (int)floor(cy - r_out);
+        int by1 = (int)ceil(cy + r_out);
         if (bx0 < 0) bx0 = 0;
         if (bx1 > w) bx1 = w;
         if (by0 < y0) by0 = y0;
         if (by1 > y1) by1 = y1;
         for (int py = by0; py < by1; py++) {
             double dy = ((double)py + 0.5) - cy;
+            double dy2 = dy * dy;
+            if (dy2 >= r_out2) continue;
             uint8_t *drow = dst + (size_t)(py - y0) * (size_t)w * 4u;
             const uint8_t *crow = clip ? clip + (size_t)py * (size_t)w : NULL;
             for (int px = bx0; px < bx1; px++) {
                 double dx = ((double)px + 0.5) - cx;
-                double sd = hypot(dx, dy) - rad;
-                float cov = (float)bp_clampd(0.5 - sd, 0.0, 1.0);
-                if (cov > 1e-6f) {
-                    if (crow && !crow[px]) continue;
-                    composite_straight_px_u8(drow + (size_t)px * 4u, r, g, b, eff_a * cov, BP_BM_NORMAL);
+                double r2 = dx * dx + dy2;
+                if (r2 >= r_out2) continue;
+                if (crow && !crow[px]) continue;
+                float cov;
+                if (r_in > 0.0 && r2 <= r_in2) {
+                    cov = 1.0f;
+                } else {
+                    double sd = sqrt(r2) - rad;
+                    cov = (float)bp_clampd(0.5 - sd, 0.0, 1.0);
+                    if (cov <= 1e-6f) continue;
+                }
+                uint8_t *dp = drow + (size_t)px * 4u;
+                float sa = eff_a * cov;
+                if (full_opaque && cov >= 1.0f - 1e-6f) {
+                    dp[0] = r8; dp[1] = g8; dp[2] = b8; dp[3] = 255u;
+                } else {
+                    float inv = 1.0f - sa;
+                    float sa255 = sa * 255.0f;
+                    float cr = r * sa255 + (float)dp[0] * inv + 0.5f;
+                    float cg = g * sa255 + (float)dp[1] * inv + 0.5f;
+                    float cb = b * sa255 + (float)dp[2] * inv + 0.5f;
+                    dp[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                    dp[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                    dp[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
                 }
             }
         }
@@ -8278,6 +8589,65 @@ void bp_surface_free_sbatch(bp_surface *surf) {
  * cap, and paints nothing with butt or square caps. For sub-pixel diameters
  * the disc is folded into the area-LOD dot batch; larger discs go straight
  * to the analytic disc rasterizer. */
+void bp_rast_dot_stroke_many(const double *xy, int count, bp_mat ctm,
+                             double line_width, int line_cap,
+                             const double *dash_arr, int dash_len,
+                             float r, float g, float b, float a, bp_blend_mode bm,
+                             const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    if (!xy || count <= 0 || !surf || (!surf->rgba && !surf->rgba8_direct) ||
+        surf->w <= 0 || surf->h <= 0 || a <= 1e-7f || line_cap != 1) {
+        return;
+    }
+    bp_surface_ensure_bg(surf);
+    double scale = bp_mat_scale(ctm);
+    if (scale < 1e-12) scale = 1e-12;
+    double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
+    double rad = 0.5 * lw_px;
+    if (!(rad > 0.0) || !isfinite(rad)) return;
+    float eff_a = a;
+    if (dash_arr && dash_len > 0) {
+        double P = 0.0;
+        for (int i = 0; i < dash_len; i++) {
+            if (dash_arr[i] > 0.0) P += dash_arr[i];
+        }
+        if (P > 1e-12) {
+            double P_px = P * scale;
+            if (P_px < 0.25) {
+                double duty;
+                if (dash_len % 2 == 1) {
+                    duty = 0.5;
+                } else {
+                    double on_sum = 0.0;
+                    for (int i = 0; i < dash_len; i += 2) {
+                        if (dash_arr[i] > 0.0) on_sum += dash_arr[i];
+                    }
+                    duty = on_sum / P;
+                }
+                eff_a *= (float)bp_clampd(duty, 0.0, 1.0);
+            } else {
+                return;
+            }
+        }
+    }
+    if (eff_a <= 1e-6f) return;
+    if (rad < BP_DOT_MAX_RADIUS && !surf->rgba && !surf->rgba16 && !surf->premul &&
+        surf->rgba8_direct && surf->all_opaque && bm == BP_BM_NORMAL) {
+        for (int i = 0; i < count; i++) {
+            double ux = xy[i * 2], uy = xy[i * 2 + 1];
+            double dx = ctm.a * ux + ctm.c * uy + ctm.e;
+            double dy = ctm.b * ux + ctm.d * uy + ctm.f;
+            bp_dot_push(surf, dx, dy, rad, r, g, b, eff_a, clip_mask, num_threads);
+        }
+        return;
+    }
+    if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
+    for (int i = 0; i < count; i++) {
+        double dx, dy;
+        bp_mat_apply(ctm, xy[i * 2], xy[i * 2 + 1], &dx, &dy);
+        raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, dx, dy, rad, 0, surf->h, r, g, b, eff_a, bm);
+    }
+}
+
 void bp_rast_dot_stroke(double ux, double uy, bp_mat ctm,
                         double line_width, int line_cap,
                         const double *dash_arr, int dash_len,

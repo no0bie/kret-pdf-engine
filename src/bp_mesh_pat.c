@@ -520,27 +520,94 @@ static inline void bp_sh23_lut_sample(const float (*lut)[4], double sv,
 }
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
-/* Fast vectorised loop for concentric radial shading with LUT, opaque NORMAL fill, no clip/bbox. */
+/* Fast vectorised loop for concentric radial shading with LUT, opaque NORMAL fill, no clip/bbox.
+ * Handles both rgba8_direct (u8) and rgba (f32) surfaces, computing 4 pixels per iteration via
+ * 2x float64x2_t vsqrtq_f64 when ext0 && ext1. */
 static void bp_sh23_conc_fast(const bp_sh23_job *j, bp_mat inv, int w, double inv_dr,
                               const float (*lut)[4], double r0) {
     const bool ext0 = j->ext0, ext1 = j->ext1;
-    uint8_t *out = j->surf->rgba8_direct;
+    const bool is_f32 = (j->surf->rgba != NULL);
+    uint8_t *out8 = j->surf->rgba8_direct;
+    float *outf = j->surf->rgba;
     const float32x4_t v_half = vdupq_n_f32(0.5f), v_255 = vdupq_n_f32(255.0f);
     const float32x4_t v_zero = vdupq_n_f32(0.0f), v_one = vdupq_n_f32(1.0f);
+    const float64x2_t v_r0 = vdupq_n_f64(r0);
+    const float64x2_t v_inv_dr = vdupq_n_f64(inv_dr);
+    const float64x2_t v_d0 = vdupq_n_f64(0.0), v_d1 = vdupq_n_f64(1.0);
+    const float64x2_t v_lutn = vdupq_n_f64((double)(BP_SH23_LUT_N - 1));
+    const float64x2_t v_da4 = vdupq_n_f64(inv.a * 4.0);
+    const float64x2_t v_db4 = vdupq_n_f64(inv.b * 4.0);
+    const double a01[2] = {0.0, inv.a}, a23[2] = {inv.a * 2.0, inv.a * 3.0};
+    const double b01[2] = {0.0, inv.b}, b23[2] = {inv.b * 2.0, inv.b * 3.0};
+    const float64x2_t v_a01 = vld1q_f64(a01), v_a23 = vld1q_f64(a23);
+    const float64x2_t v_b01 = vld1q_f64(b01), v_b23 = vld1q_f64(b23);
+
     for (int py = j->y0; py < j->y1; py++) {
         const double cy = (double)py + 0.5;
         double qx = inv.a * 0.5 + inv.c * cy + inv.e - j->x0;
         double qy = inv.b * 0.5 + inv.d * cy + inv.f - j->y0_c;
-        uint8_t * restrict dp = out + (size_t)py * (size_t)w * 4u;
-        for (int px = 0; px < w; px++, qx += inv.a, qy += inv.b, dp += 4) {
+        int px = 0;
+        if (ext0 && ext1) {
+            float64x2_t vqx01 = vaddq_f64(vdupq_n_f64(qx), v_a01);
+            float64x2_t vqx23 = vaddq_f64(vdupq_n_f64(qx), v_a23);
+            float64x2_t vqy01 = vaddq_f64(vdupq_n_f64(qy), v_b01);
+            float64x2_t vqy23 = vaddq_f64(vdupq_n_f64(qy), v_b23);
+            uint8_t * restrict dp8 = is_f32 ? NULL : (out8 + (size_t)py * (size_t)w * 4u);
+            float * restrict dpf = is_f32 ? (outf + (size_t)py * (size_t)w * 4u) : NULL;
+            for (; px + 4 <= w; px += 4) {
+                float64x2_t d01 = vsqrtq_f64(vfmaq_f64(vmulq_f64(vqy01, vqy01), vqx01, vqx01));
+                float64x2_t d23 = vsqrtq_f64(vfmaq_f64(vmulq_f64(vqy23, vqy23), vqx23, vqx23));
+                float64x2_t sv01 = vminq_f64(vmaxq_f64(vmulq_f64(vsubq_f64(d01, v_r0), v_inv_dr), v_d0), v_d1);
+                float64x2_t sv23 = vminq_f64(vmaxq_f64(vmulq_f64(vsubq_f64(d23, v_r0), v_inv_dr), v_d0), v_d1);
+                float32x4_t vf = vcombine_f32(vcvt_f32_f64(vmulq_f64(sv01, v_lutn)),
+                                              vcvt_f32_f64(vmulq_f64(sv23, v_lutn)));
+                float fs[4];
+                vst1q_f32(fs, vf);
+                for (int lane = 0; lane < 4; lane++) {
+                    float f = fs[lane];
+                    int k = (int)f;
+                    if (k < 0) k = 0;
+                    float32x4_t l0;
+                    if (k >= BP_SH23_LUT_N - 1) {
+                        l0 = vld1q_f32(lut[BP_SH23_LUT_N - 1]);
+                    } else {
+                        float t = f - (float)k;
+                        l0 = vld1q_f32(lut[k]);
+                        float32x4_t l1 = vld1q_f32(lut[k + 1]);
+                        l0 = vfmaq_n_f32(l0, vsubq_f32(l1, l0), t);
+                    }
+                    if (is_f32) {
+                        vst1q_f32(dpf, vsetq_lane_f32(1.0f, l0, 3));
+                        dpf += 4;
+                    } else {
+                        float32x4_t c = vminq_f32(vmaxq_f32(l0, v_zero), v_one);
+                        uint32x4_t u = vcvtq_u32_f32(vfmaq_f32(v_half, c, v_255));
+                        uint16x4_t h = vqmovn_u32(u);
+                        uint8x8_t b = vqmovn_u16(vcombine_u16(h, h));
+                        uint32_t o = (vget_lane_u32(vreinterpret_u32_u8(b), 0) & 0x00FFFFFFu) | 0xFF000000u;
+                        memcpy(dp8, &o, 4u);
+                        dp8 += 4;
+                    }
+                }
+                vqx01 = vaddq_f64(vqx01, v_da4);
+                vqx23 = vaddq_f64(vqx23, v_da4);
+                vqy01 = vaddq_f64(vqy01, v_db4);
+                vqy23 = vaddq_f64(vqy23, v_db4);
+            }
+            qx += (double)px * inv.a;
+            qy += (double)px * inv.b;
+        }
+        uint8_t * restrict dp8 = is_f32 ? NULL : (out8 + ((size_t)py * (size_t)w + (size_t)px) * 4u);
+        float * restrict dpf = is_f32 ? (outf + ((size_t)py * (size_t)w + (size_t)px) * 4u) : NULL;
+        for (; px < w; px++, qx += inv.a, qy += inv.b) {
             double qy2 = qy * qy;
             double dist = sqrt(__builtin_fma(qx, qx, qy2));
             double sv = (dist - r0) * inv_dr;
             if (sv < 0.0) {
-                if (!ext0) continue;
+                if (!ext0) { if (is_f32) dpf += 4; else dp8 += 4; continue; }
                 sv = 0.0;
             } else if (sv > 1.0) {
-                if (!ext1) continue;
+                if (!ext1) { if (is_f32) dpf += 4; else dp8 += 4; continue; }
                 sv = 1.0;
             }
             float f = (float)(sv * (double)(BP_SH23_LUT_N - 1));
@@ -555,12 +622,18 @@ static void bp_sh23_conc_fast(const bp_sh23_job *j, bp_mat inv, int w, double in
                 float32x4_t l1 = vld1q_f32(lut[k + 1]);
                 l0 = vfmaq_n_f32(l0, vsubq_f32(l1, l0), t);
             }
-            float32x4_t c = vminq_f32(vmaxq_f32(l0, v_zero), v_one);
-            uint32x4_t u = vcvtq_u32_f32(vfmaq_f32(v_half, c, v_255));
-            uint16x4_t h = vqmovn_u32(u);
-            uint8x8_t b = vqmovn_u16(vcombine_u16(h, h));
-            uint32_t o = (vget_lane_u32(vreinterpret_u32_u8(b), 0) & 0x00FFFFFFu) | 0xFF000000u;
-            memcpy(dp, &o, 4u);
+            if (is_f32) {
+                vst1q_f32(dpf, vsetq_lane_f32(1.0f, l0, 3));
+                dpf += 4;
+            } else {
+                float32x4_t c = vminq_f32(vmaxq_f32(l0, v_zero), v_one);
+                uint32x4_t u = vcvtq_u32_f32(vfmaq_f32(v_half, c, v_255));
+                uint16x4_t h = vqmovn_u32(u);
+                uint8x8_t b = vqmovn_u16(vcombine_u16(h, h));
+                uint32_t o = (vget_lane_u32(vreinterpret_u32_u8(b), 0) & 0x00FFFFFFu) | 0xFF000000u;
+                memcpy(dp8, &o, 4u);
+                dp8 += 4;
+            }
         }
     }
 }
@@ -644,7 +717,7 @@ static void *bp_sh23_worker(void *arg) {
         if (concentric && lut) {
             const double inv_dr = 1.0 / dr;
 #if defined(__ARM_NEON) || defined(__aarch64__)
-            if (opaque_normal && !j->clip_mask && !has_bbox && !surf->rgba) {
+            if (opaque_normal && !j->clip_mask && !has_bbox) {
                 bp_sh23_conc_fast(j, inv, w, inv_dr, lut, r0);
                 return NULL;
             }
@@ -6403,16 +6476,16 @@ static void bp_pat_build_cell_lut(bp_pat_node *node, bp_arena *arena, bp_pat_cac
         }
     }
     size_t lut_bytes = (size_t)w * (size_t)h;
-    size_t pal_bytes = (size_t)(node->n_frects + 1) * 3u * sizeof(double);
+    size_t pal_bytes = (size_t)(node->n_frects + 1) * 4u * sizeof(double);
     if (cache->lut_bytes + lut_bytes + pal_bytes > (size_t)64 * 1024 * 1024) return;
     uint8_t *lut = (uint8_t *)bp_arena_alloc(arena, lut_bytes);
     double *pal = (double *)bp_arena_alloc(arena, pal_bytes);
     if (!lut || !pal) return;
     cache->lut_bytes += lut_bytes + pal_bytes;
-    pal[0] = pal[1] = pal[2] = 0.0;
+    pal[0] = pal[1] = pal[2] = pal[3] = 0.0;
     for (int i = 0; i < node->n_frects; i++) {
         const bp_pat_frect *r = &node->frects[i];
-        double *pc = &pal[(size_t)(i + 1) * 3u];
+        double *pc = &pal[(size_t)(i + 1) * 4u];
         if (r->child) {
             pc[0] = (double)r->child->mean_rgb[0];
             pc[1] = (double)r->child->mean_rgb[1];
@@ -6420,19 +6493,24 @@ static void bp_pat_build_cell_lut(bp_pat_node *node, bp_arena *arena, bp_pat_cac
         } else {
             pc[0] = (double)r->r; pc[1] = (double)r->g; pc[2] = (double)r->b;
         }
+        pc[3] = 1.0;
     }
-    for (int iy = 0; iy < h; iy++) {
-        double cy = y0 + (double)iy + 0.5;
-        for (int ix = 0; ix < w; ix++) {
-            double cx = x0 + (double)ix + 0.5;
-            uint8_t id = 0;
-            for (int i = node->n_frects - 1; i >= 0; i--) {
-                const bp_pat_frect *r = &node->frects[i];
-                if (cx < r->x0 || cx > r->x1 || cy < r->y0 || cy > r->y1) continue;
-                id = (uint8_t)(i + 1);
-                break;
-            }
-            lut[(size_t)iy * (size_t)w + (size_t)ix] = id;
+    memset(lut, 0, lut_bytes);
+    for (int i = 0; i < node->n_frects; i++) {
+        const bp_pat_frect *r = &node->frects[i];
+        int rx0 = (int)llround(r->x0 - x0);
+        int rx1 = (int)llround(r->x1 - x0);
+        int ry0 = (int)llround(r->y0 - y0);
+        int ry1 = (int)llround(r->y1 - y0);
+        if (rx0 < 0) rx0 = 0;
+        if (ry0 < 0) ry0 = 0;
+        if (rx1 > w) rx1 = w;
+        if (ry1 > h) ry1 = h;
+        if (rx0 >= rx1 || ry0 >= ry1) continue;
+        uint8_t id = (uint8_t)(i + 1);
+        size_t span = (size_t)(rx1 - rx0);
+        for (int iy = ry0; iy < ry1; iy++) {
+            memset(lut + (size_t)iy * (size_t)w + (size_t)rx0, id, span);
         }
     }
     node->cell_lut = lut;
@@ -6995,6 +7073,10 @@ typedef struct bp_pat_job {
     const float *cell_tile;
     int cell_tw;
     int cell_th;
+    /* Optional in-worker periodic tile replication (when > 0). */
+    int rep_span_w;
+    int rep_iy1;
+    int rep_tile_h;
 } bp_pat_job;
 
 static inline void bp_pat_write_px(bp_surface *surf, int idx,
@@ -7122,7 +7204,7 @@ static inline int bp_run_axis_range(double a, double da, double inv_da, int n, d
 static bool bp_pat_eval_run(const bp_pat_node *p, double u0, double v0, double du, double dv,
                             int n, double pstep, bp_run_acc *acc);
 static bool bp_pat_eval_run_lut(const bp_pat_node *p, double a, double b, double da, double db,
-                                int n, bp_run_acc *acc);
+                                int n, double pstep, bp_run_acc *acc);
 
 /* Add the value of rectangle index hit (or nothing when hit < 0) for samples
  * k .. k+cnt-1 of the wrapped run (a, b) + j*(da, db). */
@@ -7147,47 +7229,161 @@ static bool bp_run_emit(const bp_pat_node *p, int hit, double a, double b, doubl
     double cv0 = im.b * su + im.d * sv + im.f;
     double cdu = im.a * da + im.c * db;
     double cdv = im.b * da + im.d * db;
-    if (ch->cell_lut && next_pstep >= ch->lut_min_pstep) {
-        double lu = cu0 + (double)(cnt - 1) * cdu, lv = cv0 + (double)(cnt - 1) * cdv;
-        if (cu0 >= ch->bx0 && cu0 < ch->cell_x1 && lu >= ch->bx0 && lu < ch->cell_x1 &&
-            cv0 >= ch->by0 && cv0 < ch->cell_y1 && lv >= ch->by0 && lv < ch->cell_y1) {
-            if (bp_pat_eval_run_lut(ch, cu0, cv0, cdu, cdv, cnt, acc)) return true;
-        }
+    if (ch->cell_lut) {
+        if (bp_pat_eval_run_lut(ch, cu0, cv0, cdu, cdv, cnt, next_pstep, acc)) return true;
     }
     return bp_pat_eval_run(ch, cu0, cv0, cdu, cdv, cnt, next_pstep, acc);
 }
 
-/* Sum a short run straight from the unit-square cache.  Values are added in
- * sample order exactly as the rectangle path does, so the result is bit-identical. */
+/* Sum a run (possibly wrapping across cell borders) straight from the unit-square cache.
+ * When pstep >= p->lut_min_pstep, children are already at their mean colour in lut_pal;
+ * when pstep < p->lut_min_pstep, consecutive samples with the same child id are emitted
+ * as a single child run. Values are added in sample order, so the result is bit-identical. */
 static bool bp_pat_eval_run_lut(const bp_pat_node *p, double a, double b, double da, double db,
-                                int n, bp_run_acc *acc) {
+                                int n, double pstep, bp_run_acc *acc) {
     const uint8_t *lut = p->cell_lut;
     const double *pal = p->lut_pal;
     const int w = p->lut_w, h = p->lut_h;
+    const double wf = (double)w, hf = (double)h;
     const double x0 = p->bx0, y0 = p->by0;
+    const bool use_pal = (pstep >= p->lut_min_pstep);
     double gu = a - x0, gv = b - y0;
     double gu_end = gu + (double)(n - 1) * da;
     double gv_end = gv + (double)(n - 1) * db;
-    if (gu < 0.0 || gu >= (double)w || gu_end < 0.0 || gu_end >= (double)w ||
-        gv < 0.0 || gv >= (double)h || gv_end < 0.0 || gv_end >= (double)h) {
-        return false;
-    }
     const bp_run_acc saved = *acc;
-    for (int k = 0; k < n; k++, gu += da, gv += db) {
+    bool in_cell = (gu >= 0.0 && gu < wf && gu_end >= 0.0 && gu_end < wf &&
+                    gv >= 0.0 && gv < hf && gv_end >= 0.0 && gv_end < hf);
+    if (use_pal) {
+        double ar = acc->r, ag = acc->g, ab = acc->b, aa = acc->a;
+        const double half_tol = 0.5 - BP_RUN_EPS;
+        if (in_cell) {
+            for (int k = 0; k < n; k++, gu += da, gv += db) {
+                int ix = (int)gu, iy = (int)gv;
+                if (fabs((gu - (double)ix) - 0.5) >= half_tol ||
+                    fabs((gv - (double)iy) - 0.5) >= half_tol) {
+                    return false;
+                }
+                uint8_t id = lut[(size_t)iy * (size_t)w + (size_t)ix];
+                const double *pc = &pal[(size_t)id * 4u];
+                ar += pc[0]; ag += pc[1]; ab += pc[2]; aa += pc[3];
+            }
+            acc->r = ar; acc->g = ag; acc->b = ab; acc->a = aa;
+            return true;
+        }
+        /* Wrapped path: reduce start and step modulo (w, h) once, then step with a single subtract. */
+        gu -= floor(gu * p->inv_xstep) * wf;
+        if (gu < 0.0) gu += wf;
+        if (gu >= wf) gu -= wf;
+        gv -= floor(gv * p->inv_ystep) * hf;
+        if (gv < 0.0) gv += hf;
+        if (gv >= hf) gv -= hf;
+        double sdu = da - floor(da * p->inv_xstep) * wf;
+        if (sdu < 0.0) sdu += wf;
+        if (sdu >= wf) sdu -= wf;
+        double sdv = db - floor(db * p->inv_ystep) * hf;
+        if (sdv < 0.0) sdv += hf;
+        if (sdv >= hf) sdv -= hf;
+        for (int k = 0; k < n; k++) {
+            int ix = (int)gu, iy = (int)gv;
+            if (fabs((gu - (double)ix) - 0.5) >= half_tol ||
+                fabs((gv - (double)iy) - 0.5) >= half_tol ||
+                (unsigned)ix >= (unsigned)w || (unsigned)iy >= (unsigned)h) {
+                return false;
+            }
+            uint8_t id = lut[(size_t)iy * (size_t)w + (size_t)ix];
+            const double *pc = &pal[(size_t)id * 4u];
+            ar += pc[0]; ag += pc[1]; ab += pc[2]; aa += pc[3];
+            gu += sdu;
+            if (gu >= wf) gu -= wf;
+            gv += sdv;
+            if (gv >= hf) gv -= hf;
+        }
+        acc->r = ar; acc->g = ag; acc->b = ab; acc->a = aa;
+        return true;
+    }
+
+    /* General pstep < lut_min_pstep path: look up topmost rect id in O(1),
+     * batch consecutive identical ids, and descend into child patterns. */
+    const bp_pat_frect *fr = p->frects;
+    double sdu = da, sdv = db;
+    if (!in_cell) {
+        gu -= floor(gu * p->inv_xstep) * wf;
+        if (gu < 0.0) gu += wf;
+        if (gu >= wf) gu -= wf;
+        gv -= floor(gv * p->inv_ystep) * hf;
+        if (gv < 0.0) gv += hf;
+        if (gv >= hf) gv -= hf;
+        sdu = da - floor(da * p->inv_xstep) * wf;
+        if (sdu < 0.0) sdu += wf;
+        if (sdu >= wf) sdu -= wf;
+        sdv = db - floor(db * p->inv_ystep) * hf;
+        if (sdv < 0.0) sdv += hf;
+        if (sdv >= hf) sdv -= hf;
+    }
+    int k = 0;
+    while (k < n) {
         int ix = (int)gu, iy = (int)gv;
         double ru = gu - (double)ix, rv = gv - (double)iy;
         if (ru <= BP_RUN_EPS || ru >= 1.0 - BP_RUN_EPS ||
-            rv <= BP_RUN_EPS || rv >= 1.0 - BP_RUN_EPS) {
+            rv <= BP_RUN_EPS || rv >= 1.0 - BP_RUN_EPS ||
+            (unsigned)ix >= (unsigned)w || (unsigned)iy >= (unsigned)h) {
             *acc = saved;
             return false;
         }
         uint8_t id = lut[(size_t)iy * (size_t)w + (size_t)ix];
-        if (!id) continue;
-        const double *pc = &pal[(size_t)id * 3u];
-        acc->r += pc[0];
-        acc->g += pc[1];
-        acc->b += pc[2];
-        acc->a += 1.0;
+        double run_u0 = x0 + gu, run_v0 = y0 + gv;
+        int cnt = 1;
+        bool is_child = (id > 0 && fr[id - 1].child != NULL);
+        while (k + cnt < n) {
+            double ngu, ngv;
+            if (is_child) {
+                /* Keep child runs contiguous in unwrapped cell coordinates. */
+                ngu = gu + da;
+                ngv = gv + db;
+                if (ngu < 0.0 || ngu >= wf || ngv < 0.0 || ngv >= hf) break;
+            } else {
+                ngu = gu + sdu;
+                ngv = gv + sdv;
+                if (!in_cell) {
+                    if (ngu >= wf) ngu -= wf;
+                    if (ngv >= hf) ngv -= hf;
+                }
+            }
+            int nix = (int)ngu, niy = (int)ngv;
+            double nru = ngu - (double)nix, nrv = ngv - (double)niy;
+            if (nru <= BP_RUN_EPS || nru >= 1.0 - BP_RUN_EPS ||
+                nrv <= BP_RUN_EPS || nrv >= 1.0 - BP_RUN_EPS ||
+                (unsigned)nix >= (unsigned)w || (unsigned)niy >= (unsigned)h) {
+                *acc = saved;
+                return false;
+            }
+            if (lut[(size_t)niy * (size_t)w + (size_t)nix] != id) break;
+            gu = ngu; gv = ngv;
+            cnt++;
+        }
+        if (id > 0) {
+            if (!is_child) {
+                const double *pc = &pal[(size_t)id * 4u];
+                for (int j = 0; j < cnt; j++) {
+                    acc->r += pc[0];
+                    acc->g += pc[1];
+                    acc->b += pc[2];
+                    acc->a += 1.0;
+                }
+            } else {
+                if (!bp_run_emit(p, (int)id - 1, run_u0, run_v0, da, db, 0, cnt, pstep, acc)) {
+                    *acc = saved;
+                    return false;
+                }
+            }
+        }
+        k += cnt;
+        if (k < n) {
+            gu += sdu;
+            if (!in_cell && gu >= wf) gu -= wf;
+            gv += sdv;
+            if (!in_cell && gv >= hf) gv -= hf;
+        }
     }
     return true;
 }
@@ -7223,7 +7419,7 @@ static bool bp_pat_eval_run_cell(const bp_pat_node *p, double a, double b, doubl
     if (whole >= 0) return bp_run_emit(p, whole, a, b, da, db, 0, n, pstep, acc);
 
     if (p->cell_lut && pstep >= p->lut_min_pstep) {
-        if (bp_pat_eval_run_lut(p, a, b, da, db, n, acc)) return true;
+        if (bp_pat_eval_run_lut(p, a, b, da, db, n, pstep, acc)) return true;
     }
 
     /* Rectangles that touch the run, highest priority first, with their sample stretches. */
@@ -7318,6 +7514,27 @@ static bool bp_pat_eval_run(const bp_pat_node *p, double u0, double v0, double d
     if (!bp_pat_eval_run_cell(p, w0u, w0v, du, dv, kink, pstep, acc)) return false;
     if (kink >= n) return true;
     return bp_pat_eval_run(p, u0 + (double)kink * du, v0 + (double)kink * dv, du, dv, n - kink, pstep, acc);
+}
+
+/* Replicate a single rendered tile row horizontally across rep_span_w and
+ * vertically across all periodic copies py + k * rep_tile_h < rep_iy1. */
+static inline void bp_pat_replicate_row(const bp_pat_job *j, int py) {
+    uint8_t *dst8 = j->surf->rgba8_direct;
+    size_t row_stride = (size_t)j->surf->w * 4u;
+    int tile_w = j->ix1 - j->ix0;
+    int span_w = j->rep_span_w;
+    size_t span_bytes = (size_t)span_w * 4u;
+    uint8_t *row = dst8 + (size_t)py * row_stride + (size_t)j->ix0 * 4u;
+    int filled = tile_w;
+    while (filled < span_w) {
+        int chunk = filled < (span_w - filled) ? filled : (span_w - filled);
+        memcpy(row + (size_t)filled * 4u, row, (size_t)chunk * 4u);
+        filled += chunk;
+    }
+    int step_y = j->rep_tile_h;
+    for (int y = py + step_y; y < j->rep_iy1; y += step_y) {
+        memcpy(dst8 + (size_t)y * row_stride + (size_t)j->ix0 * 4u, row, span_bytes);
+    }
 }
 
 static void *bp_pat_worker(void *arg) {
@@ -7417,12 +7634,8 @@ static void *bp_pat_worker(void *arg) {
                         double ru0 = rbase_u + s_rel[0] * dux, rv0 = rbase_v + s_rel[0] * duy;
                         double rdu = (s_rel[1] - s_rel[0]) * dux, rdv = (s_rel[1] - s_rel[0]) * duy;
                         bool done = false;
-                        if (dp->cell_lut && dpstep >= dp->lut_min_pstep) {
-                            double lu = ru0 + 15.0 * rdu, lv = rv0 + 15.0 * rdv;
-                            if (ru0 >= dp->bx0 && ru0 < dp->cell_x1 && lu >= dp->bx0 && lu < dp->cell_x1 &&
-                                rv0 >= dp->by0 && rv0 < dp->cell_y1 && lv >= dp->by0 && lv < dp->cell_y1) {
-                                done = bp_pat_eval_run_lut(dp, ru0, rv0, rdu, rdv, 16, &racc);
-                            }
+                        if (dp->cell_lut) {
+                            done = bp_pat_eval_run_lut(dp, ru0, rv0, rdu, rdv, 16, dpstep, &racc);
                         }
                         if (!done) run_ok = bp_pat_eval_run(dp, ru0, rv0, rdu, rdv, 16, dpstep, &racc);
                     }
@@ -7536,6 +7749,7 @@ static void *bp_pat_worker(void *arg) {
                                bp_clampf(sum_b * inv_sa, 0.0f, 1.0f), cov_a);
                 }
             }
+            if (j->rep_tile_h > 0) bp_pat_replicate_row(j, py);
         }
         return NULL;
     }
@@ -7980,7 +8194,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
         for (int mult = 1; mult <= 4; mult++) {
             double cx = raw_px * (double)mult;
             long long rx = llround(cx);
-            if (rx >= 1 && rx <= 512 && fabs(cx - (double)rx) < 1e-5 * (double)mult) {
+            if (rx >= 1 && rx <= 2048 && fabs(cx - (double)rx) < 1e-5 * (double)mult) {
                 per_x = (int)rx;
                 break;
             }
@@ -7988,7 +8202,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
         for (int mult = 1; mult <= 4; mult++) {
             double cy = raw_py * (double)mult;
             long long ry = llround(cy);
-            if (ry >= 1 && ry <= 512 && fabs(cy - (double)ry) < 1e-5 * (double)mult) {
+            if (ry >= 1 && ry <= 2048 && fabs(cy - (double)ry) < 1e-5 * (double)mult) {
                 per_y = (int)ry;
                 break;
             }
@@ -8015,6 +8229,11 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
                 } else {
                     tile_job.ix0 = ix0;
                     tile_job.ix1 = ix0 + tile_w;
+                    if (cur_pat->sim_tree) {
+                        tile_job.rep_span_w = span_w;
+                        tile_job.rep_iy1 = iy1;
+                        tile_job.rep_tile_h = tile_h;
+                    }
                 }
                 tile_job.y0 = ty_off;
                 tile_job.y1 = ty_off + tile_h;
@@ -8059,6 +8278,9 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
                         }
                     }
                     free(raw_tile);
+                    return 0;
+                }
+                if (tile_job.rep_tile_h > 0) {
                     return 0;
                 }
                 /* Replicate tile horizontally across the first tile_h rows */
