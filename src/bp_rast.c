@@ -909,6 +909,33 @@ static void *comp_surf_worker(void *arg) {
                         }
                     }
                 }
+#elif defined(__aarch64__)
+                const uint32x4_t v_amask = vdupq_n_u32(0xFF000000u);
+                for (; x + 4 <= w; x += 4, sp += 16, dp += 16) {
+                    uint32x4_t vs = vld1q_u32((const uint32_t *)(const void *)sp);
+                    uint32x4_t va = vandq_u32(vs, v_amask);
+                    if (vminvq_u32(va) == 0xFF000000u) {
+                        vst1q_u32((uint32_t *)(void *)dp, vs);
+                        continue;
+                    }
+                    if (vmaxvq_u32(va) == 0u) continue;
+                    for (int k = 0; k < 4; k++) {
+                        const uint8_t *up = sp + k * 4;
+                        uint8_t *q = dp + k * 4;
+                        uint8_t a = up[3];
+                        if (a == 0u) continue;
+                        if (a == 255u) { memcpy(q, up, 4u); continue; }
+                        if (q[3] == 255u) {
+                            uint32_t inv = 255u - a;
+                            q[0] = (uint8_t)((up[0] * (uint32_t)a + q[0] * inv + 127u) / 255u);
+                            q[1] = (uint8_t)((up[1] * (uint32_t)a + q[1] * inv + 127u) / 255u);
+                            q[2] = (uint8_t)((up[2] * (uint32_t)a + q[2] * inv + 127u) / 255u);
+                        } else {
+                            composite_straight_px_u8(q, (float)up[0] * inv255, (float)up[1] * inv255,
+                                                     (float)up[2] * inv255, (float)a * inv255, BP_BM_NORMAL);
+                        }
+                    }
+                }
 #endif
                 for (; x < w; x++, sp += 4, dp += 4) {
                     uint8_t a = sp[3];
@@ -1960,6 +1987,7 @@ static inline __attribute__((always_inline)) void ni_row(uint8_t * restrict dst_
                                               bp_mat m, const float * restrict smask_lum,
                                               float alpha, bp_blend_mode bm, bool sepfast, bool has_smask,
                                               int py, int x0, int x1) {
+    (void)sepfast;
     const float inv255 = 1.0f / 255.0f;
     double cy = (double)py + 0.5;
     double sx_row = m.c * cy + m.e;
@@ -4206,6 +4234,38 @@ static void *scanline_fill_worker(void *arg) {
                         }
                     }
                 }
+#elif defined(__aarch64__)
+                uint32_t full_px = (uint32_t)full_r | ((uint32_t)full_g << 8) |
+                                   ((uint32_t)full_b << 16) | 0xFF000000u;
+                const float32x4_t v_zero = vdupq_n_f32(0.0f);
+                const float32x4_t v_quarter = vdupq_n_f32(0.25f);
+                const float32x4_t v_one = vdupq_n_f32(1.0f);
+                const float32x4_t v_full_thresh = vdupq_n_f32(0.9999f);
+                const uint32x4_t v_fill = vdupq_n_u32(full_px);
+                const int end = max_tx + 1;
+                for (; px + 4 <= end; px += 4) {
+                    float32x4_t raw = vld1q_f32(&row_cov[px]);
+                    vst1q_f32(&row_cov[px], v_zero);
+                    float32x4_t cov = vmulq_f32(raw, v_quarter);
+                    if (vmaxvq_f32(cov) <= 1e-6f) continue;
+                    uint32x4_t is_full = vcgeq_f32(vminq_f32(cov, v_one), v_full_thresh);
+                    if (vminvq_u32(is_full) != 0u) {
+                        vst1q_u32((uint32_t *)(void *)(dst_row + (size_t)px * 4u), v_fill);
+                        continue;
+                    }
+                    float cv[4];
+                    vst1q_f32(cv, cov);
+                    for (int k = 0; k < 4; k++) {
+                        if (cv[k] <= 1e-6f) continue;
+                        float c = cv[k] > 1.0f ? 1.0f : cv[k];
+                        uint8_t *dst = dst_row + ((size_t)px + (size_t)k) * 4u;
+                        if (c >= 0.9999f) {
+                            dst[0] = full_r; dst[1] = full_g; dst[2] = full_b; dst[3] = 255u;
+                        } else {
+                            composite_straight_px_u8(dst, t->r, t->g, t->b, c, BP_BM_NORMAL);
+                        }
+                    }
+                }
 #endif
                 for (; px <= max_tx; px++) {
                     float cov = row_cov[px] * 0.25f;
@@ -4285,6 +4345,96 @@ static void *scanline_fill_worker(void *arg) {
                                     hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
                                     __m128i res = _mm_or_si128(_mm_packus_epi16(lo, hi), v_amask);
                                     _mm_storeu_si128((__m128i *)(void *)(dst_row + (size_t)px * 4u), res);
+                                    continue;
+                                }
+                            }
+                        }
+                        for (int k = 0; k < 4; k++) {
+                            int p = px + k;
+                            float c = row_cov[p] * 0.25f;
+                            row_cov[p] = 0.0f;
+                            if (c <= 1e-6f) continue;
+                            if (cm_row && !cm_row[p]) continue;
+                            uint8_t *dst = dst_row + (size_t)p * 4u;
+                            if (c >= 0.9999f) {
+                                if (is_opaque) {
+                                    dst[0] = full_r; dst[1] = full_g; dst[2] = full_b; dst[3] = 255u;
+                                } else if (dst[3] == 255u) {
+                                    float cr = sr_ta255 + (float)dst[0] * inv_ta;
+                                    float cg = sg_ta255 + (float)dst[1] * inv_ta;
+                                    float cb = sb_ta255 + (float)dst[2] * inv_ta;
+                                    dst[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                                    dst[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                                    dst[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                                } else {
+                                    composite_straight_px_u8(dst, t->r, t->g, t->b, ta, BP_BM_NORMAL);
+                                }
+                            } else {
+                                composite_straight_px_u8(dst, t->r, t->g, t->b, ta * c, BP_BM_NORMAL);
+                            }
+                        }
+                    }
+                }
+#elif defined(__aarch64__)
+                {
+                    const uint32_t a16 = (uint32_t)(ta * 255.0f + 0.5f);
+                    const uint32_t inv16 = 255u - a16;
+                    const uint32_t full_px_u = (uint32_t)full_r | ((uint32_t)full_g << 8) |
+                                               ((uint32_t)full_b << 16) | 0xFF000000u;
+                    const float32x4_t v_zero = vdupq_n_f32(0.0f);
+                    const float32x4_t v_quarter = vdupq_n_f32(0.25f);
+                    const float32x4_t v_one = vdupq_n_f32(1.0f);
+                    const float32x4_t v_full_thresh = vdupq_n_f32(0.9999f);
+                    const uint32x4_t v_amask = vdupq_n_u32(0xFF000000u);
+                    const uint32x4_t v_fill = vdupq_n_u32(full_px_u);
+                    const uint16x8_t v_inv = vdupq_n_u16((uint16_t)inv16);
+                    const uint16_t src_a_arr[8] = {
+                        (uint16_t)((uint16_t)full_r * a16 + 128u),
+                        (uint16_t)((uint16_t)full_g * a16 + 128u),
+                        (uint16_t)((uint16_t)full_b * a16 + 128u),
+                        (uint16_t)(255u * a16 + 128u),
+                        (uint16_t)((uint16_t)full_r * a16 + 128u),
+                        (uint16_t)((uint16_t)full_g * a16 + 128u),
+                        (uint16_t)((uint16_t)full_b * a16 + 128u),
+                        (uint16_t)(255u * a16 + 128u)
+                    };
+                    const uint16x8_t v_src_a = vld1q_u16(src_a_arr);
+                    const bool is_opaque = (ta >= 0.9999f);
+                    const int end = max_tx + 1;
+                    for (; px + 4 <= end; px += 4) {
+                        uint32_t cm4 = 0xFFFFFFFFu;
+                        if (cm_row) {
+                            memcpy(&cm4, cm_row + px, 4u);
+                            if (cm4 == 0u) {
+                                vst1q_f32(&row_cov[px], v_zero);
+                                continue;
+                            }
+                        }
+                        if (cm4 == 0xFFFFFFFFu) {
+                            float32x4_t raw = vld1q_f32(&row_cov[px]);
+                            float32x4_t cov = vmulq_f32(raw, v_quarter);
+                            if (vmaxvq_f32(cov) <= 1e-6f) {
+                                vst1q_f32(&row_cov[px], v_zero);
+                                continue;
+                            }
+                            uint32x4_t is_full = vcgeq_f32(vminq_f32(cov, v_one), v_full_thresh);
+                            if (vminvq_u32(is_full) != 0u) {
+                                if (is_opaque) {
+                                    vst1q_f32(&row_cov[px], v_zero);
+                                    vst1q_u32((uint32_t *)(void *)(dst_row + (size_t)px * 4u), v_fill);
+                                    continue;
+                                }
+                                uint8x16_t vd8 = vld1q_u8(dst_row + (size_t)px * 4u);
+                                uint32x4_t va = vandq_u32(vreinterpretq_u32_u8(vd8), v_amask);
+                                if (vminvq_u32(va) == 0xFF000000u) {
+                                    vst1q_f32(&row_cov[px], v_zero);
+                                    uint16x8_t lo = vmlaq_u16(v_src_a, vmovl_u8(vget_low_u8(vd8)), v_inv);
+                                    uint16x8_t hi = vmlaq_u16(v_src_a, vmovl_u8(vget_high_u8(vd8)), v_inv);
+                                    lo = vshrq_n_u16(vaddq_u16(lo, vshrq_n_u16(lo, 8)), 8);
+                                    hi = vshrq_n_u16(vaddq_u16(hi, vshrq_n_u16(hi, 8)), 8);
+                                    uint8x16_t packed = vcombine_u8(vqmovn_u16(lo), vqmovn_u16(hi));
+                                    uint32x4_t res = vorrq_u32(vreinterpretq_u32_u8(packed), v_amask);
+                                    vst1q_u32((uint32_t *)(void *)(dst_row + (size_t)px * 4u), res);
                                     continue;
                                 }
                             }

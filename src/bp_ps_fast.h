@@ -604,7 +604,7 @@ static inline void psf_p_step(psf_p_slot *s, psf_p_run *r, int64_t tnext, int fa
     }
 }
 
-static void psf_p_refresh(psf_p_slot *s, int64_t tick) {
+static __attribute__((unused)) void psf_p_refresh(psf_p_slot *s, int64_t tick) {
     if (s->nact == 0) return;
     double xv[2], yv[2], sx[2], sy[2];
     uint64_t adv[2];

@@ -2725,7 +2725,7 @@ static PF_NOINLINE void pf_resolve_block16_pack64(uint8_t *dst, const uint16_t *
 }
 #endif
 
-static inline int pf_popcnt16(unsigned x) {
+static inline __attribute__((unused)) int pf_popcnt16(unsigned x) {
 #if defined(__POPCNT__) || defined(__AVX2__) || defined(__aarch64__) || defined(__ARM_NEON)
     return __builtin_popcount(x);
 #else

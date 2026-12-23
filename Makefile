@@ -18,13 +18,28 @@ SHARED_NAME := libkret_pdf_engine.so
 SHARED_FLAG := -shared
 # OpenSSL libcrypto (3.0+) is required for PDF password decryption (RC4-128
 # and AES-128 through EVP). Keep it in SYS_LIBS so override CFLAGS cannot drop it.
-SYS_LIBS := -lz -lm -lpthread -lcrypto
+CRYPTO_CFLAGS := $(shell pkg-config --cflags libcrypto 2>/dev/null)
+CRYPTO_LIBS := $(shell pkg-config --libs libcrypto 2>/dev/null)
+ifeq ($(UNAME_S),Darwin)
+  ifeq ($(strip $(CRYPTO_LIBS)),)
+    OPENSSL_PREFIX := $(shell brew --prefix openssl@3 2>/dev/null)
+    ifneq ($(strip $(OPENSSL_PREFIX)),)
+      CRYPTO_CFLAGS := -I$(OPENSSL_PREFIX)/include
+      CRYPTO_LIBS := -L$(OPENSSL_PREFIX)/lib -lcrypto
+    endif
+  endif
+endif
+ifeq ($(strip $(CRYPTO_LIBS)),)
+  CRYPTO_LIBS := -lcrypto
+endif
+SYS_LIBS := -lz -lm -lpthread $(CRYPTO_LIBS)
 ifeq ($(UNAME_S),Darwin)
   PLATFORM_DEFS := -D_DARWIN_C_SOURCE
   SHARED_NAME := libkret_pdf_engine.dylib
   SHARED_FLAG := -dynamiclib
-  SYS_LIBS := -lz -lm -lcrypto
+  SYS_LIBS := -lz -lm $(CRYPTO_LIBS)
 endif
+CPPFLAGS += $(CRYPTO_CFLAGS)
 ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME_S)))
   SHARED_NAME := libkret_pdf_engine.dll
   SHARED_FLAG := -shared -Wl,--out-implib,$(BUILD_DIR)/libkret_pdf_engine.dll.a -Wl,--export-all-symbols

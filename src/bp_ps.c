@@ -410,8 +410,8 @@ static bool ps_try_parse_number(const char *tok, size_t len, double *out) {
     }
     if (*p != '\0') return false;
 
-    const char *end = NULL;
-    *out = bp_fast_atod(buf, &end);
+    char *end = NULL;
+    *out = strtod(buf, &end);
     return end == buf + len;
 }
 
@@ -912,6 +912,20 @@ static int dag_make_unary(sym_dag *d, dag_op op, int a) {
         }
         if (na->op == DAG_MUL && d->nodes[na->b].op == DAG_CONST) {
             return dag_make_binary(d, DAG_MUL, na->a, dag_const(d, -d->nodes[na->b].cval, false));
+        }
+    }
+    if (op == DAG_ABS) {
+        if (na->op == DAG_NEG) return dag_make_unary(d, DAG_ABS, na->a);
+        if (na->op == DAG_ABS) return a;
+        /* Canonicalize abs(u - v) == abs(v - u) so swapped differences share one node. */
+        if (na->op == DAG_ADD) {
+            const dag_node *la = &d->nodes[na->a], *lb = &d->nodes[na->b];
+            if (la->op == DAG_NEG && lb->op != DAG_NEG && la->a < na->b) {
+                return dag_make_unary(d, DAG_ABS, dag_make_binary(d, DAG_ADD, la->a, dag_make_unary(d, DAG_NEG, na->b)));
+            }
+            if (lb->op == DAG_NEG && la->op != DAG_NEG && lb->a < na->a) {
+                return dag_make_unary(d, DAG_ABS, dag_make_binary(d, DAG_ADD, lb->a, dag_make_unary(d, DAG_NEG, na->a)));
+            }
         }
     }
     if (op == DAG_LNOT) {
@@ -1545,8 +1559,10 @@ struct bp_ps_prog {
     int repeats_len;
     int repeats_cap;
     int *bias, *coef, steps, divisor, resume;
+    uint8_t *step_xor;          /* per-step flag: 1 = xor with a instead of add */
+    int divisor2, phase2_start; /* optional second modulus phase (e.g. 3251 -> 4096) */
     float *bias_f;              /* pre-centered float32 bias for d <= 8100 */
-    int steps_bmin, steps_bmax, has_linear;
+    int steps_bmin, steps_bmax, has_linear, has_xor;
     void *psf;                  /* cached fast-path plan (bp_ps_fast.h) */
 };
 
@@ -1555,6 +1571,7 @@ static void ps_prog_free(bp_ps_prog *p) {
     free(p->bias);
     free(p->bias_f);
     free(p->coef);
+    free(p->step_xor);
     free(p->psf);
     free(p->code);
     for (int i = 0; i < p->repeats_len; i++) {
@@ -2823,30 +2840,50 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
         }
     }
 }
-/* Match register dependencies, never coefficients or iteration counts. */
-static bool pair_quadratic(const repeat_if_info *a) {
+/* Match register dependencies, never coefficients or iteration counts.
+ * Returns 0 = no match, 1 = quadratic (y^2-x^2), 2 = abs-quadratic (|y^2-x^2|). */
+static int pair_quadratic(const repeat_if_info *a) {
     const repeat_if_info *b = a + 1;
-    if (a->R != 5 || a->n_consts != 2 || a->n_insns != 9 ||
-        a->n_cond_insns != 4 || a->cond_reg != 10 ||
-        a->out_regs[0] != 13 || a->out_regs[1] != 15 ||
+    if (a->R != 5 || a->n_consts != 2 ||
+        a->n_cond_insns != 4 || a->cond_reg != 10 || a->out_regs[0] != 13 ||
         b->n_consts != 3 || b->n_insns != 6 || b->n_cond_insns != 6 ||
-        b->cond_reg != 10 || b->out_regs[0] != 0 || b->out_regs[1] != 4) return false;
-    static const ir_insn map[] = {
+        b->cond_reg != 10 || b->out_regs[0] != 0 || b->out_regs[1] != 4) return 0;
+    int kind = 0;
+    if (a->n_insns == 9 && a->out_regs[1] == 15) kind = 1;
+    else if (a->n_insns == 10 && a->out_regs[1] == 16) kind = 2;
+    else return 0;
+    static const ir_insn map1[] = {
         {IR_MUL,7,0,0,0}, {IR_MUL,8,1,1,0}, {IR_ADD,9,7,8,0}, {IR_LT,10,9,5,0},
         {IR_MUL,11,1,0,0}, {IR_MUL,12,6,11,0}, {IR_ADD,13,3,12,0},
         {IR_SUB,14,8,7,0}, {IR_ADD,15,4,14,0}
+    };
+    static const ir_insn map2[] = {
+        {IR_MUL,7,0,0,0}, {IR_MUL,8,1,1,0}, {IR_ADD,9,7,8,0}, {IR_LT,10,9,5,0},
+        {IR_MUL,11,1,0,0}, {IR_MUL,12,6,11,0}, {IR_ADD,13,3,12,0},
+        {IR_SUB,14,8,7,0}, {IR_ABS,15,14,0,0}, {IR_ADD,16,4,15,0}
     };
     static const ir_insn reset[] = {
         {IR_MUL,5,0,3,0}, {IR_SIN,6,5,0,0}, {IR_MUL,7,1,3,0},
         {IR_SIN,8,7,0,0}, {IR_MUL,9,6,8,0}, {IR_LT,10,2,9,0}
     };
-    for (int j = 0; j < 2; j++) {
-        const ir_insn *p = j ? reset : map, *q = a[j].insns;
-        for (int i = 0; i < a[j].n_insns; i++, p++, q++)
-            if (p->op != q->op || p->dst != q->dst || p->a != q->a ||
-                (p->op != IR_SIN && p->b != q->b)) return false;
+    const ir_insn *pm = (kind == 1) ? map1 : map2;
+    for (int i = 0; i < a->n_insns; i++) {
+        const ir_insn *p = &pm[i], *q = &a->insns[i];
+        if (p->op != q->op || p->dst != q->dst) return 0;
+        if (i == 5) {
+            if (!((q->a == 6 && q->b == 11) || (q->a == 11 && q->b == 6))) return 0;
+        } else if (kind == 2 && i == 7) {
+            if (!((q->a == 8 && q->b == 7) || (q->a == 7 && q->b == 8))) return 0;
+        } else if (p->a != q->a || (p->op != IR_ABS && p->b != q->b)) {
+            return 0;
+        }
     }
-    return true;
+    for (int i = 0; i < b->n_insns; i++) {
+        const ir_insn *p = &reset[i], *q = &b->insns[i];
+        if (p->op != q->op || p->dst != q->dst || p->a != q->a ||
+            (p->op != IR_SIN && p->b != q->b)) return 0;
+    }
+    return kind;
 }
 
 /* Bound the product near equal-sign extrema. For angular distances a,b
@@ -2895,7 +2932,7 @@ static inline double bp_exact_step(double r) {
 static inline double bp_exact_sub(double a, double b) {
     return bp_exact_step(a - b);
 }
-static inline int bp_bits_eq2(double ax, double ay, uint64_t bx, uint64_t by) {
+static inline __attribute__((unused)) int bp_bits_eq2(double ax, double ay, uint64_t bx, uint64_t by) {
     uint64_t ux, uy;
     memcpy(&ux, &ax, 8);
     memcpy(&uy, &ay, 8);
@@ -2912,7 +2949,7 @@ static inline uint64_t bp_dbits(double v) {
  * power-of-two Brent snapshots with an O(1) state-hash history so that a
  * cycle is recognised the first time a state repeats, skipping whole cycles
  * immediately instead of after the snapshot window doubles. */
-static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp) {
+static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp, bool use_abs) {
     double *st = stack + sp;
     double x = st[-1], y = st[-2], cnt = st[-3];
     const double cx = st[-4], cy = st[-5];
@@ -2941,6 +2978,7 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
             double xy = bp_exact_mul(y, x);
             double term = bp_exact_mul(m2, xy);
             double delta = bp_exact_step(yy - xx);
+            if (use_abs) delta = fabs(delta);
             x = cx + term;
             y = cy + delta;
             cnt = cnt + 1.0;
@@ -3013,8 +3051,8 @@ static int exec_pair(const repeat_if_info *a, double *stack, uint8_t *types, int
     memcpy(snapshot, r[0], bytes);
     unsigned period = 0, power = 1, advances = 0;
     uint64_t left = a->repeat_count;
-    bool quadratic = small && pair_quadratic(a);
-    if (quadratic) return exec_pair_quad(a, stack, types, sp);
+    int qkind = small ? pair_quadratic(a) : 0;
+    if (qkind) return exec_pair_quad(a, stack, types, sp, qkind == 2);
     while (left) {
         left--;
         for (int j = 0; j < 2; j++) {
@@ -3100,7 +3138,7 @@ static inline esc2d esc_max2(esc2d a, esc2d b) {
     esc2i m = (esc2i)(b <= a);
     return (esc2d)(((esc2i)a & m) | ((esc2i)b & ~m));
 }
-static inline esc2d esc_fma2(esc2d a, esc2d b, esc2d c) {
+static inline __attribute__((unused)) esc2d esc_fma2(esc2d a, esc2d b, esc2d c) {
 #if defined(__FMA__) && (defined(__x86_64__) || defined(__i386__))
     return (esc2d)_mm_fmadd_pd((__m128d)a, (__m128d)b, (__m128d)c);
 #else
