@@ -6420,6 +6420,17 @@ static inline bool aa_rows_apply(bp_clip_aa *aa, const bp_surface *surf, int w, 
     }
     if (!have_lr) {
         if (!clip_row_spans(edges, active, n, left, w, y, even_odd, l, r)) return false;
+        double lmax0 = l[0] > l[1] ? l[0] : l[1];
+        double lmax1 = l[2] > l[3] ? l[2] : l[3];
+        double lmaxr = lmax0 > lmax1 ? lmax0 : lmax1;
+        double rmin0 = r[0] < r[1] ? r[0] : r[1];
+        double rmin1 = r[2] < r[3] ? r[2] : r[3];
+        double rminr = rmin0 < rmin1 ? rmin0 : rmin1;
+        if (lmaxr <= (double)oldlo + 0.125 && rminr >= (double)oldhi - 0.125) {
+            int ra = rows[y].lo, rb = rows[y].hi;
+            if (ra >= rb || (lmaxr <= (double)ra + 0.125 && rminr >= (double)rb - 0.125))
+                return true;
+        }
     }
     if (!aa_process_row_lr(aa, surf, w, y, oldlo, oldhi, l, r)) return false;
     int a = rows[y].lo, b = rows[y].hi;
@@ -6644,8 +6655,9 @@ typedef struct bp_clip_built {
     bool simple;
     bool heap;
     bool is_ellipse;
+    bool is_rect;
     bool noop;
-    double ell_cx, ell_cy, ell_rx, ell_ry;
+    double ell_cx, ell_cy, ell_rx, ell_ry; /* or rect rx0, ry0, rx1, ry1 when is_rect */
     float f_cx, f_cy, f_rx, f_inv_rx, f_inv_ry;
 } bp_clip_built;
 
@@ -6871,6 +6883,7 @@ static void *bp_clip_build_worker(void *arg) {
             bp_clip_built *b = &j->built[k];
             b->heap = false;
             b->is_ellipse = false;
+            b->is_rect = false;
             b->noop = false;
             if (it->pre_ellipse) {
                 if (j->has_act_box) {
@@ -6943,6 +6956,41 @@ static void *bp_clip_build_worker(void *arg) {
                 b->noop = true;
                 continue;
             }
+            /* Fast axis-aligned rectangle detection (skips edge-table build & scanline sweep) */
+            if (it->path.sub_len == 1 && (it->path.pt_len == 4 || it->path.pt_len == 5)) {
+                int np = (int)it->path.pt_len;
+                double vx[5], vy[5];
+                for (int pi = 0; pi < np; pi++) {
+                    double ux = it->path.pts[pi].x, uy = it->path.pts[pi].y;
+                    vx[pi] = it->ctm.a * ux + it->ctm.c * uy + it->ctm.e;
+                    vy[pi] = it->ctm.b * ux + it->ctm.d * uy + it->ctm.f;
+                }
+                if (np == 5 && fabs(vx[4] - vx[0]) < 1e-6 && fabs(vy[4] - vy[0]) < 1e-6) np = 4;
+                if (np == 4) {
+                    bool e0h = fabs(vy[0] - vy[1]) < 1e-6;
+                    bool e0v = fabs(vx[0] - vx[1]) < 1e-6;
+                    bool rect_ok = (e0h && fabs(vx[1] - vx[2]) < 1e-6 && fabs(vy[2] - vy[3]) < 1e-6 && fabs(vx[3] - vx[0]) < 1e-6) ||
+                                   (e0v && fabs(vy[1] - vy[2]) < 1e-6 && fabs(vx[2] - vx[3]) < 1e-6 && fabs(vy[3] - vy[0]) < 1e-6);
+                    if (rect_ok) {
+                        double rx0 = vx[0] < vx[2] ? vx[0] : vx[2];
+                        double rx1 = vx[0] > vx[2] ? vx[0] : vx[2];
+                        double ry0 = vy[0] < vy[2] ? vy[0] : vy[2];
+                        double ry1 = vy[0] > vy[2] ? vy[0] : vy[2];
+                        if (rx1 > rx0 && ry1 > ry0) {
+                            int y0 = (int)floor(ry0), y1 = (int)ceil(ry1);
+                            if (y0 < 0) y0 = 0;
+                            if (y1 > j->h) y1 = j->h;
+                            b->edges = NULL; b->ne = 0; b->left = NULL;
+                            b->y0 = y0; b->y1 = y1;
+                            b->is_rect = true;
+                            b->ell_cx = rx0; b->ell_cy = ry0;
+                            b->ell_rx = rx1; b->ell_ry = ry1;
+                            b->simple = true;
+                            continue;
+                        }
+                    }
+                }
+            }
             bp_edge *sc = j->slab ? (j->slab + (size_t)k * BP_CLIP_SLAB_EDGES) : NULL;
             int sc_cap = j->slab ? BP_CLIP_SLAB_EDGES : 0;
             b->edges = build_clipped_edges_band(&it->path, it->ctm,
@@ -6986,7 +7034,7 @@ static void *bp_clip_band_worker(void *arg) {
     int kn = jb->k1 - jb->k0;
     bool all_ell_job = (kn > 0);
     for (int k = jb->k0; k < jb->k1; k++) {
-        if (!jb->built[k].is_ellipse) { all_ell_job = false; break; }
+        if (jb->built[k].noop || !jb->built[k].is_ellipse) { all_ell_job = false; break; }
     }
     float soa_cx[516], soa_cy[516], soa_irx[516], soa_iry[516];
     bool have_soa = (all_ell_job && kn <= 512);
@@ -7279,7 +7327,44 @@ static void *bp_clip_band_worker(void *arg) {
             }
             for (int y = scan0; y < scan1; y++) if (rs[y] == 0) rs[y] = 1;
 
-            if (scan0 < scan1 && b->is_ellipse) {
+            if (scan0 < scan1 && b->is_rect) {
+                const double rx0 = b->ell_cx, ry0 = b->ell_cy, rx1 = b->ell_rx, ry1 = b->ell_ry;
+                const double l4[4] = { rx0, rx0, rx0, rx0 };
+                const double r4[4] = { rx1, rx1, rx1, rx1 };
+                for (int y = scan0; y < scan1; y++) {
+                    int oldlo = local_aa.lo[y], oldhi = local_aa.hi[y];
+                    if (oldlo >= oldhi) continue;
+                    bool full_y = ((double)y + 0.125 >= ry0 && (double)y + 0.875 <= ry1);
+                    if (full_y && rx0 <= (double)oldlo + 0.125 && rx1 >= (double)oldhi - 0.125) {
+                        bp_clip_row oldr = rows[y];
+                        if (oldr.lo >= oldr.hi || (rx0 <= (double)oldr.lo + 0.125 && rx1 >= (double)oldr.hi - 0.125))
+                            continue;
+                    }
+                    double l[4], r[4];
+                    if (full_y) {
+                        memcpy(l, l4, sizeof(l));
+                        memcpy(r, r4, sizeof(r));
+                    } else {
+                        for (int s = 0; s < 4; s++) {
+                            double sy = (double)y + 0.125 + 0.25 * (double)s;
+                            if (sy >= ry0 && sy <= ry1) { l[s] = rx0; r[s] = rx1; }
+                            else { l[s] = 1.0; r[s] = 0.0; }
+                        }
+                    }
+                    if (!aa_process_row_lr(&local_aa, surf, w, y, oldlo, oldhi, l, r)) {
+                        jb->ok = false;
+                        return NULL;
+                    }
+                    bp_clip_row oldr = rows[y];
+                    if (oldr.lo < oldr.hi) {
+                        int nlo = oldr.lo, nhi = oldr.hi;
+                        if (clip_row_from_aa_spans(oldr.lo, oldr.hi, l, r, &nlo, &nhi) &&
+                            (nlo != oldr.lo || nhi != oldr.hi)) {
+                            stage_binary_row(rows, dirty, &ndirty, y, nlo, nhi);
+                        }
+                    }
+                }
+            } else if (scan0 < scan1 && b->is_ellipse) {
                 const float cx = (float)b->ell_cx, cy = (float)b->ell_cy;
                 const float rx = (float)b->ell_rx, ry = (float)b->ell_ry;
                 const float inv_ry = 1.0f / ry;
@@ -7714,15 +7799,9 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
         if (built[k].simple && (built[k].is_ellipse || aa->ay1 - aa->ay0 >= 32) && aa->ay1 > aa->ay0) {
             int k0 = k;
             if (built[k].is_ellipse) {
-                int ke = k;
-                while (ke < count && !built[ke].noop && built[ke].simple && built[ke].is_ellipse) ke++;
-                if (ke - k0 >= 8) {
-                    k = ke;
-                } else {
-                    while (k < count && (built[k].noop || built[k].simple)) k++;
-                }
+                while (k < count && !built[k].noop && built[k].simple && built[k].is_ellipse) k++;
             } else {
-                while (k < count && (built[k].noop || built[k].simple)) k++;
+                while (k < count && (built[k].noop || (built[k].simple && !built[k].is_ellipse))) k++;
             }
             int span = aa->ay1 - aa->ay0;
             int rnt = nt;

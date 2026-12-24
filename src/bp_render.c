@@ -11436,7 +11436,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
                 }
                 atomic_store_explicit(&ctx->ring_next_z, 0, memory_order_relaxed);
                 atomic_store_explicit(&ctx->ring_waiters, 0, memory_order_relaxed);
-                o.num_threads = (nt > 4) ? (nt - 1) : nt;
+                o.num_threads = nt;
                 if (stm->u.stream.data_len < 256u * 1024u * 1024u && doc->data) {
                     o.use_pread = false;
                     o.src = doc->data + stm->u.stream.data_off;

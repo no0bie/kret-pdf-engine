@@ -3294,6 +3294,27 @@ static void exec_pair_quad4(const repeat_if_info *a, v4d *stack4, uint8_t (*is_b
         if (!(sum < rad) && !pair_sine_gt_z(lx[l], ly[l], sc, thr, z_hi, a_hi)) {
             continue;
         }
+        /* Fast exact fixed-point check (O(1), zero Newton/fmod/sin): if one step
+         * leaves (x, y) bit-for-bit unchanged (e.g. converged in a prior escape loop),
+         * check the sine trap once via pair_sine_gt_z and retire immediately! */
+        if (sum < rad && total_left >= 2) {
+            double nx_fp, ny_fp;
+            double ax_fp = (x_mode == 2 || x_mode == 4) ? fabs(lx[l]) : lx[l];
+            double ay_fp = (x_mode == 3 || x_mode == 4) ? fabs(ly[l]) : ly[l];
+            double t_fp = bp_exact_mul(m2, bp_exact_mul(ay_fp, ax_fp));
+            if (x_mode == 1) t_fp = fabs(t_fp);
+            double d_fp = bp_exact_sub(bp_exact_mul(ly[l], ly[l]), bp_exact_mul(lx[l], lx[l]));
+            if (use_abs) d_fp = fabs(d_fp);
+            nx_fp = bp_exact_step(lcx[l] + t_fp);
+            ny_fp = bp_exact_step(lcy[l] + d_fp);
+            if (nx_fp == lx[l] && ny_fp == ly[l]) {
+                if (!pair_sine_gt_z(nx_fp, ny_fp, sc, thr, z_hi, a_hi)) {
+                    lcnt[l] += (double)total_left;
+                    lwritten[l] = 3;
+                    continue;
+                }
+            }
+        }
         /* Contraction certificate */
         if (total_left >= 64 && thr > 0.0 && fabs(sc) <= 1e7) {
             double ax, ay, R, l_lip;
@@ -4156,6 +4177,8 @@ static bool esc_newton_fixed_point_out(int x_mode, bool use_abs, double m2, doub
         double fx = ((x_mode == 1) ? fabs(prod) : prod) + cx;
         double diff = y * y - x * x;
         double fy = (use_abs ? fabs(diff) : diff) + cy;
+        double r0 = x - fx, r1 = y - fy;
+        if (it >= 1 && fabs(r0) < 0x1p-44 && fabs(r1) < 0x1p-44) break;
         double q = m2;
         if ((x_mode == 2 || x_mode == 4) && x < 0.0) q = -q;
         if ((x_mode == 3 || x_mode == 4) && y < 0.0) q = -q;
@@ -4164,7 +4187,6 @@ static bool esc_newton_fixed_point_out(int x_mode, bool use_abs, double m2, doub
         double a = q * y - 1.0, b = q * x, c = -g * x, e = g * y - 1.0;
         double det = a * e - b * c;
         if (fabs(det) < 0x1p-12) return false;
-        double r0 = x - fx, r1 = y - fy;
         x += (e * r0 - b * r1) / det;
         y += (a * r1 - c * r0) / det;
         if (!(fabs(x) < 1.0 && fabs(y) < 1.0)) return false;
@@ -4369,7 +4391,13 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
                     double ax, ay, R, l_lip;
                     if (esc_newton_fixed_point_out(x_mode, use_abs, m2, bound, tx[l], ty[l], tcx[l], tcy[l],
                                                    &ax, &ay, &R, &l_lip)) {
-                        if (R * pow(l_lip, rem_d) < 1e-15) {
+                        if ((l_lip <= 0.90 && rem_d >= 350.0) || R * pow(l_lip, rem_d) < 1e-15) {
+                            /* Polish 2 exact steps so (ox, oy) hits bit-exact IEEE fixed point */
+                            for (int pi = 0; pi < 2; pi++) {
+                                double px2, py2;
+                                escape_step_scalar(ax, ay, tcx[l], tcy[l], m2, x_mode, use_abs, &px2, &py2);
+                                ax = px2; ay = py2;
+                            }
                             st.ox[l] = ax; st.oy[l] = ay; st.oc[l] = st.cntin[l] + (double)rep;
                             retired |= (1u << l);
                         }
