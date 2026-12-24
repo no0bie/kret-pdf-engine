@@ -8700,25 +8700,73 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             const uint8_t *ilim = istart + 18;
             uint64_t mant = 0;
             unsigned dig;
+            size_t idig;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-            while (q + 4 <= ilim && (unsigned)(q[3] - '0') < 10u &&
-                   (unsigned)(*q - '0') < 10u) {
-                uint32_t sub4;
-                if (!bp_swar_is_4_digits(q, &sub4)) break;
-                mant = mant * 10000u + (uint64_t)bp_swar_val_4_digits(sub4);
-                q += 4;
+            {
+                uint64_t raw8;
+                memcpy(&raw8, q, 8);
+                uint64_t sub = raw8 - 0x3030303030303030ULL;
+                uint64_t bad = (sub | (sub + 0x0606060606060606ULL)) & 0xF0F0F0F0F0F0F0F0ULL;
+                if (__builtin_expect(bad != 0ULL, 1)) {
+                    unsigned nd = (unsigned)(__builtin_ctzll(bad) >> 3);
+                    if (nd > 0u) {
+                        uint64_t u = sub << ((8u - nd) << 3);
+                        u = ((u & 0x00FF00FF00FF00FFULL) * 10u) + ((u >> 8) & 0x00FF00FF00FF00FFULL);
+                        u = ((u & 0x0000FFFF0000FFFFULL) * 100u) + ((u >> 16) & 0x0000FFFF0000FFFFULL);
+                        mant = ((u & 0x00000000FFFFFFFFULL) * 10000u) + (u >> 32);
+                        q += nd;
+                    }
+                    idig = nd;
+                } else {
+                    while (q + 4 <= ilim && (unsigned)(q[3] - '0') < 10u &&
+                           (unsigned)(*q - '0') < 10u) {
+                        uint32_t sub4;
+                        if (!bp_swar_is_4_digits(q, &sub4)) break;
+                        mant = mant * 10000u + (uint64_t)bp_swar_val_4_digits(sub4);
+                        q += 4;
+                    }
+                    while (q < ilim && (dig = (unsigned)(*q - '0')) < 10u) {
+                        mant = mant * 10u + (uint64_t)dig;
+                        q++;
+                    }
+                    idig = (size_t)(q - istart);
+                }
             }
-#endif
+#else
             while (q < ilim && (dig = (unsigned)(*q - '0')) < 10u) {
                 mant = mant * 10u + (uint64_t)dig;
                 q++;
             }
-            size_t idig = (size_t)(q - istart);
+            idig = (size_t)(q - istart);
+#endif
             if (idig <= 18u && (q < ilim || (unsigned)(*q - '0') >= 10u)) {
                 double val;
                 size_t fdig = 0;
                 if (*q == '.') {
                     q++;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                    if (__builtin_expect(idig <= 8u, 1)) {
+                        uint64_t raw8;
+                        memcpy(&raw8, q, 8);
+                        uint64_t sub = raw8 - 0x3030303030303030ULL;
+                        uint64_t bad = (sub | (sub + 0x0606060606060606ULL)) & 0xF0F0F0F0F0F0F0F0ULL;
+                        if (__builtin_expect(bad != 0ULL, 1)) {
+                            unsigned nd = (unsigned)(__builtin_ctzll(bad) >> 3);
+                            if (nd > 0u) {
+                                uint64_t u = sub << ((8u - nd) << 3);
+                                u = ((u & 0x00FF00FF00FF00FFULL) * 10u) + ((u >> 8) & 0x00FF00FF00FF00FFULL);
+                                u = ((u & 0x0000FFFF0000FFFFULL) * 100u) + ((u >> 16) & 0x0000FFFF0000FFFFULL);
+                                uint64_t frac = ((u & 0x00000000FFFFFFFFULL) * 10000u) + (u >> 32);
+                                val = (double)(mant * pow10_u64[nd] + frac) * inv_pow10[nd];
+                                fdig = nd;
+                                q += nd;
+                            } else {
+                                val = (double)mant;
+                            }
+                            goto num_done_frac;
+                        }
+                    }
+#endif
                     if (idig <= 13u && (unsigned)(q[0] - '0') >= 10u) {
                         val = (double)mant;
                     } else if (idig <= 13u && (unsigned)(q[1] - '0') >= 10u) {
@@ -8736,29 +8784,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                        (uint64_t)(unsigned)(q[2] - '0')) * 1e-3;
                         fdig = 3;
                         q += 3;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-                    } else if (idig <= 10u && (unsigned)(q[4] - '0') >= 10u) {
-                        uint32_t sub4;
-                        if (bp_swar_is_4_digits(q, &sub4)) {
-                            val = (double)(mant * 10000u + (uint64_t)bp_swar_val_4_digits(sub4)) * 1e-4;
-                            fdig = 4;
-                            q += 4;
-                        } else {
-                            goto slow_frac;
-                        }
-                    } else if (idig <= 10u && (unsigned)(q[5] - '0') >= 10u) {
-                        uint32_t sub4;
-                        if (bp_swar_is_4_digits(q, &sub4)) {
-                            val = (double)(mant * 100000u + (uint64_t)bp_swar_val_4_digits(sub4) * 10u +
-                                           (uint64_t)(unsigned)(q[4] - '0')) * 1e-5;
-                            fdig = 5;
-                            q += 5;
-                        } else {
-                            goto slow_frac;
-                        }
-#endif
                     } else {
-                    slow_frac:;
                     const uint8_t *fstart = q;
                     if (idig <= 15u) {
                         const uint8_t *mlim = fstart + (15u - idig);
@@ -8803,6 +8829,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                         val = (double)mant + (double)frac_int * inv_pow10[fdig];
                     }
                     }
+                num_done_frac:;
                 } else {
                     val = (double)mant;
                 }
@@ -8849,6 +8876,45 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             if (op_code == BP_OP2('B', 'I')) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); return 0; } /* bail on inline image */
             p += oplen;
 
+            if (!tmp_complex && tmp_kind == BP_PBIN_NUMS) {
+                /* Collapse degenerate straight-line cubics (v, y, c whose control
+                 * points coincide with endpoints) into plain 'l' segments so they
+                 * stay out of bp_exec_cold_op and fold into BP_PBIN_POLY_STROKE. */
+                if (op_code == BP_OP1('v') && tmp_n == 4 &&
+                    tmp_nums[0] == tmp_nums[2] && tmp_nums[1] == tmp_nums[3]) {
+                    op_code = BP_OP1('l');
+                    tmp_n = 2;
+                } else if (op_code == BP_OP1('y') && tmp_n == 4) {
+                    size_t tot_p = s->cmds_len + (size_t)stg_n;
+                    if (tot_p > 0 && s->nums_len >= 2u) {
+                        const bp_pbin_cmd *pcmd = bp_pbin_tail_at(stg, s, tot_p - 1);
+                        if (pcmd->kind == BP_PBIN_NUMS && pcmd->n_args == 2 &&
+                            (pcmd->op_code == BP_OP1('m') || pcmd->op_code == BP_OP1('l')) &&
+                            s->nums[s->nums_len - 2u] == tmp_nums[0] &&
+                            s->nums[s->nums_len - 1u] == tmp_nums[1]) {
+                            op_code = BP_OP1('l');
+                            tmp_nums[0] = tmp_nums[2];
+                            tmp_nums[1] = tmp_nums[3];
+                            tmp_n = 2;
+                        }
+                    }
+                } else if (op_code == BP_OP1('c') && tmp_n == 6 &&
+                           tmp_nums[2] == tmp_nums[4] && tmp_nums[3] == tmp_nums[5]) {
+                    size_t tot_p = s->cmds_len + (size_t)stg_n;
+                    if (tot_p > 0 && s->nums_len >= 2u) {
+                        const bp_pbin_cmd *pcmd = bp_pbin_tail_at(stg, s, tot_p - 1);
+                        if (pcmd->kind == BP_PBIN_NUMS && pcmd->n_args == 2 &&
+                            (pcmd->op_code == BP_OP1('m') || pcmd->op_code == BP_OP1('l')) &&
+                            s->nums[s->nums_len - 2u] == tmp_nums[0] &&
+                            s->nums[s->nums_len - 1u] == tmp_nums[1]) {
+                            op_code = BP_OP1('l');
+                            tmp_nums[0] = tmp_nums[4];
+                            tmp_nums[1] = tmp_nums[5];
+                            tmp_n = 2;
+                        }
+                    }
+                }
+            }
             if (tmp_complex) {
                 if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
                 if (!bp_pbin_ensure_cmd(s, 1)) return -1;
@@ -8909,18 +8975,18 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             }
                         }
                     }
-                    /* Fold a closed pure-line subpath (m + 2..14 l + h) into
+                    /* Fold a closed pure-line subpath (m + 2..30 l + h) into
                      * one BP_PBIN_POLY_STROKE command; the h below is still
                      * staged and closes the path again, which is idempotent,
                      * so strokes and clips are unchanged. */
                     if (tot >= 3) {
                         size_t scan = tot, nl = 0;
-                        while (scan > 0 && nl < 15) {
+                        while (scan > 0 && nl < 31) {
                             const bp_pbin_cmd *cl = bp_pbin_tail_at(stg, s, scan - 1);
                             if (cl->kind == BP_PBIN_NUMS && cl->op_code == BP_OP1('l')) { scan--; nl++; }
                             else break;
                         }
-                        if (nl >= 2 && nl <= 14 && scan > 0) {
+                        if (nl >= 2 && nl <= 30 && scan > 0) {
                             bp_pbin_cmd *mc = bp_pbin_tail_at(stg, s, scan - 1);
                             if (mc->kind == BP_PBIN_NUMS && mc->op_code == BP_OP1('m') && mc->n_args == 2 &&
                                 mc->arg_off + (uint32_t)((nl + 1) * 2) == (uint32_t)s->nums_len) {
@@ -9523,10 +9589,40 @@ static void bp_finish_clip_run(bp_surface *surf, bp_gstate *gs, bp_clip_row *row
                                const uint8_t color[4]) {
     /* Writes rgba8_direct directly; settle any deferred background first. */
     if (color[3]) bp_surface_ensure_bg(surf);
-    if (color[3]) for (int y = 0; y < surf->h; y++) {
-        size_t off = (size_t)y * surf->w;
-        for (int x = rows[y].lo; x < rows[y].hi; x++) {
-            if (gs->clip_mask[off+x]) memcpy(surf->rgba8_direct + 4*(off+x), color, 4);
+    if (color[3]) {
+        uint32_t col32;
+        memcpy(&col32, color, 4);
+        const uint8_t * restrict cmask = gs->clip_mask;
+        uint8_t * restrict dst = surf->rgba8_direct;
+        const int w = surf->w, h = surf->h;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        const uint32x4_t vcol = vdupq_n_u32(col32);
+#endif
+        for (int y = 0; y < h; y++) {
+            int x = rows[y].lo, x1 = rows[y].hi;
+            if (x >= x1) continue;
+            size_t off = (size_t)y * (size_t)w;
+            const uint8_t * restrict mrow = cmask + off;
+            uint32_t * restrict prow = (uint32_t *)(void *)(dst + 4u * off);
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            for (; x + 16 <= x1; x += 16) {
+                uint8x16_t m = vld1q_u8(mrow + x);
+                if (vmaxvq_u8(m) == 0u) continue;
+                if (vminvq_u8(m) != 0u) {
+                    vst1q_u32(prow + x +  0, vcol);
+                    vst1q_u32(prow + x +  4, vcol);
+                    vst1q_u32(prow + x +  8, vcol);
+                    vst1q_u32(prow + x + 12, vcol);
+                    continue;
+                }
+                for (int k = 0; k < 16; k++) {
+                    if (mrow[x + k]) prow[x + k] = col32;
+                }
+            }
+#endif
+            for (; x < x1; x++) {
+                if (mrow[x]) prow[x] = col32;
+            }
         }
     }
     free(rows);
@@ -9649,6 +9745,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 op == BP_OP1('v') || op == BP_OP1('y') || op == BP_OP1('h') || op == BP_OP1('W') ||
                 op == BP_OP2('W','*') || op == BP_OP2('r','e') || op == BP_OP2('r','g') || op == BP_OP1('g'));
             safe |= (kind == BP_PBIN_ELLIPSE_CLIP) ||
+                    (kind == BP_PBIN_POLY_STROKE && op == BP_OP1('h')) ||
                     (kind == BP_PBIN_NAME && (op == BP_OP2('c','s') || op == BP_OP2('r','i'))) ||
                     (simple && (op == BP_OP2('s','c') || op == BP_OP3('s','c','n') ||
                                 op == BP_OP1('q') || op == BP_OP1('Q') || op == BP_OP2('c','m')));
@@ -10280,6 +10377,17 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                             bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
                             break;
                         }
+                    }
+                } else if (ctx->stag_n == 0) {
+                    /* Off-screen cull for rotated/sheared closed re subpaths */
+                    double xm = x + 0.5 * w, ym = y + 0.5 * h;
+                    double cx = gs->ctm.a * xm + gs->ctm.c * ym + gs->ctm.e;
+                    double cy = gs->ctm.b * xm + gs->ctm.d * ym + gs->ctm.f;
+                    double hx = 0.5 * (fabs(gs->ctm.a * w) + fabs(gs->ctm.c * h));
+                    double hy = 0.5 * (fabs(gs->ctm.b * w) + fabs(gs->ctm.d * h));
+                    if (cx + hx < -re_pad || cx - hx > sw_d + re_pad ||
+                        cy + hy < -re_pad || cy - hy > sh_d + re_pad) {
+                        break;
                     }
                 }
                 if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);

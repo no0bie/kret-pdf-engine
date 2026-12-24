@@ -7769,21 +7769,15 @@ static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
     if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;
     if (p->steps_bmin < 0) return false;
 
-    /* Compile/fetch Metal pipeline BEFORE spawning CPU workers so CPU threads
-     * do not starve the single-threaded MSL compiler on cold runs. */
-    bp_metal_int_ctx *mctx = bp_metal_int_create(p->bias, p->coef, p->step_xor,
-                                                 p->steps, p->phase2_start, p->divisor, p->divisor2);
-    if (!mctx) return false;
-
     sh1_metal_sched sc;
     sc.ctx = ctx;
-    sc.mctx = mctx;
+    sc.mctx = NULL;
     pthread_mutex_init(&sc.mu, NULL);
     sc.top_y = 0;
     sc.bot_y = h;
     sc.gpu_failed = false;
 
-    int cpu_nt = (nt > 1) ? (nt - 1) : 0;
+    int cpu_nt = (nt > 2) ? (nt - 2) : (nt > 1 ? 1 : 0);
     if (cpu_nt > 63) cpu_nt = 63;
     pthread_t cth[64];
     int spawned = 0;
