@@ -1000,17 +1000,45 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
             break;
 #endif
         case 1: /* Sub */
-            bp_unfilter_png_row_disjoint(ftype, src, prev, dst, row_bytes, bpp);
-            {
+            if (bpp == 3 && row_bytes >= 3) {
                 size_t i = 0;
 #if defined(__ARM_NEON) || defined(__aarch64__)
-                for (; i + 16u <= row_bytes; i += 16u) {
-                    uint8x16_t v = vld1q_u8(dst + i);
-                    vst1q_u16(acc + i,      vaddw_u8(vld1q_u16(acc + i),      vget_low_u8(v)));
-                    vst1q_u16(acc + i + 8u, vaddw_u8(vld1q_u16(acc + i + 8u), vget_high_u8(v)));
+                if (row_bytes >= 16) {
+                    const uint8x16_t vzero = vdupq_n_u8(0);
+                    static const uint8_t s_m3[16] = {0xFF,0xFF,0xFF,0,0,0,0,0,0,0,0,0,0,0,0,0};
+                    const uint8x16_t vm3 = vld1q_u8(s_m3);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t v = vaddq_u8(vld1q_u8(src + i), carry);
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 13));
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 10));
+                        vst1q_u8(dst + i, v);
+                        carry = vandq_u8(vextq_u8(v, vzero, 9), vm3);
+                        vst1q_u16(acc + i, vaddw_u8(vld1q_u16(acc + i), vget_low_u8(v)));
+                        uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(v)));
+                        vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
+                    }
                 }
 #endif
-                for (; i < row_bytes; i++) acc[i] = (uint16_t)(acc[i] + dst[i]);
+                uint8_t r = (i >= 3) ? dst[i - 3] : 0;
+                uint8_t g = (i >= 3) ? dst[i - 2] : 0;
+                uint8_t b = (i >= 3) ? dst[i - 1] : 0;
+                for (; i + 3 <= row_bytes; i += 3) {
+                    r = (uint8_t)(r + src[i]);
+                    g = (uint8_t)(g + src[i + 1]);
+                    b = (uint8_t)(b + src[i + 2]);
+                    dst[i] = r; dst[i + 1] = g; dst[i + 2] = b;
+                    acc[i]     = (uint16_t)(acc[i]     + r);
+                    acc[i + 1] = (uint16_t)(acc[i + 1] + g);
+                    acc[i + 2] = (uint16_t)(acc[i + 2] + b);
+                }
+                for (; i < row_bytes; i++) {
+                    uint8_t v = (uint8_t)(src[i] + dst[i - 3]);
+                    dst[i] = v; acc[i] = (uint16_t)(acc[i] + v);
+                }
+            } else {
+                bp_unfilter_png_row_disjoint(ftype, src, prev, dst, row_bytes, bpp);
+                for (size_t i = 0; i < row_bytes; i++) acc[i] = (uint16_t)(acc[i] + dst[i]);
             }
             break;
         case 2: /* Up */
@@ -4240,7 +4268,16 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         }
     }
 
-    bool use_pread = (doc->owns_mmap && doc->fd >= 0);
+    /* On hosts with >= 2 GiB RAM where the PDF is already mmap'd, pass the
+     * zero-copy mmap slice directly so bp_par_flate_run can use its
+     * barrier-free continuous zone ring without pread copies. Keep pread on
+     * memory-budgeted containers (< 2 GiB) so mapped pages never inflate RSS. */
+    bool tight_mem = (doc->mem_budget_bytes > 0 &&
+                      doc->mem_budget_bytes < (size_t)2u * 1024u * 1024u * 1024u);
+    bool use_pread = (doc->owns_mmap && doc->fd >= 0 &&
+                      (tight_mem || !doc->data ||
+                       (axis_aligned && ctx.stop_out_bytes > 0 &&
+                        ctx.stop_out_bytes < (ctx.total_img_bytes / 10u) * 9u)));
 #ifdef POSIX_FADV_SEQUENTIAL
     if (use_pread && src_len > 1024u * 1024u) {
         (void)posix_fadvise(doc->fd, (off_t)off, (off_t)src_len, POSIX_FADV_SEQUENTIAL);

@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <io.h>
 #else
+#include <sched.h>
 #include <unistd.h>
 #endif
 
@@ -3499,6 +3500,681 @@ static void pf_dispatch_phase(pf_pool *pool, pf_phase ph) {
     pthread_mutex_unlock(&pool->mu);
 }
 
+/* ==================== Barrier-Free Continuous Zone Ring ==================== */
+/* For large in-memory / mmap'd streams with unordered chunk consumers
+ * (!pass_chunk_idx), workers continuously scan, 2-lane decode, chain 32 KB
+ * dictionaries, and consume zones through a bounded ring of slots with zero
+ * inter-wave barriers. Keeps heterogeneous P-core + E-core CPUs 100% utilized. */
+
+enum {
+    PF_RING_SLOTS = 32,
+    RS_FREE       = 0,
+    RS_DECODING   = 1,
+    RS_DECODED    = 2,
+    RS_CHAINED    = 3,
+    RS_CONSUMING  = 4,
+    RS_DONE       = 5
+};
+
+typedef struct pf_ring_slot {
+    pf_chunk_state c;
+    int            zone_idx;
+    _Atomic int    state;
+} pf_ring_slot;
+
+typedef struct pf_ring_ctx {
+    const uint8_t        *src;
+    size_t                src_len;
+    size_t                bit_limit;
+    int                   nthreads;
+    int                   n_zones;
+    size_t                z_stride;
+    size_t                stream_slice_align;
+    size_t                stream_slice_cap;
+    bp_par_flate_chunk_fn on_chunk;
+    void                 *user_ctx;
+
+    size_t               *z_target_bit;
+    size_t               *z_cand_bit;
+    uint8_t              *z_cand_found;
+    _Atomic int          *z_scan_state; /* 0 = unscanned, 1 = scanned */
+
+    pf_ring_slot          slots[PF_RING_SLOTS];
+    uint8_t              *worker_rmap[PF_MAX_THREADS];
+    uint8_t              *worker_slice[PF_MAX_THREADS];
+
+    _Atomic int           next_scan;
+    _Atomic int           next_dec;
+    _Atomic int           next_cons;
+    _Atomic int           chain_z;
+    _Atomic int           retire_z;
+    _Atomic int           err;
+    _Atomic int           stream_ended;
+
+    pthread_mutex_t       chain_mu;
+    uint8_t               prev_win[PF_WIN_SIZE];
+    size_t                prev_win_len;
+    size_t                cur_expected_bit;
+    uint64_t              global_out;
+    bool                  chain_stream_end;
+} pf_ring_ctx;
+
+static void pf_ring_try_chain(pf_ring_ctx *R) {
+    if (pthread_mutex_trylock(&R->chain_mu) != 0) return;
+
+    /* 1. Retire completed slots from the tail of the ring. */
+    int rz = atomic_load_explicit(&R->retire_z, memory_order_relaxed);
+    while (rz < R->n_zones) {
+        pf_ring_slot *sl = &R->slots[rz % PF_RING_SLOTS];
+        if (atomic_load_explicit(&sl->state, memory_order_acquire) != RS_DONE) break;
+        atomic_store_explicit(&sl->state, RS_FREE, memory_order_release);
+        rz++;
+    }
+    atomic_store_explicit(&R->retire_z, rz, memory_order_release);
+
+    /* 2. Chain newly decoded zones in order: verify bit alignment, copy 32 KB dict. */
+    int cz = atomic_load_explicit(&R->chain_z, memory_order_relaxed);
+    while (cz < R->n_zones && atomic_load_explicit(&R->err, memory_order_relaxed) == 0) {
+        pf_ring_slot *sl = &R->slots[cz % PF_RING_SLOTS];
+        if (atomic_load_explicit(&sl->state, memory_order_acquire) != RS_DECODED) break;
+        pf_chunk_state *c = &sl->c;
+        if (R->chain_stream_end) {
+            c->absorbed = true;
+            c->out_len = 0;
+            atomic_store_explicit(&sl->state, RS_CHAINED, memory_order_release);
+            cz++;
+            continue;
+        }
+        if (cz > 0 && (!c->cand_found || c->cand_bit < R->cur_expected_bit)) {
+            c->absorbed = true;
+            c->out_len = 0;
+            atomic_store_explicit(&sl->state, RS_CHAINED, memory_order_release);
+            cz++;
+            continue;
+        }
+        if (cz > 0 && c->cand_bit > R->cur_expected_bit) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+            break;
+        }
+        if (c->err != 0) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+            break;
+        }
+
+        c->prev_win_copy_len = R->prev_win_len;
+        if (R->prev_win_len > 0) memcpy(c->prev_win_copy, R->prev_win, R->prev_win_len);
+        c->global_off = R->global_out;
+        R->global_out += (uint64_t)c->out_len;
+
+        if (c->out_len >= PF_WIN_SIZE) {
+            size_t tail_off = c->out_len - PF_WIN_SIZE;
+            if (c->used_zng && tail_off >= c->spec_prefix_len) {
+                memcpy(R->prev_win, c->out_buf + tail_off, PF_WIN_SIZE);
+            } else {
+                uint8_t *rmap = R->worker_rmap[0];
+                size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
+                if (wvs > 0) memset(rmap + 0x8000u, 0, wvs);
+                if (c->prev_win_copy_len > 0) {
+                    memcpy(rmap + 0x8000u + wvs, c->prev_win_copy, c->prev_win_copy_len);
+                }
+                if (c->used_zng) {
+                    for (size_t i = 0; i < PF_WIN_SIZE; i++) {
+                        size_t idx = tail_off + i;
+                        R->prev_win[i] = (idx < c->spec_prefix_len) ? rmap[c->spec_buf[idx]] : c->out_buf[idx];
+                    }
+                } else {
+                    const uint16_t *tp = c->spec_buf + tail_off;
+                    for (size_t i = 0; i < PF_WIN_SIZE; i++) R->prev_win[i] = rmap[tp[i]];
+                }
+            }
+            R->prev_win_len = PF_WIN_SIZE;
+        } else if (c->out_len > 0) {
+            size_t keep = PF_WIN_SIZE - c->out_len;
+            if (keep > R->prev_win_len) keep = R->prev_win_len;
+            if (keep > 0) memmove(R->prev_win, R->prev_win + R->prev_win_len - keep, keep);
+            if (c->used_zng) {
+                for (size_t i = 0; i < c->out_len; i++) {
+                    R->prev_win[keep + i] = (i < c->spec_prefix_len)
+                        ? pf_resolve_elem(c->spec_buf[i], c->prev_win_copy, c->prev_win_copy_len)
+                        : c->out_buf[i];
+                }
+            } else {
+                for (size_t i = 0; i < c->out_len; i++) {
+                    R->prev_win[keep + i] = pf_resolve_elem(c->spec_buf[i], c->prev_win_copy, c->prev_win_copy_len);
+                }
+            }
+            R->prev_win_len = keep + c->out_len;
+        }
+
+        R->cur_expected_bit = c->end_bit;
+        if (c->hit_stream_end) {
+            R->chain_stream_end = true;
+            atomic_store_explicit(&R->stream_ended, 1, memory_order_release);
+        }
+        atomic_store_explicit(&sl->state, RS_CHAINED, memory_order_release);
+        cz++;
+    }
+    atomic_store_explicit(&R->chain_z, cz, memory_order_release);
+    pthread_mutex_unlock(&R->chain_mu);
+}
+
+static void pf_ring_consume_one(pf_ring_ctx *R, int t, int z) {
+    pf_ring_slot *sl = &R->slots[z % PF_RING_SLOTS];
+    pf_chunk_state *c = &sl->c;
+    if (!c->absorbed && c->out_len > 0 && R->on_chunk) {
+        const uint8_t *final_ptr = NULL;
+        if (z == 0) {
+            final_ptr = c->out_buf;
+        } else {
+            uint8_t *map = R->worker_rmap[t];
+            size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
+            if (wvs > 0) memset(map + 0x8000u, 0, wvs);
+            if (c->prev_win_copy_len > 0) {
+                memcpy(map + 0x8000u + wvs, c->prev_win_copy, c->prev_win_copy_len);
+            }
+            if (c->used_zng) {
+                pf_resolve_span_to(c->out_buf, c->spec_buf, c->spec_prefix_len, map);
+                final_ptr = c->out_buf;
+            } else if (R->stream_slice_align > 0 && R->worker_slice[t]) {
+                uint8_t *sbuf = R->worker_slice[t];
+                size_t cap = R->stream_slice_cap;
+                size_t align = R->stream_slice_align;
+                const uint16_t *src = c->spec_buf;
+                size_t n = c->out_len, off = 0;
+                uint64_t goff = c->global_off;
+                size_t mod = (size_t)(goff % (uint64_t)align);
+                if (mod != 0 && off < n) {
+                    size_t first = align - mod;
+                    if (first > cap) first = cap;
+                    if (first > n) first = n;
+                    pf_resolve_span_to(sbuf, src, first, map);
+                    if (R->on_chunk(t, goff, sbuf, first, R->user_ctx) != 0) {
+                        atomic_store_explicit(&R->err, -1, memory_order_release);
+                    }
+                    off += first;
+                }
+                while (off < n && atomic_load_explicit(&R->err, memory_order_relaxed) == 0) {
+                    size_t take = n - off;
+                    if (take > cap) take = cap;
+                    pf_resolve_span_to(sbuf, src + off, take, map);
+                    if (R->on_chunk(t, goff + (uint64_t)off, sbuf, take, R->user_ctx) != 0) {
+                        atomic_store_explicit(&R->err, -1, memory_order_release);
+                    }
+                    off += take;
+                }
+                atomic_store_explicit(&sl->state, RS_DONE, memory_order_release);
+                return;
+            } else {
+                const uint16_t *src = c->spec_buf;
+                uint8_t *dst = (uint8_t *)c->spec_buf;
+                size_t n = c->out_len, i = 0;
+                if (n >= 32u) {
+                    uint8_t h32[32];
+                    for (size_t j = 0; j < 32u; j++) h32[j] = map[src[j]];
+                    memcpy(dst, h32, 32u);
+                    i = 32u;
+                }
+                pf_resolve_span_to(dst + i, src + i, n - i, map);
+                final_ptr = dst;
+            }
+        }
+        if (final_ptr && R->on_chunk(t, c->global_off, final_ptr, c->out_len, R->user_ctx) != 0) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+        }
+    }
+    atomic_store_explicit(&sl->state, RS_DONE, memory_order_release);
+}
+
+static bool pf_ring_try_consume(pf_ring_ctx *R, int t) {
+    for (;;) {
+        int cz = atomic_load_explicit(&R->chain_z, memory_order_acquire);
+        int z = atomic_load_explicit(&R->next_cons, memory_order_relaxed);
+        if (z >= cz) return false;
+        if (atomic_compare_exchange_weak_explicit(&R->next_cons, &z, z + 1,
+                                                  memory_order_acq_rel, memory_order_relaxed)) {
+            pf_ring_consume_one(R, t, z);
+            return true;
+        }
+    }
+}
+
+static bool pf_ring_try_scan(pf_ring_ctx *R, pf_huff_pair *tmp_huff) {
+    for (;;) {
+        int z = atomic_load_explicit(&R->next_scan, memory_order_relaxed);
+        if (z >= R->n_zones) return false;
+        int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+        int rz = atomic_load_explicit(&R->retire_z, memory_order_relaxed);
+        if (z >= rz + PF_RING_SLOTS + 8 || z >= nd + 20) return false;
+        if (atomic_compare_exchange_weak_explicit(&R->next_scan, &z, z + 1,
+                                                  memory_order_acq_rel, memory_order_relaxed)) {
+            size_t b_start = R->z_target_bit[z];
+            size_t b_end = b_start + PF_SEARCH_BITS;
+            size_t max_b = (z + 1 < R->n_zones) ? R->z_target_bit[z + 1] : R->bit_limit;
+            if (b_end > max_b) b_end = max_b;
+            size_t cbit = 0;
+            bool ok = pf_find_deflate_block(R->src, R->src_len, b_start, b_end, &cbit, tmp_huff);
+            R->z_cand_bit[z] = ok ? cbit : 0u;
+            R->z_cand_found[z] = ok ? 1u : 0u;
+            atomic_store_explicit(&R->z_scan_state[z], 1, memory_order_release);
+            return true;
+        }
+    }
+}
+
+typedef struct pf_ring_lane {
+    pf_ring_slot       *sl;
+    pf_chunk_state     *c;
+    const pf_huff_pair *hp;
+    size_t              pos;
+    size_t              out_pos;
+    size_t              blk_pos;
+    size_t              blk_out;
+    const uint8_t      *in_p;
+    uint8_t            *out_p;
+    uint8_t            *out_safe;
+    uint64_t            bb;
+    int                 cnt;
+    size_t              stops[8];
+    int                 n_stops;
+    int                 stop_idx;
+    size_t              target_bit;
+    unsigned            bfinal;
+    bool                is_last;
+    bool                in_block;
+    bool                active;
+} pf_ring_lane;
+
+static void pf_ring_lane_finish_single(pf_ring_ctx *R, pf_ring_lane *L) {
+    if (!L->active) return;
+    size_t start_bit = L->in_block ? L->blk_pos : L->pos;
+    size_t start_out = L->in_block ? L->blk_out : L->out_pos;
+    L->c->err = pf_fast_u8_decode_from(L->c, R->src, R->src_len,
+                                       start_bit, start_out,
+                                       L->c->dict_tmp, PF_WIN_SIZE,
+                                       L->stops, L->stop_idx, L->n_stops,
+                                       L->is_last, L->target_bit,
+                                       -1, 0, 0, NULL, NULL, 0);
+    L->active = false;
+    L->in_block = false;
+    atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
+}
+
+static bool pf_ring_lane_open_block(pf_ring_ctx *R, pf_ring_lane *L) {
+    const uint8_t *buf = R->src;
+    size_t buf_len = R->src_len;
+    size_t bit_limit = R->bit_limit;
+    const uint8_t *in_end = buf + buf_len;
+    const uint8_t *in_safe_end = (buf_len >= 16u) ? (in_end - 16u) : buf;
+
+    L->blk_pos = L->pos;
+    L->blk_out = L->out_pos;
+    if (L->pos + 3u > bit_limit) { pf_ring_lane_finish_single(R, L); return false; }
+    size_t pos = L->pos;
+    uint32_t hdr = pf_read_bits(buf, buf_len, &pos, bit_limit, 3);
+    if (hdr == UINT32_MAX) { L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false; }
+    unsigned bfinal = hdr & 1u;
+    unsigned btype  = (hdr >> 1) & 3u;
+    if (btype == 3u) { L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false; }
+    if (btype == 0u) { pf_ring_lane_finish_single(R, L); return false; }
+    const pf_huff_pair *hp = &pf_fixed_huff_lit2;
+    if (btype == 2u) {
+        if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &L->c->huff) != 0) {
+            L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false;
+        }
+        pf_pack_lit_pairs(L->c->huff.ltab);
+        hp = &L->c->huff;
+    }
+    if (pf_ensure_out_cap(L->c, L->out_pos + 65536u) != 0) {
+        L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false;
+    }
+    const uint8_t *in_p = buf + (pos >> 3);
+    if (in_p > in_safe_end) { pf_ring_lane_finish_single(R, L); return false; }
+    unsigned bit_rem = (unsigned)(pos & 7u);
+    uint64_t bb; int cnt;
+    if (bit_rem == 0u) { bb = pf_load_le64(in_p); in_p += 7; cnt = 56; }
+    else { bb = pf_load_le64(in_p) >> bit_rem; in_p += 8; cnt = 64 - (int)bit_rem; }
+    L->hp = hp; L->bfinal = bfinal; L->in_p = in_p; L->bb = bb; L->cnt = cnt;
+    L->out_p = L->c->out_buf + L->out_pos;
+    L->out_safe = L->c->out_buf + (L->c->out_cap - 320u);
+    L->in_block = true;
+    return true;
+}
+
+static void pf_ring_lane_close_block(pf_ring_ctx *R, pf_ring_lane *L) {
+    pf_chunk_state *c = L->c;
+    L->out_pos = (size_t)(L->out_p - c->out_buf);
+    L->pos = (size_t)(L->in_p - R->src) * 8u - (size_t)L->cnt;
+    L->in_block = false;
+    if (L->bfinal) {
+        c->hit_stream_end = true; c->end_bit = L->pos; c->used_zng = true;
+        c->out_len = L->out_pos; c->err = 0; L->active = false;
+        atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
+        return;
+    }
+    if (!L->is_last) {
+        while (L->stop_idx < L->n_stops && (L->stops[L->stop_idx] == 0 || L->pos > L->stops[L->stop_idx])) {
+            L->stop_idx++;
+        }
+        if ((L->stop_idx < L->n_stops && L->pos == L->stops[L->stop_idx]) ||
+            (L->stop_idx >= L->n_stops && L->pos >= L->target_bit)) {
+            c->end_bit = L->pos; c->used_zng = true; c->out_len = L->out_pos; c->err = 0; L->active = false;
+            atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
+            return;
+        }
+    }
+}
+
+static bool pf_ring_try_acquire_lane(pf_ring_ctx *R, pf_ring_lane *L) {
+    for (;;) {
+        if (atomic_load_explicit(&R->err, memory_order_relaxed) != 0) return false;
+        int z = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+        if (z >= R->n_zones) return false;
+        int rz = atomic_load_explicit(&R->retire_z, memory_order_acquire);
+        if (z >= rz + PF_RING_SLOTS) return false;
+        /* Ensure z and at least z+1, z+2 (if in range) are scanned so stops[] has backup. */
+        if (atomic_load_explicit(&R->z_scan_state[z], memory_order_acquire) == 0) return false;
+        int scan_need = z + 1;
+        if (scan_need < R->n_zones) {
+            if (atomic_load_explicit(&R->z_scan_state[scan_need], memory_order_acquire) == 0) return false;
+            if (z + 2 < R->n_zones && atomic_load_explicit(&R->z_scan_state[z + 2], memory_order_acquire) == 0) return false;
+            while (scan_need < R->n_zones && !R->z_cand_found[scan_need] && scan_need < z + 6) {
+                if (atomic_load_explicit(&R->z_scan_state[scan_need], memory_order_acquire) == 0) return false;
+                scan_need++;
+            }
+            if (scan_need < R->n_zones && atomic_load_explicit(&R->z_scan_state[scan_need], memory_order_acquire) == 0) return false;
+        }
+        pf_ring_slot *sl = &R->slots[z % PF_RING_SLOTS];
+        if (atomic_load_explicit(&sl->state, memory_order_acquire) != RS_FREE) return false;
+
+        if (!atomic_compare_exchange_weak_explicit(&R->next_dec, &z, z + 1,
+                                                   memory_order_acq_rel, memory_order_relaxed)) {
+            continue;
+        }
+        sl->zone_idx = z;
+        atomic_store_explicit(&sl->state, RS_DECODING, memory_order_relaxed);
+        pf_chunk_state *c = &sl->c;
+        c->thread_idx = 0;
+        c->absorbed = false; c->hit_stream_end = false; c->used_zng = false;
+        c->err = 0; c->end_bit = 0; c->spec_prefix_len = 0; c->out_len = 0;
+        c->cand_found = (R->z_cand_found[z] != 0);
+        c->cand_bit = R->z_cand_bit[z];
+
+        if (atomic_load_explicit(&R->stream_ended, memory_order_acquire) != 0 || !c->cand_found) {
+            c->absorbed = true;
+            atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+            pf_ring_try_chain(R);
+            continue;
+        }
+
+        /* Collect up to 7 upcoming scanned stop bits so a false-positive cand_bit
+         * cleanly falls through to the next real block boundary instead of stopping early. */
+        size_t stops[8] = {0};
+        int ns = 1;
+        bool is_last = (z == R->n_zones - 1);
+        int last_scanned_k = z;
+        if (!is_last) {
+            for (int k = z + 1; k < R->n_zones && ns < 8; k++) {
+                if (atomic_load_explicit(&R->z_scan_state[k], memory_order_acquire) == 0) break;
+                stops[ns++] = R->z_cand_found[k] ? R->z_cand_bit[k] : 0u;
+                last_scanned_k = k;
+            }
+            bool any_stop = false;
+            for (int j = 1; j < ns; j++) if (stops[j] != 0) { any_stop = true; break; }
+            if (!any_stop && (last_scanned_k >= R->n_zones - 1)) is_last = true;
+        }
+        size_t tbit = (last_scanned_k + 1 < R->n_zones) ? R->z_target_bit[last_scanned_k + 1] : R->bit_limit;
+
+        if (z == 0) {
+            c->err = pf_fast_u8_decode_from(c, R->src, R->src_len,
+                                            c->cand_bit, 0, NULL, 0,
+                                            stops, 1, ns, is_last, tbit,
+                                            -1, 0, 0, NULL, NULL, 0);
+            atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+            pf_ring_try_chain(R);
+            continue;
+        }
+
+        pf_u8_handoff ho;
+        int rc = pf_spec_and_zng_decode(c, R->src, R->src_len, c->cand_bit,
+                                        stops, ns, is_last, tbit,
+                                        -1, 0, 0, &ho);
+        if (rc == 2) {
+            if (pf_ensure_out_cap(c, ho.out_pos + 256u * 1024u) != 0) {
+                c->err = -1;
+                atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+                pf_ring_try_chain(R);
+                continue;
+            }
+            L->sl = sl; L->c = c;
+            L->pos = ho.pos; L->out_pos = ho.out_pos;
+            memcpy(L->stops, stops, sizeof(stops));
+            L->n_stops = ns; L->stop_idx = ho.stop_idx;
+            L->target_bit = tbit; L->is_last = ho.is_last;
+            L->in_block = false; L->active = true;
+            return true;
+        }
+        c->err = rc;
+        atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+        pf_ring_try_chain(R);
+    }
+}
+
+typedef struct pf_ring_worker_arg {
+    pf_ring_ctx *R;
+    int          t;
+} pf_ring_worker_arg;
+
+static void *pf_ring_worker_main(void *arg) {
+    pf_ring_worker_arg wa = *(pf_ring_worker_arg *)arg;
+    pf_ring_ctx *R = wa.R;
+    int t = wa.t;
+    const uint8_t *in_safe_end = (R->src_len >= 16u) ? (R->src + R->src_len - 16u) : R->src;
+    pf_huff_pair tmp_huff;
+    pf_ring_lane L[2];
+    memset(L, 0, sizeof(L));
+
+    for (;;) {
+        if (atomic_load_explicit(&R->err, memory_order_relaxed) != 0) break;
+        pf_ring_try_chain(R);
+        if (atomic_load_explicit(&R->retire_z, memory_order_acquire) >= R->n_zones) break;
+
+        /* 1. Drain consume work if ring is getting full or no active lanes. */
+        if (!L[0].active && !L[1].active) {
+            if (pf_ring_try_consume(R, t)) continue;
+        }
+
+        /* 2. Keep scanning ahead of decoding. */
+        if (!L[0].active && !L[1].active) {
+            if (pf_ring_try_scan(R, &tmp_huff)) continue;
+        }
+
+        /* 3. Acquire up to 2 lanes for 2-lane interleaved DEFLATE decode. */
+        if (!L[0].active) pf_ring_try_acquire_lane(R, &L[0]);
+        if (!L[1].active) {
+            if (!pf_ring_try_acquire_lane(R, &L[1])) {
+                if (pf_ring_try_scan(R, &tmp_huff)) pf_ring_try_acquire_lane(R, &L[1]);
+            }
+        }
+
+        if (L[0].active && L[1].active) {
+            while (L[0].active && L[1].active) {
+                if (!L[0].in_block) {
+                    if (!pf_ring_lane_open_block(R, &L[0])) break;
+                }
+                if (!L[1].in_block) {
+                    if (!pf_ring_lane_open_block(R, &L[1])) break;
+                }
+                int rc = pf_u8_fast_block_2x(
+                    L[0].hp, &L[0].in_p, in_safe_end, &L[0].out_p, L[0].out_safe, &L[0].bb, &L[0].cnt,
+                    L[1].hp, &L[1].in_p, in_safe_end, &L[1].out_p, L[1].out_safe, &L[1].bb, &L[1].cnt);
+                L[0].out_pos = (size_t)(L[0].out_p - L[0].c->out_buf);
+                L[1].out_pos = (size_t)(L[1].out_p - L[1].c->out_buf);
+                if (rc == 1) {
+                    pf_ring_lane_close_block(R, &L[0]);
+                    if (!L[0].active) {
+                        pf_ring_try_chain(R);
+                        /* Drain one consume item if ring is nearly full before refilling lane */
+                        int rz = atomic_load_explicit(&R->retire_z, memory_order_relaxed);
+                        int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+                        if (nd - rz >= PF_RING_SLOTS - 4) pf_ring_try_consume(R, t);
+                        if (!pf_ring_try_acquire_lane(R, &L[0])) break;
+                    }
+                } else if (rc == 2) {
+                    pf_ring_lane_close_block(R, &L[1]);
+                    if (!L[1].active) {
+                        pf_ring_try_chain(R);
+                        int rz = atomic_load_explicit(&R->retire_z, memory_order_relaxed);
+                        int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+                        if (nd - rz >= PF_RING_SLOTS - 4) pf_ring_try_consume(R, t);
+                        if (!pf_ring_try_acquire_lane(R, &L[1])) break;
+                    }
+                } else if (rc == -1) {
+                    L[0].c->err = -1; L[0].active = false;
+                    atomic_store_explicit(&L[0].sl->state, RS_DECODED, memory_order_release);
+                    break;
+                } else if (rc == -2) {
+                    L[1].c->err = -1; L[1].active = false;
+                    atomic_store_explicit(&L[1].sl->state, RS_DECODED, memory_order_release);
+                    break;
+                } else {
+                    for (int i = 0; i < 2; i++) {
+                        if (L[i].in_p > in_safe_end) {
+                            pf_ring_lane_finish_single(R, &L[i]);
+                            pf_ring_try_chain(R);
+                        } else if (L[i].out_p >= L[i].out_safe) {
+                            if (pf_ensure_out_cap(L[i].c, L[i].out_pos + 65536u) != 0) {
+                                L[i].c->err = -1; L[i].active = false;
+                                atomic_store_explicit(&L[i].sl->state, RS_DECODED, memory_order_release);
+                            } else {
+                                L[i].out_p = L[i].c->out_buf + L[i].out_pos;
+                                L[i].out_safe = L[i].c->out_buf + (L[i].c->out_cap - 320u);
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (L[0].active) { pf_ring_lane_finish_single(R, &L[0]); pf_ring_try_chain(R); continue; }
+        if (L[1].active) { pf_ring_lane_finish_single(R, &L[1]); pf_ring_try_chain(R); continue; }
+
+        /* Nothing to do right now: try consume/scan once more, else yield briefly. */
+        if (pf_ring_try_consume(R, t)) continue;
+        if (pf_ring_try_scan(R, &tmp_huff)) continue;
+        pf_ring_try_chain(R);
+        if (atomic_load_explicit(&R->retire_z, memory_order_acquire) >= R->n_zones) break;
+#ifdef _WIN32
+        SwitchToThread();
+#else
+        sched_yield();
+#endif
+    }
+    if (L[0].active) pf_ring_lane_finish_single(R, &L[0]);
+    if (L[1].active) pf_ring_lane_finish_single(R, &L[1]);
+    return NULL;
+}
+
+static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *total_out_bytes) {
+    size_t comp_len = opts->src_len - 2u;
+    size_t z_stride = 3u * 1024u * 1024u;
+    if (comp_len < 64u * 1024u * 1024u) z_stride = 1024u * 1024u;
+    int n_zones = (int)((comp_len + z_stride - 1u) / z_stride);
+    if (n_zones < nthreads * 2) return 1; /* too small for ring, use wave path */
+    /* Avoid tiny tail zone */
+    if (n_zones > 1 && comp_len - (size_t)(n_zones - 1) * z_stride < 256u * 1024u) n_zones--;
+
+    pf_ring_ctx *R = (pf_ring_ctx *)calloc(1, sizeof(pf_ring_ctx));
+    if (!R) return -1;
+    R->src = opts->src;
+    R->src_len = opts->src_len;
+    R->bit_limit = opts->src_len * 8u;
+    R->nthreads = nthreads;
+    R->n_zones = n_zones;
+    R->z_stride = z_stride;
+    R->on_chunk = opts->on_chunk;
+    R->user_ctx = opts->ctx;
+    if (opts->stream_slice_align > 0 && opts->stream_slice_align <= 524288u) {
+        size_t target = 262144u;
+        R->stream_slice_align = opts->stream_slice_align;
+        R->stream_slice_cap = (opts->stream_slice_align <= target)
+            ? ((target / opts->stream_slice_align) * opts->stream_slice_align)
+            : opts->stream_slice_align;
+    }
+
+    R->z_target_bit = (size_t *)malloc((size_t)n_zones * sizeof(size_t));
+    R->z_cand_bit   = (size_t *)calloc((size_t)n_zones, sizeof(size_t));
+    R->z_cand_found = (uint8_t *)calloc((size_t)n_zones, sizeof(uint8_t));
+    R->z_scan_state = (_Atomic int *)calloc((size_t)n_zones, sizeof(_Atomic int));
+    if (!R->z_target_bit || !R->z_cand_bit || !R->z_cand_found || !R->z_scan_state) {
+        free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+        free(R);
+        return -1;
+    }
+    R->z_target_bit[0] = 16u;
+    R->z_cand_bit[0] = 16u;
+    R->z_cand_found[0] = 1u;
+    atomic_store_explicit(&R->z_scan_state[0], 1, memory_order_relaxed);
+    for (int z = 1; z < n_zones; z++) {
+        R->z_target_bit[z] = 16u + (size_t)z * z_stride * 8u;
+    }
+
+    for (int t = 0; t < nthreads; t++) {
+        uint8_t *rmap = (uint8_t *)malloc(65536u + 4u);
+        if (!rmap) {
+            for (int j = 0; j < t; j++) { free(R->worker_rmap[j]); free(R->worker_slice[j]); }
+            free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+            free(R);
+            return -1;
+        }
+        for (int v = 0; v < 256; v++) rmap[v] = (uint8_t)v;
+        memset(rmap + 65536u, 0, 4u);
+        R->worker_rmap[t] = rmap;
+        if (R->stream_slice_cap > 0) R->worker_slice[t] = (uint8_t *)malloc(R->stream_slice_cap);
+    }
+
+    pthread_mutex_init(&R->chain_mu, NULL);
+    atomic_store_explicit(&R->next_scan, 1, memory_order_relaxed);
+    atomic_store_explicit(&R->next_dec, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->next_cons, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->chain_z, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->retire_z, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->err, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->stream_ended, 0, memory_order_relaxed);
+    R->cur_expected_bit = 16u;
+
+    pthread_t tids[PF_MAX_THREADS];
+    pf_ring_worker_arg wargs[PF_MAX_THREADS];
+    for (int t = 1; t < nthreads; t++) {
+        wargs[t].R = R; wargs[t].t = t;
+        if (pthread_create(&tids[t], NULL, pf_ring_worker_main, &wargs[t]) != 0) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+            for (int j = 1; j < t; j++) pthread_join(tids[j], NULL);
+            goto cleanup;
+        }
+    }
+    wargs[0].R = R; wargs[0].t = 0;
+    pf_ring_worker_main(&wargs[0]);
+    for (int t = 1; t < nthreads; t++) pthread_join(tids[t], NULL);
+
+cleanup:;
+    int rc = atomic_load_explicit(&R->err, memory_order_acquire);
+    uint64_t out_bytes = R->global_out;
+    pthread_mutex_destroy(&R->chain_mu);
+    for (int i = 0; i < PF_RING_SLOTS; i++) {
+        free(R->slots[i].c.spec_raw);
+        free(R->slots[i].c.out_raw);
+    }
+    for (int t = 0; t < nthreads; t++) {
+        free(R->worker_rmap[t]);
+        free(R->worker_slice[t]);
+    }
+    free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+    free(R);
+    if (total_out_bytes) *total_out_bytes = out_bytes;
+    return rc;
+}
+
 /* ==================== Public Entry Point ==================== */
 
 int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
@@ -3530,6 +4206,15 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     if (opts->src_len < chunk_comp * 2u) return 1;
 
     pthread_once(&pf_fixed_once, pf_init_fixed_trees);
+
+    /* Barrier-free continuous zone ring for large in-memory/mmap'd streams
+     * with unordered chunk consumers (e.g., giant streaming images). */
+    if (!opts->use_pread && opts->src && !opts->pass_chunk_idx &&
+        opts->work_steal && nthreads >= 4 && opts->src_len >= 16u * 1024u * 1024u) {
+        int rrc = pf_ring_run(opts, nthreads, total_out_bytes);
+        if (rrc == 0) return 0;
+        if (rrc < 0) return -1;
+    }
 
     pf_pool *pool = (pf_pool *)calloc(1, sizeof(pf_pool));
     if (!pool) return -1;
