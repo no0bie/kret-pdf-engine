@@ -7,6 +7,7 @@
 #include <malloc.h>
 #endif
 #include "bp_par_flate.h"
+#include "bp_pool.h"
 #include "bp_jpx.h"
 #include "bp_fax.h"
 #include "bp_jbig2.h"
@@ -3585,6 +3586,65 @@ static int bp_par_png_cmp(const void *a, const void *b) {
     return (ra < rb) ? -1 : ((ra > rb) ? 1 : 0);
 }
 
+typedef struct {
+    int start, end;
+    const uint8_t *init_prev;
+    bool resolved;
+} bp_png_run_t;
+
+typedef struct {
+    bp_par_render_ctx *c;
+    bp_png_run_t *runs;
+    int n_runs;
+    int *next_run;
+    int t;
+    uint8_t *last_row_out;
+    int64_t last_row_idx;
+} bp_png_resolve_job_t;
+
+static void *bp_png_resolve_worker(void *arg) {
+    bp_png_resolve_job_t *j = (bp_png_resolve_job_t *)arg;
+    bp_par_render_ctx *c = j->c;
+    int t = j->t;
+    uint8_t *buf0 = (uint8_t *)malloc(c->row_bytes);
+    uint8_t *buf1 = (uint8_t *)malloc(c->row_bytes);
+    if (!buf0 || !buf1) { free(buf0); free(buf1); return NULL; }
+    uint8_t *bufs[2] = { buf0, buf1 };
+    uint64_t *local_row_acc = c->thread_row_acc[t];
+    int cur_dy = c->single_row_accum ? c->thread_cur_dy[t] : -1;
+    bool row_has_data = c->single_row_accum ? c->thread_row_has_data[t] : false;
+
+    for (;;) {
+        int ridx = __atomic_fetch_add(j->next_run, 1, __ATOMIC_RELAXED);
+        if (ridx >= j->n_runs) break;
+        bp_png_run_t *run = &j->runs[ridx];
+        const uint8_t *prev = run->init_prev;
+        int slot = 0;
+        for (int i = run->start; i < run->end; i++) {
+            int64_t r = c->png_pend[i].row_idx;
+            uint8_t *dst = bufs[slot];
+            bp_unfilter_png_row_disjoint(c->png_pend[i].enc[0], c->png_pend[i].enc + 1,
+                                         prev, dst, c->row_bytes, c->png_bpp);
+            if (r >= c->r_vis_min && r < c->r_vis_max) {
+                bp_par_process_row(c, t, r, dst, &cur_dy, &row_has_data, local_row_acc);
+            }
+            if (r == j->last_row_idx && j->last_row_out) {
+                memcpy(j->last_row_out, dst, c->row_bytes);
+            }
+            prev = dst;
+            slot ^= 1;
+        }
+        run->resolved = true;
+    }
+    if (c->single_row_accum) {
+        c->thread_cur_dy[t] = cur_dy;
+        c->thread_row_has_data[t] = row_has_data;
+    }
+    free(buf0);
+    free(buf1);
+    return NULL;
+}
+
 static void bp_par_png_resolve_wave(bp_par_render_ctx *c) {
     if (!c->png_pred) return;
     typedef struct { int64_t row; const uint8_t *buf; } known_t;
@@ -3617,47 +3677,118 @@ static void bp_par_png_resolve_wave(bp_par_render_ctx *c) {
         if (c->png_pend_len > 1) {
             qsort(c->png_pend, (size_t)c->png_pend_len, sizeof(c->png_pend[0]), bp_par_png_cmp);
         }
-        uint64_t *local_row_acc = c->thread_row_acc[0];
-        int cur_dy = c->single_row_accum ? c->thread_cur_dy[0] : -1;
-        bool row_has_data = c->single_row_accum ? c->thread_row_has_data[0] : false;
-        int keep = 0;
-        for (int i = 0; i < c->png_pend_len; i++) {
-            int64_t r = c->png_pend[i].row_idx;
-            const uint8_t *prev = NULL;
-            if (r > 0) {
-                if (last_res_row == r - 1) {
-                    prev = c->png_res_buf[res_slot];
-                } else {
+        /* Group into independent contiguous row runs whose first row's prev is already known. */
+        bp_png_run_t runs_stack[64];
+        bp_png_run_t *runs = runs_stack;
+        int runs_cap = 64, n_runs = 0;
+        bool can_mt = (c->nthreads > 1 && c->png_pend_len >= 4);
+        if (can_mt) {
+            int i = 0;
+            while (i < c->png_pend_len) {
+                int64_t r0 = c->png_pend[i].row_idx;
+                int j = i + 1;
+                while (j < c->png_pend_len && c->png_pend[j].row_idx == c->png_pend[j - 1].row_idx + 1) j++;
+                const uint8_t *prev = NULL;
+                if (r0 > 0) {
                     for (int k = 0; k < nk; k++) {
-                        if (known[k].row == r - 1) { prev = known[k].buf; break; }
+                        if (known[k].row == r0 - 1) { prev = known[k].buf; break; }
                     }
                     if (!prev) {
                         for (int k = 0; k < c->png_tails_len; k++) {
-                            if (c->png_tails[k].row_idx == r - 1) { prev = c->png_tails[k].enc; break; }
+                            if (c->png_tails[k].row_idx == r0 - 1) { prev = c->png_tails[k].enc; break; }
                         }
                     }
                 }
-                if (!prev) {
-                    /* Previous row not completed yet (split across wave boundary): keep for next wave */
-                    c->png_pend[keep++] = c->png_pend[i];
-                    continue;
+                if (r0 == 0 || prev) {
+                    if (n_runs >= runs_cap) {
+                        int ncap = runs_cap * 2;
+                        bp_png_run_t *nr = (bp_png_run_t *)malloc((size_t)ncap * sizeof(*nr));
+                        if (!nr) { can_mt = false; break; }
+                        memcpy(nr, runs, (size_t)n_runs * sizeof(*nr));
+                        if (runs != runs_stack) free(runs);
+                        runs = nr; runs_cap = ncap;
+                    }
+                    runs[n_runs++] = (bp_png_run_t){ i, j, prev, false };
                 }
-            }
-            int next_slot = res_slot ^ 1;
-            uint8_t *dst = c->png_res_buf[next_slot];
-            bp_unfilter_png_row(c->png_pend[i].enc[0], c->png_pend[i].enc + 1, prev, dst,
-                                c->row_bytes, c->png_bpp);
-            bp_par_recycle_frag_buf(c, c->png_pend[i].enc);
-            res_slot = next_slot;
-            last_res_row = r;
-            if (r >= c->r_vis_min && r < c->r_vis_max) {
-                bp_par_process_row(c, 0, r, dst, &cur_dy, &row_has_data, local_row_acc);
+                i = j;
             }
         }
-        c->png_pend_len = keep;
-        if (c->single_row_accum) {
-            c->thread_cur_dy[0] = cur_dy;
-            c->thread_row_has_data[0] = row_has_data;
+        if (can_mt && n_runs >= 2) {
+            int64_t max_run_row = -1;
+            for (int ri = 0; ri < n_runs; ri++) {
+                int64_t r_end = c->png_pend[runs[ri].end - 1].row_idx;
+                if (r_end > max_run_row) max_run_row = r_end;
+            }
+            int nt = c->nthreads < n_runs ? c->nthreads : n_runs;
+            if (nt > BP_POOL_MAX_WORKERS + 1) nt = BP_POOL_MAX_WORKERS + 1;
+            int next_run = 0;
+            bp_png_resolve_job_t jobs[BP_POOL_MAX_WORKERS + 1];
+            for (int t = 0; t < nt; t++) {
+                jobs[t] = (bp_png_resolve_job_t){
+                    c, runs, n_runs, &next_run, t,
+                    (max_run_row >= max_t_row && max_run_row > c->png_wave_idx) ? c->png_res_buf[0] : NULL,
+                    max_run_row
+                };
+            }
+            bp_pool_run_range(nt, bp_png_resolve_worker, jobs, sizeof(jobs[0]));
+            int keep = 0;
+            int ri = 0;
+            for (int i = 0; i < c->png_pend_len; i++) {
+                while (ri < n_runs && i >= runs[ri].end) ri++;
+                if (ri < n_runs && i >= runs[ri].start && runs[ri].resolved) {
+                    bp_par_recycle_frag_buf(c, c->png_pend[i].enc);
+                } else {
+                    c->png_pend[keep++] = c->png_pend[i];
+                }
+            }
+            c->png_pend_len = keep;
+            last_res_row = max_run_row;
+            res_slot = 0;
+            if (runs != runs_stack) free(runs);
+        } else {
+            if (runs != runs_stack) free(runs);
+            uint64_t *local_row_acc = c->thread_row_acc[0];
+            int cur_dy = c->single_row_accum ? c->thread_cur_dy[0] : -1;
+            bool row_has_data = c->single_row_accum ? c->thread_row_has_data[0] : false;
+            int keep = 0;
+            for (int i = 0; i < c->png_pend_len; i++) {
+                int64_t r = c->png_pend[i].row_idx;
+                const uint8_t *prev = NULL;
+                if (r > 0) {
+                    if (last_res_row == r - 1) {
+                        prev = c->png_res_buf[res_slot];
+                    } else {
+                        for (int k = 0; k < nk; k++) {
+                            if (known[k].row == r - 1) { prev = known[k].buf; break; }
+                        }
+                        if (!prev) {
+                            for (int k = 0; k < c->png_tails_len; k++) {
+                                if (c->png_tails[k].row_idx == r - 1) { prev = c->png_tails[k].enc; break; }
+                            }
+                        }
+                    }
+                    if (!prev) {
+                        /* Previous row not completed yet (split across wave boundary): keep for next wave */
+                        c->png_pend[keep++] = c->png_pend[i];
+                        continue;
+                    }
+                }
+                int next_slot = res_slot ^ 1;
+                uint8_t *dst = c->png_res_buf[next_slot];
+                bp_unfilter_png_row_disjoint(c->png_pend[i].enc[0], c->png_pend[i].enc + 1, prev, dst,
+                                             c->row_bytes, c->png_bpp);
+                bp_par_recycle_frag_buf(c, c->png_pend[i].enc);
+                res_slot = next_slot;
+                last_res_row = r;
+                if (r >= c->r_vis_min && r < c->r_vis_max) {
+                    bp_par_process_row(c, 0, r, dst, &cur_dy, &row_has_data, local_row_acc);
+                }
+            }
+            c->png_pend_len = keep;
+            if (c->single_row_accum) {
+                c->thread_cur_dy[0] = cur_dy;
+                c->thread_row_has_data[0] = row_has_data;
+            }
         }
     }
 

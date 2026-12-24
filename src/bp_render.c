@@ -12,6 +12,8 @@
 #include "bp_pool.h"
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 #include <ctype.h>
 #include <limits.h>
@@ -6382,6 +6384,76 @@ static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *g
         return false;
     }
     if (surf->sbatch) bp_surface_flush_sbatch(surf, surf->sbatch_threads);
+    if (rb->len == 1 && gs->fill_alpha >= 1.0f && !surf->rgba && !surf->rgba16 &&
+        !surf->premul && surf->rgba8_direct) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, 0, &x0, &y0, &x1, &y1);
+        if (x0 <= 0.0f && y0 <= 0.0f && x1 >= (float)surf->w && y1 >= (float)surf->h) {
+            uint8_t col[4] = {
+                bp_f32_to_u8(gs->fill_rgb[0]),
+                bp_f32_to_u8(gs->fill_rgb[1]),
+                bp_f32_to_u8(gs->fill_rgb[2]),
+                255u
+            };
+            uint32_t px32;
+            memcpy(&px32, col, 4);
+            size_t npx = (size_t)surf->w * (size_t)surf->h;
+            uint8_t *dst = surf->rgba8_direct;
+            const uint8_t *cm = gs->clip_mask;
+            if (!cm) {
+                bp_surface_ensure_bg(surf);
+                uint32_t *d32 = (uint32_t *)dst;
+                for (size_t i = 0; i < npx; i++) d32[i] = px32;
+                return true;
+            }
+            bp_surface_ensure_bg(surf);
+            uint32_t *d32 = (uint32_t *)dst;
+            size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            uint32x4_t vpx = vdupq_n_u32(px32);
+            for (; i + 16u <= npx; i += 16u) {
+                uint8x16_t vm = vld1q_u8(cm + i);
+                if (vmaxvq_u8(vm) == 0u) continue;
+                if (vminvq_u8(vm) == 255u) {
+                    vst1q_u32(d32 + i, vpx);
+                    vst1q_u32(d32 + i + 4u, vpx);
+                    vst1q_u32(d32 + i + 8u, vpx);
+                    vst1q_u32(d32 + i + 12u, vpx);
+                    continue;
+                }
+                for (size_t k = i; k < i + 16u; k++) {
+                    uint8_t m = cm[k];
+                    if (m == 0u) continue;
+                    if (m == 255u) {
+                        d32[k] = px32;
+                    } else {
+                        uint8_t *p = dst + k * 4u;
+                        unsigned inv = 255u - (unsigned)m;
+                        p[0] = (uint8_t)(((unsigned)col[0] * m + (unsigned)p[0] * inv + 127u) / 255u);
+                        p[1] = (uint8_t)(((unsigned)col[1] * m + (unsigned)p[1] * inv + 127u) / 255u);
+                        p[2] = (uint8_t)(((unsigned)col[2] * m + (unsigned)p[2] * inv + 127u) / 255u);
+                        p[3] = 255u;
+                    }
+                }
+            }
+#endif
+            for (; i < npx; i++) {
+                uint8_t m = cm[i];
+                if (m == 0u) continue;
+                if (m == 255u) {
+                    d32[i] = px32;
+                } else {
+                    uint8_t *p = dst + i * 4u;
+                    unsigned inv = 255u - (unsigned)m;
+                    p[0] = (uint8_t)(((unsigned)col[0] * m + (unsigned)p[0] * inv + 127u) / 255u);
+                    p[1] = (uint8_t)(((unsigned)col[1] * m + (unsigned)p[1] * inv + 127u) / 255u);
+                    p[2] = (uint8_t)(((unsigned)col[2] * m + (unsigned)p[2] * inv + 127u) / 255u);
+                    p[3] = 255u;
+                }
+            }
+            return true;
+        }
+    }
     return bp_rect_batch_dispatch(rb, surf, gs->clip_mask,
                                   gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
                                   0.0f, false, num_threads);
@@ -8985,6 +9057,18 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 cmd->n_args = 0;
                 cmd->kind = tmp_kind;
             } else {
+                /* Drop empty /Tag BMC EMC pairs (pure no-op in PDF). */
+                if (op_code == BP_OP3('E', 'M', 'C') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {
+                    size_t tot = s->cmds_len + (size_t)stg_n;
+                    if (tot > 0) {
+                        const bp_pbin_cmd *prev = bp_pbin_tail_at(stg, s, tot - 1);
+                        if (prev->op_code == BP_OP3('B', 'M', 'C') && prev->kind == BP_PBIN_NAME) {
+                            if (stg_n > 0) stg_n--;
+                            else s->cmds_len--;
+                            goto cmd_emitted;
+                        }
+                    }
+                }
                 /* Fold closed 4-cubic or 8-cubic axis-aligned ellipse clip (m + 4/8*c + W/W* + n)
                  * into one BP_PBIN_ELLIPSE_CLIP command carrying 4 doubles (cx, cy, rx, ry). */
                 if (op_code == BP_OP1('n') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {

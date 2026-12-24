@@ -7131,6 +7131,7 @@ extern void bp_metal_int_destroy(bp_metal_int_ctx *mctx);
 
 typedef struct {
     const sh_type1_ctx *ctx;
+    bp_metal_int_ctx *mctx;
     pthread_mutex_t mu;
     int top_y;
     int bot_y;
@@ -7193,10 +7194,8 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
     sh1_metal_sched *sc = (sh1_metal_sched *)arg;
     const sh_type1_ctx *ctx = sc->ctx;
     const bp_ps_func *fn = ctx->funcs[0];
-    const bp_ps_prog *p = fn->u.t4.prog;
     int w = ctx->surf->w;
-    bp_metal_int_ctx *mctx = bp_metal_int_create(p->bias, p->coef, p->step_xor,
-                                                 p->steps, p->phase2_start, p->divisor, p->divisor2);
+    bp_metal_int_ctx *mctx = sc->mctx;
     if (!mctx) {
         sc->gpu_failed = true;
         return NULL;
@@ -7295,8 +7294,15 @@ static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
     if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;
     if (p->steps_bmin < 0) return false;
 
+    /* Compile/fetch Metal pipeline BEFORE spawning CPU workers so CPU threads
+     * do not starve the single-threaded MSL compiler on cold runs. */
+    bp_metal_int_ctx *mctx = bp_metal_int_create(p->bias, p->coef, p->step_xor,
+                                                 p->steps, p->phase2_start, p->divisor, p->divisor2);
+    if (!mctx) return false;
+
     sh1_metal_sched sc;
     sc.ctx = ctx;
+    sc.mctx = mctx;
     pthread_mutex_init(&sc.mu, NULL);
     sc.top_y = 0;
     sc.bot_y = h;
