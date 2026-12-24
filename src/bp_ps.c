@@ -2957,20 +2957,22 @@ static int pair_quadratic(const repeat_if_info *a) {
  * in radians (at most pi/2), cos(a)cos(b) <= exp(-(a*a+b*b)/2)
  * and >= 1-(a*a+b*b)/2. Keep a wide margin for range reduction and
  * use the original comparison throughout the undecided annulus. */
-static inline bool pair_sine_gt(double u, double v, double threshold) {
+static inline bool pair_sine_gt_z(double u, double v, double threshold, double z_hi) {
     if (threshold >= 0.5 && fabs(u) < 1e6 && fabs(v) < 1e6) {
         double p = u - 360.0 * nearbyint(u * (1.0/360.0));
         double q = v - 360.0 * nearbyint(v * (1.0/360.0));
         if (p * q <= 0.0) return false;
         double a = fabs(p) - 90.0, b = fabs(q) - 90.0;
         double z = (a*a + b*b) * (0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
-        /* cos(a)*cos(b) <= exp(-z); for threshold>=0.8, -ln(0.8)=0.22314 < 0.224;
-         * in general, if z > (1.0 - threshold) / threshold (loose) or exact -ln(thr) */
-        double z_hi = (threshold >= 0.8) ? 0.224 : (-log(threshold) + 1e-5);
         if (z > z_hi) return false;
         if (1.0 - z > threshold + 1e-8) return true;
     }
     return threshold < sin(u * BP_PS_DEG_TO_RAD) * sin(v * BP_PS_DEG_TO_RAD);
+}
+
+static inline bool pair_sine_gt(double u, double v, double threshold) {
+    double z_hi = (threshold >= 0.8) ? 0.224 : ((threshold >= 0.5) ? (-log(threshold) + 1e-5) : 0.0);
+    return pair_sine_gt_z(u, v, threshold, z_hi);
 }
 
 /* Exact single-rounded multiply: prevent contraction into the following add
@@ -3028,6 +3030,7 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
     const double cx = st[-4], cy = st[-5];
     const double rad = a[0].consts[0], m2 = a[0].consts[1];
     const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
+    const double z_hi = (thr >= 0.8) ? 0.224 : ((thr >= 0.5) ? (-log(thr) + 1e-5) : 0.0);
     uint64_t left = a->repeat_count;
     int written = 0;
     enum { QH_BITS = 6, QH_N = 1 << QH_BITS, QH_WARM = 192 };
@@ -3068,7 +3071,7 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
             written = 3;
         }
         double u = bp_exact_mul(x, sc), v = bp_exact_mul(y, sc);
-        if (pair_sine_gt(u, v, thr)) {
+        if (pair_sine_gt_z(u, v, thr, z_hi)) {
             y = yset;
             if (!written) written = 2;
         } else if (!moved) {
@@ -7220,10 +7223,10 @@ static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
     if (npx64 < 65536 || npx64 > 16777216 || p->steps < 1000) return false;
     if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;
     if (p->steps_bmin < 0) return false;
-    /* Overlap CPU NEON on the bottom ~16% of rows while Metal GPU runs the top ~84%. */
+    /* Overlap CPU NEON on the bottom ~14% of rows while Metal GPU runs the top ~86%. */
     int gpu_h = h;
     if (nt > 1 && h >= 64) {
-        gpu_h = (h * 84) / 100;
+        gpu_h = (h * 86) / 100;
         if (gpu_h < 32) gpu_h = h;
     }
     int gpu_npx = gpu_h * w;

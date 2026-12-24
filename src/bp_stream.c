@@ -775,43 +775,53 @@ static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
             }
             break;
         case 4: /* Paeth */
-#if defined(__ARM_NEON) || defined(__aarch64__)
             if (bpp == 3 && prev && row_bytes >= 6) {
-                uint8_t r0 = (uint8_t)(src[0] + prev[0]);
-                uint8_t g0 = (uint8_t)(src[1] + prev[1]);
-                uint8_t b0 = (uint8_t)(src[2] + prev[2]);
-                dst[0] = r0; dst[1] = g0; dst[2] = b0;
-                int16_t a_init[4] = { (int16_t)r0, (int16_t)g0, (int16_t)b0, 0 };
-                int16_t c_init[4] = { (int16_t)prev[0], (int16_t)prev[1], (int16_t)prev[2], 0 };
-                int16x4_t va = vld1_s16(a_init);
-                int16x4_t vc = vld1_s16(c_init);
-                const uint16x4_t vmask8 = vdup_n_u16(0xFFu);
+                int ar = (int)(uint8_t)(src[0] + prev[0]);
+                int ag = (int)(uint8_t)(src[1] + prev[1]);
+                int ab = (int)(uint8_t)(src[2] + prev[2]);
+                int cr = prev[0], cg = prev[1], cb = prev[2];
+                dst[0] = (uint8_t)ar; dst[1] = (uint8_t)ag; dst[2] = (uint8_t)ab;
                 size_t i = 3;
-                for (; i + 4 <= row_bytes; i += 3) {
-                    uint32_t pb4, ps4;
-                    memcpy(&pb4, prev + i, 4);
-                    memcpy(&ps4, src + i, 4);
-                    int16x4_t vb = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(pb4)))));
-                    int16x4_t vs = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(ps4)))));
-                    int16x4_t p  = vsub_s16(vadd_s16(va, vb), vc);
-                    int16x4_t pa = vabd_s16(p, va);
-                    int16x4_t pb = vabd_s16(p, vb);
-                    int16x4_t pc = vabd_s16(p, vc);
-                    uint16x4_t use_a = vand_u16(vcle_s16(pa, pb), vcle_s16(pa, pc));
-                    uint16x4_t use_b = vcle_s16(pb, pc);
-                    int16x4_t pr = vbsl_s16(use_a, va, vbsl_s16(use_b, vb, vc));
-                    va = vreinterpret_s16_u16(vand_u16(vreinterpret_u16_s16(vadd_s16(vs, pr)), vmask8));
-                    vc = vb;
-                    uint8x8_t vout8 = vmovn_u16(vcombine_u16(vreinterpret_u16_s16(va), vreinterpret_u16_s16(va)));
-                    uint32_t out4 = vget_lane_u32(vreinterpret_u32_u8(vout8), 0);
-                    memcpy(dst + i, &out4, 4);
+                for (; i + 3 <= row_bytes; i += 3) {
+                    int br = prev[i],     bg = prev[i + 1], bb = prev[i + 2];
+                    int sr = src[i],      sg = src[i + 1],  sb = src[i + 2];
+
+                    int dbr = br - cr, dar = ar - cr;
+                    int par = dbr < 0 ? -dbr : dbr;
+                    int pbr = dar < 0 ? -dar : dar;
+                    int dcr = dbr + dar;
+                    int pcr = dcr < 0 ? -dcr : dcr;
+                    int prr = (par <= pbr && par <= pcr) ? ar : (pbr <= pcr ? br : cr);
+                    ar = (sr + prr) & 0xFF;
+                    cr = br;
+
+                    int dbg = bg - cg, dag = ag - cg;
+                    int pag = dbg < 0 ? -dbg : dbg;
+                    int pbg = dag < 0 ? -dag : dag;
+                    int dcg = dbg + dag;
+                    int pcg = dcg < 0 ? -dcg : dcg;
+                    int prg = (pag <= pbg && pag <= pcg) ? ag : (pbg <= pcg ? bg : cg);
+                    ag = (sg + prg) & 0xFF;
+                    cg = bg;
+
+                    int dbb = bb - cb, dab = ab - cb;
+                    int pab = dbb < 0 ? -dbb : dbb;
+                    int pbb = dab < 0 ? -dab : dab;
+                    int dcb = dbb + dab;
+                    int pcb = dcb < 0 ? -dcb : dcb;
+                    int prb = (pab <= pbb && pab <= pcb) ? ab : (pbb <= pcb ? bb : cb);
+                    ab = (sb + prb) & 0xFF;
+                    cb = bb;
+
+                    dst[i]     = (uint8_t)ar;
+                    dst[i + 1] = (uint8_t)ag;
+                    dst[i + 2] = (uint8_t)ab;
                 }
                 for (; i < row_bytes; i++) {
                     dst[i] = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
                 }
                 break;
             }
-#endif
             for (size_t i = 0; i < row_bytes; i++) {
                 uint8_t a = (i >= bpp) ? dst[i - bpp] : 0;
                 uint8_t b = prev ? prev[i] : 0;
@@ -3791,7 +3801,9 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
             }
         }
         size_t vbytes = (hi > lo) ? (size_t)(hi - lo) * 3u * sizeof(uint16_t) : 0u;
-        if (vbytes > 0 && vbytes <= (size_t)96u * 1024u) {
+        size_t vacc_cap = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 128u * 1024u * 1024u)
+                        ? (96u * 1024u) : (512u * 1024u);
+        if (vbytes > 0 && vbytes <= vacc_cap) {
             bool ok = true;
             for (int t = 0; t < nthreads; t++) {
                 ctx.thread_vacc[t] = (uint16_t *)calloc(vbytes, 1);
@@ -3812,8 +3824,13 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
 #endif
 
     size_t par_chunk = 512u * 1024u;
-    if (src_len >= 64u * 1024u * 1024u && doc->mem_budget_bytes >= (size_t)2u * 1024u * 1024u * 1024u) {
-        par_chunk = (nthreads <= 8) ? (1536u * 1024u) : (448u * 1024u);
+    if (src_len >= 64u * 1024u * 1024u &&
+        (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= (size_t)2u * 1024u * 1024u * 1024u)) {
+        if (src_len >= 256u * 1024u * 1024u && doc->mem_budget_bytes == 0 && nthreads <= 8) {
+            par_chunk = 4096u * 1024u;
+        } else {
+            par_chunk = (nthreads <= 8) ? (2048u * 1024u) : (1024u * 1024u);
+        }
     }
 
     bp_par_flate_opts pf_opts = {

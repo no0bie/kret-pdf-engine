@@ -6598,7 +6598,74 @@ typedef struct bp_clip_built {
     int *left;
     bool simple;
     bool heap;
+    bool is_ellipse;
+    double ell_cx, ell_cy, ell_rx, ell_ry;
 } bp_clip_built;
+
+/* Recognize closed 4-cubic or 8-cubic axis-aligned ellipses directly from raw
+ * cubic control points so clip batches skip flattening, edge sorting, and AET. */
+static bool bp_try_detect_ellipse(const bp_clip_batch_item *it,
+                                  double *out_cx, double *out_cy,
+                                  double *out_rx, double *out_ry) {
+    int cn = it->raw_cn;
+    if (cn != 4 && cn != 8) return false;
+    bp_mat m = it->ctm;
+    double sx = m.a * it->raw_mx + m.c * it->raw_my + m.e;
+    double sy = m.b * it->raw_mx + m.d * it->raw_my + m.f;
+    double minx = sx, maxx = sx, miny = sy, maxy = sy;
+    double ex[8], ey[8];
+    for (int i = 0; i < cn; i++) {
+        double ux = it->raw_c[i][4], uy = it->raw_c[i][5];
+        double dx = m.a * ux + m.c * uy + m.e;
+        double dy = m.b * ux + m.d * uy + m.f;
+        ex[i] = dx; ey[i] = dy;
+        if (dx < minx) minx = dx;
+        if (dx > maxx) maxx = dx;
+        if (dy < miny) miny = dy;
+        if (dy > maxy) maxy = dy;
+    }
+    /* Must be a closed loop */
+    if (fabs(ex[cn - 1] - sx) > 1e-2 || fabs(ey[cn - 1] - sy) > 1e-2) return false;
+    double cx = 0.5 * (minx + maxx);
+    double cy = 0.5 * (miny + maxy);
+    double rx = 0.5 * (maxx - minx);
+    double ry = 0.5 * (maxy - miny);
+    if (rx < 1.0 || ry < 1.0) return false;
+    double inv_rx = 1.0 / rx, inv_ry = 1.0 / ry;
+    /* Verify all endpoints and cubic midpoints lie on the axis-aligned ellipse
+     * and sweep monotonically in angle (no figure-8 / self-intersection). */
+    double prev_x = sx, prev_y = sy;
+    double prev_ang = atan2((sy - cy) * inv_ry, (sx - cx) * inv_rx);
+    double total_ang = 0.0;
+    const double pi2 = 6.28318530717958647692;
+    const double pi  = 3.14159265358979323846;
+    for (int i = 0; i < cn; i++) {
+        double nx = (ex[i] - cx) * inv_rx;
+        double ny = (ey[i] - cy) * inv_ry;
+        if (fabs(nx * nx + ny * ny - 1.0) > 5e-4) return false;
+        double c1x = m.a * it->raw_c[i][0] + m.c * it->raw_c[i][1] + m.e;
+        double c1y = m.b * it->raw_c[i][0] + m.d * it->raw_c[i][1] + m.f;
+        double c2x = m.a * it->raw_c[i][2] + m.c * it->raw_c[i][3] + m.e;
+        double c2y = m.b * it->raw_c[i][2] + m.d * it->raw_c[i][3] + m.f;
+        double mx = 0.125 * prev_x + 0.375 * c1x + 0.375 * c2x + 0.125 * ex[i];
+        double my = 0.125 * prev_y + 0.375 * c1y + 0.375 * c2y + 0.125 * ey[i];
+        double mnx = (mx - cx) * inv_rx;
+        double mny = (my - cy) * inv_ry;
+        if (fabs(mnx * mnx + mny * mny - 1.0) > 2e-3) return false;
+        double ang = atan2(ny, nx);
+        double da = ang - prev_ang;
+        if (da > pi) da -= pi2;
+        else if (da < -pi) da += pi2;
+        if (i > 0 && ((da > 0.0) != (total_ang > 0.0))) return false;
+        total_ang += da;
+        prev_ang = ang;
+        prev_x = ex[i];
+        prev_y = ey[i];
+    }
+    if (fabs(fabs(total_ang) - pi2) > 5e-2) return false;
+    *out_cx = cx; *out_cy = cy; *out_rx = rx; *out_ry = ry;
+    return true;
+}
 
 static bool bp_path_is_y_monotone(const bp_path *path, bp_mat ctm) {
     if (!path || path->sub_len != 1) return false;
@@ -6662,7 +6729,30 @@ static void *bp_clip_build_worker(void *arg) {
         if (k1 > j->count) k1 = j->count;
         for (int k = k0; k < k1; k++) {
             bp_clip_batch_item *it = &j->items[k];
+            bp_clip_built *b = &j->built[k];
+            b->heap = false;
+            b->is_ellipse = false;
             if (it->raw_cn > 0) {
+                double ecx, ecy, erx, ery;
+                if (bp_try_detect_ellipse(it, &ecx, &ecy, &erx, &ery)) {
+                    int y0 = (int)floor(ecy - ery);
+                    int y1 = (int)ceil(ecy + ery);
+                    if (y0 < 0) y0 = 0;
+                    if (y1 > j->h) y1 = j->h;
+                    b->edges = NULL;
+                    b->ne = 0;
+                    b->left = NULL;
+                    b->y0 = y0;
+                    b->y1 = y1;
+                    b->is_ellipse = true;
+                    b->ell_cx = ecx;
+                    b->ell_cy = ecy;
+                    b->ell_rx = erx;
+                    b->ell_ry = ery;
+                    b->simple = true;
+                    it->raw_cn = 0;
+                    continue;
+                }
                 bp_path_reset(&it->path);
                 bp_path_move(&it->path, it->raw_mx, it->raw_my);
                 for (int c = 0; c < it->raw_cn; c++) {
@@ -6673,10 +6763,8 @@ static void *bp_clip_build_worker(void *arg) {
                 }
                 it->raw_cn = 0;
             }
-            bp_clip_built *b = &j->built[k];
             bp_edge *sc = j->slab ? (j->slab + (size_t)k * BP_CLIP_SLAB_EDGES) : NULL;
             int sc_cap = j->slab ? BP_CLIP_SLAB_EDGES : 0;
-            b->heap = false;
             b->edges = build_clipped_edges_band(&it->path, it->ctm,
                                                 j->w, 0, j->h, &b->ne, &b->y0, &b->y1,
                                                 &b->left, sc, sc_cap, &b->heap);
@@ -6722,6 +6810,21 @@ static void *bp_clip_band_worker(void *arg) {
         local_aa.ay1 = band_y1;
         bp_clip_row *dirty = rows + h + 2 * band_y0;
         uint8_t *rs = local_aa.rowstate;
+        int band_h = band_y1 - band_y0;
+        int32_t cur_ql_buf[64 * 4];
+        int32_t cur_qr_buf[64 * 4];
+        bool use_qtrack = (band_h <= 64);
+        if (use_qtrack) {
+            for (int r = 0; r < band_h; r++) {
+                int y = band_y0 + r;
+                int lo4 = local_aa.lo[y] << 2;
+                int hi4 = (local_aa.hi[y] << 2) - 1;
+                cur_ql_buf[r * 4 + 0] = lo4; cur_ql_buf[r * 4 + 1] = lo4;
+                cur_ql_buf[r * 4 + 2] = lo4; cur_ql_buf[r * 4 + 3] = lo4;
+                cur_qr_buf[r * 4 + 0] = hi4; cur_qr_buf[r * 4 + 1] = hi4;
+                cur_qr_buf[r * 4 + 2] = hi4; cur_qr_buf[r * 4 + 3] = hi4;
+            }
+        }
 
         for (int k = jb->k0; k < jb->k1; k++) {
             if (local_aa.ay0 >= local_aa.ay1) break;
@@ -6750,7 +6853,174 @@ static void *bp_clip_band_worker(void *arg) {
             }
             for (int y = scan0; y < scan1; y++) if (rs[y] == 0) rs[y] = 1;
 
-            if (scan0 < scan1) {
+            if (scan0 < scan1 && b->is_ellipse) {
+                const float cx = (float)b->ell_cx, cy = (float)b->ell_cy;
+                const float rx = (float)b->ell_rx, ry = (float)b->ell_ry;
+                const float inv_ry = 1.0f / ry;
+                int yy = scan0;
+                while (yy < scan1) {
+                    int blk = scan1 - yy;
+                    if (blk > 16) blk = 16;
+                    int min_a = 0x7fffffff, max_b = -0x7fffffff;
+                    bool any = false;
+                    for (int t = 0; t < blk; t++) {
+                        int ta = local_aa.lo[yy + t], tb = local_aa.hi[yy + t];
+                        if (ta >= tb) continue;
+                        any = true;
+                        if (ta < min_a) min_a = ta;
+                        if (tb > max_b) max_b = tb;
+                    }
+                    if (!any) { yy += blk; continue; }
+                    float dy0 = fabsf(((float)yy + 0.125f) - cy) * inv_ry;
+                    float dy1 = fabsf(((float)(yy + blk) - 0.125f) - cy) * inv_ry;
+                    float dym = dy0 > dy1 ? dy0 : dy1;
+                    if (dym < 1.0f) {
+                        float dx_min = rx * sqrtf(1.0f - dym * dym);
+                        if (cx - dx_min <= (float)min_a + 0.125f &&
+                            cx + dx_min >= (float)max_b - 0.125f) {
+                            yy += blk;
+                            continue;
+                        }
+                    }
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                    const float32x4_t voffs = { 0.125f, 0.375f, 0.625f, 0.875f };
+                    const float32x4_t vcy = vdupq_n_f32(cy);
+                    const float32x4_t vinv_ry = vdupq_n_f32(inv_ry);
+                    const float32x4_t vcx = vdupq_n_f32(cx);
+                    const float32x4_t vrx = vdupq_n_f32(rx);
+                    const float32x4_t vone = vdupq_n_f32(1.0f);
+                    const float32x4_t vzero = vdupq_n_f32(0.0f);
+                    const float32x4_t v4 = vdupq_n_f32(4.0f);
+                    const float32x4_t vhalf = vdupq_n_f32(0.5f);
+#endif
+                    for (int t = 0; t < blk; t++) {
+                        int y = yy + t;
+                        int oldlo = local_aa.lo[y], oldhi = local_aa.hi[y];
+                        if (oldlo >= oldhi) continue;
+                        double l[4], r[4];
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                        float32x4_t vys = vaddq_f32(vdupq_n_f32((float)y), voffs);
+                        float32x4_t vdy = vmulq_f32(vsubq_f32(vys, vcy), vinv_ry);
+                        float32x4_t vq  = vmlsq_f32(vone, vdy, vdy);
+                        uint32x4_t  vpos = vcgtq_f32(vq, vzero);
+                        float32x4_t vdx = vmulq_f32(vrx, vsqrtq_f32(vmaxq_f32(vq, vzero)));
+                        float32x4_t vl  = vsubq_f32(vcx, vdx);
+                        float32x4_t vr  = vaddq_f32(vcx, vdx);
+                        if (use_qtrack && vminvq_u32(vpos) != 0u) {
+                            int ridx = (y - band_y0) * 4;
+                            int32x4_t cql = vld1q_s32(cur_ql_buf + ridx);
+                            int32x4_t cqr = vld1q_s32(cur_qr_buf + ridx);
+                            int32x4_t nql = vcvtpq_s32_f32(vsubq_f32(vmulq_f32(vl, v4), vhalf));
+                            int32x4_t nqr = vcvtmq_s32_f32(vsubq_f32(vmulq_f32(vr, v4), vhalf));
+                            uint32x4_t keep = vandq_u32(vcleq_s32(nql, cql), vcgeq_s32(nqr, cqr));
+                            if (vminvq_u32(keep) != 0u) continue;
+                            int32x4_t uql = vmaxq_s32(cql, nql);
+                            int32x4_t uqr = vminq_s32(cqr, nqr);
+                            vst1q_s32(cur_ql_buf + ridx, uql);
+                            vst1q_s32(cur_qr_buf + ridx, uqr);
+                            /* Fast incremental subpixel retirement when the clip only trims a few
+                             * quarter-pixels on this row (the common case for dense nested clips). */
+                            int32_t dql_max = vmaxvq_s32(vsubq_s32(uql, cql));
+                            int32_t dqr_max = vmaxvq_s32(vsubq_s32(cqr, uqr));
+                            int32_t min_rem = vminvq_s32(vsubq_s32(uqr, uql));
+                            if (dql_max <= 8 && dqr_max <= 8 && min_rem >= 0 && local_aa.have_color) {
+                                int32_t oql_a[4], oqr_a[4], uql_a[4], uqr_a[4];
+                                vst1q_s32(oql_a, cql); vst1q_s32(oqr_a, cqr);
+                                vst1q_s32(uql_a, uql); vst1q_s32(uqr_a, uqr);
+                                size_t base = (size_t)y * (size_t)w;
+                                uint16_t * restrict row = local_aa.bits + base;
+                                float * restrict sum = local_aa.sum + base * 3u;
+                                const float cr = local_aa.color[0], cg = local_aa.color[1], cb = local_aa.color[2];
+                                for (int s = 0; s < 4; s++) {
+                                    int sh = s << 2;
+                                    for (int q = oql_a[s]; q < uql_a[s]; q++) {
+                                        int px = q >> 2;
+                                        if (px >= oldlo && px < oldhi) {
+                                            uint16_t bit = (uint16_t)(1u << (sh | (q & 3)));
+                                            if (row[px] & bit) {
+                                                row[px] &= (uint16_t)~bit;
+                                                float *ds = sum + (size_t)px * 3u;
+                                                ds[0] += cr; ds[1] += cg; ds[2] += cb;
+                                            }
+                                        }
+                                    }
+                                    for (int q = uqr_a[s] + 1; q <= oqr_a[s]; q++) {
+                                        int px = q >> 2;
+                                        if (px >= oldlo && px < oldhi) {
+                                            uint16_t bit = (uint16_t)(1u << (sh | (q & 3)));
+                                            if (row[px] & bit) {
+                                                row[px] &= (uint16_t)~bit;
+                                                float *ds = sum + (size_t)px * 3u;
+                                                ds[0] += cr; ds[1] += cg; ds[2] += cb;
+                                            }
+                                        }
+                                    }
+                                }
+                                int nlo = oldlo, nhi = oldhi;
+                                while (nlo < nhi && row[nlo] == 0) nlo++;
+                                while (nhi > nlo && row[nhi - 1] == 0) nhi--;
+                                local_aa.lo[y] = nlo;
+                                local_aa.hi[y] = nhi;
+                                bp_clip_row oldr = rows[y];
+                                if (oldr.lo < oldr.hi) {
+                                    /* Center-sample y + 0.5 for binary rows[y] */
+                                    int mid_l = (uql_a[1] + uql_a[2]) >> 1;
+                                    int mid_r = (uqr_a[1] + uqr_a[2]) >> 1;
+                                    int rlo = (mid_l + 2) >> 2;
+                                    int rhi = (mid_r + 2) >> 2;
+                                    if (rlo < oldr.lo) rlo = oldr.lo;
+                                    if (rhi > oldr.hi) rhi = oldr.hi;
+                                    if (rlo > rhi) rhi = rlo;
+                                    if (rlo != oldr.lo || rhi != oldr.hi) {
+                                        stage_binary_row(rows, dirty, &ndirty, y, rlo, rhi);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        float lf[4], rf[4];
+                        uint32_t pm[4];
+                        vst1q_f32(lf, vl);
+                        vst1q_f32(rf, vr);
+                        vst1q_u32(pm, vpos);
+                        for (int s = 0; s < 4; s++) {
+                            if (pm[s]) { l[s] = (double)lf[s]; r[s] = (double)rf[s]; }
+                            else { l[s] = 1.0; r[s] = 0.0; }
+                        }
+#else
+                        for (int s = 0; s < 4; s++) {
+                            float dy = ((float)y + 0.125f + 0.25f * (float)s - cy) * inv_ry;
+                            float q = 1.0f - dy * dy;
+                            if (q > 0.0f) {
+                                float dx = rx * sqrtf(q);
+                                l[s] = (double)(cx - dx);
+                                r[s] = (double)(cx + dx);
+                            } else {
+                                l[s] = 1.0;
+                                r[s] = 0.0;
+                            }
+                        }
+#endif
+                        if (!aa_process_row_lr(&local_aa, surf, w, y, oldlo, oldhi, l, r)) {
+                            jb->ok = false;
+                            return NULL;
+                        }
+                        bp_clip_row oldr = rows[y];
+                        if (oldr.lo < oldr.hi) {
+                            double lmaxd = l[0] > l[3] ? l[0] : l[3];
+                            double rmind = r[0] < r[3] ? r[0] : r[3];
+                            if (!(lmaxd <= (double)oldr.lo + 0.125 && rmind >= (double)oldr.hi - 0.125)) {
+                                int nlo = oldr.lo, nhi = oldr.hi;
+                                if (clip_row_from_aa_spans(oldr.lo, oldr.hi, l, r, &nlo, &nhi) &&
+                                    (nlo != oldr.lo || nhi != oldr.hi)) {
+                                    stage_binary_row(rows, dirty, &ndirty, y, nlo, nhi);
+                                }
+                            }
+                        }
+                    }
+                    yy += blk;
+                }
+            } else if (scan0 < scan1) {
                 const bp_edge *edges = b->edges;
                 int ne = b->ne;
                 int active[16], n = 0, ei = 0;
