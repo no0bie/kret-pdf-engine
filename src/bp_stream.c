@@ -1074,14 +1074,31 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                 {
                     uint32_t a32 = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16);
                     uint8x8_t av = vreinterpret_u8_u32(vdup_n_u32(a32));
-                    for (; i + 4 <= row_bytes; i += 3) {
-                        uint32_t b32, s32;
-                        memcpy(&b32, prev + i, 4);
-                        memcpy(&s32, src + i, 4);
-                        av = vadd_u8(vreinterpret_u8_u32(vdup_n_u32(s32)),
-                                     vhadd_u8(av, vreinterpret_u8_u32(vdup_n_u32(b32))));
-                        uint32_t out32 = vget_lane_u32(vreinterpret_u32_u8(av), 0);
-                        memcpy(dst + i, &out32, 4);
+                    const uint32x2_t z32 = vdup_n_u32(0);
+                    acc[0] = (uint16_t)(acc[0] + dst[0]);
+                    acc[1] = (uint16_t)(acc[1] + dst[1]);
+                    acc[2] = (uint16_t)(acc[2] + dst[2]);
+                    while (i + 4 <= row_bytes) {
+                        size_t strip_start = i;
+                        size_t strip_lim = strip_start + 3072u;
+                        if (strip_lim > row_bytes - 3u) strip_lim = row_bytes - 3u;
+                        for (; i + 4 <= strip_lim + 3u; i += 3) {
+                            uint8x8_t bv = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(prev + i), z32, 0));
+                            uint8x8_t sv = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(src + i), z32, 0));
+                            av = vadd_u8(sv, vhadd_u8(av, bv));
+                            vst1_lane_u32((uint32_t *)(dst + i), vreinterpret_u32_u8(av), 0);
+                        }
+                        size_t j = strip_start;
+                        for (; j + 16 <= i; j += 16) {
+                            uint8x16_t v = vld1q_u8(dst + j);
+                            vst1q_u16(acc + j,      vaddw_u8(vld1q_u16(acc + j),      vget_low_u8(v)));
+                            vst1q_u16(acc + j + 8u, vaddw_u8(vld1q_u16(acc + j + 8u), vget_high_u8(v)));
+                        }
+                        for (; j < i; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
+                    }
+                    for (; i < row_bytes; i++) {
+                        uint8_t v = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
+                        dst[i] = v; acc[i] = (uint16_t)(acc[i] + v);
                     }
                 }
 #else
@@ -1091,19 +1108,11 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                     b = (src[i + 2] + ((b + prev[i + 2]) >> 1)) & 0xFFu;
                     dst[i] = (uint8_t)r; dst[i + 1] = (uint8_t)g; dst[i + 2] = (uint8_t)b;
                 }
-#endif
                 for (; i < row_bytes; i++) {
                     dst[i] = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
                 }
-                size_t j = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
-                for (; j + 16 <= row_bytes; j += 16) {
-                    uint8x16_t v = vld1q_u8(dst + j);
-                    vst1q_u16(acc + j,      vaddw_u8(vld1q_u16(acc + j),      vget_low_u8(v)));
-                    vst1q_u16(acc + j + 8u, vaddw_u8(vld1q_u16(acc + j + 8u), vget_high_u8(v)));
-                }
+                for (size_t j = 0; j < row_bytes; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
 #endif
-                for (; j < row_bytes; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
             } else {
                 bp_unfilter_png_row_disjoint(ftype, src, prev, dst, row_bytes, bpp);
                 for (size_t i = 0; i < row_bytes; i++) acc[i] = (uint16_t)(acc[i] + dst[i]);
@@ -1124,30 +1133,47 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                     int16x4_t av = vld1_s16(a_init);
                     int16x4_t cv = vld1_s16(c_init);
                     const int16x4_t mask255 = vdup_n_s16(255);
-                    for (; i + 4 <= row_bytes; i += 3) {
-                        uint32_t b32, s32;
-                        memcpy(&b32, prev + i, 4);
-                        memcpy(&s32, src + i, 4);
-                        int16x4_t bv = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(b32)))));
-                        int16x4_t sv = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(s32)))));
-                        int16x4_t e = vsub_s16(cv, bv);
-                        int16x4_t l = vadd_s16(cv, vadd_s16(e, e));
-                        int16x4_t ge = vreinterpret_s16_u16(vcge_s16(bv, cv));
-                        int16x4_t mid = vshr_n_s16(vadd_s16(vadd_s16(vadd_s16(cv, cv), e), ge), 1);
-                        int16x4_t d_lo = vmin_s16(bv, l);
-                        int16x4_t d_hi = vmax_s16(bv, l);
-                        int16x4_t lo = vmin_s16(bv, cv);
-                        int16x4_t hi = vmax_s16(bv, cv);
-                        int16x4_t cand_lo = vadd_s16(lo, sv);
-                        int16x4_t cand_hi = vadd_s16(hi, sv);
-                        uint16x4_t in_r = vand_u16(vcgt_s16(av, d_lo), vclt_s16(av, d_hi));
-                        uint16x4_t pick_lo = vcle_s16(av, mid);
-                        int16x4_t bc_s = vbsl_s16(pick_lo, cand_lo, cand_hi);
-                        int16x4_t a_s = vadd_s16(av, sv);
-                        av = vand_s16(vbsl_s16(in_r, bc_s, a_s), mask255);
-                        cv = bv;
-                        uint32_t out32 = vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(av, av)))), 0);
-                        memcpy(dst + i, &out32, 4);
+                    const uint32x2_t z32 = vdup_n_u32(0);
+                    acc[0] = (uint16_t)(acc[0] + dst[0]);
+                    acc[1] = (uint16_t)(acc[1] + dst[1]);
+                    acc[2] = (uint16_t)(acc[2] + dst[2]);
+                    while (i + 4 <= row_bytes) {
+                        size_t strip_start = i;
+                        size_t strip_lim = strip_start + 3072u;
+                        if (strip_lim > row_bytes - 3u) strip_lim = row_bytes - 3u;
+                        for (; i + 4 <= strip_lim + 3u; i += 3) {
+                            int16x4_t bv = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(prev + i), z32, 0)))));
+                            int16x4_t sv = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(src + i), z32, 0)))));
+                            int16x4_t e = vsub_s16(cv, bv);
+                            int16x4_t l = vadd_s16(cv, vadd_s16(e, e));
+                            int16x4_t ge = vreinterpret_s16_u16(vcge_s16(bv, cv));
+                            int16x4_t mid = vshr_n_s16(vadd_s16(vadd_s16(vadd_s16(cv, cv), e), ge), 1);
+                            int16x4_t d_lo = vmin_s16(bv, l);
+                            int16x4_t d_hi = vmax_s16(bv, l);
+                            int16x4_t lo = vmin_s16(bv, cv);
+                            int16x4_t hi = vmax_s16(bv, cv);
+                            int16x4_t cand_lo = vadd_s16(lo, sv);
+                            int16x4_t cand_hi = vadd_s16(hi, sv);
+                            uint16x4_t in_r = vand_u16(vcgt_s16(av, d_lo), vclt_s16(av, d_hi));
+                            uint16x4_t pick_lo = vcle_s16(av, mid);
+                            int16x4_t bc_s = vbsl_s16(pick_lo, cand_lo, cand_hi);
+                            int16x4_t a_s = vadd_s16(av, sv);
+                            av = vand_s16(vbsl_s16(in_r, bc_s, a_s), mask255);
+                            cv = bv;
+                            vst1_lane_u32((uint32_t *)(dst + i),
+                                          vreinterpret_u32_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(av, av)))), 0);
+                        }
+                        size_t j = strip_start;
+                        for (; j + 16 <= i; j += 16) {
+                            uint8x16_t v = vld1q_u8(dst + j);
+                            vst1q_u16(acc + j,      vaddw_u8(vld1q_u16(acc + j),      vget_low_u8(v)));
+                            vst1q_u16(acc + j + 8u, vaddw_u8(vld1q_u16(acc + j + 8u), vget_high_u8(v)));
+                        }
+                        for (; j < i; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
+                    }
+                    for (; i < row_bytes; i++) {
+                        uint8_t v = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
+                        dst[i] = v; acc[i] = (uint16_t)(acc[i] + v);
                     }
                 }
 #else
@@ -1171,19 +1197,11 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                     ab = (sb + prb) & 0xFF; cb = bb;
                     dst[i] = (uint8_t)ar; dst[i + 1] = (uint8_t)ag; dst[i + 2] = (uint8_t)ab;
                 }
-#endif
                 for (; i < row_bytes; i++) {
                     dst[i] = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
                 }
-                size_t j = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
-                for (; j + 16 <= row_bytes; j += 16) {
-                    uint8x16_t v = vld1q_u8(dst + j);
-                    vst1q_u16(acc + j,      vaddw_u8(vld1q_u16(acc + j),      vget_low_u8(v)));
-                    vst1q_u16(acc + j + 8u, vaddw_u8(vld1q_u16(acc + j + 8u), vget_high_u8(v)));
-                }
+                for (size_t j = 0; j < row_bytes; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
 #endif
-                for (; j < row_bytes; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
             } else {
                 bp_unfilter_png_row_disjoint(ftype, src, prev, dst, row_bytes, bpp);
                 for (size_t i = 0; i < row_bytes; i++) acc[i] = (uint16_t)(acc[i] + dst[i]);
@@ -4356,16 +4374,10 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         }
     }
 
-    /* On hosts with >= 2 GiB RAM where the PDF is already mmap'd, pass the
-     * zero-copy mmap slice directly so bp_par_flate_run can use its
-     * barrier-free continuous zone ring without pread copies. Keep pread on
-     * memory-budgeted containers (< 2 GiB) so mapped pages never inflate RSS. */
-    bool tight_mem = (doc->mem_budget_bytes > 0 &&
-                      doc->mem_budget_bytes < (size_t)2u * 1024u * 1024u * 1024u);
-    bool use_pread = (doc->owns_mmap && doc->fd >= 0 &&
-                      (tight_mem || !doc->data ||
-                       (axis_aligned && ctx.stop_out_bytes > 0 &&
-                        ctx.stop_out_bytes < (ctx.total_img_bytes / 10u) * 9u)));
+    /* Always prefer pread when fd is available: pf_ring_run streams through
+     * reusable per-slot buffers (~110 MiB RSS instead of faulting a multi-GB
+     * mmap across 8 threads on Darwin/Linux VM locks). */
+    bool use_pread = (doc->owns_mmap && doc->fd >= 0);
 #ifdef POSIX_FADV_SEQUENTIAL
     if (use_pread && src_len > 1024u * 1024u) {
         (void)posix_fadvise(doc->fd, (off_t)off, (off_t)src_len, POSIX_FADV_SEQUENTIAL);

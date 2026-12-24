@@ -1535,11 +1535,19 @@ static PF_NOINLINE int pf_u8_fast_block_2x(
                     p0 = (uint16_t)(e0 >> 8); p1 = (uint16_t)(e1 >> 8);
                     bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
                     bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
-                    bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
-                    bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
                     e0 = ltab0[bb0 & PF_LIT_MASK];
                     e1 = ltab1[bb1 & PF_LIT_MASK];
-                    continue;
+                    if (((int32_t)e0 < 0) & ((int32_t)e1 < 0)) {
+                        l0 = (uint8_t)e0; l1 = (uint8_t)e1;
+                        p0 = (uint16_t)(e0 >> 8); p1 = (uint16_t)(e1 >> 8);
+                        bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
+                        bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
+                        bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+                        bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+                        e0 = ltab0[bb0 & PF_LIT_MASK];
+                        e1 = ltab1[bb1 & PF_LIT_MASK];
+                        continue;
+                    }
                 }
             }
             bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
@@ -3520,12 +3528,19 @@ typedef struct pf_ring_slot {
     pf_chunk_state c;
     int            zone_idx;
     _Atomic int    state;
+    uint8_t       *in_buf;
+    size_t         in_cap;
+    size_t         in_len;
+    size_t         in_base_byte;
 } pf_ring_slot;
 
 typedef struct pf_ring_ctx {
     const uint8_t        *src;
     size_t                src_len;
     size_t                bit_limit;
+    bool                  use_pread;
+    int                   fd;
+    size_t                file_off;
     int                   nthreads;
     int                   n_zones;
     size_t                z_stride;
@@ -3542,6 +3557,7 @@ typedef struct pf_ring_ctx {
     pf_ring_slot          slots[PF_RING_SLOTS];
     uint8_t              *worker_rmap[PF_MAX_THREADS];
     uint8_t              *worker_slice[PF_MAX_THREADS];
+    uint8_t              *worker_scan[PF_MAX_THREADS];
 
     _Atomic int           next_scan;
     _Atomic int           next_dec;
@@ -3738,7 +3754,27 @@ static bool pf_ring_try_consume(pf_ring_ctx *R, int t) {
     }
 }
 
-static bool pf_ring_try_scan(pf_ring_ctx *R, pf_huff_pair *tmp_huff) {
+static bool pf_ring_slot_load(pf_ring_ctx *R, pf_ring_slot *sl, size_t start_bit, size_t end_bit) {
+    size_t b0 = start_bit >> 3;
+    size_t b1 = ((end_bit + 7u) >> 3) + 65536u;
+    if (b1 > R->src_len) b1 = R->src_len;
+    size_t want = (b1 > b0) ? (b1 - b0) : 0u;
+    if (want == 0) { sl->in_base_byte = b0; sl->in_len = 0; return true; }
+    if (sl->in_cap < want) {
+        size_t ncap = want + 65536u;
+        uint8_t *nb = (uint8_t *)realloc(sl->in_buf, ncap);
+        if (!nb) return false;
+        sl->in_buf = nb;
+        sl->in_cap = ncap;
+    }
+    ssize_t got = pf_pread_exact(R->fd, sl->in_buf, want, R->file_off + b0);
+    if (got <= 0) return false;
+    sl->in_base_byte = b0;
+    sl->in_len = (size_t)got;
+    return true;
+}
+
+static bool pf_ring_try_scan(pf_ring_ctx *R, int t, pf_huff_pair *tmp_huff) {
     for (;;) {
         int z = atomic_load_explicit(&R->next_scan, memory_order_relaxed);
         if (z >= R->n_zones) return false;
@@ -3752,7 +3788,25 @@ static bool pf_ring_try_scan(pf_ring_ctx *R, pf_huff_pair *tmp_huff) {
             size_t max_b = (z + 1 < R->n_zones) ? R->z_target_bit[z + 1] : R->bit_limit;
             if (b_end > max_b) b_end = max_b;
             size_t cbit = 0;
-            bool ok = pf_find_deflate_block(R->src, R->src_len, b_start, b_end, &cbit, tmp_huff);
+            bool ok = false;
+            if (R->use_pread) {
+                size_t sb0 = b_start >> 3;
+                size_t sb1 = ((b_end + 7u) >> 3) + 4096u;
+                if (sb1 > R->src_len) sb1 = R->src_len;
+                size_t swant = (sb1 > sb0) ? (sb1 - sb0) : 0u;
+                size_t scap = (PF_SEARCH_BITS >> 3) + 8192u;
+                if (swant > scap) swant = scap;
+                ssize_t got = (swant > 0) ? pf_pread_exact(R->fd, R->worker_scan[t], swant, R->file_off + sb0) : 0;
+                if (got > 0) {
+                    size_t lstart = b_start - sb0 * 8u;
+                    size_t lend = b_end - sb0 * 8u;
+                    if (lend > (size_t)got * 8u) lend = (size_t)got * 8u;
+                    ok = pf_find_deflate_block(R->worker_scan[t], (size_t)got, lstart, lend, &cbit, tmp_huff);
+                    if (ok) cbit += sb0 * 8u;
+                }
+            } else {
+                ok = pf_find_deflate_block(R->src, R->src_len, b_start, b_end, &cbit, tmp_huff);
+            }
             R->z_cand_bit[z] = ok ? cbit : 0u;
             R->z_cand_found[z] = ok ? 1u : 0u;
             atomic_store_explicit(&R->z_scan_state[z], 1, memory_order_release);
@@ -3765,6 +3819,10 @@ typedef struct pf_ring_lane {
     pf_ring_slot       *sl;
     pf_chunk_state     *c;
     const pf_huff_pair *hp;
+    const uint8_t      *in_buf;
+    size_t              in_len;
+    const uint8_t      *in_safe;
+    size_t              bit_base;
     size_t              pos;
     size_t              out_pos;
     size_t              blk_pos;
@@ -3788,23 +3846,26 @@ static void pf_ring_lane_finish_single(pf_ring_ctx *R, pf_ring_lane *L) {
     if (!L->active) return;
     size_t start_bit = L->in_block ? L->blk_pos : L->pos;
     size_t start_out = L->in_block ? L->blk_out : L->out_pos;
-    L->c->err = pf_fast_u8_decode_from(L->c, R->src, R->src_len,
+    int fd = R->use_pread ? R->fd : -1;
+    size_t fbase = R->use_pread ? (R->file_off + L->sl->in_base_byte) : 0u;
+    size_t fend  = R->use_pread ? (R->file_off + R->src_len) : 0u;
+    L->c->err = pf_fast_u8_decode_from(L->c, L->in_buf, L->in_len,
                                        start_bit, start_out,
                                        L->c->dict_tmp, PF_WIN_SIZE,
                                        L->stops, L->stop_idx, L->n_stops,
                                        L->is_last, L->target_bit,
-                                       -1, 0, 0, NULL, NULL, 0);
+                                       fd, fbase, fend, NULL, NULL, 0);
+    if (L->c->err == 0 && L->bit_base > 0) L->c->end_bit += L->bit_base;
     L->active = false;
     L->in_block = false;
     atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
 }
 
 static bool pf_ring_lane_open_block(pf_ring_ctx *R, pf_ring_lane *L) {
-    const uint8_t *buf = R->src;
-    size_t buf_len = R->src_len;
-    size_t bit_limit = R->bit_limit;
-    const uint8_t *in_end = buf + buf_len;
-    const uint8_t *in_safe_end = (buf_len >= 16u) ? (in_end - 16u) : buf;
+    const uint8_t *buf = L->in_buf;
+    size_t buf_len = L->in_len;
+    size_t bit_limit = buf_len * 8u;
+    const uint8_t *in_safe_end = L->in_safe;
 
     L->blk_pos = L->pos;
     L->blk_out = L->out_pos;
@@ -3841,12 +3902,13 @@ static bool pf_ring_lane_open_block(pf_ring_ctx *R, pf_ring_lane *L) {
 }
 
 static void pf_ring_lane_close_block(pf_ring_ctx *R, pf_ring_lane *L) {
+    (void)R;
     pf_chunk_state *c = L->c;
     L->out_pos = (size_t)(L->out_p - c->out_buf);
-    L->pos = (size_t)(L->in_p - R->src) * 8u - (size_t)L->cnt;
+    L->pos = (size_t)(L->in_p - L->in_buf) * 8u - (size_t)L->cnt;
     L->in_block = false;
     if (L->bfinal) {
-        c->hit_stream_end = true; c->end_bit = L->pos; c->used_zng = true;
+        c->hit_stream_end = true; c->end_bit = L->pos + L->bit_base; c->used_zng = true;
         c->out_len = L->out_pos; c->err = 0; L->active = false;
         atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
         return;
@@ -3857,7 +3919,7 @@ static void pf_ring_lane_close_block(pf_ring_ctx *R, pf_ring_lane *L) {
         }
         if ((L->stop_idx < L->n_stops && L->pos == L->stops[L->stop_idx]) ||
             (L->stop_idx >= L->n_stops && L->pos >= L->target_bit)) {
-            c->end_bit = L->pos; c->used_zng = true; c->out_len = L->out_pos; c->err = 0; L->active = false;
+            c->end_bit = L->pos + L->bit_base; c->used_zng = true; c->out_len = L->out_pos; c->err = 0; L->active = false;
             atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
             return;
         }
@@ -3923,21 +3985,49 @@ static bool pf_ring_try_acquire_lane(pf_ring_ctx *R, pf_ring_lane *L) {
             if (!any_stop && (last_scanned_k >= R->n_zones - 1)) is_last = true;
         }
         size_t tbit = (last_scanned_k + 1 < R->n_zones) ? R->z_target_bit[last_scanned_k + 1] : R->bit_limit;
+        const uint8_t *in_buf = R->src;
+        size_t in_len = R->src_len;
+        size_t bit_base = 0;
+        int fd = -1;
+        size_t fbase = 0, fend = 0;
+        if (R->use_pread) {
+            size_t end_hint = (ns > 1 && stops[1] > c->cand_bit) ? stops[1] : tbit;
+            if (is_last || end_hint < c->cand_bit) end_hint = R->bit_limit;
+            if (!pf_ring_slot_load(R, sl, c->cand_bit, end_hint)) {
+                c->err = -1;
+                atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+                pf_ring_try_chain(R);
+                continue;
+            }
+            in_buf = sl->in_buf;
+            in_len = sl->in_len;
+            bit_base = sl->in_base_byte * 8u;
+            fd = R->fd;
+            fbase = R->file_off + sl->in_base_byte;
+            fend = R->file_off + R->src_len;
+        }
+        size_t lcand = c->cand_bit - bit_base;
+        size_t ltbit = (tbit >= bit_base) ? (tbit - bit_base) : 0u;
+        size_t lstops[8] = {0};
+        for (int j = 1; j < ns; j++) {
+            lstops[j] = (stops[j] > bit_base) ? (stops[j] - bit_base) : 0u;
+        }
 
         if (z == 0) {
-            c->err = pf_fast_u8_decode_from(c, R->src, R->src_len,
-                                            c->cand_bit, 0, NULL, 0,
-                                            stops, 1, ns, is_last, tbit,
-                                            -1, 0, 0, NULL, NULL, 0);
+            c->err = pf_fast_u8_decode_from(c, in_buf, in_len,
+                                            lcand, 0, NULL, 0,
+                                            lstops, 1, ns, is_last, ltbit,
+                                            fd, fbase, fend, NULL, NULL, 0);
+            if (c->err == 0 && bit_base > 0) c->end_bit += bit_base;
             atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
             pf_ring_try_chain(R);
             continue;
         }
 
         pf_u8_handoff ho;
-        int rc = pf_spec_and_zng_decode(c, R->src, R->src_len, c->cand_bit,
-                                        stops, ns, is_last, tbit,
-                                        -1, 0, 0, &ho);
+        int rc = pf_spec_and_zng_decode(c, in_buf, in_len, lcand,
+                                        lstops, ns, is_last, ltbit,
+                                        fd, fbase, fend, &ho);
         if (rc == 2) {
             if (pf_ensure_out_cap(c, ho.out_pos + 256u * 1024u) != 0) {
                 c->err = -1;
@@ -3946,14 +4036,18 @@ static bool pf_ring_try_acquire_lane(pf_ring_ctx *R, pf_ring_lane *L) {
                 continue;
             }
             L->sl = sl; L->c = c;
+            L->in_buf = in_buf; L->in_len = in_len;
+            L->in_safe = (in_len >= 16u) ? (in_buf + in_len - 16u) : in_buf;
+            L->bit_base = bit_base;
             L->pos = ho.pos; L->out_pos = ho.out_pos;
-            memcpy(L->stops, stops, sizeof(stops));
+            memcpy(L->stops, lstops, sizeof(lstops));
             L->n_stops = ns; L->stop_idx = ho.stop_idx;
-            L->target_bit = tbit; L->is_last = ho.is_last;
+            L->target_bit = ltbit; L->is_last = ho.is_last;
             L->in_block = false; L->active = true;
             return true;
         }
         c->err = rc;
+        if (c->err == 0 && bit_base > 0) c->end_bit += bit_base;
         atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
         pf_ring_try_chain(R);
     }
@@ -3968,7 +4062,6 @@ static void *pf_ring_worker_main(void *arg) {
     pf_ring_worker_arg wa = *(pf_ring_worker_arg *)arg;
     pf_ring_ctx *R = wa.R;
     int t = wa.t;
-    const uint8_t *in_safe_end = (R->src_len >= 16u) ? (R->src + R->src_len - 16u) : R->src;
     pf_huff_pair tmp_huff;
     pf_ring_lane L[2];
     memset(L, 0, sizeof(L));
@@ -3985,14 +4078,14 @@ static void *pf_ring_worker_main(void *arg) {
 
         /* 2. Keep scanning ahead of decoding. */
         if (!L[0].active && !L[1].active) {
-            if (pf_ring_try_scan(R, &tmp_huff)) continue;
+            if (pf_ring_try_scan(R, t, &tmp_huff)) continue;
         }
 
         /* 3. Acquire up to 2 lanes for 2-lane interleaved DEFLATE decode. */
         if (!L[0].active) pf_ring_try_acquire_lane(R, &L[0]);
         if (!L[1].active) {
             if (!pf_ring_try_acquire_lane(R, &L[1])) {
-                if (pf_ring_try_scan(R, &tmp_huff)) pf_ring_try_acquire_lane(R, &L[1]);
+                if (pf_ring_try_scan(R, t, &tmp_huff)) pf_ring_try_acquire_lane(R, &L[1]);
             }
         }
 
@@ -4005,8 +4098,8 @@ static void *pf_ring_worker_main(void *arg) {
                     if (!pf_ring_lane_open_block(R, &L[1])) break;
                 }
                 int rc = pf_u8_fast_block_2x(
-                    L[0].hp, &L[0].in_p, in_safe_end, &L[0].out_p, L[0].out_safe, &L[0].bb, &L[0].cnt,
-                    L[1].hp, &L[1].in_p, in_safe_end, &L[1].out_p, L[1].out_safe, &L[1].bb, &L[1].cnt);
+                    L[0].hp, &L[0].in_p, L[0].in_safe, &L[0].out_p, L[0].out_safe, &L[0].bb, &L[0].cnt,
+                    L[1].hp, &L[1].in_p, L[1].in_safe, &L[1].out_p, L[1].out_safe, &L[1].bb, &L[1].cnt);
                 L[0].out_pos = (size_t)(L[0].out_p - L[0].c->out_buf);
                 L[1].out_pos = (size_t)(L[1].out_p - L[1].c->out_buf);
                 if (rc == 1) {
@@ -4038,7 +4131,7 @@ static void *pf_ring_worker_main(void *arg) {
                     break;
                 } else {
                     for (int i = 0; i < 2; i++) {
-                        if (L[i].in_p > in_safe_end) {
+                        if (L[i].in_p > L[i].in_safe) {
                             pf_ring_lane_finish_single(R, &L[i]);
                             pf_ring_try_chain(R);
                         } else if (L[i].out_p >= L[i].out_safe) {
@@ -4061,7 +4154,7 @@ static void *pf_ring_worker_main(void *arg) {
 
         /* Nothing to do right now: try consume/scan once more, else yield briefly. */
         if (pf_ring_try_consume(R, t)) continue;
-        if (pf_ring_try_scan(R, &tmp_huff)) continue;
+        if (pf_ring_try_scan(R, t, &tmp_huff)) continue;
         pf_ring_try_chain(R);
         if (atomic_load_explicit(&R->retire_z, memory_order_acquire) >= R->n_zones) break;
 #ifdef _WIN32
@@ -4089,6 +4182,9 @@ static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *to
     R->src = opts->src;
     R->src_len = opts->src_len;
     R->bit_limit = opts->src_len * 8u;
+    R->use_pread = opts->use_pread && (opts->fd >= 0);
+    R->fd = opts->fd;
+    R->file_off = opts->file_off;
     R->nthreads = nthreads;
     R->n_zones = n_zones;
     R->z_stride = z_stride;
@@ -4131,6 +4227,15 @@ static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *to
         memset(rmap + 65536u, 0, 4u);
         R->worker_rmap[t] = rmap;
         if (R->stream_slice_cap > 0) R->worker_slice[t] = (uint8_t *)malloc(R->stream_slice_cap);
+        if (R->use_pread) {
+            R->worker_scan[t] = (uint8_t *)malloc((PF_SEARCH_BITS >> 3) + 8192u);
+            if (!R->worker_scan[t]) {
+                for (int j = 0; j <= t; j++) { free(R->worker_rmap[j]); free(R->worker_slice[j]); free(R->worker_scan[j]); }
+                free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+                free(R);
+                return -1;
+            }
+        }
     }
 
     pthread_mutex_init(&R->chain_mu, NULL);
@@ -4164,10 +4269,12 @@ cleanup:;
     for (int i = 0; i < PF_RING_SLOTS; i++) {
         free(R->slots[i].c.spec_raw);
         free(R->slots[i].c.out_raw);
+        free(R->slots[i].in_buf);
     }
     for (int t = 0; t < nthreads; t++) {
         free(R->worker_rmap[t]);
         free(R->worker_slice[t]);
+        free(R->worker_scan[t]);
     }
     free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
     free(R);
@@ -4207,9 +4314,9 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     pthread_once(&pf_fixed_once, pf_init_fixed_trees);
 
-    /* Barrier-free continuous zone ring for large in-memory/mmap'd streams
+    /* Barrier-free continuous zone ring for large streams (mmap or pread)
      * with unordered chunk consumers (e.g., giant streaming images). */
-    if (!opts->use_pread && opts->src && !opts->pass_chunk_idx &&
+    if ((opts->src || (opts->use_pread && opts->fd >= 0)) && !opts->pass_chunk_idx &&
         opts->work_steal && nthreads >= 4 && opts->src_len >= 16u * 1024u * 1024u) {
         int rrc = pf_ring_run(opts, nthreads, total_out_bytes);
         if (rrc == 0) return 0;

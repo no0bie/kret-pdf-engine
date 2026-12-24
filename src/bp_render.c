@@ -9007,8 +9007,8 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                         bool all_aa = true;
                                         for (int k = 0; k < nv; k++) {
                                             double px = v[k * 2], py = v[k * 2 + 1];
-                                            int kp = (k + nv - 1) % nv;
-                                            int kn = (k + 1) % nv;
+                                            int kp = (k == 0) ? (nv - 1) : (k - 1);
+                                            int kn = (k + 1 == nv) ? 0 : (k + 1);
                                             double ax = v[kp * 2], ay = v[kp * 2 + 1];
                                             double bx = v[kn * 2], by = v[kn * 2 + 1];
                                             bool on_h = fabs(ay - py) < 1e-9 && fabs(by - py) < 1e-9 &&
@@ -9360,6 +9360,79 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 if (op_code == BP_OP1('q') || op_code == BP_OP1('Q') || op_code == BP_OP2('D', 'o')) {
                     have_last_tf = false;
                     tf_repeat = false;
+                }
+                /* Inline fast-path for repeated BT /sameFont size Tf x y Td [(...)]TJ|(...)Tj ET
+                 * blocks (e.g. abismo's 160MB label stream): avoids 4 intermediate commands,
+                 * 4 stage flushes, and 12 tokenizer iterations per text block. */
+                if (op_code == BP_OP2('B', 'T') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS &&
+                    have_last_tf && last_tf_len > 0 && last_tf_len <= 32) {
+                    const uint8_t *tp = p;
+                    while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                    if (tp + 1 + last_tf_len < fast_end && tp[0] == '/' &&
+                        memcmp(tp + 1, data + last_tf_off, last_tf_len) == 0 &&
+                        (bp_cc[tp[1 + last_tf_len]] & BP_CC_STOP)) {
+                        tp += 1 + last_tf_len;
+                        double fs_v = 0.0, tx_v = 0.0, ty_v = 0.0;
+                        if (bp_pbin_fast_dec(&tp, fast_end, &fs_v)) {
+                            while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                            if (tp + 2 < fast_end && tp[0] == 'T' && tp[1] == 'f' && (bp_cc[tp[2]] & BP_CC_STOP)) {
+                                tp += 2;
+                                if (bp_pbin_fast_dec(&tp, fast_end, &tx_v) &&
+                                    bp_pbin_fast_dec(&tp, fast_end, &ty_v)) {
+                                    while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                                    if (tp + 2 < fast_end && tp[0] == 'T' && tp[1] == 'd' && (bp_cc[tp[2]] & BP_CC_STOP)) {
+                                        tp += 2;
+                                        while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                                        const uint8_t *so = tp;
+                                        bool ok_str = false;
+                                        if (tp < fast_end && *tp == '[') {
+                                            tp++;
+                                            int pd = 0;
+                                            while (tp < fast_end) {
+                                                uint8_t ch = *tp++;
+                                                if (pd == 0) {
+                                                    if (ch == ']') { ok_str = true; break; }
+                                                    if (ch == '(') pd = 1;
+                                                    else if (ch == '[') { ok_str = false; break; }
+                                                } else {
+                                                    if (ch == '\\') { if (tp < fast_end) tp++; }
+                                                    else if (ch == '(') pd++;
+                                                    else if (ch == ')') pd--;
+                                                }
+                                            }
+                                            if (ok_str) {
+                                                const uint8_t *se = tp;
+                                                while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                                                if (tp + 2 < fast_end && tp[0] == 'T' && tp[1] == 'J' && (bp_cc[tp[2]] & BP_CC_STOP)) {
+                                                    tp += 2;
+                                                    while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                                                    if (tp + 2 < fast_end && tp[0] == 'E' && tp[1] == 'T' && (bp_cc[tp[2]] & BP_CC_STOP)) {
+                                                        size_t slen = (size_t)(se - so);
+                                                        if (slen <= 65535u && bp_pbin_ensure_num(s, 3)) {
+                                                            uint32_t aoff_tb = (uint32_t)s->nums_len;
+                                                            s->nums[s->nums_len++] = fs_v;
+                                                            s->nums[s->nums_len++] = tx_v;
+                                                            s->nums[s->nums_len++] = ty_v;
+                                                            bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
+                                                            cmd->op_code = BP_OP2('T', 'd');
+                                                            cmd->arg_off = aoff_tb;
+                                                            cmd->str_off = (uint32_t)(so - data);
+                                                            cmd->str_len = (uint16_t)slen;
+                                                            cmd->n_args = 3;
+                                                            cmd->kind = BP_PBIN_TEXT_BLOCK;
+                                                            needs_raw = true;
+                                                            p = tp + 2;
+                                                            goto cmd_emitted;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 /* Coalesce BT + same-font Tf + (Tm|Td) + (Tj|TJ) + ET -> BP_PBIN_TEXT_BLOCK */
                 if (op_code == BP_OP2('E', 'T') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS &&
