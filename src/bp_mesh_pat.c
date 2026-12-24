@@ -2385,6 +2385,10 @@ typedef struct bp_sh5_pool {
     int bin_cy0;
     int bin_cy1;
     int bin_band_h;
+    uint64_t *global_occ;
+    int occ_stride;
+    int occ_y0;
+    int occ_y1;
     bp_sh5_bin bins[64][BP_SH5_MAX_BINS];
     bp_mesh_vert *row0[64];
     bp_mesh_vert *row1[64];
@@ -3769,13 +3773,18 @@ static BP_NOINLINE void bp_sh5_raster_bin_lazy_u8(const bp_sh5_pool * restrict p
     const float * restrict chunk_dy = ctx->chunk_dy;
     const int nw = pool->n_workers;
 
-    /* Per-band L1-resident occlusion bitmask (+1 sentinel word per row for branchless cross-word reads) */
-    const int occ_stride = ((w + 63) >> 6) + 1;
+    /* Per-band L1-resident occlusion bitmask (+1 sentinel word per row for branchless cross-word reads).
+     * When pool->global_occ is provided (back-to-front cross-chunk pass), reuse the persistent mask! */
+    const int occ_stride = pool->global_occ ? pool->occ_stride : (((w + 63) >> 6) + 1);
     const size_t occ_words = (size_t)bh * (size_t)occ_stride;
     uint64_t occ_stack[1024];
     uint64_t *occ_heap = NULL;
-    uint64_t *occ = occ_stack;
-    if (occ_words <= 1024u) {
+    uint64_t *occ = NULL;
+    if (pool->global_occ) {
+        occ = pool->global_occ + (size_t)by0 * (size_t)occ_stride;
+        if (bp_sh5_occ_band_full(occ, bh, occ_stride, w)) return;
+    } else if (occ_words <= 1024u) {
+        occ = occ_stack;
         memset(occ_stack, 0, occ_words * sizeof(uint64_t));
     } else {
         occ_heap = (uint64_t *)calloc(occ_words, sizeof(uint64_t));
@@ -4006,6 +4015,10 @@ static void bp_sh5_process_chunk(bp_sh5_pool *pool, bp_sh5_ctx *ctx,
     int cy1 = bp_fast_floorf((cy_max < (float)ctx->surf->h + 1.0f ? cy_max : (float)ctx->surf->h + 1.0f) - 0.4995f) + 1;
     if (cy0 < 0) cy0 = 0;
     if (cy1 > ctx->surf->h) cy1 = ctx->surf->h;
+    if (pool->global_occ) {
+        if (cy0 < pool->occ_y0) cy0 = pool->occ_y0;
+        if (cy1 > pool->occ_y1) cy1 = pool->occ_y1;
+    }
 
     if (cy0 < cy1) {
         pool->use_bins = false;
@@ -4090,6 +4103,10 @@ typedef struct bp_sh5_pf_ctx {
     size_t stage_got;
     uint8_t *prev_row;
     bool has_prev;
+    bool reverse_occ;
+    uint8_t *full_buf;
+    size_t full_len;
+    size_t full_cap;
     bp_sh5_pf_slot slots[64];
 } bp_sh5_pf_ctx;
 
@@ -4134,6 +4151,53 @@ static void bp_sh5_pf_flush_stage(bp_sh5_pf_ctx *pc) {
 static int bp_sh5_pf_on_wave(uint64_t total_out_so_far, void *vctx) {
     (void)total_out_so_far;
     bp_sh5_pf_ctx *pc = (bp_sh5_pf_ctx *)vctx;
+    if (pc->reverse_occ) {
+        size_t wave_len = 0;
+        for (int t = 0; t < pc->n_slots; t++) {
+            if (pc->slots[t].active) wave_len += pc->slots[t].len;
+        }
+        if (pc->full_len + wave_len <= 256u * 1024u * 1024u) {
+            if (pc->full_len + wave_len > pc->full_cap) {
+                size_t ncap = pc->full_cap ? pc->full_cap * 2u : (16u * 1024u * 1024u);
+                while (ncap < pc->full_len + wave_len) ncap *= 2u;
+                if (ncap > 256u * 1024u * 1024u) ncap = 256u * 1024u * 1024u;
+                uint8_t *nb = (uint8_t *)realloc(pc->full_buf, ncap);
+                if (nb) { pc->full_buf = nb; pc->full_cap = ncap; }
+                else { pc->reverse_occ = false; }
+            }
+            if (pc->reverse_occ) {
+                for (int t = 0; t < pc->n_slots; t++) {
+                    if (!pc->slots[t].active) continue;
+                    pc->slots[t].active = false;
+                    if (pc->slots[t].len > 0) {
+                        memcpy(pc->full_buf + pc->full_len, pc->slots[t].data, pc->slots[t].len);
+                        pc->full_len += pc->slots[t].len;
+                    }
+                }
+                return 0;
+            }
+        } else {
+            pc->reverse_occ = false;
+        }
+        /* Fallback if buffer cap exceeded: flush accumulated full_buf forward */
+        if (pc->full_len > 0) {
+            const uint8_t *src = pc->full_buf;
+            size_t rem = pc->full_len;
+            while (rem > 0) {
+                size_t space = pc->chunk_bytes - pc->stage_got;
+                size_t take = rem < space ? rem : space;
+                memcpy(pc->stage_buf + pc->row_bytes + pc->stage_got, src, take);
+                pc->stage_got += take;
+                src += take;
+                rem -= take;
+                if (pc->stage_got == pc->chunk_bytes) bp_sh5_pf_flush_stage(pc);
+            }
+            free(pc->full_buf);
+            pc->full_buf = NULL;
+            pc->full_len = 0;
+            pc->full_cap = 0;
+        }
+    }
     for (int t = 0; t < pc->n_slots; t++) {
         if (!pc->slots[t].active) continue;
         pc->slots[t].active = false;
@@ -4384,10 +4448,21 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     pc.chunk_bytes = chunk_bytes;
                     pc.stage_buf = stage_buf; /* 1-slot stage buffer of size (chunk_rows + 1) * row_bytes */
                     pc.prev_row = prev_row;
+                    pc.reverse_occ = (ctx.lazy_rgb8 && ctx.out_rgba8 != NULL && !clip_mask &&
+                                      (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 512u * 1024u * 1024u) &&
+                                      resolved->u.stream.data_len <= 192u * 1024u * 1024u);
+                    if (pc.reverse_occ) {
+                        size_t est = resolved->u.stream.data_len + (resolved->u.stream.data_len >> 1);
+                        if (est < 16u * 1024u * 1024u) est = 16u * 1024u * 1024u;
+                        if (est > 256u * 1024u * 1024u) est = 256u * 1024u * 1024u;
+                        pc.full_buf = (uint8_t *)malloc(est);
+                        if (pc.full_buf) pc.full_cap = est;
+                        else pc.reverse_occ = false;
+                    }
 
                     bp_par_flate_opts pfo;
                     memset(&pfo, 0, sizeof(pfo));
-                    if (doc->owns_mmap && doc->fd >= 0) {
+                    if (!pc.reverse_occ && doc->owns_mmap && doc->fd >= 0) {
                         pfo.use_pread = true;
                         pfo.fd = doc->fd;
                         pfo.file_off = resolved->u.stream.data_off;
@@ -4405,8 +4480,64 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
 
                     uint64_t pf_tot = 0;
                     if (bp_par_flate_run(&pfo, &pf_tot) == 0) {
-                        if (pc.stage_got >= row_bytes) bp_sh5_pf_flush_stage(&pc);
-                        done_pf = true;
+                        if (pc.reverse_occ && pc.full_buf) {
+                            size_t total_rows = pc.full_len / row_bytes;
+                            if (total_rows >= 2) {
+                                int occ_stride = ((surf->w + 63) >> 6) + 1;
+                                uint64_t *gocc = (uint64_t *)calloc((size_t)surf->h * (size_t)occ_stride, sizeof(uint64_t));
+                                if (gocc) {
+                                    pool.global_occ = gocc;
+                                    pool.occ_stride = occ_stride;
+                                    pool.occ_y0 = 0;
+                                    pool.occ_y1 = surf->h;
+                                    size_t r_end = total_rows;
+                                    while (r_end >= 2 && pool.occ_y0 < pool.occ_y1) {
+                                        size_t span = (size_t)chunk_rows;
+                                        if (span < 2) span = 2;
+                                        size_t r_start = (r_end > span) ? (r_end - span) : 0;
+                                        bp_sh5_process_chunk(&pool, &ctx,
+                                                             pc.full_buf + r_start * row_bytes,
+                                                             (int)(r_end - r_start),
+                                                             n_bg_total, nt);
+                                        /* Shrink active unoccluded row range [occ_y0, occ_y1) */
+                                        while (pool.occ_y0 < pool.occ_y1 &&
+                                               bp_sh5_occ_band_full(gocc + (size_t)pool.occ_y0 * (size_t)occ_stride,
+                                                                    1, occ_stride, surf->w)) {
+                                            pool.occ_y0++;
+                                        }
+                                        while (pool.occ_y1 > pool.occ_y0 &&
+                                               bp_sh5_occ_band_full(gocc + (size_t)(pool.occ_y1 - 1) * (size_t)occ_stride,
+                                                                    1, occ_stride, surf->w)) {
+                                            pool.occ_y1--;
+                                        }
+                                        if (r_start == 0) break;
+                                        r_end = r_start + 1; /* share boundary row with previous chunk */
+                                    }
+                                    pool.global_occ = NULL;
+                                    free(gocc);
+                                } else {
+                                    /* Fallback forward if gocc alloc failed */
+                                    for (size_t r0 = 0; r0 + 1 < total_rows; ) {
+                                        size_t r1 = r0 + (size_t)chunk_rows;
+                                        if (r1 > total_rows) r1 = total_rows;
+                                        bp_sh5_process_chunk(&pool, &ctx,
+                                                             pc.full_buf + r0 * row_bytes,
+                                                             (int)(r1 - r0), n_bg_total, nt);
+                                        if (r1 == total_rows) break;
+                                        r0 = r1 - 1;
+                                    }
+                                }
+                            }
+                            free(pc.full_buf);
+                            pc.full_buf = NULL;
+                            done_pf = true;
+                        } else {
+                            if (pc.stage_got >= row_bytes) bp_sh5_pf_flush_stage(&pc);
+                            done_pf = true;
+                        }
+                    } else {
+                        free(pc.full_buf);
+                        pc.full_buf = NULL;
                     }
                 }
 
