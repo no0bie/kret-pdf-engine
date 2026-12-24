@@ -862,12 +862,13 @@ static int bp_quantize_bucket(double dim, int max_dim) {
     return b;
 }
 
-static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, double bbox_out[4]) {
+static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch,
+                                     uint64_t gs_hash, double bbox_out[4]) {
     if (obj_num <= 0) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->obj_num == obj_num && e->w == cw && e->h == ch) {
+        if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->gs_hash == gs_hash) {
             memcpy(bbox_out, e->bbox, 4 * sizeof(double));
             uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -882,6 +883,7 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, d
 #define BP_FORM_CACHE_MAX_TOTAL_BYTES (8u * 1024u * 1024u)
 
 static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch,
+                                     uint64_t gs_hash,
                                      const double bbox[4], uint8_t *rgba, bool *owns_out) {
     if (owns_out) *owns_out = false;
     if (obj_num <= 0) {
@@ -897,7 +899,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch,
     /* Check if another thread inserted while we rendered */
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->obj_num == obj_num && e->w == cw && e->h == ch) {
+        if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->gs_hash == gs_hash) {
             uint8_t *existing = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
             free(rgba);
@@ -944,6 +946,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch,
     e->obj_num = obj_num;
     e->w = cw;
     e->h = ch;
+    e->gs_hash = gs_hash;
     memcpy(e->bbox, bbox, 4 * sizeof(double));
     e->rgba = rgba;
     e->has_alpha = true;
@@ -1215,7 +1218,64 @@ static bool bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *for
                                  double bx0, double by0, double bx1, double by1,
                                  bool is_group, bool isolated, bool knockout, bool passthrough,
                                  const float *eff_lum, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int num_threads, int depth);
+                                 bp_surface *surf, int num_threads, int depth,
+                                 const bp_gstate *caller_gs);
+
+static bool bp_gstate_is_default_paint(const bp_gstate *gs) {
+    if (!gs) return true;
+    return gs->fill_cs == BP_CS_GRAY && gs->stroke_cs == BP_CS_GRAY &&
+           gs->fill_rgb[0] == 0.0f && gs->fill_rgb[1] == 0.0f && gs->fill_rgb[2] == 0.0f &&
+           gs->stroke_rgb[0] == 0.0f && gs->stroke_rgb[1] == 0.0f && gs->stroke_rgb[2] == 0.0f &&
+           gs->fill_pat_name[0] == '\0' && gs->stroke_pat_name[0] == '\0' &&
+           !gs->lock_color &&
+           gs->line_width == 1.0 && gs->line_cap == 0 && gs->line_join == 0 &&
+           gs->miter_limit == 10.0 && gs->dash_len == 0 &&
+           gs->font_size == 0.0 && gs->render_mode == 0;
+}
+
+static uint64_t bp_gstate_paint_hash(const bp_gstate *gs) {
+    if (!gs || bp_gstate_is_default_paint(gs)) return 0u;
+    uint64_t h = 14695981039346656037ULL;
+#define BP_FHASH_BYTES(ptr, n) do { \
+        const uint8_t *_b = (const uint8_t *)(ptr); \
+        for (size_t _i = 0; _i < (size_t)(n); _i++) { h ^= _b[_i]; h *= 1099511628211ULL; } \
+    } while (0)
+    BP_FHASH_BYTES(&gs->fill_cs, sizeof(gs->fill_cs));
+    BP_FHASH_BYTES(&gs->stroke_cs, sizeof(gs->stroke_cs));
+    BP_FHASH_BYTES(gs->fill_rgb, sizeof(gs->fill_rgb));
+    BP_FHASH_BYTES(gs->stroke_rgb, sizeof(gs->stroke_rgb));
+    BP_FHASH_BYTES(&gs->lock_color, sizeof(gs->lock_color));
+    BP_FHASH_BYTES(&gs->line_width, sizeof(gs->line_width));
+    BP_FHASH_BYTES(&gs->line_cap, sizeof(gs->line_cap));
+    BP_FHASH_BYTES(&gs->line_join, sizeof(gs->line_join));
+    BP_FHASH_BYTES(&gs->miter_limit, sizeof(gs->miter_limit));
+    BP_FHASH_BYTES(&gs->dash_len, sizeof(gs->dash_len));
+    if (gs->dash_len > 0) {
+        BP_FHASH_BYTES(&gs->dash_phase, sizeof(gs->dash_phase));
+        BP_FHASH_BYTES(gs->dash_arr, (size_t)gs->dash_len * sizeof(double));
+    }
+    BP_FHASH_BYTES(&gs->font_size, sizeof(gs->font_size));
+    BP_FHASH_BYTES(&gs->render_mode, sizeof(gs->render_mode));
+    if (gs->fill_pat_name[0]) BP_FHASH_BYTES(gs->fill_pat_name, strlen(gs->fill_pat_name));
+    if (gs->stroke_pat_name[0]) BP_FHASH_BYTES(gs->stroke_pat_name, strlen(gs->stroke_pat_name));
+#undef BP_FHASH_BYTES
+    return h ? h : 1u;
+}
+
+static void bp_gstate_make_form_seed(bp_gstate *out, const bp_gstate *caller_gs, bp_mat ctm) {
+    *out = *caller_gs;
+    out->ctm = ctm;
+    out->base_ctm = ctm;
+    out->clip_mask = NULL;
+    out->clip_owned = false;
+    out->clip_has_bbox = false;
+    out->text_clip = NULL;
+    out->text_clip_owned = false;
+    out->smask_dict = NULL;
+    out->fill_alpha = 1.0f;
+    out->stroke_alpha = 1.0f;
+    out->bm = BP_BM_NORMAL;
+}
 
 /* ==================== Supersampled transparency-group policy ==================== */
 
@@ -1292,13 +1352,14 @@ static bool bp_aa_key_equal(int obj_num, int src_w, int src_h, int tex_scale, bp
 }
 
 static float *bp_aa_cache_lookup(bp_doc *doc, int obj_num, int src_w, int src_h, int tex_scale,
-                                 bp_mat src_to_dst, const int win[4]) {
+                                 uint64_t gs_hash, bp_mat src_to_dst, const int win[4]) {
     if (!doc || obj_num <= 0) return NULL;
     float *hit = NULL;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->aa_cache_len; i++) {
         bp_aa_cache_entry *e = &doc->aa_cache[i];
-        if (bp_aa_key_equal(obj_num, src_w, src_h, tex_scale, src_to_dst, win,
+        if (e->gs_hash == gs_hash &&
+            bp_aa_key_equal(obj_num, src_w, src_h, tex_scale, src_to_dst, win,
                             e->obj_num, e->src_w, e->src_h, e->tex_scale, e->m,
                             e->x0, e->y0, e->x1, e->y1)) {
             hit = e->rgba;
@@ -1311,7 +1372,7 @@ static float *bp_aa_cache_lookup(bp_doc *doc, int obj_num, int src_w, int src_h,
 
 /* Takes ownership of pre (always freed or cached). */
 static void bp_aa_cache_consider(bp_doc *doc, int obj_num, int src_w, int src_h, int tex_scale,
-                                 bp_mat src_to_dst, const int win[4], float *pre) {
+                                 uint64_t gs_hash, bp_mat src_to_dst, const int win[4], float *pre) {
     if (!doc || obj_num <= 0 || !pre) {
         free(pre);
         return;
@@ -1326,7 +1387,8 @@ static void bp_aa_cache_consider(bp_doc *doc, int obj_num, int src_w, int src_h,
     int seen = -1;
     for (int i = 0; i < doc->aa_seen_len; i++) {
         bp_aa_seen_key *k = &doc->aa_seen[i];
-        if (bp_aa_key_equal(obj_num, src_w, src_h, tex_scale, src_to_dst, win,
+        if (k->gs_hash == gs_hash &&
+            bp_aa_key_equal(obj_num, src_w, src_h, tex_scale, src_to_dst, win,
                             k->obj_num, k->src_w, k->src_h, k->tex_scale, k->m,
                             k->x0, k->y0, k->x1, k->y1)) {
             seen = i;
@@ -1340,6 +1402,7 @@ static void bp_aa_cache_consider(bp_doc *doc, int obj_num, int src_w, int src_h,
         else { slot = doc->aa_seen_next; doc->aa_seen_next = (doc->aa_seen_next + 1) % BP_AA_SEEN_SLOTS; }
         bp_aa_seen_key *k = &doc->aa_seen[slot];
         k->obj_num = obj_num; k->src_w = src_w; k->src_h = src_h; k->tex_scale = tex_scale;
+        k->gs_hash = gs_hash;
         k->x0 = win[0]; k->y0 = win[1]; k->x1 = win[2]; k->y1 = win[3];
         memcpy(k->m, &src_to_dst, sizeof(double) * 6u);
         pthread_mutex_unlock(&doc->cache_mu);
@@ -1372,6 +1435,7 @@ static void bp_aa_cache_consider(bp_doc *doc, int obj_num, int src_w, int src_h,
     }
     bp_aa_cache_entry *e = &doc->aa_cache[doc->aa_cache_len++];
     e->obj_num = obj_num; e->src_w = src_w; e->src_h = src_h; e->tex_scale = tex_scale;
+    e->gs_hash = gs_hash;
     e->x0 = win[0]; e->y0 = win[1]; e->x1 = win[2]; e->y1 = win[3];
     memcpy(e->m, &src_to_dst, sizeof(double) * 6u);
     e->rgba = pre;
@@ -1392,13 +1456,21 @@ static float *bp_clip8_to_lum(const uint8_t *clip_mask, size_t n) {
     return lum;
 }
 
-static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
-                                      const bp_val *parent_res, bp_mat ctm,
-                                      const float *smask_lum, const uint8_t *clip_mask,
-                                      float alpha, bp_blend_mode bm,
-                                      bp_surface *surf, int num_threads, int depth,
-                                      bool allow_cache) {
+static int bp_exec_content_stream_seeded(bp_doc *doc, bp_arena *arena,
+                                         const uint8_t *stream_data, size_t stream_len,
+                                         const bp_val *resources, bp_mat base_ctm,
+                                         bp_surface *surf, int num_threads, int depth,
+                                         const bp_gstate *seed_gs);
+
+static void bp_render_form_xobject_ex_gs(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+                                         const bp_val *parent_res, bp_mat ctm,
+                                         const float *smask_lum, const uint8_t *clip_mask,
+                                         float alpha, bp_blend_mode bm,
+                                         bp_surface *surf, int num_threads, int depth,
+                                         bool allow_cache, const bp_gstate *caller_gs) {
     if (!form_stm || form_stm->type != BP_VAL_STREAM || depth >= 48) return;
+    bool has_inherited = !bp_gstate_is_default_paint(caller_gs);
+    uint64_t gs_hash = has_inherited ? bp_gstate_paint_hash(caller_gs) : 0u;
     bp_surface_ensure_bg(surf);
     bp_val *fdict = form_stm->u.stream.dict;
 
@@ -1520,7 +1592,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         BP_MATERIALIZE_EFF_CLIP();
         if (bp_render_form_group(doc, arena, form_stm, form_res, form_ctm, bx0, by0, bx1, by1,
                                  is_group, g_iso, g_ko, !is_group, eff_lum, alpha, bm,
-                                 surf, num_threads, depth)) {
+                                 surf, num_threads, depth, has_inherited ? caller_gs : NULL)) {
             free(combined_lum);
             return;
         }
@@ -1571,8 +1643,16 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 size_t flen = 0;
                 uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
                 if (fdata && flen > 0) {
-                    bp_exec_content_stream(doc, arena, fdata, flen, form_res,
-                                           sub_ctm, &tmp, num_threads, depth + 1);
+                    if (has_inherited) {
+                        bp_gstate fseed;
+                        bp_gstate_make_form_seed(&fseed, caller_gs, sub_ctm);
+                        bp_exec_content_stream_seeded(doc, arena, fdata, flen, form_res,
+                                                      sub_ctm, &tmp, num_threads, depth + 1,
+                                                      &fseed);
+                    } else {
+                        bp_exec_content_stream(doc, arena, fdata, flen, form_res,
+                                               sub_ctm, &tmp, num_threads, depth + 1);
+                    }
                 }
                 free(fdata);
                 if (eff_clip) bp_composite_surface_offset_clip8(surf, &tmp, ix0, iy0, eff_clip, alpha, bm, num_threads);
@@ -1641,7 +1721,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
     int obj_num = form_stm->u.stream.obj_num;
     double cached_bbox[4] = {bx0, by0, bx1, by1};
-    uint8_t *cached_u8 = bp_form_cache_lookup(doc, obj_num, cw, ch, cached_bbox);
+    uint8_t *cached_u8 = allow_cache ? bp_form_cache_lookup(doc, obj_num, cw, ch, gs_hash, cached_bbox) : NULL;
     float *temp_f32 = NULL;
     bool owns_u8 = false;
     bool is_premul = true;
@@ -1654,7 +1734,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             aa_have_win = true;
             BP_MATERIALIZE_EFF_CLIP();
             if (allow_cache && obj_num > 0) {
-                float *aa_hit = bp_aa_cache_lookup(doc, obj_num, cw, ch, aa_scale, src_to_dst, aa_win);
+                float *aa_hit = bp_aa_cache_lookup(doc, obj_num, cw, ch, aa_scale, gs_hash, src_to_dst, aa_win);
                 if (aa_hit) {
                     bp_aa_blend_window(surf, aa_hit, aa_win, eff_lum, alpha, bm, num_threads);
                     free(combined_lum);
@@ -1681,8 +1761,16 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         size_t flen = 0;
         uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
         if (fdata && flen > 0) {
-            bp_exec_content_stream(doc, arena, fdata, flen, form_res,
-                                   f_base, &fsurf, num_threads, depth + 1);
+            if (has_inherited) {
+                bp_gstate fseed;
+                bp_gstate_make_form_seed(&fseed, caller_gs, f_base);
+                bp_exec_content_stream_seeded(doc, arena, fdata, flen, form_res,
+                                              f_base, &fsurf, num_threads, depth + 1,
+                                              &fseed);
+            } else {
+                bp_exec_content_stream(doc, arena, fdata, flen, form_res,
+                                       f_base, &fsurf, num_threads, depth + 1);
+            }
         }
         free(fdata);
 
@@ -1690,7 +1778,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         bool will_try_cache = (allow_cache && obj_num > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
         if (will_try_cache) {
             bp_premul_rgba8_inplace(frgba, fpx);
-            cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, bbox_arr, frgba, &owns_u8);
+            cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, gs_hash, bbox_arr, frgba, &owns_u8);
         } else if (!is_identity) {
             bp_premul_rgba8_inplace(frgba, fpx);
             cached_u8 = frgba;
@@ -1712,7 +1800,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         if (aa_pre) {
             bp_aa_blend_window(surf, aa_pre, aa_win, eff_lum, alpha, bm, num_threads);
             if (allow_cache && obj_num > 0)
-                bp_aa_cache_consider(doc, obj_num, cw, ch, aa_scale, src_to_dst, aa_win, aa_pre);
+                bp_aa_cache_consider(doc, obj_num, cw, ch, aa_scale, gs_hash, src_to_dst, aa_win, aa_pre);
             else
                 free(aa_pre);
         } else {
@@ -1732,13 +1820,26 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     free(combined_lum);
 }
 
+static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+                                      const bp_val *parent_res, bp_mat ctm,
+                                      const float *smask_lum, const uint8_t *clip_mask,
+                                      float alpha, bp_blend_mode bm,
+                                      bp_surface *surf, int num_threads, int depth,
+                                      bool allow_cache) {
+    bp_render_form_xobject_ex_gs(doc, arena, form_stm, parent_res, ctm,
+                                 smask_lum, clip_mask, alpha, bm, surf, num_threads, depth,
+                                 allow_cache, NULL);
+}
+
 static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                    const bp_val *parent_res, bp_mat ctm,
                                    const float *smask_lum, const uint8_t *clip_mask,
                                    float alpha, bp_blend_mode bm,
-                                   bp_surface *surf, int num_threads, int depth) {
-    bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm,
-                              smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, true);
+                                   bp_surface *surf, int num_threads, int depth,
+                                   const bp_gstate *caller_gs) {
+    bp_render_form_xobject_ex_gs(doc, arena, form_stm, parent_res, ctm,
+                                 smask_lum, clip_mask, alpha, bm, surf, num_threads, depth,
+                                 true, caller_gs);
 }
 
 static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
@@ -1831,7 +1932,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                 fabs(s2d.b) < 1e-4 && fabs(s2d.c) < 1e-4 &&
                 fabs(s2d.e) < 1e-2 && fabs(s2d.f) < 1e-2) {
                 double cb[4];
-                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, w, h, cb);
+                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, w, h, 0u, cb);
                 if (cached) {
                     lum = (float *)malloc(npx * sizeof(float));
                     if (!lum) return NULL;
@@ -2664,7 +2765,8 @@ static bool bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *for
                                  double bx0, double by0, double bx1, double by1,
                                  bool is_group, bool isolated, bool knockout, bool passthrough,
                                  const float *eff_lum, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int num_threads, int depth) {
+                                 bp_surface *surf, int num_threads, int depth,
+                                 const bp_gstate *caller_gs) {
     if (!surf || (!surf->rgba && !surf->rgba8_direct)) return false;
     if (depth >= 48) return false;
     int W = surf->w, H = surf->h;
@@ -2734,7 +2836,15 @@ static bool bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *for
      * group starts from the default state and receives alpha/blend at composite time. */
     bp_gstate seed;
     const bp_gstate *seed_ptr = NULL;
-    if (!is_group) {
+    if (caller_gs) {
+        bp_gstate_make_form_seed(&seed, caller_gs, form_ctm);
+        if (!is_group) {
+            seed.fill_alpha = alpha <= 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
+            seed.stroke_alpha = seed.fill_alpha;
+            seed.bm = bm;
+        }
+        seed_ptr = &seed;
+    } else if (!is_group) {
         bp_gstate_init_default(&seed, form_ctm);
         seed.fill_alpha = alpha <= 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
         seed.stroke_alpha = seed.fill_alpha;
@@ -5190,6 +5300,62 @@ static void bp_paint_fillstroke_ko(bp_doc *doc, bp_arena *arena, bp_res_cache *r
     bp_ko_emit(ko, surf, gs->stroke_alpha, gs->bm, num_threads);
 }
 
+/* ISO 32000-1 §11.7.4.4: fill-and-stroke (B, B*, b, b*) treats the fill and stroke
+ * as a single non-isolated knockout group so the fill does not show through a
+ * semi-transparent stroke where they overlap. */
+static void bp_paint_fillstroke(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                                const bp_val *resources, bp_gstate *gs, bp_path *path,
+                                bool evenodd, bp_mat base_ctm, bp_surface *surf,
+                                int num_threads, int depth, bp_ko_ctx *ko) {
+    if (ko) {
+        bp_paint_fillstroke_ko(doc, arena, rc, fc, resources, gs, path, evenodd, base_ctm, surf,
+                               num_threads, depth, ko);
+        return;
+    }
+    if ((gs->stroke_alpha < 0.9999f || gs->bm != BP_BM_NORMAL) &&
+        gs->fill_alpha > 1e-7f && gs->stroke_alpha > 1e-7f &&
+        !gs->smask_dict && surf && surf->w > 0 && surf->h > 0 &&
+        (uint64_t)surf->w * (uint64_t)surf->h <= (16u << 20)) {
+        size_t npx = (size_t)surf->w * (size_t)surf->h;
+        uint8_t *frgba = (uint8_t *)calloc(npx * 4u, 1u);
+        uint8_t *srgba = (uint8_t *)calloc(npx * 4u, 1u);
+        if (frgba && srgba) {
+            bp_surface fsurf = {surf->w, surf->h, NULL, false, frgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+            bp_surface ssurf = {surf->w, surf->h, NULL, false, srgba, NULL, 0, false, NULL, 1, 0u, 0, false, false};
+            float save_fa = gs->fill_alpha, save_sa = gs->stroke_alpha;
+            bp_blend_mode save_bm = gs->bm;
+            gs->fill_alpha = 1.0f;
+            gs->stroke_alpha = 1.0f;
+            gs->bm = BP_BM_NORMAL;
+            bp_paint_fill(doc, arena, rc, fc, resources, gs, path, evenodd, base_ctm, &fsurf, num_threads, depth);
+            bp_paint_stroke(doc, arena, fc, resources, gs, path, &ssurf, num_threads, depth);
+            gs->fill_alpha = save_fa;
+            gs->stroke_alpha = save_sa;
+            gs->bm = save_bm;
+            for (size_t i = 0; i < npx; i++) {
+                uint8_t sa = srgba[i * 4u + 3u];
+                if (sa == 0u) continue;
+                uint8_t fa = frgba[i * 4u + 3u];
+                if (fa == 0u) continue;
+                if (sa == 255u) {
+                    frgba[i * 4u + 3u] = 0u;
+                } else {
+                    frgba[i * 4u + 3u] = (uint8_t)(((unsigned)fa * (255u - (unsigned)sa) + 127u) / 255u);
+                }
+            }
+            bp_composite_surface(surf, &fsurf, NULL, gs->fill_alpha, gs->bm, num_threads);
+            bp_composite_surface(surf, &ssurf, NULL, gs->stroke_alpha, gs->bm, num_threads);
+            free(frgba);
+            free(srgba);
+            return;
+        }
+        free(frgba);
+        free(srgba);
+    }
+    bp_paint_fill(doc, arena, rc, fc, resources, gs, path, evenodd, base_ctm, surf, num_threads, depth);
+    bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
+}
+
 /* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers) */
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((noinline))
@@ -5272,13 +5438,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_path_reset(path);
         break;
     case BP_OP1('B'):
-        if (ko) {
-            bp_paint_fillstroke_ko(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf,
-                                   num_threads, depth, ko);
-        } else {
-            bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
-            bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
-        }
+        bp_paint_fillstroke(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf,
+                            num_threads, depth, ko);
         if (*pending_clip_io != 0) {
             bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
@@ -5286,13 +5447,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_path_reset(path);
         break;
     case BP_OP2('B', '*'):
-        if (ko) {
-            bp_paint_fillstroke_ko(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf,
-                                   num_threads, depth, ko);
-        } else {
-            bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
-            bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
-        }
+        bp_paint_fillstroke(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf,
+                            num_threads, depth, ko);
         if (*pending_clip_io != 0) {
             bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
@@ -5301,13 +5457,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         break;
     case BP_OP1('b'):
         bp_path_close(path);
-        if (ko) {
-            bp_paint_fillstroke_ko(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf,
-                                   num_threads, depth, ko);
-        } else {
-            bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
-            bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
-        }
+        bp_paint_fillstroke(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf,
+                            num_threads, depth, ko);
         if (*pending_clip_io != 0) {
             bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
@@ -5316,13 +5467,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         break;
     case BP_OP2('b', '*'):
         bp_path_close(path);
-        if (ko) {
-            bp_paint_fillstroke_ko(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf,
-                                   num_threads, depth, ko);
-        } else {
-            bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
-            bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
-        }
+        bp_paint_fillstroke(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf,
+                            num_threads, depth, ko);
         if (*pending_clip_io != 0) {
             bp_apply_pending_clip(surf, gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
@@ -5705,7 +5851,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                         }
                         bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm,
                                                lum, gs->clip_mask, gs->fill_alpha, gs->bm,
-                                               surf, num_threads, depth);
+                                               surf, num_threads, depth, gs);
                         if (sm_slot >= 0) bp_doc_smask_release(doc, sm_slot);
                         free(owned_lum);
                     }
@@ -7104,6 +7250,16 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
     return bp_exec_content_stream_impl(doc, arena, NULL, stream_data, stream_len,
                                        resources, base_ctm, surf, num_threads, depth,
                                        NULL, NULL, NULL);
+}
+
+static int bp_exec_content_stream_seeded(bp_doc *doc, bp_arena *arena,
+                                         const uint8_t *stream_data, size_t stream_len,
+                                         const bp_val *resources, bp_mat base_ctm,
+                                         bp_surface *surf, int num_threads, int depth,
+                                         const bp_gstate *seed_gs) {
+    return bp_exec_content_stream_impl(doc, arena, NULL, stream_data, stream_len,
+                                       resources, base_ctm, surf, num_threads, depth,
+                                       seed_gs, NULL, NULL);
 }
 
 /* Execute one Type 3 glyph description with the existing interpreter: seeded gstate,

@@ -8052,7 +8052,8 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
         int d_idx = 0;
         double rem = phase;
         int guard = 0;
-        while (rem >= pat[d_idx] && guard++ < pat_len * 2) {
+        while ((rem > pat[d_idx] || (rem == pat[d_idx] && pat[d_idx] > 0.0)) &&
+               guard++ < pat_len * 2) {
             rem -= pat[d_idx];
             d_idx = (d_idx + 1) % pat_len;
         }
@@ -8084,6 +8085,28 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                 bp_dash_advance(pat, pat_len, period, pos, &d_idx, &d_left, &d_on);
             }
             while (pos < pos_end - 1e-12) {
+                if (d_on && d_left <= 1e-12) {
+                    /* Zero-length ON dash (ISO 32000-1 8.4.3.6): emit a degenerate
+                     * segment (p, p) so round caps paint a dot of diameter line_width. */
+                    double t0 = pos / seg_len;
+                    bp_pt s0 = {u0.x + dx * t0, u0.y + dy * t0};
+                    if (len == cap) {
+                        cap *= 2;
+                        bp_seg *ns = (bp_seg *)realloc(segs, (size_t)cap * sizeof(bp_seg));
+                        if (!ns) { free(segs); free(pat); *out_len = 0; return NULL; }
+                        segs = ns;
+                    }
+                    bp_mat_apply(ctm, s0.x, s0.y, &segs[len].p0.x, &segs[len].p0.y);
+                    segs[len].p1 = segs[len].p0;
+                    len++;
+                    int zguard = 0;
+                    do {
+                        d_idx = (d_idx + 1) % pat_len;
+                        d_left = pat[d_idx];
+                        d_on = ((d_idx & 1) == 0);
+                    } while (d_left <= 1e-12 && ++zguard < pat_len);
+                    continue;
+                }
                 double step = d_left < (pos_end - pos) ? d_left : (pos_end - pos);
                 if (d_on && step > 1e-12) {
                     double t0 = pos / seg_len;
@@ -8108,6 +8131,7 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                         d_idx = (d_idx + 1) % pat_len;
                         d_left = pat[d_idx];
                         d_on = ((d_idx & 1) == 0);
+                        if (d_on && d_left <= 1e-12) break;
                     } while (d_left <= 1e-12 && ++zguard < pat_len);
                 }
             }

@@ -467,6 +467,10 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
     int count = 0;
     int cap = 32;
     bool heap_alloc = false;
+    /* Open-addressing hash table (0 = empty, idx + 1 = kvs[idx]) activated once
+     * count >= 32 so huge dictionaries (e.g. 400k keys) parse in O(N), not O(N^2). */
+    int *ht = NULL;
+    int ht_cap = 0;
 
     for (;;) {
         skip_ws_comments(buf, len, pos);
@@ -502,10 +506,27 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
 
         /* Update existing key if duplicated, else append */
         int found = -1;
-        for (int i = 0; i < count; i++) {
-            if (strcmp(kvs[i].key, key_val->u.str.s) == 0) {
-                found = i;
-                break;
+        uint32_t kh = 0;
+        if (ht) {
+            const unsigned char *ks = (const unsigned char *)key_val->u.str.s;
+            kh = 2166136261u;
+            for (; *ks; ks++) kh = (kh ^ *ks) * 16777619u;
+            int mask = ht_cap - 1;
+            int slot = (int)(kh & (uint32_t)mask);
+            while (ht[slot] != 0) {
+                int idx = ht[slot] - 1;
+                if (strcmp(kvs[idx].key, key_val->u.str.s) == 0) {
+                    found = idx;
+                    break;
+                }
+                slot = (slot + 1) & mask;
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                if (strcmp(kvs[i].key, key_val->u.str.s) == 0) {
+                    found = i;
+                    break;
+                }
             }
         }
         if (found >= 0) {
@@ -515,6 +536,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
                 int new_cap = cap * 2;
                 bp_dict_kv *nk = (bp_dict_kv *)malloc((size_t)new_cap * sizeof(bp_dict_kv));
                 if (!nk) {
+                    free(ht);
                     if (heap_alloc) free(kvs);
                     return NULL;
                 }
@@ -526,9 +548,53 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
             }
             kvs[count].key = key_val->u.str.s;
             kvs[count].val = val;
-            count++;
+            int new_idx = count++;
+            if (!ht && count >= 32) {
+                ht_cap = 128;
+                ht = (int *)calloc((size_t)ht_cap, sizeof(int));
+                if (ht) {
+                    int mask = ht_cap - 1;
+                    for (int i = 0; i < count; i++) {
+                        const unsigned char *ks = (const unsigned char *)kvs[i].key;
+                        uint32_t h = 2166136261u;
+                        for (; *ks; ks++) h = (h ^ *ks) * 16777619u;
+                        int slot = (int)(h & (uint32_t)mask);
+                        while (ht[slot] != 0) slot = (slot + 1) & mask;
+                        ht[slot] = i + 1;
+                    }
+                }
+            } else if (ht) {
+                if (count * 2 >= ht_cap) {
+                    int new_hcap = ht_cap * 2;
+                    int *nht = (int *)calloc((size_t)new_hcap, sizeof(int));
+                    if (nht) {
+                        int mask = new_hcap - 1;
+                        for (int i = 0; i < count; i++) {
+                            const unsigned char *ks = (const unsigned char *)kvs[i].key;
+                            uint32_t h = 2166136261u;
+                            for (; *ks; ks++) h = (h ^ *ks) * 16777619u;
+                            int slot = (int)(h & (uint32_t)mask);
+                            while (nht[slot] != 0) slot = (slot + 1) & mask;
+                            nht[slot] = i + 1;
+                        }
+                        free(ht);
+                        ht = nht;
+                        ht_cap = new_hcap;
+                    } else {
+                        free(ht);
+                        ht = NULL;
+                        ht_cap = 0;
+                    }
+                } else {
+                    int mask = ht_cap - 1;
+                    int slot = (int)(kh & (uint32_t)mask);
+                    while (ht[slot] != 0) slot = (slot + 1) & mask;
+                    ht[slot] = new_idx + 1;
+                }
+            }
         }
     }
+    free(ht);
 
     bp_val *dict_val = alloc_val(arena, BP_VAL_DICT);
     if (dict_val) {

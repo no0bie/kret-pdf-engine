@@ -532,36 +532,30 @@ static void bp_sh23_conc_fast(const bp_sh23_job *j, bp_mat inv, int w, double in
     float *outf = j->surf->rgba;
     const float32x4_t v_half = vdupq_n_f32(0.5f), v_255 = vdupq_n_f32(255.0f);
     const float32x4_t v_zero = vdupq_n_f32(0.0f), v_one = vdupq_n_f32(1.0f);
-    const float64x2_t v_r0 = vdupq_n_f64(r0);
-    const float64x2_t v_inv_dr = vdupq_n_f64(inv_dr);
-    const float64x2_t v_d0 = vdupq_n_f64(0.0), v_d1 = vdupq_n_f64(1.0);
-    const float64x2_t v_lutn = vdupq_n_f64((double)(BP_SH23_LUT_N - 1));
-    const float64x2_t v_da4 = vdupq_n_f64(inv.a * 4.0);
-    const float64x2_t v_db4 = vdupq_n_f64(inv.b * 4.0);
-    const double a01[2] = {0.0, inv.a}, a23[2] = {inv.a * 2.0, inv.a * 3.0};
-    const double b01[2] = {0.0, inv.b}, b23[2] = {inv.b * 2.0, inv.b * 3.0};
-    const float64x2_t v_a01 = vld1q_f64(a01), v_a23 = vld1q_f64(a23);
-    const float64x2_t v_b01 = vld1q_f64(b01), v_b23 = vld1q_f64(b23);
+    const float32x4_t v_r0f = vdupq_n_f32((float)r0);
+    const float32x4_t v_inv_drf = vdupq_n_f32((float)inv_dr);
+    const float32x4_t v_lutnf = vdupq_n_f32((float)(BP_SH23_LUT_N - 1));
+    const float32x4_t v_da4f = vdupq_n_f32((float)(inv.a * 4.0));
+    const float32x4_t v_db4f = vdupq_n_f32((float)(inv.b * 4.0));
+    const float a03[4] = {0.0f, (float)inv.a, (float)(inv.a * 2.0), (float)(inv.a * 3.0)};
+    const float b03[4] = {0.0f, (float)inv.b, (float)(inv.b * 2.0), (float)(inv.b * 3.0)};
+    const float32x4_t v_a03 = vld1q_f32(a03), v_b03 = vld1q_f32(b03);
 
     for (int py = j->y0; py < j->y1; py++) {
         const double cy = (double)py + 0.5;
         double qx = inv.a * 0.5 + inv.c * cy + inv.e - j->x0;
         double qy = inv.b * 0.5 + inv.d * cy + inv.f - j->y0_c;
         int px = 0;
-        if (ext0 && ext1) {
-            float64x2_t vqx01 = vaddq_f64(vdupq_n_f64(qx), v_a01);
-            float64x2_t vqx23 = vaddq_f64(vdupq_n_f64(qx), v_a23);
-            float64x2_t vqy01 = vaddq_f64(vdupq_n_f64(qy), v_b01);
-            float64x2_t vqy23 = vaddq_f64(vdupq_n_f64(qy), v_b23);
+        if (ext0 && ext1 && fabs(qx) < 1e6 && fabs(qy) < 1e6 &&
+            fabs(qx + (double)w * inv.a) < 1e6 && fabs(qy + (double)w * inv.b) < 1e6) {
+            float32x4_t vqx = vaddq_f32(vdupq_n_f32((float)qx), v_a03);
+            float32x4_t vqy = vaddq_f32(vdupq_n_f32((float)qy), v_b03);
             uint8_t * restrict dp8 = is_f32 ? NULL : (out8 + (size_t)py * (size_t)w * 4u);
             float * restrict dpf = is_f32 ? (outf + (size_t)py * (size_t)w * 4u) : NULL;
             for (; px + 4 <= w; px += 4) {
-                float64x2_t d01 = vsqrtq_f64(vfmaq_f64(vmulq_f64(vqy01, vqy01), vqx01, vqx01));
-                float64x2_t d23 = vsqrtq_f64(vfmaq_f64(vmulq_f64(vqy23, vqy23), vqx23, vqx23));
-                float64x2_t sv01 = vminq_f64(vmaxq_f64(vmulq_f64(vsubq_f64(d01, v_r0), v_inv_dr), v_d0), v_d1);
-                float64x2_t sv23 = vminq_f64(vmaxq_f64(vmulq_f64(vsubq_f64(d23, v_r0), v_inv_dr), v_d0), v_d1);
-                float32x4_t vf = vcombine_f32(vcvt_f32_f64(vmulq_f64(sv01, v_lutn)),
-                                              vcvt_f32_f64(vmulq_f64(sv23, v_lutn)));
+                float32x4_t dist = vsqrtq_f32(vfmaq_f32(vmulq_f32(vqy, vqy), vqx, vqx));
+                float32x4_t sv = vminq_f32(vmaxq_f32(vmulq_f32(vsubq_f32(dist, v_r0f), v_inv_drf), v_zero), v_one);
+                float32x4_t vf = vmulq_f32(sv, v_lutnf);
                 float fs[4];
                 vst1q_f32(fs, vf);
                 for (int lane = 0; lane < 4; lane++) {
@@ -590,10 +584,8 @@ static void bp_sh23_conc_fast(const bp_sh23_job *j, bp_mat inv, int w, double in
                         dp8 += 4;
                     }
                 }
-                vqx01 = vaddq_f64(vqx01, v_da4);
-                vqx23 = vaddq_f64(vqx23, v_da4);
-                vqy01 = vaddq_f64(vqy01, v_db4);
-                vqy23 = vaddq_f64(vqy23, v_db4);
+                vqx = vaddq_f32(vqx, v_da4f);
+                vqy = vaddq_f32(vqy, v_db4f);
             }
             qx += (double)px * inv.a;
             qy += (double)px * inv.b;
@@ -5672,8 +5664,10 @@ typedef struct bp_pat_gstate {
     bool fill_is_pat;
     bool stroke_is_pat;
     double line_width;
-    int fill_cs;   /* 0=gray, 1=rgb, 2=cmyk */
+    int fill_cs;   /* 0=gray, 1=rgb, 2=cmyk, 3=custom */
     int stroke_cs;
+    bp_val *fill_cs_val;
+    bp_val *stroke_cs_val;
 } bp_pat_gstate;
 
 typedef struct bp_pat_operand {
@@ -6180,6 +6174,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
 
     bp_val *res = bp_dict_get_resolved(doc, arena, dict, "Resources");
     bp_val *pat_res = res ? bp_dict_get_resolved(doc, arena, res, "Pattern") : NULL;
+    bp_val *cs_res = res ? bp_dict_get_resolved(doc, arena, res, "ColorSpace") : NULL;
 
     size_t stm_len = 0;
     uint8_t *stm_data = bp_decode_stream(doc, arena, resolved, &stm_len);
@@ -6288,21 +6283,40 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
                 gs->stroke_cs = 2;
             } else if (strcmp(kw, "cs") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
                 const char *nm = ops[n_ops - 1].name;
+                gs->fill_cs_val = NULL;
                 if (strcmp(nm, "DeviceGray") == 0) gs->fill_cs = 0;
                 else if (strcmp(nm, "DeviceRGB") == 0) gs->fill_cs = 1;
                 else if (strcmp(nm, "DeviceCMYK") == 0) gs->fill_cs = 2;
+                else if (cs_res) {
+                    bp_val *cv = bp_dict_get_resolved(doc, arena, cs_res, nm);
+                    if (cv) { gs->fill_cs = 3; gs->fill_cs_val = cv; }
+                }
             } else if (strcmp(kw, "CS") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
                 const char *nm = ops[n_ops - 1].name;
+                gs->stroke_cs_val = NULL;
                 if (strcmp(nm, "DeviceGray") == 0) gs->stroke_cs = 0;
                 else if (strcmp(nm, "DeviceRGB") == 0) gs->stroke_cs = 1;
                 else if (strcmp(nm, "DeviceCMYK") == 0) gs->stroke_cs = 2;
+                else if (cs_res) {
+                    bp_val *cv = bp_dict_get_resolved(doc, arena, cs_res, nm);
+                    if (cv) { gs->stroke_cs = 3; gs->stroke_cs_val = cv; }
+                }
             } else if ((strcmp(kw, "scn") == 0 || strcmp(kw, "sc") == 0) && n_ops >= 1) {
                 if (ops[n_ops - 1].is_name && pat_res) {
                     bp_val *child_stm = bp_dict_get_resolved(doc, arena, pat_res, ops[n_ops - 1].name);
                     gs->fill_pat = child_stm ? bp_parse_pattern_node(doc, arena, child_stm, cache, depth + 1) : NULL;
                     gs->fill_is_pat = (gs->fill_pat != NULL);
                 } else {
-                    if (n_ops >= 4 && gs->fill_cs == 2) {
+                    if (gs->fill_cs == 3 && gs->fill_cs_val) {
+                        bp_cs_info csi;
+                        if (bp_cs_init(doc, arena, gs->fill_cs_val, &csi) && csi.n_comps > 0 && csi.n_comps <= BP_MAX_CS_COMPS) {
+                            double c[BP_MAX_CS_COMPS] = {0};
+                            int nc = csi.n_comps <= n_ops ? csi.n_comps : n_ops;
+                            for (int k = 0; k < nc; k++) c[k] = ops[n_ops - nc + k].num;
+                            bp_cs_to_rgb(&csi, c, &gs->fill_rgb[0], &gs->fill_rgb[1], &gs->fill_rgb[2]);
+                        }
+                        bp_cs_destroy(&csi);
+                    } else if (n_ops >= 4 && gs->fill_cs == 2) {
                         double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
                         bp_basic_to_rgb(BP_CS_CMYK, c, &gs->fill_rgb[0], &gs->fill_rgb[1], &gs->fill_rgb[2]);
                     } else if (n_ops >= 3 && gs->fill_cs == 1) {
@@ -6321,7 +6335,16 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
                     gs->stroke_pat = child_stm ? bp_parse_pattern_node(doc, arena, child_stm, cache, depth + 1) : NULL;
                     gs->stroke_is_pat = (gs->stroke_pat != NULL);
                 } else {
-                    if (n_ops >= 4 && gs->stroke_cs == 2) {
+                    if (gs->stroke_cs == 3 && gs->stroke_cs_val) {
+                        bp_cs_info csi;
+                        if (bp_cs_init(doc, arena, gs->stroke_cs_val, &csi) && csi.n_comps > 0 && csi.n_comps <= BP_MAX_CS_COMPS) {
+                            double c[BP_MAX_CS_COMPS] = {0};
+                            int nc = csi.n_comps <= n_ops ? csi.n_comps : n_ops;
+                            for (int k = 0; k < nc; k++) c[k] = ops[n_ops - nc + k].num;
+                            bp_cs_to_rgb(&csi, c, &gs->stroke_rgb[0], &gs->stroke_rgb[1], &gs->stroke_rgb[2]);
+                        }
+                        bp_cs_destroy(&csi);
+                    } else if (n_ops >= 4 && gs->stroke_cs == 2) {
                         double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
                         bp_basic_to_rgb(BP_CS_CMYK, c, &gs->stroke_rgb[0], &gs->stroke_rgb[1], &gs->stroke_rgb[2]);
                     } else if (n_ops >= 3 && gs->stroke_cs == 1) {

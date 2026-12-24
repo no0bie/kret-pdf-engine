@@ -451,6 +451,7 @@ static inline bool bp_surface_promote_rgba16(bp_surface *surf) {
 typedef struct bp_form_cache_entry {
     int obj_num;
     int w, h;
+    uint64_t gs_hash;
     double bbox[4];
     uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32) */
     bool has_alpha;
@@ -465,6 +466,7 @@ typedef struct bp_aa_cache_entry {
     int obj_num;
     int src_w, src_h;          /* supersampled texture dimensions */
     int tex_scale;             /* 2, 3 or 4 */
+    uint64_t gs_hash;
     int x0, y0, x1, y1;        /* destination window in surface pixels */
     double m[6];               /* src_to_dst matrix of the sampled draw */
     float *rgba;               /* straight RGBA + coverage alpha, 16 bytes per pixel */
@@ -473,6 +475,7 @@ typedef struct bp_aa_cache_entry {
 typedef struct bp_aa_seen_key {
     int obj_num;
     int src_w, src_h, tex_scale;
+    uint64_t gs_hash;
     int x0, y0, x1, y1;
     double m[6];
 } bp_aa_seen_key;
