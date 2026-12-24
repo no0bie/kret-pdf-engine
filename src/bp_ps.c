@@ -1512,6 +1512,7 @@ typedef struct repeat_if_info {
     void *jit_mem;
     size_t jit_size;
     int esc_cache;      /* 0 = unknown, 1 = not escape shape, 2 = escape shape */
+    int pair_qkind;     /* 0 = unknown, -1 = not quadratic pair, >0 = qkind */
 } repeat_if_info;
 
 typedef enum bc_op {
@@ -2957,12 +2958,16 @@ static int pair_quadratic(const repeat_if_info *a) {
  * and >= 1-(a*a+b*b)/2. Keep a wide margin for range reduction and
  * use the original comparison throughout the undecided annulus. */
 static inline bool pair_sine_gt(double u, double v, double threshold) {
-    if (threshold >= 0.8 && fabs(u) < 1e6 && fabs(v) < 1e6) {
+    if (threshold >= 0.5 && fabs(u) < 1e6 && fabs(v) < 1e6) {
         double p = u - 360.0 * nearbyint(u * (1.0/360.0));
         double q = v - 360.0 * nearbyint(v * (1.0/360.0));
+        if (p * q <= 0.0) return false;
         double a = fabs(p) - 90.0, b = fabs(q) - 90.0;
         double z = (a*a + b*b) * (0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
-        if (p*q <= 0 || z > 0.224) return false;
+        /* cos(a)*cos(b) <= exp(-z); for threshold>=0.8, -ln(0.8)=0.22314 < 0.224;
+         * in general, if z > (1.0 - threshold) / threshold (loose) or exact -ln(thr) */
+        double z_hi = (threshold >= 0.8) ? 0.224 : (-log(threshold) + 1e-5);
+        if (z > z_hi) return false;
         if (1.0 - z > threshold + 1e-8) return true;
     }
     return threshold < sin(u * BP_PS_DEG_TO_RAD) * sin(v * BP_PS_DEG_TO_RAD);
@@ -3029,7 +3034,7 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
     uint64_t hx[QH_N], hy[QH_N];
     int64_t hc[QH_N];
     uint32_t hst[QH_N];
-    memset(hst, 0, sizeof(hst));
+    bool hst_init = false;
     uint32_t it = 0;
     int detect = 1;
     /* Brent fallback state for orbits longer than the hash warm-up. */
@@ -3070,28 +3075,34 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
             break; /* Both guards stay false forever. */
         }
         if (detect) {
-            uint64_t xb = bp_dbits(x), yb = bp_dbits(y);
-            uint32_t h = (uint32_t)(((xb * 0x9e3779b97f4a7c15ULL) ^ (yb * 0xc2b2ae3d27d4eb4fULL)) >> (64 - QH_BITS));
-            uint32_t s = hst[h];
-            if (s && hx[h] == xb && hy[h] == yb) {
-                uint64_t p = (uint64_t)(it - s);
-                if (p > 0) {
-                    if (fabs(cnt) < 0x1p52 && trunc(cnt) == cnt) {
-                        int64_t adv = (int64_t)cnt - hc[h];
-                        uint64_t q = left / p;
-                        cnt = cnt + (double)(q * (uint64_t)adv);
-                        left %= p;
-                    }
-                    detect = 0;
+            if (it >= 8) {
+                if (!hst_init) {
+                    memset(hst, 0, sizeof(hst));
+                    hst_init = true;
                 }
-            } else {
-                hst[h] = it; hx[h] = xb; hy[h] = yb; hc[h] = (int64_t)cnt;
-            }
-            if (it == QH_WARM && left) {
-                detect = 0;
-                brent = 1;
-                snapx = x; snapy = y;
-                b_power = 1; b_period = 0; b_adv = 0;
+                uint64_t xb = bp_dbits(x), yb = bp_dbits(y);
+                uint32_t h = (uint32_t)(((xb * 0x9e3779b97f4a7c15ULL) ^ (yb * 0xc2b2ae3d27d4eb4fULL)) >> (64 - QH_BITS));
+                uint32_t s = hst[h];
+                if (s && hx[h] == xb && hy[h] == yb) {
+                    uint64_t p = (uint64_t)(it - s);
+                    if (p > 0) {
+                        if (fabs(cnt) < 0x1p52 && trunc(cnt) == cnt) {
+                            int64_t adv = (int64_t)cnt - hc[h];
+                            uint64_t q = left / p;
+                            cnt = cnt + (double)(q * (uint64_t)adv);
+                            left %= p;
+                        }
+                        detect = 0;
+                    }
+                } else {
+                    hst[h] = it; hx[h] = xb; hy[h] = yb; hc[h] = (int64_t)cnt;
+                }
+                if (it == QH_WARM && left) {
+                    detect = 0;
+                    brent = 1;
+                    snapx = x; snapy = y;
+                    b_power = 1; b_period = 0; b_adv = 0;
+                }
             }
         } else if (brent) {
             if (moved) b_adv++;
@@ -3116,6 +3127,16 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
 static int exec_pair(const repeat_if_info *a, double *stack, uint8_t *types, int sp) {
     if (sp < a->R || !a->repeat_count) return 0;
     int c = a->cnt_slots[0];
+    bool small = a->K == 3 && c == 2 && a[1].R == 2 && a[1].K == 2;
+    if (small) {
+        int qkind = __atomic_load_n(&((repeat_if_info *)a)->pair_qkind, __ATOMIC_RELAXED);
+        if (qkind == 0) {
+            int computed = pair_quadratic(a);
+            qkind = computed > 0 ? computed : -1;
+            __atomic_store_n(&((repeat_if_info *)a)->pair_qkind, qkind, __ATOMIC_RELAXED);
+        }
+        if (qkind > 0) return exec_pair_quad(a, stack, types, sp, qkind);
+    }
     double r[2][BP_PS_IR_REGS_MAX], snapshot[BP_PS_SLOT_MAX];
     for (int j = 0; j < 2; j++) {
         for (int k = 0; k < a[j].n_consts; k++) r[j][a[j].R+k] = a[j].consts[k];
@@ -3123,14 +3144,9 @@ static int exec_pair(const repeat_if_info *a, double *stack, uint8_t *types, int
     for (int k = 0; k < a->R; k++) r[0][k] = stack[sp-1-k];
     size_t bytes = (size_t)a->K * sizeof(double);
     int written = 0;
-    /* Two varying values and a trailing counter: use fixed-width transfers
-     * rather than calling memcpy/memcmp with dynamic sizes each iteration. */
-    bool small = a->K == 3 && c == 2 && a[1].R == 2 && a[1].K == 2;
     memcpy(snapshot, r[0], bytes);
     unsigned period = 0, power = 1, advances = 0;
     uint64_t left = a->repeat_count;
-    int qkind = small ? pair_quadratic(a) : 0;
-    if (qkind) return exec_pair_quad(a, stack, types, sp, qkind);
     while (left) {
         left--;
         for (int j = 0; j < 2; j++) {
@@ -7104,13 +7120,61 @@ static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val 
 #ifdef __APPLE__
 extern bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
                              const int *bias, const int *coef, const uint8_t *sxor,
-                             int steps, int p2, int d1, int d2);
+                             int steps, int p2, int d1, int d2,
+                             void (*cpu_cb)(void *), void *cpu_ctx);
 
 typedef struct {
     const sh_type1_ctx *ctx;
     const uint32_t *ab;
     int y0, y1;
 } sh1_metal_tail_job;
+
+typedef struct {
+    const sh_type1_ctx *ctx;
+    int y0, y1;
+    int nt;
+} sh1_metal_cpu_overlap;
+
+typedef struct {
+    const sh_type1_ctx *ctx;
+    int y0, y1;
+    int *next_y;
+} sh1_cpu_row_job;
+
+static void *sh1_cpu_row_worker(void *arg) {
+    sh1_cpu_row_job *j = (sh1_cpu_row_job *)arg;
+    const sh_type1_ctx *ctx = j->ctx;
+    int w = ctx->surf->w;
+    for (;;) {
+        int py = __atomic_fetch_add(j->next_y, 2, __ATOMIC_RELAXED);
+        if (py >= j->y1) break;
+        int py1 = py + 2;
+        if (py1 > j->y1) py1 = j->y1;
+        for (int r = py; r < py1; r++) render_sh1_row_span(ctx, r, 0, w);
+    }
+    return NULL;
+}
+
+static void sh1_metal_cpu_overlap_cb(void *arg) {
+    sh1_metal_cpu_overlap *ov = (sh1_metal_cpu_overlap *)arg;
+    if (ov->y0 >= ov->y1) return;
+    int nt = ov->nt;
+    if (nt > 64) nt = 64;
+    if (nt > ov->y1 - ov->y0) nt = ov->y1 - ov->y0;
+    int next_y = ov->y0;
+    sh1_cpu_row_job jobs[64];
+    pthread_t th[64];
+    for (int t = 0; t < nt; t++) {
+        jobs[t] = (sh1_cpu_row_job){ ov->ctx, ov->y0, ov->y1, &next_y };
+    }
+    if (nt <= 1) {
+        sh1_cpu_row_worker(&jobs[0]);
+    } else {
+        for (int t = 0; t < nt - 1; t++) pthread_create(&th[t], NULL, sh1_cpu_row_worker, &jobs[t]);
+        sh1_cpu_row_worker(&jobs[nt - 1]);
+        for (int t = 0; t < nt - 1; t++) pthread_join(th[t], NULL);
+    }
+}
 
 static void *sh1_metal_tail_worker(void *arg) {
     sh1_metal_tail_job *j = (sh1_metal_tail_job *)arg;
@@ -7156,10 +7220,16 @@ static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
     if (npx64 < 65536 || npx64 > 16777216 || p->steps < 1000) return false;
     if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;
     if (p->steps_bmin < 0) return false;
-    int npx = (int)npx64;
-    uint32_t *ab = (uint32_t *)malloc((size_t)npx * 2u * sizeof(uint32_t));
+    /* Overlap CPU NEON on the bottom ~16% of rows while Metal GPU runs the top ~84%. */
+    int gpu_h = h;
+    if (nt > 1 && h >= 64) {
+        gpu_h = (h * 84) / 100;
+        if (gpu_h < 32) gpu_h = h;
+    }
+    int gpu_npx = gpu_h * w;
+    uint32_t *ab = (uint32_t *)malloc((size_t)gpu_npx * 2u * sizeof(uint32_t));
     if (!ab) return false;
-    for (int py = 0; py < h; py++) {
+    for (int py = 0; py < gpu_h; py++) {
         double u0, v0;
         bp_mat_apply(ctx->inv, 0.5, (double)py + 0.5, &u0, &v0);
         size_t base = (size_t)py * (size_t)w;
@@ -7176,28 +7246,31 @@ static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
             ab[(base + (size_t)px) * 2u + 1u] = (uint32_t)(int)s;
         }
     }
-    if (!bp_metal_int_run(ab, npx, p->bias, p->coef, p->step_xor,
-                          p->steps, p->phase2_start, p->divisor, p->divisor2)) {
+    sh1_metal_cpu_overlap ov = { ctx, gpu_h, h, nt };
+    if (!bp_metal_int_run(ab, gpu_npx, p->bias, p->coef, p->step_xor,
+                          p->steps, p->phase2_start, p->divisor, p->divisor2,
+                          (gpu_h < h) ? sh1_metal_cpu_overlap_cb : NULL, &ov)) {
         free(ab);
         return false;
     }
-    if (nt <= 1 || h < 32) {
-        sh1_metal_tail_job j = { ctx, ab, 0, h };
+    if (nt <= 1 || gpu_h < 32) {
+        sh1_metal_tail_job j = { ctx, ab, 0, gpu_h };
         sh1_metal_tail_worker(&j);
     } else {
-        if (nt > 64) nt = 64;
-        if (nt > h) nt = h;
+        int tnt = nt;
+        if (tnt > 64) tnt = 64;
+        if (tnt > gpu_h) tnt = gpu_h;
         pthread_t th[64];
         sh1_metal_tail_job jobs[64];
-        int rows_per = h / nt, rem = h % nt, cy = 0;
-        for (int t = 0; t < nt; t++) {
+        int rows_per = gpu_h / tnt, rem = gpu_h % tnt, cy = 0;
+        for (int t = 0; t < tnt; t++) {
             int span = rows_per + (t < rem ? 1 : 0);
             jobs[t] = (sh1_metal_tail_job){ ctx, ab, cy, cy + span };
             cy += span;
         }
-        for (int t = 0; t < nt - 1; t++) pthread_create(&th[t], NULL, sh1_metal_tail_worker, &jobs[t]);
-        sh1_metal_tail_worker(&jobs[nt - 1]);
-        for (int t = 0; t < nt - 1; t++) pthread_join(th[t], NULL);
+        for (int t = 0; t < tnt - 1; t++) pthread_create(&th[t], NULL, sh1_metal_tail_worker, &jobs[t]);
+        sh1_metal_tail_worker(&jobs[tnt - 1]);
+        for (int t = 0; t < tnt - 1; t++) pthread_join(th[t], NULL);
     }
     free(ab);
     return true;

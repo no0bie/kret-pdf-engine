@@ -247,21 +247,20 @@ static void bp_metal_init_once(void) {
     }
 }
 
-static uint32_t pick_phase_mode(const int *bias, const uint8_t *sxor, int s0, int s1, int d) {
+static uint32_t pick_phase_mode(const uint8_t *sxor, int s0, int s1, int d) {
     if ((d & (d - 1)) == 0 && d <= 65536) return 1u; /* pow2_u16 */
     bool has_xor = false;
-    int bmax = 0;
     for (int i = s0; i < s1; i++) {
         if (sxor[i]) { has_xor = true; break; }
-        if (bias[i] > bmax) bmax = bias[i];
     }
-    if (!has_xor && d <= 4096 && bmax < d) return 2u; /* centered_f32 */
+    if (!has_xor && d <= 4096) return 2u; /* centered_f32 (bias pre-reduced mod d) */
     return 0u; /* exact_mod */
 }
 
 bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
                       const int *bias, const int *coef, const uint8_t *sxor,
-                      int steps, int p2, int d1, int d2) {
+                      int steps, int p2, int d1, int d2,
+                      void (*cpu_cb)(void *), void *cpu_ctx) {
     if (!ab_pairs || npx <= 0 || steps <= 0) return false;
     if (d1 < 2 || d1 > 32768 || d2 < 2 || d2 > 32768) return false;
     if (p2 < 0 || p2 > steps) return false;
@@ -290,7 +289,8 @@ bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
             if (bi < 0 || bi > 65535 || (ci != -1 && (ci < 0 || ci >= 0x7FFF))) return false;
             uint32_t cfield = (ci < 0) ? 0x7FFFu : (uint32_t)ci;
             pk[i] = ((uint32_t)bi & 0xFFFFu) | (cfield << 16) | (sxor[i] ? 0x80000000u : 0u);
-            fp[i * 2 + 0] = (float)bi;
+            int d_cur = (i < p2) ? d1 : d2;
+            fp[i * 2 + 0] = (float)(bi % d_cur);
             fp[i * 2 + 1] = (ci < 0) ? -1.0f : (float)ci;
         }
 
@@ -306,8 +306,8 @@ bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
         params.inv2 = (uint32_t)((1ULL << 32) / (uint64_t)d2);
         params.d2_f = (float)d2;
         params.inv2_f = (float)(1.0 / (double)d2);
-        params.mode1 = pick_phase_mode(bias, sxor, 0, p2, d1);
-        params.mode2 = (p2 < steps) ? pick_phase_mode(bias, sxor, p2, steps, d2) : 0u;
+        params.mode1 = pick_phase_mode(sxor, 0, p2, d1);
+        params.mode2 = (p2 < steps) ? pick_phase_mode(sxor, p2, steps, d2) : 0u;
 
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         if (!cb) return false;
@@ -326,6 +326,7 @@ bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
             threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
         [enc endEncoding];
         [cb commit];
+        if (cpu_cb) cpu_cb(cpu_ctx);
         [cb waitUntilCompleted];
         if (cb.status != MTLCommandBufferStatusCompleted) return false;
 
