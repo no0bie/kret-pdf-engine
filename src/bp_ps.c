@@ -393,9 +393,21 @@ static bool ps_try_parse_number(const char *tok, size_t len, double *out) {
     }
 
     const char *p = buf;
-    if (*p == '+' || *p == '-') p++;
-    bool has_digit = false;
-    while (*p >= '0' && *p <= '9') { has_digit = true; p++; }
+    bool neg = false;
+    if (*p == '-') { neg = true; p++; }
+    else if (*p == '+') { p++; }
+    uint64_t mant = 0;
+    int idig = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (idig < 18) mant = mant * 10u + (uint64_t)(unsigned)(*p - '0');
+        idig++;
+        p++;
+    }
+    if (*p == '\0' && idig > 0 && idig <= 15) {
+        *out = neg ? -(double)mant : (double)mant;
+        return true;
+    }
+    bool has_digit = (idig > 0);
     if (*p == '.') {
         p++;
         while (*p >= '0' && *p <= '9') { has_digit = true; p++; }

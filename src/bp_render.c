@@ -11102,7 +11102,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
             else if (tight_mem && stm->u.stream.data_len >= 32u * 1024u * 1024u)
                 o.chunk_comp_bytes = 60u * 1024u;
             else if (stm->u.stream.data_len >= 32u * 1024u * 1024u)
-                o.chunk_comp_bytes = 128u * 1024u;
+                o.chunk_comp_bytes = 256u * 1024u;
             else
                 o.chunk_comp_bytes = 96u * 1024u;
             o.on_chunk = bp_pbin_on_chunk;
