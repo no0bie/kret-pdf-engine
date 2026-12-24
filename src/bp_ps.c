@@ -2780,6 +2780,43 @@ static void bc_optimize(bp_ps_prog *p) {
 
 #include "bp_int_run.h"
 static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
+    /* Fast direct byte-level parser for long integer-recurrence Type 4 streams
+     * (e.g. enigma: 4.5 MB / 100k steps), skipping 1.2M AST nodes & bytecode. */
+    if (len >= 4096u) {
+        bp_ps_prog *fprog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
+        if (fprog) {
+            size_t ep_off = 0;
+            if (ps_int_run_parse_bytes(src, len, fprog, &ep_off)) {
+                size_t ep_len = len - ep_off;
+                uint8_t *ep_buf = (uint8_t *)malloc(ep_len + 2u);
+                if (ep_buf) {
+                    ep_buf[0] = '{';
+                    memcpy(ep_buf + 1u, src + ep_off, ep_len);
+                    ep_buf[ep_len + 1u] = '\0';
+                    ps_ast_node eroot;
+                    ps_ast_arena earena = {0};
+                    ps_ast_scratch escr = {0};
+                    bool ok = ps_parse_program(ep_buf, ep_len + 1u, &eroot, &earena, &escr);
+                    free(escr.items);
+                    free(ep_buf);
+                    if (ok && compile_proc_items(fprog, eroot.u.proc.items, eroot.u.proc.len, 0)) {
+                        free(eroot.u.proc.items);
+                        ps_ast_arena_free(&earena);
+                        bc_optimize(fprog);
+                        for (int i = 0; i < fprog->code_len; i++) {
+                            bc_insn *bi = &fprog->code[i];
+                            bi->flat_op = (bi->kind == BC_OP) ? (uint8_t)(BC_OP_COUNT + bi->u.op) : bi->kind;
+                        }
+                        return fprog;
+                    }
+                    if (ok) free(eroot.u.proc.items);
+                    ps_ast_arena_free(&earena);
+                }
+            }
+            ps_prog_free(fprog);
+        }
+    }
+
     ps_ast_node root;
     ps_ast_arena arena = {0};
     ps_ast_scratch scr = {0};
@@ -2957,22 +2994,34 @@ static int pair_quadratic(const repeat_if_info *a) {
  * in radians (at most pi/2), cos(a)cos(b) <= exp(-(a*a+b*b)/2)
  * and >= 1-(a*a+b*b)/2. Keep a wide margin for range reduction and
  * use the original comparison throughout the undecided annulus. */
-static inline bool pair_sine_gt_z(double u, double v, double threshold, double z_hi) {
-    if (threshold >= 0.5 && fabs(u) < 1e6 && fabs(v) < 1e6) {
-        double p = u - 360.0 * nearbyint(u * (1.0/360.0));
-        double q = v - 360.0 * nearbyint(v * (1.0/360.0));
-        if (p * q <= 0.0) return false;
-        double a = fabs(p) - 90.0, b = fabs(q) - 90.0;
-        double z = (a*a + b*b) * (0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
-        if (z > z_hi) return false;
-        if (1.0 - z > threshold + 1e-8) return true;
+static inline double bp_exact_mul(double a, double b);
+
+static inline bool pair_sine_gt_z(double x, double y, double sc, double threshold,
+                                  double z_hi, double a_hi) {
+    double u = bp_exact_mul(x, sc);
+    if (threshold >= 0.5 && fabs(u) < 1e6) {
+        double p = u - 360.0 * rint(u * (1.0 / 360.0));
+        double a = fabs(p) - 90.0;
+        if (fabs(a) > a_hi) return false;
+        double v = bp_exact_mul(y, sc);
+        if (fabs(v) < 1e6) {
+            double q = v - 360.0 * rint(v * (1.0 / 360.0));
+            if (p * q <= 0.0) return false;
+            double b = fabs(q) - 90.0;
+            double z = (a * a + b * b) * (0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
+            if (z > z_hi) return false;
+            if (1.0 - z > threshold + 1e-8) return true;
+        }
+        return threshold < sin(u * BP_PS_DEG_TO_RAD) * sin(v * BP_PS_DEG_TO_RAD);
     }
+    double v = bp_exact_mul(y, sc);
     return threshold < sin(u * BP_PS_DEG_TO_RAD) * sin(v * BP_PS_DEG_TO_RAD);
 }
 
 static inline bool pair_sine_gt(double u, double v, double threshold) {
     double z_hi = (threshold >= 0.8) ? 0.224 : ((threshold >= 0.5) ? (-log(threshold) + 1e-5) : 0.0);
-    return pair_sine_gt_z(u, v, threshold, z_hi);
+    double a_hi = (z_hi > 0.0) ? (sqrt(2.0 * z_hi) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
+    return pair_sine_gt_z(u, v, 1.0, threshold, z_hi, a_hi);
 }
 
 /* Exact single-rounded multiply: prevent contraction into the following add
@@ -3031,6 +3080,7 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
     const double rad = a[0].consts[0], m2 = a[0].consts[1];
     const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
     const double z_hi = (thr >= 0.8) ? 0.224 : ((thr >= 0.5) ? (-log(thr) + 1e-5) : 0.0);
+    const double a_hi = (z_hi > 0.0) ? (sqrt(2.0 * z_hi) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
     uint64_t left = a->repeat_count;
     int written = 0;
     enum { QH_BITS = 6, QH_N = 1 << QH_BITS, QH_WARM = 192 };
@@ -3070,8 +3120,7 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
             cnt = cnt + 1.0;
             written = 3;
         }
-        double u = bp_exact_mul(x, sc), v = bp_exact_mul(y, sc);
-        if (pair_sine_gt_z(u, v, thr, z_hi)) {
+        if (pair_sine_gt_z(x, y, sc, thr, z_hi, a_hi)) {
             y = yset;
             if (!written) written = 2;
         } else if (!moved) {
@@ -4536,6 +4585,19 @@ static void ps_prog_exec(const bp_ps_prog *prog, const double *in, int n_in, dou
         stack[sp] = in[i];
         is_bool[sp] = 0;
         sp++;
+    }
+    if (prog->bias && prog->resume == 0 && sp >= 2) {
+        int64_t a = (int64_t)stack[0], b = (int64_t)stack[1];
+        for (int i = 0; i < prog->steps; i++) {
+            int64_t d = (i < prog->phase2_start) ? prog->divisor : prog->divisor2;
+            int64_t k = prog->coef[i];
+            int64_t f = ((k < 0) ? b : k) * b + prog->bias[i];
+            int64_t t = prog->step_xor[i] ? (a ^ f) : (a + f);
+            int64_t r = t % d;
+            a = b; b = r;
+        }
+        stack[0] = (double)a;
+        stack[1] = (double)b;
     }
     ps_prog_exec_from(prog, 0, stack, is_bool, sp, out, n_out);
 }

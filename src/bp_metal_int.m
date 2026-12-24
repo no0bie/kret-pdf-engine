@@ -193,14 +193,43 @@ static bool bp_metal_get_pipes(
     if (!lib) return false;
     id<MTLFunction> fn1 = [lib newFunctionWithName:@"k1"];
     if (!fn1) return false;
-    id<MTLComputePipelineState> p1 = [g_device newComputePipelineStateWithFunction:fn1 error:&err];
+
+    NSString *archPath = [NSString stringWithFormat:@"%@/bp_metal_int_v3_%u.metallib", NSTemporaryDirectory(), key];
+    NSURL *archURL = [NSURL fileURLWithPath:archPath];
+    id<MTLBinaryArchive> arch = nil;
+    bool arch_existed = [[NSFileManager defaultManager] fileExistsAtPath:archPath];
+    if (@available(macOS 11.0, *)) {
+        MTLBinaryArchiveDescriptor *bd = [MTLBinaryArchiveDescriptor new];
+        if (arch_existed) bd.url = archURL;
+        arch = [g_device newBinaryArchiveWithDescriptor:bd error:nil];
+    }
+
+    MTLComputePipelineDescriptor *pd1 = [MTLComputePipelineDescriptor new];
+    pd1.computeFunction = fn1;
+    if (arch) {
+        if (@available(macOS 11.0, *)) pd1.binaryArchives = @[arch];
+    }
+    id<MTLComputePipelineState> p1 = [g_device newComputePipelineStateWithDescriptor:pd1 options:0 reflection:nil error:&err];
     if (!p1) return false;
     id<MTLComputePipelineState> p2 = nil;
+    MTLComputePipelineDescriptor *pd2 = nil;
     if (has_p2) {
         id<MTLFunction> fn2 = [lib newFunctionWithName:@"k2"];
         if (!fn2) return false;
-        p2 = [g_device newComputePipelineStateWithFunction:fn2 error:&err];
+        pd2 = [MTLComputePipelineDescriptor new];
+        pd2.computeFunction = fn2;
+        if (arch) {
+            if (@available(macOS 11.0, *)) pd2.binaryArchives = @[arch];
+        }
+        p2 = [g_device newComputePipelineStateWithDescriptor:pd2 options:0 reflection:nil error:&err];
         if (!p2) return false;
+    }
+    if (arch && !arch_existed) {
+        if (@available(macOS 11.0, *)) {
+            [arch addComputePipelineFunctionsWithDescriptor:pd1 error:nil];
+            if (pd2) [arch addComputePipelineFunctionsWithDescriptor:pd2 error:nil];
+            [arch serializeToURL:archURL error:nil];
+        }
     }
 
     pthread_mutex_lock(&g_pipe_mu);

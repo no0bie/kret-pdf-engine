@@ -6859,7 +6859,6 @@ static void *bp_clip_band_worker(void *arg) {
             const float32x4_t v4    = vdupq_n_f32(4.0f);
             const float32x4_t vhalf = vdupq_n_f32(0.5f);
             const float32x4_t v025  = vdupq_n_f32(0.25f);
-            const float32x4_t vyhalf = vdupq_n_f32(0.375f);
             for (int y = band_y0; y < band_y1; y++) {
                 int oldlo = local_aa.lo[y], oldhi = local_aa.hi[y];
                 if (oldlo >= oldhi) continue;
@@ -6874,21 +6873,30 @@ static void *bp_clip_band_worker(void *arg) {
                 float32x4_t vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                 float32x4_t vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
                 float32x4_t vys = vaddq_f32(vdupq_n_f32((float)y), voffs);
-                float32x4_t vymid = vdupq_n_f32((float)y + 0.5f);
-                float xl_min = ((float)(oldlo << 2) + 0.5f) * 0.25f;
-                float xr_max = ((float)((oldhi << 2) - 1) + 0.5f) * 0.25f;
-                float32x4_t vxmid = vdupq_n_f32(0.5f * (xl_min + xr_max));
-                float32x4_t vxhalf = vdupq_n_f32(0.5f * (xr_max - xl_min));
+                float32x4_t vxm = vmulq_f32(vaddq_f32(vxl, vxr), vhalf);
+                float32x4_t vxh = vmulq_f32(vsubq_f32(vxr, vxl), vhalf);
 
                 for (int k = jb->k0; k < jb->k1; k++) {
                     if (have_soa && rs[y] != 0) {
                         int i0 = k - jb->k0;
                         while (i0 + 4 <= kn) {
-                            float32x4_t dx = vmulq_f32(vaddq_f32(vabdq_f32(vld1q_f32(soa_cx + i0), vxmid), vxhalf), vld1q_f32(soa_irx + i0));
-                            float32x4_t dy = vmulq_f32(vaddq_f32(vabdq_f32(vld1q_f32(soa_cy + i0), vymid), vyhalf), vld1q_f32(soa_iry + i0));
-                            uint32x4_t vin = vcleq_f32(vmlaq_f32(vmulq_f32(dx, dx), dy, dy), vone_safe);
-                            if (vminvq_u32(vin) != 0u) { i0 += 4; continue; }
-                            break;
+                            float32x4_t cx4 = vld1q_f32(soa_cx + i0);
+                            float32x4_t cy4 = vld1q_f32(soa_cy + i0);
+                            float32x4_t irx4 = vld1q_f32(soa_irx + i0);
+                            float32x4_t iry4 = vld1q_f32(soa_iry + i0);
+                            float32x4_t dx0 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 0)), vdupq_laneq_f32(vxh, 0)), irx4);
+                            float32x4_t dy0 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 0), cy4), iry4);
+                            if (vminvq_u32(vcleq_f32(vmlaq_f32(vmulq_f32(dx0, dx0), dy0, dy0), vone_safe)) == 0u) break;
+                            float32x4_t dx3 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 3)), vdupq_laneq_f32(vxh, 3)), irx4);
+                            float32x4_t dy3 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 3), cy4), iry4);
+                            if (vminvq_u32(vcleq_f32(vmlaq_f32(vmulq_f32(dx3, dx3), dy3, dy3), vone_safe)) == 0u) break;
+                            float32x4_t dx1 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 1)), vdupq_laneq_f32(vxh, 1)), irx4);
+                            float32x4_t dy1 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 1), cy4), iry4);
+                            if (vminvq_u32(vcleq_f32(vmlaq_f32(vmulq_f32(dx1, dx1), dy1, dy1), vone_safe)) == 0u) break;
+                            float32x4_t dx2 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 2)), vdupq_laneq_f32(vxh, 2)), irx4);
+                            float32x4_t dy2 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 2), cy4), iry4);
+                            if (vminvq_u32(vcleq_f32(vmlaq_f32(vmulq_f32(dx2, dx2), dy2, dy2), vone_safe)) == 0u) break;
+                            i0 += 4;
                         }
                         k = jb->k0 + i0;
                         if (k >= jb->k1) break;
@@ -6948,10 +6956,8 @@ static void *bp_clip_band_worker(void *arg) {
                             cql = uql; cqr = uqr;
                             vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                             vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
-                            xl_min = ((float)vminvq_s32(cql) + 0.5f) * 0.25f;
-                            xr_max = ((float)vmaxvq_s32(cqr) + 0.5f) * 0.25f;
-                            vxmid = vdupq_n_f32(0.5f * (xl_min + xr_max));
-                            vxhalf = vdupq_n_f32(0.5f * (xr_max - xl_min));
+                            vxm = vmulq_f32(vaddq_f32(vxl, vxr), vhalf);
+                            vxh = vmulq_f32(vsubq_f32(vxr, vxl), vhalf);
                             const float cr = it->prev_color_f[0], cg = it->prev_color_f[1], cb = it->prev_color_f[2];
                             for (int s = 0; s < 4; s++) {
                                 int sh = s << 2;
@@ -7001,10 +7007,8 @@ static void *bp_clip_band_worker(void *arg) {
                         cql = uql; cqr = uqr;
                         vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                         vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
-                        xl_min = ((float)vminvq_s32(cql) + 0.5f) * 0.25f;
-                        xr_max = ((float)vmaxvq_s32(cqr) + 0.5f) * 0.25f;
-                        vxmid = vdupq_n_f32(0.5f * (xl_min + xr_max));
-                        vxhalf = vdupq_n_f32(0.5f * (xr_max - xl_min));
+                        vxm = vmulq_f32(vaddq_f32(vxl, vxr), vhalf);
+                        vxh = vmulq_f32(vsubq_f32(vxr, vxl), vhalf);
                     } else {
                         /* Cap row: refresh outer bounds after aa_process_row_lr */
                         cql = vdupq_n_s32(oldlo << 2);
@@ -7034,10 +7038,8 @@ static void *bp_clip_band_worker(void *arg) {
                         cqr = vdupq_n_s32((oldhi << 2) - 1);
                         vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                         vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
-                        xl_min = ((float)(oldlo << 2) + 0.5f) * 0.25f;
-                        xr_max = ((float)((oldhi << 2) - 1) + 0.5f) * 0.25f;
-                        vxmid = vdupq_n_f32(0.5f * (xl_min + xr_max));
-                        vxhalf = vdupq_n_f32(0.5f * (xr_max - xl_min));
+                        vxm = vmulq_f32(vaddq_f32(vxl, vxr), vhalf);
+                        vxh = vmulq_f32(vsubq_f32(vxr, vxl), vhalf);
                     }
                     if (rlo < rhi) {
                         int nrlo = rlo, nrhi = rhi;
