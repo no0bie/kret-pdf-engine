@@ -51,6 +51,93 @@ static inline void ps_int_scalar_step(int *pa, int *pb, int bias, int coef, int 
 }
 
 #if defined(__aarch64__)
+static void ps_int_run_canon_a64(int *a, int *b, int n, const bp_canon_p1 *cp) {
+    const uint32_t d = cp->d;
+    const uint32_t half = d >> 1;
+    const float df = (float)d;
+    const float ivf = (float)(1.0 / (double)d);
+    float32x4_t vdf = vdupq_n_f32(df);
+    float32x4_t viv = vdupq_n_f32(ivf);
+    const float *fsteps = cp->fsteps;
+    const uint32_t nseg = cp->nseg;
+    __asm__ volatile("" : "+w"(vdf), "+w"(viv));
+
+    for (int off = 0; off < n; off += 32) {
+        int chunk = n - off;
+        if (chunk > 32) chunk = 32;
+        float fv_buf[32], fu_buf[32];
+        for (int j = 0; j < chunk; j++) {
+            uint32_t aj = (uint32_t)a[off + j] % d;
+            uint32_t bj = (uint32_t)b[off + j] % d;
+            uint32_t iv = (uint32_t)(((uint64_t)cp->A0 * aj + (uint64_t)cp->B0 * bj + cp->E0) % d);
+            uint32_t iu = (uint32_t)(((uint64_t)cp->C0 * aj + (uint64_t)cp->D0 * bj + cp->F0) % d);
+            fv_buf[j] = (iv > half) ? (float)((int32_t)iv - (int32_t)d) : (float)iv;
+            fu_buf[j] = (iu > half) ? (float)((int32_t)iu - (int32_t)d) : (float)iu;
+        }
+        for (int j = chunk; j < 32; j++) fv_buf[j] = fu_buf[j] = 0.0f;
+
+        float32x4_t fv[8], fu[8];
+        for (int j = 0; j < 8; j++) {
+            fv[j] = vld1q_f32(fv_buf + j * 4);
+            fu[j] = vld1q_f32(fu_buf + j * 4);
+        }
+
+        uint32_t s = nseg;
+        for (uint32_t t = 0u; ; t++) {
+            uint32_t f_end;
+            memcpy(&f_end, &fsteps[t * 2u], sizeof(uint32_t));
+            for (; s + 1u < f_end; s += 2u) {
+                float32x4_t k0x = vdupq_n_f32(fsteps[s * 2u + 0u]);
+                float32x4_t k0y = vdupq_n_f32(fsteps[s * 2u + 1u]);
+                float32x4_t k1x = vdupq_n_f32(fsteps[(s + 1u) * 2u + 0u]);
+                float32x4_t k1y = vdupq_n_f32(fsteps[(s + 1u) * 2u + 1u]);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+                for (int j = 0; j < 8; j++) {
+                    float32x4_t v = vfmaq_f32(vfmaq_f32(k0x, k0y, fv[j]), fu[j], fu[j]);
+                    v = vfmsq_f32(v, vrndnq_f32(vmulq_f32(v, viv)), vdf);
+                    float32x4_t u = vfmaq_f32(vfmaq_f32(k1x, k1y, fu[j]), v, v);
+                    fu[j] = vfmsq_f32(u, vrndnq_f32(vmulq_f32(u, viv)), vdf);
+                    fv[j] = v;
+                }
+            }
+            for (; s < f_end; s++) {
+                float32x4_t k0x = vdupq_n_f32(fsteps[s * 2u + 0u]);
+                float32x4_t k0y = vdupq_n_f32(fsteps[s * 2u + 1u]);
+                for (int j = 0; j < 8; j++) {
+                    float32x4_t v = vfmaq_f32(vfmaq_f32(k0x, k0y, fv[j]), fu[j], fu[j]);
+                    v = vfmsq_f32(v, vrndnq_f32(vmulq_f32(v, viv)), vdf);
+                    fv[j] = fu[j];
+                    fu[j] = v;
+                }
+            }
+            if (t + 1u == nseg) break;
+            float32x4_t ky = vdupq_n_f32(fsteps[t * 2u + 1u]);
+            for (int j = 0; j < 8; j++) {
+                float32x4_t sw = vaddq_f32(fv[j], ky);
+                fv[j] = fu[j];
+                fu[j] = vfmsq_f32(sw, vrndnq_f32(vmulq_f32(sw, viv)), vdf);
+            }
+        }
+
+        for (int j = 0; j < 8; j++) {
+            vst1q_f32(fv_buf + j * 4, fv[j]);
+            vst1q_f32(fu_buf + j * 4, fu[j]);
+        }
+        for (int j = 0; j < chunk; j++) {
+            int32_t ov = (int32_t)fv_buf[j];
+            if (ov < 0) ov += (int32_t)d;
+            if (ov >= (int32_t)d) ov -= (int32_t)d;
+            int32_t ou = (int32_t)fu_buf[j];
+            if (ou < 0) ou += (int32_t)d;
+            if (ou >= (int32_t)d) ou -= (int32_t)d;
+            a[off + j] = (int)(((uint64_t)cp->ga * (uint32_t)ov + (uint64_t)cp->la * (uint32_t)ou + cp->mu) % d);
+            b[off + j] = (int)(((uint64_t)cp->al * (uint32_t)ou) % d);
+        }
+    }
+}
+
 static void ps_int_run_phase_a64(int *a, int *b, int n, int G,
                                  const int *bias, const int *coef, const uint8_t *sxor,
                                  int s0, int s1, int d, bool has_lin, bool has_xor) {
@@ -71,6 +158,59 @@ static void ps_int_run_phase_a64(int *a, int *b, int n, int G,
         }
     }
     bool pow2 = (all_nonneg && d >= 2 && (d & (d - 1)) == 0);
+    if (pow2 && d <= 65536) {
+        /* Exact power-of-2 modulus for d <= 65536 in uint16x8_t (8 px/vec x 8 vecs = 64 px):
+         * low k bits of add/mul/xor never depend on bits >= k, so mask only once at the end. */
+        uint16_t mask16 = (uint16_t)(d - 1);
+        uint16x8_t vmask = vdupq_n_u16(mask16);
+        for (int off = 0; off < n; off += 64) {
+            int chunk = n - off;
+            if (chunk > 64) chunk = 64;
+            uint16_t ua[64], ub[64];
+            for (int j = 0; j < chunk; j++) {
+                ua[j] = (uint16_t)(a[off + j] & mask16);
+                ub[j] = (uint16_t)(b[off + j] & mask16);
+            }
+            for (int j = chunk; j < 64; j++) ua[j] = ub[j] = 0;
+            uint16x8_t ax[8], by[8];
+            for (int j = 0; j < 8; j++) {
+                ax[j] = vld1q_u16(ua + j * 8);
+                by[j] = vld1q_u16(ub + j * 8);
+            }
+            int i = s0;
+            for (; i + 1 < s1; i += 2) {
+                int k1 = coef[i], k2 = coef[i + 1];
+                int x1 = sxor[i], x2 = sxor[i + 1];
+                uint16x8_t c1 = vdupq_n_u16((uint16_t)bias[i]);
+                uint16x8_t c2 = vdupq_n_u16((uint16_t)bias[i + 1]);
+                uint16x8_t kv1 = vdupq_n_u16((uint16_t)k1);
+                uint16x8_t kv2 = vdupq_n_u16((uint16_t)k2);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+                for (int j = 0; j < 8; j++) {
+                    uint16x8_t f1 = (k1 < 0) ? vmlaq_u16(c1, by[j], by[j]) : vmlaq_u16(c1, by[j], kv1);
+                    uint16x8_t n1 = x1 ? veorq_u16(ax[j], f1) : vaddq_u16(ax[j], f1);
+                    uint16x8_t f2 = (k2 < 0) ? vmlaq_u16(c2, n1, n1) : vmlaq_u16(c2, n1, kv2);
+                    by[j] = x2 ? veorq_u16(by[j], f2) : vaddq_u16(by[j], f2);
+                    ax[j] = n1;
+                }
+            }
+            for (int j = 0; j < 8; j++) {
+                vst1q_u16(ua + j * 8, vandq_u16(ax[j], vmask));
+                vst1q_u16(ub + j * 8, vandq_u16(by[j], vmask));
+            }
+            for (int j = 0; j < chunk; j++) {
+                a[off + j] = (int)ua[j];
+                b[off + j] = (int)ub[j];
+            }
+            for (; i < s1; i++) {
+                for (int j = 0; j < chunk; j++)
+                    ps_int_scalar_step(&a[off + j], &b[off + j], bias[i], coef[i], d, sxor[i]);
+            }
+        }
+        return;
+    }
     if (pow2) {
         /* Exact power-of-2 modulus for non-negative residues: t & (d - 1) in NEON,
          * handling both add/xor and quadratic/linear steps. 8 vectors = 32 pixels
@@ -290,8 +430,12 @@ static int ps_int_shade_row(const sh_type1_ctx *ctx, int y, bool opaque, int nc)
         }
 #if defined(__aarch64__)
         int p2 = p->phase2_start;
-        ps_int_run_phase_a64(a, b, n, G, p->bias, p->coef, p->step_xor,
-                             0, p2, d, p->has_linear != 0, p->has_xor != 0);
+        if (p->canon_p1) {
+            ps_int_run_canon_a64(a, b, n, p->canon_p1);
+        } else {
+            ps_int_run_phase_a64(a, b, n, G, p->bias, p->coef, p->step_xor,
+                                 0, p2, d, p->has_linear != 0, p->has_xor != 0);
+        }
         if (p2 < p->steps) {
             ps_int_run_phase_a64(a, b, n, G, p->bias, p->coef, p->step_xor,
                                  p2, p->steps, p->divisor2, p->has_linear != 0, p->has_xor != 0);

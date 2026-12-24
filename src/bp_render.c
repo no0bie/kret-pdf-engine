@@ -7574,6 +7574,7 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
 /* ==================== Parallel Content Stream Engine (Large FlateDecode) ==================== */
 
 #define BP_PBIN_MAX_SLOTS 64
+#define BP_PBIN_RING_SLOTS 32
 /* Two banks are enough to overlap wave N's replay with wave N+1's decode and
  * bound what the pipeline may hold to one parsed wave plus one in replay. */
 #define BP_PBIN_REPLAY_BANKS 4
@@ -7676,6 +7677,10 @@ typedef struct bp_pbin_ctx {
     bool replay_thread;
     bool replay_stop;
     int replay_err;
+    bool ring_mode;
+    _Atomic int ring_slot_state[BP_PBIN_MAX_SLOTS]; /* 0=free, 1=ready */
+    _Atomic int ring_next_z;
+    _Atomic int ring_waiters;
 
     uint8_t *seam_buf;
     size_t seam_len;
@@ -8444,8 +8449,8 @@ static void bp_pbin_freeze_raw(bp_pbin_ctx *ctx, int bank, bp_pbin_slot *s,
             s->raw = NULL;
             return;
         }
-        bool copy = atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) == 0;
-        if (copy) {
+        bool copy = ctx->ring_mode || atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) == 0;
+        if (copy && !ctx->ring_mode) {
             size_t used = atomic_fetch_add_explicit(&ctx->bank_raw_used[bank], need, memory_order_relaxed);
             if (need > ctx->bank_raw_cap || used > ctx->bank_raw_cap - need) copy = false;
         }
@@ -8493,8 +8498,8 @@ static void bp_pbin_freeze_raw(bp_pbin_ctx *ctx, int bank, bp_pbin_slot *s,
         s->raw = data;
         return;
     }
-    bool copy = atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) == 0;
-    if (copy) {
+    bool copy = ctx->ring_mode || atomic_load_explicit(&ctx->bank_fallback[bank], memory_order_relaxed) == 0;
+    if (copy && !ctx->ring_mode) {
         size_t used = atomic_fetch_add_explicit(&ctx->bank_raw_used[bank], len, memory_order_relaxed);
         if (len > ctx->bank_raw_cap || used > ctx->bank_raw_cap - len) copy = false;
     }
@@ -8573,9 +8578,28 @@ static inline bool bp_pbin_fast_dec(const uint8_t **pp, const uint8_t *fast_end,
 static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             const uint8_t *data, size_t len, void *vctx) {
     bp_pbin_ctx *ctx = (bp_pbin_ctx *)vctx;
-    if (tid < 0 || tid >= BP_PBIN_MAX_SLOTS) return -1;
-    int bank = atomic_load_explicit(&ctx->slot_bank, memory_order_acquire);
-    bp_pbin_slot *s = &ctx->slots[bank][tid];
+    int bank = 0;
+    int slot_idx = tid;
+    if (ctx->ring_mode) {
+        if (tid < 0) return -1;
+        slot_idx = tid % BP_PBIN_RING_SLOTS;
+        if (atomic_load_explicit(&ctx->ring_slot_state[slot_idx], memory_order_acquire) != 0) {
+            pthread_mutex_lock(&ctx->replay_mu);
+            atomic_fetch_add_explicit(&ctx->ring_waiters, 1, memory_order_relaxed);
+            while (atomic_load_explicit(&ctx->ring_slot_state[slot_idx], memory_order_acquire) != 0 &&
+                   ctx->replay_err == 0) {
+                pthread_cond_wait(&ctx->replay_free_cv, &ctx->replay_mu);
+            }
+            atomic_fetch_sub_explicit(&ctx->ring_waiters, 1, memory_order_relaxed);
+            int rerr = ctx->replay_err;
+            pthread_mutex_unlock(&ctx->replay_mu);
+            if (rerr != 0) return -1;
+        }
+    } else {
+        if (tid < 0 || tid >= BP_PBIN_MAX_SLOTS) return -1;
+        bank = atomic_load_explicit(&ctx->slot_bank, memory_order_acquire);
+    }
+    bp_pbin_slot *s = &ctx->slots[bank][slot_idx];
     s->raw = data;
     s->raw_len = len;
     s->global_off = global_off;
@@ -8584,15 +8608,18 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     s->head_off = 0;
     s->tail_off = 0;
     s->tail_len = 0;
-    s->active = true;
+    s->active = (len > 0 && data != NULL);
     s->ok = false;
     s->has_full_raw = true;
     s->tail_in_own = false;
     bool needs_raw = false;
 
+    if (len == 0 || !data) {
+        goto ring_publish;
+    }
     if (len < 128u) {
         bp_pbin_freeze_raw(ctx, bank, s, data, len, true);
-        return 0;
+        goto ring_publish;
     }
 
     static const double inv_pow10[19] = {
@@ -8665,7 +8692,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 p++;
             }
         }
-        if (!found_op) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); return 0; }
+        if (!found_op) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); goto ring_publish; }
     }
 
     p = data + s->head_off;
@@ -8871,9 +8898,9 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     continue;
                 }
                 bp_pbin_freeze_raw(ctx, bank, s, data, len, true);
-                return 0; /* bail to sequential */
+                goto ring_publish; /* bail to sequential */
             }
-            if (op_code == BP_OP2('B', 'I')) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); return 0; } /* bail on inline image */
+            if (op_code == BP_OP2('B', 'I')) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); goto ring_publish; } /* bail on inline image */
             p += oplen;
 
             if (!tmp_complex && tmp_kind == BP_PBIN_NUMS) {
@@ -8919,7 +8946,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 if (bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
                 if (!bp_pbin_ensure_cmd(s, 1)) return -1;
                 size_t raw_span = (size_t)(p - op_start);
-                if (raw_span > 65535u) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); return 0; }
+                if (raw_span > 65535u) { bp_pbin_freeze_raw(ctx, bank, s, data, len, true); goto ring_publish; }
                 bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
                 cmd->op_code = op_code;
                 cmd->arg_off = 0;
@@ -8930,6 +8957,139 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 have_last_tf = false;
                 tf_repeat = false;
             } else if (op_code == BP_OP1('m') || op_code == BP_OP1('l') || op_code == BP_OP1('h')) {
+                /* Tight inline subpath parser for m -> (l|deg-v|deg-y|deg-c)* -> [h] [f|F]:
+                 * bypasses outer tokenizer, staging buffer, and backward scan on dense
+                 * vector streams (e.g. abismo's 425MB of polygons & subdivided rects). */
+                if (op_code == BP_OP1('m') && tmp_n == 2 && tmp_kind == BP_PBIN_NUMS) {
+                    const uint8_t *tp = p;
+                    double vx[32], vy[32];
+                    vx[0] = tmp_nums[0];
+                    vy[0] = tmp_nums[1];
+                    int nv = 1;
+                    bool closed = false;
+                    uint8_t fill_op = 0;
+                    bool ok_inline = false;
+                    while (tp < fast_end) {
+                        double seg[6];
+                        int sn = 0;
+                        while (sn < 6 && bp_pbin_fast_dec(&tp, fast_end, &seg[sn])) sn++;
+                        while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                        if (tp >= fast_end) break;
+                        uint8_t opch = *tp;
+                        if (!(bp_cc[tp[1]] & BP_CC_STOP)) break;
+                        if (sn == 2 && opch == 'l') {
+                            if (nv >= 32) break;
+                            vx[nv] = seg[0]; vy[nv] = seg[1]; nv++; tp++;
+                        } else if (sn == 4 && opch == 'v' && seg[0] == seg[2] && seg[1] == seg[3]) {
+                            if (nv >= 32) break;
+                            vx[nv] = seg[2]; vy[nv] = seg[3]; nv++; tp++;
+                        } else if (sn == 4 && opch == 'y' && seg[0] == vx[nv - 1] && seg[1] == vy[nv - 1]) {
+                            if (nv >= 32) break;
+                            vx[nv] = seg[2]; vy[nv] = seg[3]; nv++; tp++;
+                        } else if (sn == 6 && opch == 'c' &&
+                                   seg[0] == vx[nv - 1] && seg[1] == vy[nv - 1] &&
+                                   seg[2] == seg[4] && seg[3] == seg[5]) {
+                            if (nv >= 32) break;
+                            vx[nv] = seg[4]; vy[nv] = seg[5]; nv++; tp++;
+                        } else if (sn == 0 && opch == 'h') {
+                            closed = true; tp++; ok_inline = (nv >= 3); break;
+                        } else if (sn == 0 && (opch == 'f' || opch == 'F')) {
+                            fill_op = opch; tp++; ok_inline = (nv >= 3); break;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (ok_inline) {
+                        size_t tot_i = s->cmds_len + (size_t)stg_n;
+                        bool prev_clean = false;
+                        bool prev_no_open = (tot_i == 0);
+                        if (tot_i > 0) {
+                            const bp_pbin_cmd *pr = bp_pbin_tail_at(stg, s, tot_i - 1);
+                            uint32_t po = pr->op_code;
+                            prev_no_open = (po != BP_OP1('m') && po != BP_OP1('l') && po != BP_OP1('c') &&
+                                            po != BP_OP1('v') && po != BP_OP1('y'));
+                            prev_clean = (pr->kind == BP_PBIN_POLY_FILL ||
+                                          pr->kind == BP_PBIN_TEXT_BLOCK ||
+                                          po == BP_OP2('r', 'g') || po == BP_OP1('g') ||
+                                          po == BP_OP2('s', 'c') || po == BP_OP3('s', 'c', 'n') ||
+                                          po == BP_OP1('f') || po == BP_OP1('F') ||
+                                          po == BP_OP1('S') || po == BP_OP2('E', 'T'));
+                        }
+                        if (closed && prev_clean) {
+                            const uint8_t *tp2 = tp;
+                            while (tp2 < fast_end && (bp_cc[*tp2] & BP_CC_WS)) tp2++;
+                            if (tp2 + 1 < fast_end && (*tp2 == 'f' || *tp2 == 'F') && (bp_cc[tp2[1]] & BP_CC_STOP)) {
+                                fill_op = *tp2;
+                                tp = tp2 + 1;
+                            }
+                        }
+                        if (fill_op != 0 && prev_clean) {
+                            if (stg_n >= BP_PBIN_STAGE_CAP && bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                            if (!bp_pbin_ensure_num(s, (size_t)(nv * 2))) return -1;
+                            uint32_t aoff_p = (uint32_t)s->nums_len;
+                            for (int k = 0; k < nv; k++) {
+                                s->nums[s->nums_len++] = vx[k];
+                                s->nums[s->nums_len++] = vy[k];
+                            }
+                            bp_pbin_cmd *cmd = &stg[stg_n++];
+                            cmd->op_code = (fill_op == 'f') ? BP_OP1('f') : BP_OP1('F');
+                            cmd->arg_off = aoff_p;
+                            cmd->str_off = 0;
+                            cmd->str_len = 0;
+                            cmd->n_args = (uint8_t)nv;
+                            cmd->kind = BP_PBIN_POLY_FILL;
+                            p = tp;
+                            goto cmd_emitted;
+                        }
+                        if (closed && prev_no_open && nv >= 4 && nv <= 8) {
+                            double rx[8], ry[8];
+                            int rn = 0;
+                            bool all_aa = true;
+                            for (int k = 0; k < nv; k++) {
+                                double px = vx[k], py = vy[k];
+                                int kp = (k == 0) ? (nv - 1) : (k - 1);
+                                int kn = (k + 1 == nv) ? 0 : (k + 1);
+                                double ax = vx[kp], ay = vy[kp];
+                                double bx = vx[kn], by = vy[kn];
+                                bool on_h = fabs(ay - py) < 1e-9 && fabs(by - py) < 1e-9 &&
+                                            ((ax <= px && px <= bx) || (bx <= px && px <= ax));
+                                bool on_v = fabs(ax - px) < 1e-9 && fabs(bx - px) < 1e-9 &&
+                                            ((ay <= py && py <= by) || (by <= py && py <= ay));
+                                if (on_h || on_v) continue;
+                                if (fabs(ax - px) >= 1e-9 && fabs(ay - py) >= 1e-9) { all_aa = false; break; }
+                                rx[rn] = px; ry[rn] = py; rn++;
+                            }
+                            if (all_aa && rn == 4) {
+                                bool e01_h = fabs(ry[0] - ry[1]) < 1e-9;
+                                bool e01_v = fabs(rx[0] - rx[1]) < 1e-9;
+                                bool is_rect = (e01_h && fabs(rx[1] - rx[2]) < 1e-9 && fabs(ry[2] - ry[3]) < 1e-9 && fabs(rx[3] - rx[0]) < 1e-9) ||
+                                               (e01_v && fabs(ry[1] - ry[2]) < 1e-9 && fabs(rx[2] - rx[3]) < 1e-9 && fabs(ry[3] - ry[0]) < 1e-9);
+                                if (is_rect) {
+                                    if (stg_n >= BP_PBIN_STAGE_CAP && bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                                    if (!bp_pbin_ensure_num(s, 4)) return -1;
+                                    uint32_t aoff_r = (uint32_t)s->nums_len;
+                                    double ux0 = rx[0] < rx[2] ? rx[0] : rx[2];
+                                    double ux1 = rx[0] > rx[2] ? rx[0] : rx[2];
+                                    double uy0 = ry[0] < ry[2] ? ry[0] : ry[2];
+                                    double uy1 = ry[0] > ry[2] ? ry[0] : ry[2];
+                                    s->nums[s->nums_len++] = ux0;
+                                    s->nums[s->nums_len++] = uy0;
+                                    s->nums[s->nums_len++] = ux1 - ux0;
+                                    s->nums[s->nums_len++] = uy1 - uy0;
+                                    bp_pbin_cmd *cmd = &stg[stg_n++];
+                                    cmd->op_code = BP_OP2('r', 'e');
+                                    cmd->arg_off = aoff_r;
+                                    cmd->str_off = 0;
+                                    cmd->str_len = 0;
+                                    cmd->n_args = 4;
+                                    cmd->kind = BP_PBIN_NUMS;
+                                    p = tp;
+                                    goto cmd_emitted;
+                                }
+                            }
+                        }
+                    }
+                }
                 /* Stage short path-construction sequences (m/l/h) outside the command
                  * array.  The vast majority collapse into a rect or small polygon at h/f;
                  * deferring their command records avoids writing and discarding them. */
@@ -9361,9 +9521,44 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     have_last_tf = false;
                     tf_repeat = false;
                 }
-                /* Inline fast-path for repeated BT /sameFont size Tf x y Td [(...)]TJ|(...)Tj ET
-                 * blocks (e.g. abismo's 160MB label stream): avoids 4 intermediate commands,
-                 * 4 stage flushes, and 12 tokenizer iterations per text block. */
+                /* Fold /DeviceRGB cs r g b (scn|sc) -> r g b rg (and /DeviceRGB CS r g b (SCN|SC) -> RG):
+                 * avoids BP_PBIN_NAME, keeps needs_raw=false, and skips cs+scn dispatch in replay. */
+                if ((op_code == BP_OP2('c', 's') || op_code == BP_OP2('C', 'S')) &&
+                    tmp_kind == BP_PBIN_NAME && tmp_n == 0 && tmp_str_len == 9 &&
+                    memcmp(data + tmp_str_off, "DeviceRGB", 9) == 0) {
+                    const uint8_t *tp = p;
+                    double c0 = 0.0, c1 = 0.0, c2 = 0.0;
+                    if (bp_pbin_fast_dec(&tp, fast_end, &c0) &&
+                        bp_pbin_fast_dec(&tp, fast_end, &c1) &&
+                        bp_pbin_fast_dec(&tp, fast_end, &c2)) {
+                        while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                        bool is_fill = (op_code == BP_OP2('c', 's'));
+                        size_t clen = 0;
+                        if (is_fill && tp + 3 < fast_end && tp[0] == 's' && tp[1] == 'c' && tp[2] == 'n' && (bp_cc[tp[3]] & BP_CC_STOP)) clen = 3;
+                        else if (is_fill && tp + 2 < fast_end && tp[0] == 's' && tp[1] == 'c' && (bp_cc[tp[2]] & BP_CC_STOP)) clen = 2;
+                        else if (!is_fill && tp + 3 < fast_end && tp[0] == 'S' && tp[1] == 'C' && tp[2] == 'N' && (bp_cc[tp[3]] & BP_CC_STOP)) clen = 3;
+                        else if (!is_fill && tp + 2 < fast_end && tp[0] == 'S' && tp[1] == 'C' && (bp_cc[tp[2]] & BP_CC_STOP)) clen = 2;
+                        if (clen > 0 && bp_pbin_ensure_num(s, 3)) {
+                            uint32_t aoff_c = (uint32_t)s->nums_len;
+                            s->nums[s->nums_len++] = c0;
+                            s->nums[s->nums_len++] = c1;
+                            s->nums[s->nums_len++] = c2;
+                            bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
+                            cmd->op_code = is_fill ? BP_OP2('r', 'g') : BP_OP2('R', 'G');
+                            cmd->arg_off = aoff_c;
+                            cmd->str_off = 0;
+                            cmd->str_len = 0;
+                            cmd->n_args = 3;
+                            cmd->kind = BP_PBIN_NUMS;
+                            tmp_kind = BP_PBIN_NUMS;
+                            p = tp + clen;
+                            goto cmd_emitted;
+                        }
+                    }
+                }
+                /* Inline fast-path for repeated BT /sameFont size Tf (tx ty Td | a..f Tm) [(...)]TJ|(...)Tj ET
+                 * blocks (e.g. abismo's 100MB+ label stream): avoids 4 intermediate commands,
+                 * 4 stage flushes, and 12-16 tokenizer iterations per text block. */
                 if (op_code == BP_OP2('B', 'T') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS &&
                     have_last_tf && last_tf_len > 0 && last_tf_len <= 32) {
                     const uint8_t *tp = p;
@@ -9372,59 +9567,76 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                         memcmp(tp + 1, data + last_tf_off, last_tf_len) == 0 &&
                         (bp_cc[tp[1 + last_tf_len]] & BP_CC_STOP)) {
                         tp += 1 + last_tf_len;
-                        double fs_v = 0.0, tx_v = 0.0, ty_v = 0.0;
-                        if (bp_pbin_fast_dec(&tp, fast_end, &fs_v)) {
+                        double tb_nums[7];
+                        if (bp_pbin_fast_dec(&tp, fast_end, &tb_nums[0])) {
                             while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
                             if (tp + 2 < fast_end && tp[0] == 'T' && tp[1] == 'f' && (bp_cc[tp[2]] & BP_CC_STOP)) {
                                 tp += 2;
-                                if (bp_pbin_fast_dec(&tp, fast_end, &tx_v) &&
-                                    bp_pbin_fast_dec(&tp, fast_end, &ty_v)) {
+                                int tn = 0;
+                                while (tn < 6 && bp_pbin_fast_dec(&tp, fast_end, &tb_nums[1 + tn])) tn++;
+                                uint32_t tm_op = 0;
+                                if (tn == 2 || tn == 6) {
                                     while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
-                                    if (tp + 2 < fast_end && tp[0] == 'T' && tp[1] == 'd' && (bp_cc[tp[2]] & BP_CC_STOP)) {
-                                        tp += 2;
-                                        while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
-                                        const uint8_t *so = tp;
-                                        bool ok_str = false;
-                                        if (tp < fast_end && *tp == '[') {
-                                            tp++;
-                                            int pd = 0;
-                                            while (tp < fast_end) {
-                                                uint8_t ch = *tp++;
-                                                if (pd == 0) {
-                                                    if (ch == ']') { ok_str = true; break; }
-                                                    if (ch == '(') pd = 1;
-                                                    else if (ch == '[') { ok_str = false; break; }
-                                                } else {
-                                                    if (ch == '\\') { if (tp < fast_end) tp++; }
-                                                    else if (ch == '(') pd++;
-                                                    else if (ch == ')') pd--;
-                                                }
+                                    if (tp + 2 < fast_end && tp[0] == 'T' && (bp_cc[tp[2]] & BP_CC_STOP)) {
+                                        if (tn == 2 && tp[1] == 'd') { tm_op = BP_OP2('T', 'd'); tp += 2; }
+                                        else if (tn == 6 && tp[1] == 'm') { tm_op = BP_OP2('T', 'm'); tp += 2; }
+                                    }
+                                }
+                                if (tm_op != 0) {
+                                    while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                                    const uint8_t *so = tp;
+                                    bool ok_str = false;
+                                    uint8_t expect_j = 0;
+                                    if (tp < fast_end && *tp == '[') {
+                                        tp++;
+                                        int pd = 0;
+                                        while (tp < fast_end) {
+                                            uint8_t ch = *tp++;
+                                            if (pd == 0) {
+                                                if (ch == ']') { ok_str = true; break; }
+                                                if (ch == '(') pd = 1;
+                                                else if (ch == '[') { ok_str = false; break; }
+                                            } else {
+                                                if (ch == '\\') { if (tp < fast_end) tp++; }
+                                                else if (ch == '(') pd++;
+                                                else if (ch == ')') pd--;
                                             }
-                                            if (ok_str) {
-                                                const uint8_t *se = tp;
-                                                while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
-                                                if (tp + 2 < fast_end && tp[0] == 'T' && tp[1] == 'J' && (bp_cc[tp[2]] & BP_CC_STOP)) {
-                                                    tp += 2;
-                                                    while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
-                                                    if (tp + 2 < fast_end && tp[0] == 'E' && tp[1] == 'T' && (bp_cc[tp[2]] & BP_CC_STOP)) {
-                                                        size_t slen = (size_t)(se - so);
-                                                        if (slen <= 65535u && bp_pbin_ensure_num(s, 3)) {
-                                                            uint32_t aoff_tb = (uint32_t)s->nums_len;
-                                                            s->nums[s->nums_len++] = fs_v;
-                                                            s->nums[s->nums_len++] = tx_v;
-                                                            s->nums[s->nums_len++] = ty_v;
-                                                            bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
-                                                            cmd->op_code = BP_OP2('T', 'd');
-                                                            cmd->arg_off = aoff_tb;
-                                                            cmd->str_off = (uint32_t)(so - data);
-                                                            cmd->str_len = (uint16_t)slen;
-                                                            cmd->n_args = 3;
-                                                            cmd->kind = BP_PBIN_TEXT_BLOCK;
-                                                            needs_raw = true;
-                                                            p = tp + 2;
-                                                            goto cmd_emitted;
-                                                        }
-                                                    }
+                                        }
+                                        expect_j = 'J';
+                                    } else if (tp < fast_end && *tp == '(') {
+                                        so = tp + 1;
+                                        tp++;
+                                        int pd = 1;
+                                        while (tp < fast_end && pd > 0) {
+                                            uint8_t ch = *tp++;
+                                            if (ch == '\\') { if (tp < fast_end) tp++; }
+                                            else if (ch == '(') pd++;
+                                            else if (ch == ')') pd--;
+                                        }
+                                        if (pd == 0) { ok_str = true; expect_j = 'j'; }
+                                    }
+                                    if (ok_str) {
+                                        const uint8_t *se = (expect_j == 'j') ? (tp - 1) : tp;
+                                        while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                                        if (tp + 2 < fast_end && tp[0] == 'T' && tp[1] == expect_j && (bp_cc[tp[2]] & BP_CC_STOP)) {
+                                            tp += 2;
+                                            while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                                            if (tp + 2 < fast_end && tp[0] == 'E' && tp[1] == 'T' && (bp_cc[tp[2]] & BP_CC_STOP)) {
+                                                size_t slen = (size_t)(se - so);
+                                                int total_n = 1 + tn;
+                                                if (slen <= 65535u && bp_pbin_ensure_num(s, (size_t)total_n)) {
+                                                    uint32_t aoff_tb = (uint32_t)s->nums_len;
+                                                    for (int k = 0; k < total_n; k++) s->nums[s->nums_len++] = tb_nums[k];
+                                                    bp_pbin_cmd *cmd = &s->cmds[s->cmds_len++];
+                                                    cmd->op_code = tm_op;
+                                                    cmd->arg_off = aoff_tb;
+                                                    cmd->str_off = (uint32_t)(so - data);
+                                                    cmd->str_len = (uint16_t)slen;
+                                                    cmd->n_args = (uint8_t)total_n;
+                                                    cmd->kind = BP_PBIN_TEXT_BLOCK;
+                                                    needs_raw = true;
+                                                    p = tp + 2;
+                                                    goto cmd_emitted;
                                                 }
                                             }
                                         }
@@ -9624,7 +9836,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             continue;
         } else {
             bp_pbin_freeze_raw(ctx, bank, s, data, len, true);
-            return 0; /* unexpected delimiter (e.g. stray ')', ']', '>') -> bail */
+            goto ring_publish; /* unexpected delimiter (e.g. stray ')', ']', '>') -> bail */
         }
 
     skip_complex_tok:
@@ -9635,6 +9847,15 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     s->tail_off = last_good_end;
     s->ok = true;
     bp_pbin_freeze_raw(ctx, bank, s, data, len, needs_raw);
+ring_publish:
+    if (ctx->ring_mode) {
+        atomic_store_explicit(&ctx->ring_slot_state[slot_idx], 1, memory_order_seq_cst);
+        if (tid == atomic_load_explicit(&ctx->ring_next_z, memory_order_seq_cst)) {
+            pthread_mutex_lock(&ctx->replay_mu);
+            pthread_cond_signal(&ctx->replay_cv);
+            pthread_mutex_unlock(&ctx->replay_mu);
+        }
+    }
     return 0;
 }
 
@@ -10234,7 +10455,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         continue;
                     }
                 } else {
-                    double dx[16], dy[16];
+                    double dx[32], dy[32];
                     double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
                     if (ctm_aa) {
                         for (int k = 0; k < nv; k++) {
@@ -10871,83 +11092,119 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 #undef BP_PBIN_REFRESH_GS
 }
 
+static int bp_pbin_replay_one_slot(bp_pbin_ctx *ctx, bp_pbin_slot *s) {
+    if (!s->active) return 0;
+    s->active = false;
+
+    if (s->ok) {
+        /* Combine previous tail + this chunk's head_off into seam_buf */
+        if (s->head_off > 0) {
+            if (!bp_pbin_seam_reserve(ctx, ctx->seam_len + s->head_off)) return -1;
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->head_off);
+            ctx->seam_len += s->head_off;
+        }
+        bool seam_clean = false;
+        bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &seam_clean);
+        if (seam_clean) {
+            if (ctx->seam_len > 0) {
+                bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
+                ctx->seam_len = 0;
+            }
+            bp_pbin_replay_slot(ctx, s);
+            if (ctx->doc->mem_budget_bytes > 0 && ctx->doc->mem_budget_bytes <= 512u * 1024u * 1024u) {
+                size_t keep_cmds = 2048u, keep_nums = 8192u;
+                if (s->cmds_cap > keep_cmds) {
+                    bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, keep_cmds * sizeof(bp_pbin_cmd));
+                    if (sc) { s->cmds = sc; s->cmds_cap = keep_cmds; }
+                }
+                if (s->nums_cap > keep_nums) {
+                    double *sn = (double *)realloc(s->nums, keep_nums * sizeof(double));
+                    if (sn) { s->nums = sn; s->nums_cap = keep_nums; }
+                }
+            }
+            const uint8_t *tptr = s->tail_in_own ? (s->raw + s->head_off) : (s->raw + s->tail_off);
+            size_t tlen = s->tail_in_own ? s->tail_len : (s->raw_len - s->tail_off);
+            if (tlen > 0) {
+                if (!bp_pbin_seam_reserve(ctx, tlen)) return -1;
+                memcpy(ctx->seam_buf, tptr, tlen);
+                ctx->seam_len = tlen;
+            }
+            goto slot_done;
+        }
+        if (!s->has_full_raw) return -1;
+        /* Seam was not clean (e.g. split inside string/comment/array): append remainder and execute sequentially */
+        size_t rem_len = s->raw_len - s->head_off;
+        if (rem_len > 0) {
+            if (!bp_pbin_seam_reserve(ctx, ctx->seam_len + rem_len)) return -1;
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw + s->head_off, rem_len);
+            ctx->seam_len += rem_len;
+        }
+    } else {
+        if (s->raw_len > 0) {
+            if (!bp_pbin_seam_reserve(ctx, ctx->seam_len + s->raw_len)) return -1;
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->raw_len);
+            ctx->seam_len += s->raw_len;
+        }
+    }
+
+    bool dummy_clean = false;
+    size_t safe_end = bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
+    if (safe_end > 0) {
+        bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, safe_end);
+        size_t left = ctx->seam_len - safe_end;
+        if (left > 0) memmove(ctx->seam_buf, ctx->seam_buf + safe_end, left);
+        ctx->seam_len = left;
+    }
+slot_done:;
+    if (ctx->doc->mem_budget_bytes > 0 && ctx->doc->mem_budget_bytes <= 512u * 1024u * 1024u) {
+        free(s->raw_own);
+        s->raw_own = NULL;
+        s->raw_own_cap = 0;
+    }
+    return 0;
+}
+
 /* Coordinating-thread wave callback: verifies seams and replays all pre-parsed chunks in order. */
 static int bp_pbin_replay_wave(bp_pbin_ctx *ctx, int bank) {
     for (int t = 0; t < ctx->n_slots; t++) {
-        bp_pbin_slot *s = &ctx->slots[bank][t];
-        if (!s->active) continue;
-        s->active = false;
-
-        if (s->ok) {
-            /* Combine previous tail + this chunk's head_off into seam_buf */
-            if (s->head_off > 0) {
-                if (!bp_pbin_seam_reserve(ctx, ctx->seam_len + s->head_off)) return -1;
-                memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->head_off);
-                ctx->seam_len += s->head_off;
-            }
-            bool seam_clean = false;
-            bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &seam_clean);
-            if (seam_clean) {
-                if (ctx->seam_len > 0) {
-                    bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
-                    ctx->seam_len = 0;
-                }
-                bp_pbin_replay_slot(ctx, s);
-                if (ctx->doc->mem_budget_bytes > 0 && ctx->doc->mem_budget_bytes <= 512u * 1024u * 1024u) {
-                    size_t keep_cmds = 2048u, keep_nums = 8192u;
-                    if (s->cmds_cap > keep_cmds) {
-                        bp_pbin_cmd *sc = (bp_pbin_cmd *)realloc(s->cmds, keep_cmds * sizeof(bp_pbin_cmd));
-                        if (sc) { s->cmds = sc; s->cmds_cap = keep_cmds; }
-                    }
-                    if (s->nums_cap > keep_nums) {
-                        double *sn = (double *)realloc(s->nums, keep_nums * sizeof(double));
-                        if (sn) { s->nums = sn; s->nums_cap = keep_nums; }
-                    }
-                }
-                const uint8_t *tptr = s->tail_in_own ? (s->raw + s->head_off) : (s->raw + s->tail_off);
-                size_t tlen = s->tail_in_own ? s->tail_len : (s->raw_len - s->tail_off);
-                if (tlen > 0) {
-                    if (!bp_pbin_seam_reserve(ctx, tlen)) return -1;
-                    memcpy(ctx->seam_buf, tptr, tlen);
-                    ctx->seam_len = tlen;
-                }
-                goto slot_done;
-            }
-            if (!s->has_full_raw) return -1;
-            /* Seam was not clean (e.g. split inside string/comment/array): append remainder and execute sequentially */
-            size_t rem_len = s->raw_len - s->head_off;
-            if (rem_len > 0) {
-                if (!bp_pbin_seam_reserve(ctx, ctx->seam_len + rem_len)) return -1;
-                memcpy(ctx->seam_buf + ctx->seam_len, s->raw + s->head_off, rem_len);
-                ctx->seam_len += rem_len;
-            }
-        } else {
-            if (s->raw_len > 0) {
-                if (!bp_pbin_seam_reserve(ctx, ctx->seam_len + s->raw_len)) return -1;
-                memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->raw_len);
-                ctx->seam_len += s->raw_len;
-            }
-        }
-
-        bool dummy_clean = false;
-        size_t safe_end = bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
-        if (safe_end > 0) {
-            bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, safe_end);
-            size_t left = ctx->seam_len - safe_end;
-            if (left > 0) memmove(ctx->seam_buf, ctx->seam_buf + safe_end, left);
-            ctx->seam_len = left;
-        }
-slot_done:;
-        /* Under tight memory budgets, free the frozen raw copy immediately so
-         * an idle bank keeps no token bytes between waves. On normal hosts,
-         * keep raw_own allocated across waves to avoid mmap/munmap churn. */
-        if (ctx->doc->mem_budget_bytes > 0 && ctx->doc->mem_budget_bytes <= 512u * 1024u * 1024u) {
-            free(s->raw_own);
-            s->raw_own = NULL;
-            s->raw_own_cap = 0;
-        }
+        if (bp_pbin_replay_one_slot(ctx, &ctx->slots[bank][t]) != 0) return -1;
     }
     return 0;
+}
+
+static void *bp_pbin_ring_replay_main(void *arg) {
+    bp_pbin_ctx *ctx = (bp_pbin_ctx *)arg;
+    int z = 0;
+    for (;;) {
+        int si = z % BP_PBIN_RING_SLOTS;
+        atomic_store_explicit(&ctx->ring_next_z, z, memory_order_seq_cst);
+        if (atomic_load_explicit(&ctx->ring_slot_state[si], memory_order_seq_cst) != 1) {
+            pthread_mutex_lock(&ctx->replay_mu);
+            while (atomic_load_explicit(&ctx->ring_slot_state[si], memory_order_acquire) != 1 &&
+                   !ctx->replay_stop) {
+                pthread_cond_wait(&ctx->replay_cv, &ctx->replay_mu);
+            }
+            bool ready = (atomic_load_explicit(&ctx->ring_slot_state[si], memory_order_acquire) == 1);
+            pthread_mutex_unlock(&ctx->replay_mu);
+            if (!ready) break;
+        }
+        int wrc = bp_pbin_replay_one_slot(ctx, &ctx->slots[0][si]);
+        if (wrc != 0) {
+            pthread_mutex_lock(&ctx->replay_mu);
+            ctx->replay_err = -1;
+            pthread_cond_broadcast(&ctx->replay_free_cv);
+            pthread_mutex_unlock(&ctx->replay_mu);
+            break;
+        }
+        z++;
+        atomic_store_explicit(&ctx->ring_slot_state[si], 0, memory_order_release);
+        if (atomic_load_explicit(&ctx->ring_waiters, memory_order_acquire) > 0) {
+            pthread_mutex_lock(&ctx->replay_mu);
+            pthread_cond_broadcast(&ctx->replay_free_cv);
+            pthread_mutex_unlock(&ctx->replay_mu);
+        }
+    }
+    return NULL;
 }
 
 static void *bp_pbin_replay_main(void *arg) {
@@ -11170,27 +11427,74 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
             o.num_threads = nt;
             o.work_steal = true;
             o.pass_chunk_idx = true;
-            if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u)
-                o.chunk_comp_bytes = 64u * 1024u;
-            else if (tight_mem && stm->u.stream.data_len >= 32u * 1024u * 1024u)
-                o.chunk_comp_bytes = 60u * 1024u;
-            else if (stm->u.stream.data_len >= 32u * 1024u * 1024u)
+            bool use_ring = (!tight_mem && nt >= 4 && stm->u.stream.data_len >= 32u * 1024u * 1024u);
+            if (use_ring) {
+                if (ctx->replay_thread) bp_pbin_replay_stop(ctx);
+                ctx->ring_mode = true;
+                for (int ri = 0; ri < BP_PBIN_RING_SLOTS; ri++) {
+                    atomic_store_explicit(&ctx->ring_slot_state[ri], 0, memory_order_relaxed);
+                }
+                atomic_store_explicit(&ctx->ring_next_z, 0, memory_order_relaxed);
+                atomic_store_explicit(&ctx->ring_waiters, 0, memory_order_relaxed);
+                o.num_threads = (nt > 4) ? (nt - 1) : nt;
+                if (stm->u.stream.data_len < 256u * 1024u * 1024u && doc->data) {
+                    o.use_pread = false;
+                    o.src = doc->data + stm->u.stream.data_off;
+                }
                 o.chunk_comp_bytes = 256u * 1024u;
-            else
-                o.chunk_comp_bytes = 96u * 1024u;
-            o.on_chunk = bp_pbin_on_chunk;
-            o.on_wave = bp_pbin_on_wave;
-            o.ctx = ctx;
+                o.on_chunk = bp_pbin_on_chunk;
+                o.on_wave = NULL;
+                o.ctx = ctx;
+                if (pthread_mutex_init(&ctx->replay_mu, NULL) != 0) { ctx->ring_mode = false; rc = 1; break; }
+                if (pthread_cond_init(&ctx->replay_cv, NULL) != 0) {
+                    pthread_mutex_destroy(&ctx->replay_mu); ctx->ring_mode = false; rc = 1; break;
+                }
+                if (pthread_cond_init(&ctx->replay_free_cv, NULL) != 0) {
+                    pthread_cond_destroy(&ctx->replay_cv); pthread_mutex_destroy(&ctx->replay_mu);
+                    ctx->ring_mode = false; rc = 1; break;
+                }
+                ctx->replay_stop = false;
+                ctx->replay_err = 0;
+                if (pthread_create(&ctx->replay_tid, NULL, bp_pbin_ring_replay_main, ctx) != 0) {
+                    pthread_cond_destroy(&ctx->replay_free_cv); pthread_cond_destroy(&ctx->replay_cv);
+                    pthread_mutex_destroy(&ctx->replay_mu); ctx->ring_mode = false; rc = 1; break;
+                }
+                ctx->replay_thread = true;
+                uint64_t total_out = 0;
+                int prc = bp_par_flate_run(&o, &total_out);
+                bp_pbin_replay_stop(ctx);
+                int rerr = ctx->replay_err;
+                ctx->ring_mode = false;
+                if (rerr != 0) prc = -1;
+                if (prc == 0) {
+                    ran_par = true;
+                } else if (si == 0 && total_out == 0) {
+                    rc = 1;
+                    break;
+                }
+            } else {
+                if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u)
+                    o.chunk_comp_bytes = 64u * 1024u;
+                else if (tight_mem && stm->u.stream.data_len >= 32u * 1024u * 1024u)
+                    o.chunk_comp_bytes = 60u * 1024u;
+                else if (stm->u.stream.data_len >= 32u * 1024u * 1024u)
+                    o.chunk_comp_bytes = 256u * 1024u;
+                else
+                    o.chunk_comp_bytes = 96u * 1024u;
+                o.on_chunk = bp_pbin_on_chunk;
+                o.on_wave = bp_pbin_on_wave;
+                o.ctx = ctx;
 
-            if (!bp_pbin_replay_start(ctx)) { rc = 1; break; }
-            uint64_t total_out = 0;
-            int prc = bp_par_flate_run(&o, &total_out);
-            if (bp_pbin_replay_drain(ctx) != 0) prc = -1;
-            if (prc == 0) {
-                ran_par = true;
-            } else if (si == 0 && total_out == 0) {
-                rc = 1;
-                break;
+                if (!bp_pbin_replay_start(ctx)) { rc = 1; break; }
+                uint64_t total_out = 0;
+                int prc = bp_par_flate_run(&o, &total_out);
+                if (bp_pbin_replay_drain(ctx) != 0) prc = -1;
+                if (prc == 0) {
+                    ran_par = true;
+                } else if (si == 0 && total_out == 0) {
+                    rc = 1;
+                    break;
+                }
             }
         }
         if (!ran_par) {

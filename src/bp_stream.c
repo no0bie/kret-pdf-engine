@@ -3798,6 +3798,27 @@ static inline int bp_par_png_handle_row(bp_par_render_ctx *c, int thread_idx, in
         c->png_tprev_row[thread_idx] = -1;
         tprev = -1;
     }
+    if (ftype >= 2 && r > 0 && tprev != r - 1) {
+        /* Eagerly resolve against png_tails when row r - 1 is already finished
+         * (the common case in monotonic ring-buffer streaming): avoids holding
+         * hundreds of MB of pending seam rows and recycles the tail buffer now. */
+        uint8_t *tbuf = NULL;
+        pthread_mutex_lock(&c->frag_mu);
+        for (int k = c->png_tails_len - 1; k >= 0; k--) {
+            if (c->png_tails[k].row_idx == r - 1) {
+                tbuf = c->png_tails[k].enc;
+                c->png_tails[k] = c->png_tails[--c->png_tails_len];
+                break;
+            }
+        }
+        pthread_mutex_unlock(&c->frag_mu);
+        if (tbuf) {
+            int prev_slot = c->png_tcur[thread_idx];
+            memcpy(c->png_tbuf[thread_idx][prev_slot], tbuf, c->row_bytes);
+            bp_par_recycle_frag_buf(c, tbuf);
+            tprev = r - 1;
+        }
+    }
     if (ftype == 0 || ftype == 1 || r == 0 || tprev == r - 1) {
         int prev_slot = c->png_tcur[thread_idx];
         int cur_slot = prev_slot ^ 1;

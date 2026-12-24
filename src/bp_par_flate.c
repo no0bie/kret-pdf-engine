@@ -3539,6 +3539,7 @@ typedef struct pf_ring_ctx {
     size_t                src_len;
     size_t                bit_limit;
     bool                  use_pread;
+    bool                  pass_chunk_idx;
     int                   fd;
     size_t                file_off;
     int                   nthreads;
@@ -3558,6 +3559,7 @@ typedef struct pf_ring_ctx {
     uint8_t              *worker_rmap[PF_MAX_THREADS];
     uint8_t              *worker_slice[PF_MAX_THREADS];
     uint8_t              *worker_scan[PF_MAX_THREADS];
+    uint8_t              *chain_rmap;
 
     _Atomic int           next_scan;
     _Atomic int           next_dec;
@@ -3627,7 +3629,7 @@ static void pf_ring_try_chain(pf_ring_ctx *R) {
             if (c->used_zng && tail_off >= c->spec_prefix_len) {
                 memcpy(R->prev_win, c->out_buf + tail_off, PF_WIN_SIZE);
             } else {
-                uint8_t *rmap = R->worker_rmap[0];
+                uint8_t *rmap = R->chain_rmap;
                 size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
                 if (wvs > 0) memset(rmap + 0x8000u, 0, wvs);
                 if (c->prev_win_copy_len > 0) {
@@ -3734,7 +3736,11 @@ static void pf_ring_consume_one(pf_ring_ctx *R, int t, int z) {
                 final_ptr = dst;
             }
         }
-        if (final_ptr && R->on_chunk(t, c->global_off, final_ptr, c->out_len, R->user_ctx) != 0) {
+        if (final_ptr && R->on_chunk(R->pass_chunk_idx ? z : t, c->global_off, final_ptr, c->out_len, R->user_ctx) != 0) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+        }
+    } else if (R->pass_chunk_idx) {
+        if (R->on_chunk(z, c->global_off, NULL, 0, R->user_ctx) != 0) {
             atomic_store_explicit(&R->err, -1, memory_order_release);
         }
     }
@@ -4029,7 +4035,10 @@ static bool pf_ring_try_acquire_lane(pf_ring_ctx *R, pf_ring_lane *L) {
                                         lstops, ns, is_last, ltbit,
                                         fd, fbase, fend, &ho);
         if (rc == 2) {
-            if (pf_ensure_out_cap(c, ho.out_pos + 256u * 1024u) != 0) {
+            size_t init_out = R->z_stride * 4u;
+            if (init_out < 256u * 1024u) init_out = 256u * 1024u;
+            if (init_out > 12u * 1024u * 1024u) init_out = 12u * 1024u * 1024u;
+            if (pf_ensure_out_cap(c, ho.out_pos + init_out) != 0) {
                 c->err = -1;
                 atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
                 pf_ring_try_chain(R);
@@ -4171,7 +4180,11 @@ static void *pf_ring_worker_main(void *arg) {
 static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *total_out_bytes) {
     size_t comp_len = opts->src_len - 2u;
     size_t z_stride = 3u * 1024u * 1024u;
-    if (comp_len < 64u * 1024u * 1024u) z_stride = 1024u * 1024u;
+    if (opts->pass_chunk_idx) {
+        z_stride = opts->chunk_comp_bytes ? opts->chunk_comp_bytes : (512u * 1024u);
+    } else if (comp_len < 64u * 1024u * 1024u) {
+        z_stride = 1024u * 1024u;
+    }
     int n_zones = (int)((comp_len + z_stride - 1u) / z_stride);
     if (n_zones < nthreads * 2) return 1; /* too small for ring, use wave path */
     /* Avoid tiny tail zone */
@@ -4183,6 +4196,7 @@ static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *to
     R->src_len = opts->src_len;
     R->bit_limit = opts->src_len * 8u;
     R->use_pread = opts->use_pread && (opts->fd >= 0);
+    R->pass_chunk_idx = opts->pass_chunk_idx;
     R->fd = opts->fd;
     R->file_off = opts->file_off;
     R->nthreads = nthreads;
@@ -4237,6 +4251,15 @@ static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *to
             }
         }
     }
+    R->chain_rmap = (uint8_t *)malloc(65536u + 4u);
+    if (!R->chain_rmap) {
+        for (int j = 0; j < nthreads; j++) { free(R->worker_rmap[j]); free(R->worker_slice[j]); free(R->worker_scan[j]); }
+        free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+        free(R);
+        return -1;
+    }
+    for (int v = 0; v < 256; v++) R->chain_rmap[v] = (uint8_t)v;
+    memset(R->chain_rmap + 65536u, 0, 4u);
 
     pthread_mutex_init(&R->chain_mu, NULL);
     atomic_store_explicit(&R->next_scan, 1, memory_order_relaxed);
@@ -4276,6 +4299,7 @@ cleanup:;
         free(R->worker_slice[t]);
         free(R->worker_scan[t]);
     }
+    free(R->chain_rmap);
     free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
     free(R);
     if (total_out_bytes) *total_out_bytes = out_bytes;
@@ -4315,8 +4339,10 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     pthread_once(&pf_fixed_once, pf_init_fixed_trees);
 
     /* Barrier-free continuous zone ring for large streams (mmap or pread)
-     * with unordered chunk consumers (e.g., giant streaming images). */
-    if ((opts->src || (opts->use_pread && opts->fd >= 0)) && !opts->pass_chunk_idx &&
+     * with unordered chunk consumers (giant images) or ordered ring consumers
+     * (pass_chunk_idx with on_wave == NULL). */
+    if ((opts->src || (opts->use_pread && opts->fd >= 0)) &&
+        (!opts->pass_chunk_idx || !opts->on_wave) &&
         opts->work_steal && nthreads >= 4 && opts->src_len >= 16u * 1024u * 1024u) {
         int rrc = pf_ring_run(opts, nthreads, total_out_bytes);
         if (rrc == 0) return 0;

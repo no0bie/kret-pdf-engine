@@ -1570,6 +1570,14 @@ typedef struct bc_insn {
     } u;
 } bc_insn;
 
+typedef struct bp_canon_p1 {
+    uint32_t d, nseg;
+    uint32_t A0, B0, E0, C0, D0, F0;
+    uint32_t al, ga, la, mu;
+    float *fsteps;
+    size_t nfsteps;
+} bp_canon_p1;
+
 struct bp_ps_prog {
     bc_insn *code;
     int code_len;
@@ -1582,8 +1590,11 @@ struct bp_ps_prog {
     int divisor2, phase2_start; /* optional second modulus phase (e.g. 3251 -> 4096) */
     float *bias_f;              /* pre-centered float32 bias for d <= 8100 */
     int steps_bmin, steps_bmax, has_linear, has_xor;
+    bp_canon_p1 *canon_p1;      /* canonical quadratic chain for Phase 1 over odd prime Z/pZ */
     void *psf;                  /* cached fast-path plan (bp_ps_fast.h) */
 };
+
+static void ps_canon_compile_p1(bp_ps_prog *prog);
 
 static void ps_prog_free(bp_ps_prog *p) {
     if (!p) return;
@@ -1591,6 +1602,7 @@ static void ps_prog_free(bp_ps_prog *p) {
     free(p->bias_f);
     free(p->coef);
     free(p->step_xor);
+    if (p->canon_p1) { free(p->canon_p1->fsteps); free(p->canon_p1); }
     free(p->psf);
     free(p->code);
     for (int i = 0; i < p->repeats_len; i++) {
@@ -2858,12 +2870,173 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     free(root.u.proc.items);
     ps_ast_arena_free(&arena);
     ps_int_run_compile(prog);
+#if defined(__aarch64__)
+    ps_canon_compile_p1(prog);
+#endif
     bc_optimize(prog);
     for (int i = 0; i < prog->code_len; i++) {
         bc_insn *bi = &prog->code[i];
         bi->flat_op = (bi->kind == BC_OP) ? (uint8_t)(BC_OP_COUNT + bi->u.op) : bi->kind;
     }
     return prog;
+}
+
+static bool ps_is_odd_prime(uint32_t p) {
+    if (p < 3u || (p & 1u) == 0u) return false;
+    for (uint32_t q = 3u; q * q <= p; q += 2u) {
+        if (p % q == 0u) return false;
+    }
+    return true;
+}
+
+static uint32_t ps_mod_pow(uint32_t a, uint32_t e, uint32_t p) {
+    uint64_t r = 1u, b = a % p;
+    while (e > 0u) {
+        if (e & 1u) r = (r * b) % p;
+        b = (b * b) % p;
+        e >>= 1;
+    }
+    return (uint32_t)r;
+}
+
+static inline float ps_center_f32(uint32_t v, uint32_t p) {
+    uint32_t half = p >> 1;
+    return (v > half) ? (float)((int32_t)v - (int32_t)p) : (float)v;
+}
+
+static void ps_canon_compile_p1(bp_ps_prog *prog) {
+    if (!prog || !prog->bias || !prog->coef || !prog->step_xor) return;
+    int p2 = prog->phase2_start;
+    if (p2 < 1000 || prog->divisor < 3 || prog->divisor > 4096) return;
+    if (prog->steps_bmin < 0) return;
+    uint32_t p = (uint32_t)prog->divisor;
+    if (!ps_is_odd_prime(p)) return;
+    double H = 0.5 * (double)p + 3.0;
+    if (H * H + 0.5 * (double)p * H + 0.5 * (double)p >= 16777216.0) return;
+
+    int n_quad = 0;
+    for (int i = 0; i < p2; i++) {
+        if (prog->step_xor[i]) return;
+        if (prog->coef[i] < 0) n_quad++;
+    }
+    if (n_quad <= 0 || n_quad * 5 >= p2 * 4) return;
+
+    typedef struct { uint8_t is_sw; uint32_t a_lin, d_coef, c_const; } c_round;
+    c_round *rds = (c_round *)malloc((size_t)(n_quad * 2 + 2) * sizeof(c_round));
+    if (!rds) return;
+    int nr = 0;
+
+    uint32_t M0[6] = { 1u, 0u, 0u, 0u, 1u, 0u };
+    int i = 0;
+    while (i < p2 && prog->coef[i] >= 0) {
+        uint32_t c = (uint32_t)(prog->coef[i] % (int)p);
+        uint32_t k = (uint32_t)(prog->bias[i] % (int)p);
+        uint32_t nA = (uint32_t)((M0[0] + (uint64_t)c * M0[3]) % p);
+        uint32_t nB = (uint32_t)((M0[1] + (uint64_t)c * M0[4]) % p);
+        uint32_t nE = (uint32_t)((M0[2] + (uint64_t)c * M0[5] + k) % p);
+        M0[0] = M0[3]; M0[1] = M0[4]; M0[2] = M0[5];
+        M0[3] = nA;    M0[4] = nB;    M0[5] = nE;
+        i++;
+    }
+
+    uint32_t al = 1u, ga = 1u, la = 0u, mu = 0u;
+    while (i < p2) {
+        uint32_t kq = (uint32_t)(prog->bias[i] % (int)p);
+        i++;
+        uint32_t M[6] = { 1u, 0u, 0u, 0u, 1u, 0u };
+        while (i < p2 && prog->coef[i] >= 0) {
+            uint32_t c = (uint32_t)(prog->coef[i] % (int)p);
+            uint32_t k = (uint32_t)(prog->bias[i] % (int)p);
+            uint32_t nA = (uint32_t)((M[0] + (uint64_t)c * M[3]) % p);
+            uint32_t nB = (uint32_t)((M[1] + (uint64_t)c * M[4]) % p);
+            uint32_t nE = (uint32_t)((M[2] + (uint64_t)c * M[5] + k) % p);
+            M[0] = M[3]; M[1] = M[4]; M[2] = M[5];
+            M[3] = nA;   M[4] = nB;   M[5] = nE;
+            i++;
+        }
+        uint32_t A = M[0], B = M[1], E = M[2], C = M[3], D = M[4], F = M[5];
+        if (D != 0u) {
+            uint32_t S = (uint32_t)(((uint64_t)D * al % p) * al % p);
+            uint32_t invS = ps_mod_pow(S, p - 2u, p);
+            uint32_t invD = ps_mod_pow(D, p - 2u, p);
+            uint32_t a_lin = (uint32_t)((((uint64_t)C * al + (uint64_t)D * la) % p) * invS % p);
+            uint32_t d_coef = (uint32_t)(((uint64_t)D * ga % p) * invS % p);
+            uint32_t c_const = (uint32_t)((((uint64_t)D * ((mu + kq) % p) + F) % p) * invS % p);
+            rds[nr++] = (c_round){ 0u, a_lin, d_coef, c_const };
+            uint32_t ad = (uint32_t)((uint64_t)A * D % p);
+            uint32_t bc = (uint32_t)((uint64_t)B * C % p);
+            uint32_t det = (ad >= bc) ? (ad - bc) : (ad + p - bc);
+            uint32_t ga_n = (uint32_t)(((uint64_t)det * invD % p) * al % p);
+            uint32_t la_n = (uint32_t)(((uint64_t)B * invD % p) * S % p);
+            uint32_t bf_d = (uint32_t)(((uint64_t)B * invD % p) * F % p);
+            uint32_t mu_n = (E >= bf_d) ? (E - bf_d) : (E + p - bf_d);
+            al = S; ga = ga_n; la = la_n; mu = mu_n;
+        } else {
+            uint32_t S = (uint32_t)((uint64_t)al * al % p);
+            uint32_t invS = ps_mod_pow(S, p - 2u, p);
+            uint32_t a_lin = (uint32_t)((uint64_t)la * invS % p);
+            uint32_t d_coef = (uint32_t)((uint64_t)ga * invS % p);
+            uint32_t c_const = (uint32_t)((uint64_t)((mu + kq) % p) * invS % p);
+            rds[nr++] = (c_round){ 0u, a_lin, d_coef, c_const };
+            uint32_t cal = (uint32_t)((uint64_t)C * al % p);
+            uint32_t c_swap = (uint32_t)((uint64_t)F * ps_mod_pow(cal, p - 2u, p) % p);
+            rds[nr++] = (c_round){ 1u, 0u, 1u, c_swap };
+            uint32_t al_n = cal;
+            uint32_t ga_n = (uint32_t)((uint64_t)B * S % p);
+            uint32_t la_n = (uint32_t)((uint64_t)A * al % p);
+            uint32_t aal_cs = (uint32_t)((uint64_t)la_n * c_swap % p);
+            uint32_t mu_n = (E >= aal_cs) ? (E - aal_cs) : (E + p - aal_cs);
+            al = al_n; ga = ga_n; la = la_n; mu = mu_n;
+        }
+    }
+
+    uint32_t *sh = (uint32_t *)calloc((size_t)(nr + 2), sizeof(uint32_t));
+    if (!sh) { free(rds); return; }
+    uint32_t inv2 = (p + 1u) >> 1;
+    int n_swaps = 0;
+    for (int r = 0; r < nr; r++) {
+        if (rds[r].is_sw == 0u) sh[r + 1] = (uint32_t)((uint64_t)rds[r].a_lin * inv2 % p);
+        else n_swaps++;
+    }
+    uint32_t n_seg = (uint32_t)(n_swaps + 1);
+    size_t total_f2 = (size_t)n_seg + (size_t)(nr - n_swaps);
+    float *fs = (float *)malloc(total_f2 * 2u * sizeof(float));
+    bp_canon_p1 *cp = (bp_canon_p1 *)calloc(1, sizeof(bp_canon_p1));
+    if (!fs || !cp) { free(fs); free(cp); free(sh); free(rds); return; }
+
+    uint32_t seg = 0u, pos = n_seg;
+    for (int r = 0; r < nr; r++) {
+        if (rds[r].is_sw == 0u) {
+            uint64_t pos_part = (uint64_t)rds[r].c_const + sh[r + 2];
+            uint64_t neg_part = ((uint64_t)sh[r + 1] * sh[r + 1] + (uint64_t)rds[r].d_coef * sh[r]) % p;
+            uint32_t k_new = (uint32_t)((pos_part + p - neg_part) % p);
+            fs[pos * 2u + 0u] = ps_center_f32(k_new, p);
+            fs[pos * 2u + 1u] = ps_center_f32(rds[r].d_coef, p);
+            pos++;
+        } else {
+            uint32_t k_new = (uint32_t)(((uint64_t)rds[r].c_const + sh[r + 2] + p - sh[r]) % p);
+            uint32_t seg_end = pos;
+            memcpy(&fs[seg * 2u + 0u], &seg_end, sizeof(uint32_t));
+            fs[seg * 2u + 1u] = ps_center_f32(k_new, p);
+            seg++;
+        }
+    }
+    uint32_t final_end = pos;
+    memcpy(&fs[seg * 2u + 0u], &final_end, sizeof(uint32_t));
+    fs[seg * 2u + 1u] = 0.0f;
+
+    cp->d = p;
+    cp->nseg = n_seg;
+    cp->A0 = M0[0]; cp->B0 = M0[1]; cp->E0 = M0[2];
+    cp->C0 = M0[3]; cp->D0 = M0[4]; cp->F0 = (M0[5] + sh[1]) % p;
+    cp->al = al; cp->ga = ga; cp->la = la;
+    uint32_t ga_s = (uint32_t)((uint64_t)ga * sh[nr] % p);
+    cp->mu = (mu >= ga_s) ? (mu - ga_s) : (mu + p - ga_s);
+    cp->fsteps = fs;
+    cp->nfsteps = total_f2;
+    prog->canon_p1 = cp;
+    free(sh);
+    free(rds);
 }
 
 /* =========================================================================
@@ -4174,19 +4347,33 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
             }
         }
         /* Between Phase A (16 iters) and Phase B: try Newton fixed-point contraction
-         * certificate on any still-active lane when (x, y) are discarded after loop. */
-        if (xy_dead && rep >= 256 && active) {
+         * certificate on any still-active lane. When xy_dead is false, only retire
+         * if the orbit has contracted to machine epsilon at the fixed point (ax, ay)
+         * within the remaining iterations so (ox, oy) stays bit-exact. */
+        if (rep >= 256 && active) {
             double tx[4], ty[4], tcx[4], tcy[4];
             memcpy(tx, &x0, 16); memcpy(tx + 2, &x1, 16);
             memcpy(ty, &y0, 16); memcpy(ty + 2, &y1, 16);
             memcpy(tcx, &cx0, 16); memcpy(tcx + 2, &cx1, 16);
             memcpy(tcy, &cy0, 16); memcpy(tcy + 2, &cy1, 16);
             uint32_t retired = 0;
+            double rem_d = (double)(rep - it);
             for (int l = 0; l < 4; l++) {
                 if (!(active & (1u << l))) continue;
-                if (esc_newton_fixed_point(x_mode, use_abs, m2, bound, tx[l], ty[l], tcx[l], tcy[l])) {
-                    st.ox[l] = 0.0; st.oy[l] = 0.0; st.oc[l] = st.cntin[l] + (double)rep;
-                    retired |= (1u << l);
+                if (xy_dead) {
+                    if (esc_newton_fixed_point(x_mode, use_abs, m2, bound, tx[l], ty[l], tcx[l], tcy[l])) {
+                        st.ox[l] = 0.0; st.oy[l] = 0.0; st.oc[l] = st.cntin[l] + (double)rep;
+                        retired |= (1u << l);
+                    }
+                } else {
+                    double ax, ay, R, l_lip;
+                    if (esc_newton_fixed_point_out(x_mode, use_abs, m2, bound, tx[l], ty[l], tcx[l], tcy[l],
+                                                   &ax, &ay, &R, &l_lip)) {
+                        if (R * pow(l_lip, rem_d) < 1e-15) {
+                            st.ox[l] = ax; st.oy[l] = ay; st.oc[l] = st.cntin[l] + (double)rep;
+                            retired |= (1u << l);
+                        }
+                    }
                 }
             }
             if (retired) {
@@ -7983,10 +8170,10 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
             return NULL;
         }
     }
-    int batch_rows = 128;
-    if (w > 1024) batch_rows = 131072 / w;
+    int batch_rows = 256;
+    if (w > 1024) batch_rows = 262144 / w;
     if (batch_rows < 32) batch_rows = 32;
-    if (batch_rows > 128) batch_rows = 128;
+    if (batch_rows > 256) batch_rows = 256;
     int max_npx = batch_rows * w;
     uint32_t *ab[2];
     ab[0] = bp_metal_int_slot_ptr(mctx, 0, max_npx);
@@ -8086,7 +8273,7 @@ static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
     sc.bot_y = h;
     sc.gpu_failed = false;
 
-    int cpu_nt = (nt > 2) ? (nt - 2) : (nt > 1 ? 1 : 0);
+    int cpu_nt = (nt > 1) ? (nt - 1) : 0;
     if (cpu_nt > 63) cpu_nt = 63;
     pthread_t cth[64];
     int spawned = 0;

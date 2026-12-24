@@ -6644,9 +6644,64 @@ typedef struct bp_clip_built {
     bool simple;
     bool heap;
     bool is_ellipse;
+    bool noop;
     double ell_cx, ell_cy, ell_rx, ell_ry;
     float f_cx, f_cy, f_rx, f_inv_rx, f_inv_ry;
 } bp_clip_built;
+
+/* Exact Jordan Curve Theorem containment test: returns true iff the closed
+ * single-subpath polygon strictly contains the axis-aligned box [rx0,rx1]x[ry0,ry1]
+ * (zero edges intersect the box, and the box center lies inside the polygon). */
+static bool bp_path_contains_rect(const bp_path *path, bp_mat ctm, bool even_odd,
+                                  double rx0, double ry0, double rx1, double ry1) {
+    if (!path || path->sub_len != 1) return false;
+    int n = (int)path->pt_len;
+    if (n < 3 || n > 64) return false;
+    double vx[64], vy[64];
+    for (int i = 0; i < n; i++) {
+        double ux = path->pts[i].x, uy = path->pts[i].y;
+        vx[i] = ctm.a * ux + ctm.c * uy + ctm.e;
+        vy[i] = ctm.b * ux + ctm.d * uy + ctm.f;
+    }
+    double cx = 0.5 * (rx0 + rx1), cy = 0.5 * (ry0 + ry1);
+    int wn = 0;
+    for (int i = 0; i < n; i++) {
+        int j = (i + 1 == n) ? 0 : (i + 1);
+        double x0 = vx[i], y0 = vy[i], x1 = vx[j], y1 = vy[j];
+        /* Fast bbox reject for edge vs box */
+        double ex0 = x0 < x1 ? x0 : x1, ex1 = x0 > x1 ? x0 : x1;
+        double ey0 = y0 < y1 ? y0 : y1, ey1 = y0 > y1 ? y0 : y1;
+        if (!(ex1 < rx0 || ex0 > rx1 || ey1 < ry0 || ey0 > ry1)) {
+            /* Liang-Barsky exact segment-box intersection test */
+            double dx = x1 - x0, dy = y1 - y0;
+            double t0 = 0.0, t1 = 1.0;
+            double p[4] = { -dx, dx, -dy, dy };
+            double q[4] = { x0 - rx0, rx1 - x0, y0 - ry0, ry1 - y0 };
+            bool hit = true;
+            for (int k = 0; k < 4; k++) {
+                if (p[k] == 0.0) {
+                    if (q[k] < 0.0) { hit = false; break; }
+                } else {
+                    double r = q[k] / p[k];
+                    if (p[k] < 0.0) {
+                        if (r > t1) { hit = false; break; }
+                        if (r > t0) t0 = r;
+                    } else {
+                        if (r < t0) { hit = false; break; }
+                        if (r < t1) t1 = r;
+                    }
+                }
+            }
+            if (hit) return false;
+        }
+        /* Ray-cast at (cx, cy) along +x */
+        if ((y0 <= cy && y1 > cy) || (y1 <= cy && y0 > cy)) {
+            double xint = x0 + (cy - y0) * (x1 - x0) / (y1 - y0);
+            if (xint > cx) wn += (y1 > y0) ? 1 : -1;
+        }
+    }
+    return even_odd ? ((wn & 1) != 0) : (wn != 0);
+}
 
 /* Recognize closed 4-cubic or 8-cubic axis-aligned ellipses directly from raw
  * cubic control points so clip batches skip flattening, edge sorting, and AET. */
@@ -6751,6 +6806,46 @@ static bool bp_edges_active_le16(const bp_edge *edges, int ne) {
     return true;
 }
 
+static bool bp_edges_single_span_in_aa(const bp_edge *edges, int ne, bool even_odd,
+                                       int w, const bp_clip_aa *aa, int y0, int y1) {
+    if (!aa || aa->ay0 >= aa->ay1) return false;
+    int scan0 = aa->ay0 > y0 ? aa->ay0 : y0;
+    int scan1 = aa->ay1 < y1 ? aa->ay1 : y1;
+    if (scan0 >= scan1) return true;
+    int active[16], n = 0, ei = 0;
+    while (ei < ne && edges[ei].ymin < (float)scan0) {
+        if (bp_edge_ymax(&edges[ei]) > (float)scan0) {
+            if (n == 16) return false;
+            active[n++] = ei;
+        }
+        ei++;
+    }
+    for (int y = scan0; y < scan1; y++) {
+        int keep = 0;
+        for (int j = 0; j < n; j++)
+            if (bp_edge_ymax(&edges[active[j]]) > (float)y) active[keep++] = active[j];
+        n = keep;
+        while (ei < ne && edges[ei].ymin < (float)(y + 1)) {
+            if (bp_edge_ymax(&edges[ei]) > (float)y) {
+                if (n == 16) return false;
+                active[n++] = ei;
+            }
+            ei++;
+        }
+        if (aa->lo[y] >= aa->hi[y] || n == 0) continue;
+        if (n == 2) {
+            const bp_edge *p = &edges[active[0]], *q = &edges[active[1]];
+            if (bp_edge_dir(p) != bp_edge_dir(q) &&
+                p->ymin <= (float)y && q->ymin <= (float)y &&
+                bp_edge_ymax(p) >= (float)(y + 1) && bp_edge_ymax(q) >= (float)(y + 1))
+                continue;
+        }
+        double l[4], r[4];
+        if (!clip_row_spans(edges, active, n, NULL, w, y, even_odd, l, r)) return false;
+    }
+    return true;
+}
+
 enum { BP_CLIP_SLAB_EDGES = 256 };
 
 typedef struct bp_clip_build_job {
@@ -6759,6 +6854,9 @@ typedef struct bp_clip_build_job {
     bp_edge *slab;
     int count, w, h;
     int *next_k;
+    const bp_clip_aa *aa;
+    bool has_act_box;
+    double ax0, ay0, ax1, ay1;
 } bp_clip_build_job;
 
 static void *bp_clip_build_worker(void *arg) {
@@ -6773,7 +6871,21 @@ static void *bp_clip_build_worker(void *arg) {
             bp_clip_built *b = &j->built[k];
             b->heap = false;
             b->is_ellipse = false;
+            b->noop = false;
             if (it->pre_ellipse) {
+                if (j->has_act_box) {
+                    /* Exact containment check for axis-aligned ellipse vs active bbox */
+                    double dx0 = j->ax0 - it->ell_cx, dx1 = j->ax1 - it->ell_cx;
+                    double dy0 = j->ay0 - it->ell_cy, dy1 = j->ay1 - it->ell_cy;
+                    double mx = fabs(dx0) > fabs(dx1) ? fabs(dx0) : fabs(dx1);
+                    double my = fabs(dy0) > fabs(dy1) ? fabs(dy0) : fabs(dy1);
+                    double qx = mx / it->ell_rx, qy = my / it->ell_ry;
+                    if (qx * qx + qy * qy < 0.9999) {
+                        b->noop = true;
+                        it->pre_ellipse = false;
+                        continue;
+                    }
+                }
                 int y0 = (int)floor(it->ell_cy - it->ell_ry);
                 int y1 = (int)ceil(it->ell_cy + it->ell_ry);
                 if (y0 < 0) y0 = 0;
@@ -6825,14 +6937,24 @@ static void *bp_clip_build_worker(void *arg) {
                 }
                 it->raw_cn = 0;
             }
+            if (j->has_act_box &&
+                bp_path_contains_rect(&it->path, it->ctm, it->even_odd,
+                                      j->ax0, j->ay0, j->ax1, j->ay1)) {
+                b->noop = true;
+                continue;
+            }
             bp_edge *sc = j->slab ? (j->slab + (size_t)k * BP_CLIP_SLAB_EDGES) : NULL;
             int sc_cap = j->slab ? BP_CLIP_SLAB_EDGES : 0;
             b->edges = build_clipped_edges_band(&it->path, it->ctm,
                                                 j->w, 0, j->h, &b->ne, &b->y0, &b->y1,
                                                 &b->left, sc, sc_cap, &b->heap);
-            b->simple = (b->edges != NULL && b->left == NULL &&
-                         bp_path_is_y_monotone(&it->path, it->ctm) &&
-                         bp_edges_active_le16(b->edges, b->ne));
+            bool sim = (b->edges != NULL && b->left == NULL &&
+                        bp_edges_active_le16(b->edges, b->ne));
+            if (sim && !bp_path_is_y_monotone(&it->path, it->ctm)) {
+                sim = bp_edges_single_span_in_aa(b->edges, b->ne, it->even_odd,
+                                                 j->w, j->aa, b->y0, b->y1);
+            }
+            b->simple = sim;
         }
     }
     return NULL;
@@ -7133,6 +7255,7 @@ static void *bp_clip_band_worker(void *arg) {
             if (local_aa.ay0 >= local_aa.ay1) break;
             const bp_clip_batch_item *it = &jb->items[k];
             const bp_clip_built *b = &jb->built[k];
+            if (b->noop) continue;
             local_aa.have_color = it->have_color;
             local_aa.color[0] = it->prev_color_f[0];
             local_aa.color[1] = it->prev_color_f[1];
@@ -7545,12 +7668,39 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
         if (!all_raw_ell_cand) {
             slab = (bp_edge *)malloc((size_t)count * BP_CLIP_SLAB_EDGES * sizeof(bp_edge));
         }
+        /* Compute active clip bounding box (union of aa and rows) padded by 0.5px
+         * so Phase 1 can skip strictly containing polygons/ellipses in O(n_verts). */
+        int min_x = surf->w, max_x = 0, min_y = surf->h, max_y = 0;
+        for (int y = aa->ay0; y < aa->ay1; y++) {
+            if (aa->lo[y] < aa->hi[y]) {
+                if (aa->lo[y] < min_x) min_x = aa->lo[y];
+                if (aa->hi[y] > max_x) max_x = aa->hi[y];
+                if (y < min_y) min_y = y;
+                if (y + 1 > max_y) max_y = y + 1;
+            }
+        }
+        int A0 = *act_y0 < 0 ? 0 : *act_y0;
+        int A1 = *act_y1 > surf->h ? surf->h : *act_y1;
+        for (int y = A0; y < A1; y++) {
+            if (rows[y].lo < rows[y].hi) {
+                if (rows[y].lo < min_x) min_x = rows[y].lo;
+                if (rows[y].hi > max_x) max_x = rows[y].hi;
+                if (y < min_y) min_y = y;
+                if (y + 1 > max_y) max_y = y + 1;
+            }
+        }
+        bool has_act_box = (min_x < max_x && min_y < max_y);
+        double ax0 = (double)min_x - 0.5, ay0 = (double)min_y - 0.5;
+        double ax1 = (double)max_x + 0.5, ay1 = (double)max_y + 0.5;
         /* Phase 1: build clipped edges and verify single-span eligibility in parallel. */
         int bnt = nt < count ? nt : count;
         int next_k = 0;
         bp_clip_build_job bjobs[BP_POOL_MAX_WORKERS + 1];
         for (int t = 0; t < bnt; t++) {
-            bjobs[t] = (bp_clip_build_job){ items, built, slab, count, surf->w, surf->h, &next_k };
+            bjobs[t] = (bp_clip_build_job){
+                items, built, slab, count, surf->w, surf->h, &next_k, aa,
+                has_act_box, ax0, ay0, ax1, ay1
+            };
         }
         bp_pool_run_range(bnt, bp_clip_build_worker, bjobs, sizeof(bjobs[0]));
     }
@@ -7560,10 +7710,20 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
     bool all_ok = true;
     int k = 0;
     while (k < count && all_ok) {
+        if (built[k].noop) { k++; continue; }
         if (built[k].simple && (built[k].is_ellipse || aa->ay1 - aa->ay0 >= 32) && aa->ay1 > aa->ay0) {
             int k0 = k;
-            bool is_ell = built[k].is_ellipse;
-            while (k < count && built[k].simple && built[k].is_ellipse == is_ell) k++;
+            if (built[k].is_ellipse) {
+                int ke = k;
+                while (ke < count && !built[ke].noop && built[ke].simple && built[ke].is_ellipse) ke++;
+                if (ke - k0 >= 8) {
+                    k = ke;
+                } else {
+                    while (k < count && (built[k].noop || built[k].simple)) k++;
+                }
+            } else {
+                while (k < count && (built[k].noop || built[k].simple)) k++;
+            }
             int span = aa->ay1 - aa->ay0;
             int rnt = nt;
             if (rnt > span / 16) rnt = span / 16;

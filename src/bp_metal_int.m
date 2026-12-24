@@ -263,94 +263,111 @@ static void emit_phase_kernel(char *buf, size_t cap, size_t *pos,
          "constant float2*fsteps[[buffer(2)]],constant ushort4*u4[[buffer(3)]],\n"
          "constant P_t&P[[buffer(4)]],uint gid[[thread_position_in_grid]]){\n", kname);
     if (mode == 3u) {
-        /* 4 pixels/thread float4 canonical quadratic chain (u^2 + d*v + k mod p) */
-        EMIT("uint base=gid*4u;if(base>=P.npx)return;\n"
-             "bool v1=(base+1u)<P.npx,v2=(base+2u)<P.npx,v3=(base+3u)<P.npx;\n"
-             "uint2 p0=ab[base],p1=v1?ab[base+1u]:uint2(0u),p2=v2?ab[base+2u]:uint2(0u),p3=v3?ab[base+3u]:uint2(0u);\n"
+        /* 8 pixels/thread (2x independent float4) canonical quadratic chain:
+         * interleaving two independent float4 streams hides FMA+rint latency
+         * and halves constant-buffer step loads per pixel. */
+        EMIT("uint base=gid*8u;if(base>=P.npx)return;\n"
              "uint d=%s;\n"
-             "uint a0=p0.x%%d,b0=p0.y%%d,a1=p1.x%%d,b1=p1.y%%d,a2=p2.x%%d,b2=p2.y%%d,a3=p3.x%%d,b3=p3.y%%d;\n"
-             "uint iv0=(P.c_A0*a0+P.c_B0*b0+P.c_E0)%%d,iu0=(P.c_C0*a0+P.c_D0*b0+P.c_F0)%%d;\n"
-             "uint iv1=(P.c_A0*a1+P.c_B0*b1+P.c_E0)%%d,iu1=(P.c_C0*a1+P.c_D0*b1+P.c_F0)%%d;\n"
-             "uint iv2=(P.c_A0*a2+P.c_B0*b2+P.c_E0)%%d,iu2=(P.c_C0*a2+P.c_D0*b2+P.c_F0)%%d;\n"
-             "uint iv3=(P.c_A0*a3+P.c_B0*b3+P.c_E0)%%d,iu3=(P.c_C0*a3+P.c_D0*b3+P.c_F0)%%d;\n"
-             "float df=%s,iv=%s,hd=0.5f*df;\n"
-             "float4 fv=float4(iv0,iv1,iv2,iv3),fu=float4(iu0,iu1,iu2,iu3);\n"
-             "fv=select(fv,fv-df,fv>hd);fu=select(fu,fu-df,fu>hd);\n"
-             "#define QC(K,V,U){V=fma(U,U,fma(K.y,V,K.x));V=fma(-rint(V*iv),df,V);}\n"
+             "uint iv[8],iu[8];\n"
+             "for(uint j=0u;j<8u;j++){uint idx=base+j;uint2 pj=(idx<P.npx)?ab[idx]:uint2(0u);\n"
+             "uint aj=pj.x%%d,bj=pj.y%%d;\n"
+             "iv[j]=(P.c_A0*aj+P.c_B0*bj+P.c_E0)%%d;iu[j]=(P.c_C0*aj+P.c_D0*bj+P.c_F0)%%d;}\n"
+             "float df=%s,ivf=%s,hd=0.5f*df;\n"
+             "float4 fv0=float4(iv[0],iv[1],iv[2],iv[3]),fu0=float4(iu[0],iu[1],iu[2],iu[3]);\n"
+             "float4 fv1=float4(iv[4],iv[5],iv[6],iv[7]),fu1=float4(iu[4],iu[5],iu[6],iu[7]);\n"
+             "fv0=select(fv0,fv0-df,fv0>hd);fu0=select(fu0,fu0-df,fu0>hd);\n"
+             "fv1=select(fv1,fv1-df,fv1>hd);fu1=select(fu1,fu1-df,fu1>hd);\n"
+             "#define QC2(K,V0,U0,V1,U1){"
+             "V0=fma(U0,U0,fma(K.y,V0,K.x));V1=fma(U1,U1,fma(K.y,V1,K.x));"
+             "V0=fma(-rint(V0*ivf),df,V0);V1=fma(-rint(V1*ivf),df,V1);}\n"
              "for(uint t=0u,s=P.c_nseg;;t++){\n"
              "uint f=as_type<uint2>(fsteps[t]).x;\n"
              "for(;s+3u<f;s+=4u){float2 k0=fsteps[s],k1=fsteps[s+1u],k2=fsteps[s+2u],k3=fsteps[s+3u];\n"
-             "QC(k0,fv,fu);QC(k1,fu,fv);QC(k2,fv,fu);QC(k3,fu,fv);}\n"
-             "for(;s<f;s++){float2 k0=fsteps[s];float4 tv=fv;QC(k0,tv,fu);fv=fu;fu=tv;}\n"
+             "QC2(k0,fv0,fu0,fv1,fu1);QC2(k1,fu0,fv0,fu1,fv1);"
+             "QC2(k2,fv0,fu0,fv1,fu1);QC2(k3,fu0,fv0,fu1,fv1);}\n"
+             "for(;s<f;s++){float2 k0=fsteps[s];float4 t0=fv0,t1=fv1;QC2(k0,t0,fu0,t1,fu1);fv0=fu0;fu0=t0;fv1=fu1;fu1=t1;}\n"
              "if(t+1u==P.c_nseg)break;\n"
-             "float4 sw=fv+fsteps[t].y;fv=fu;fu=fma(-rint(sw*iv),df,sw);}\n"
-             "#undef QC\n"
-             "fv=select(fv,fv+df,fv<0.0f);fv=select(fv,fv-df,fv>=df);\n"
-             "fu=select(fu,fu+df,fu<0.0f);fu=select(fu,fu-df,fu>=df);\n"
-             "uint ov0=uint(fv.x),ou0=uint(fu.x),ov1=uint(fv.y),ou1=uint(fu.y);\n"
-             "uint ov2=uint(fv.z),ou2=uint(fu.z),ov3=uint(fv.w),ou3=uint(fu.w);\n"
-             "ab[base]=uint2((P.c_ga*ov0+P.c_la*ou0+P.c_mu)%%d,(P.c_al*ou0)%%d);\n"
-             "if(v1)ab[base+1u]=uint2((P.c_ga*ov1+P.c_la*ou1+P.c_mu)%%d,(P.c_al*ou1)%%d);\n"
-             "if(v2)ab[base+2u]=uint2((P.c_ga*ov2+P.c_la*ou2+P.c_mu)%%d,(P.c_al*ou2)%%d);\n"
-             "if(v3)ab[base+3u]=uint2((P.c_ga*ov3+P.c_la*ou3+P.c_mu)%%d,(P.c_al*ou3)%%d);}\n",
+             "float ky=fsteps[t].y;float4 sw0=fv0+ky,sw1=fv1+ky;fv0=fu0;fv1=fu1;"
+             "fu0=fma(-rint(sw0*ivf),df,sw0);fu1=fma(-rint(sw1*ivf),df,sw1);}\n"
+             "#undef QC2\n"
+             "fv0=select(fv0,fv0+df,fv0<0.0f);fv0=select(fv0,fv0-df,fv0>=df);\n"
+             "fu0=select(fu0,fu0+df,fu0<0.0f);fu0=select(fu0,fu0-df,fu0>=df);\n"
+             "fv1=select(fv1,fv1+df,fv1<0.0f);fv1=select(fv1,fv1-df,fv1>=df);\n"
+             "fu1=select(fu1,fu1+df,fu1<0.0f);fu1=select(fu1,fu1-df,fu1>=df);\n"
+             "uint ov[8]={uint(fv0.x),uint(fv0.y),uint(fv0.z),uint(fv0.w),uint(fv1.x),uint(fv1.y),uint(fv1.z),uint(fv1.w)};\n"
+             "uint ou[8]={uint(fu0.x),uint(fu0.y),uint(fu0.z),uint(fu0.w),uint(fu1.x),uint(fu1.y),uint(fu1.z),uint(fu1.w)};\n"
+             "for(uint j=0u;j<8u;j++){uint idx=base+j;if(idx<P.npx)"
+             "ab[idx]=uint2((P.c_ga*ov[j]+P.c_la*ou[j]+P.c_mu)%%d,(P.c_al*ou[j])%%d);}}\n",
              d_f, df, ivf);
     } else if (mode == 2u) {
-        /* 4 pixels/thread float4 centered FMA */
-        EMIT("uint base=gid*4u;if(base>=P.npx)return;\n"
-             "bool v1=(base+1u)<P.npx,v2=(base+2u)<P.npx,v3=(base+3u)<P.npx;\n"
-             "uint2 p0=ab[base],p1=v1?ab[base+1u]:uint2(0u),p2=v2?ab[base+2u]:uint2(0u),p3=v3?ab[base+3u]:uint2(0u);\n"
-             "uint a0=p0.x,b0=p0.y,a1=p1.x,b1=p1.y,a2=p2.x,b2=p2.y,a3=p3.x,b3=p3.y;\n"
+        /* 8 pixels/thread (2x independent float4) centered FMA */
+        EMIT("uint base=gid*8u;if(base>=P.npx)return;\n"
+             "uint a[8],b[8];\n"
+             "for(uint j=0u;j<8u;j++){uint idx=base+j;uint2 pj=(idx<P.npx)?ab[idx]:uint2(0u);a[j]=pj.x;b[j]=pj.y;}\n"
              "uint s0=%s,d=%s,inv=%s;\n", s_lo, d_f, iv_f);
-        EMIT("if(s0<%s&&(a0>=d||b0>=d||a1>=d||b1>=d||a2>=d||b2>=d||a3>=d||b3>=d)){\n"
-             "uint w=packed[s0++];sm(a0,b0,w,d,inv);sm(a1,b1,w,d,inv);sm(a2,b2,w,d,inv);sm(a3,b3,w,d,inv);\n"
-             "if(s0<%s&&(a0>=d||b0>=d||a1>=d||b1>=d||a2>=d||b2>=d||a3>=d||b3>=d)){\n"
-             "w=packed[s0++];sm(a0,b0,w,d,inv);sm(a1,b1,w,d,inv);sm(a2,b2,w,d,inv);sm(a3,b3,w,d,inv);}}\n", s_hi, s_hi);
+        EMIT("for(uint pre=0u;pre<2u&&s0<%s;pre++){\n"
+             "bool big=false;for(uint j=0u;j<8u;j++)if(a[j]>=d||b[j]>=d){big=true;break;}\n"
+             "if(!big)break;uint w=packed[s0++];for(uint j=0u;j<8u;j++)sm(a[j],b[j],w,d,inv);}\n", s_hi);
         EMIT("float df=%s,iv=%s,hd=0.5f*df;\n", df, ivf);
-        EMIT("float4 fa=float4(a0,a1,a2,a3),fb=float4(b0,b1,b2,b3);\n"
-             "fa=select(fa,fa-df,fa>hd);fb=select(fb,fb-df,fb>hd);\n"
+        EMIT("float4 fa0=float4(a[0],a[1],a[2],a[3]),fb0=float4(b[0],b[1],b[2],b[3]);\n"
+             "float4 fa1=float4(a[4],a[5],a[6],a[7]),fb1=float4(b[4],b[5],b[6],b[7]);\n"
+             "fa0=select(fa0,fa0-df,fa0>hd);fb0=select(fb0,fb0-df,fb0>hd);\n"
+             "fa1=select(fa1,fa1-df,fa1>hd);fb1=select(fb1,fb1-df,fb1>hd);\n"
              "uint i=s0;\n");
         if (!has_quad) {
-            EMIT("#define SF(A,B,K){float4 t=fma(float4(K.y),B,A+K.x);A=fma(-rint(t*iv),df,t);}\n");
+            EMIT("#define SF2(A0,B0,A1,B1,K){"
+                 "float4 t0=fma(float4(K.y),B0,A0+K.x),t1=fma(float4(K.y),B1,A1+K.x);"
+                 "A0=fma(-rint(t0*iv),df,t0);A1=fma(-rint(t1*iv),df,t1);}\n");
         } else {
-            EMIT("#define SF(A,B,K){float4 m=(K.y<0.0f)?B:float4(K.y);float4 t=fma(m,B,A+K.x);A=fma(-rint(t*iv),df,t);}\n");
+            EMIT("#define SF2(A0,B0,A1,B1,K){"
+                 "float4 m0=(K.y<0.0f)?B0:float4(K.y),m1=(K.y<0.0f)?B1:float4(K.y);"
+                 "float4 t0=fma(m0,B0,A0+K.x),t1=fma(m1,B1,A1+K.x);"
+                 "A0=fma(-rint(t0*iv),df,t0);A1=fma(-rint(t1*iv),df,t1);}\n");
         }
         EMIT("for(;i+3u<%s;i+=4u){float2 k0=fsteps[i],k1=fsteps[i+1u],k2=fsteps[i+2u],k3=fsteps[i+3u];\n"
-             "SF(fa,fb,k0);SF(fb,fa,k1);SF(fa,fb,k2);SF(fb,fa,k3);}\n"
-             "for(;i<%s;i++){float2 k0=fsteps[i];float4 ta=fa;SF(ta,fb,k0);fa=fb;fb=ta;}\n"
-             "#undef SF\n", s_hi, s_hi);
-        EMIT("fa=select(fa,fa+df,fa<0.0f);fa=select(fa,fa-df,fa>=df);\n"
-             "fb=select(fb,fb+df,fb<0.0f);fb=select(fb,fb-df,fb>=df);\n"
-             "ab[base]=uint2(uint(fa.x),uint(fb.x));\n"
-             "if(v1)ab[base+1u]=uint2(uint(fa.y),uint(fb.y));\n"
-             "if(v2)ab[base+2u]=uint2(uint(fa.z),uint(fb.z));\n"
-             "if(v3)ab[base+3u]=uint2(uint(fa.w),uint(fb.w));}\n");
+             "SF2(fa0,fb0,fa1,fb1,k0);SF2(fb0,fa0,fb1,fa1,k1);SF2(fa0,fb0,fa1,fb1,k2);SF2(fb0,fa0,fb1,fa1,k3);}\n"
+             "for(;i<%s;i++){float2 k0=fsteps[i];float4 t0=fa0,t1=fa1;SF2(t0,fb0,t1,fb1,k0);fa0=fb0;fb0=t0;fa1=fb1;fb1=t1;}\n"
+             "#undef SF2\n", s_hi, s_hi);
+        EMIT("fa0=select(fa0,fa0+df,fa0<0.0f);fa0=select(fa0,fa0-df,fa0>=df);\n"
+             "fb0=select(fb0,fb0+df,fb0<0.0f);fb0=select(fb0,fb0-df,fb0>=df);\n"
+             "fa1=select(fa1,fa1+df,fa1<0.0f);fa1=select(fa1,fa1-df,fa1>=df);\n"
+             "fb1=select(fb1,fb1+df,fb1<0.0f);fb1=select(fb1,fb1-df,fb1>=df);\n"
+             "uint oa[8]={uint(fa0.x),uint(fa0.y),uint(fa0.z),uint(fa0.w),uint(fa1.x),uint(fa1.y),uint(fa1.z),uint(fa1.w)};\n"
+             "uint ob[8]={uint(fb0.x),uint(fb0.y),uint(fb0.z),uint(fb0.w),uint(fb1.x),uint(fb1.y),uint(fb1.z),uint(fb1.w)};\n"
+             "for(uint j=0u;j<8u;j++){uint idx=base+j;if(idx<P.npx)ab[idx]=uint2(oa[j],ob[j]);}}\n");
     } else if (mode == 1u) {
-        /* 4 pixels/thread ushort4, 8x unrolled */
-        EMIT("uint base=gid*4u;if(base>=P.npx)return;\n"
-             "bool v1=(base+1u)<P.npx,v2=(base+2u)<P.npx,v3=(base+3u)<P.npx;\n"
-             "uint2 p0=ab[base],p1=v1?ab[base+1u]:uint2(0u),p2=v2?ab[base+2u]:uint2(0u),p3=v3?ab[base+3u]:uint2(0u);\n"
-             "ushort4 ux=ushort4(p0.x,p1.x,p2.x,p3.x),uy=ushort4(p0.y,p1.y,p2.y,p3.y),t;\n"
+        /* 8 pixels/thread (2x independent ushort4), 8x unrolled */
+        EMIT("uint base=gid*8u;if(base>=P.npx)return;\n"
+             "ushort a[8],b[8];\n"
+             "for(uint j=0u;j<8u;j++){uint idx=base+j;uint2 pj=(idx<P.npx)?ab[idx]:uint2(0u);a[j]=ushort(pj.x);b[j]=ushort(pj.y);}\n"
+             "ushort4 ux0=ushort4(a[0],a[1],a[2],a[3]),uy0=ushort4(b[0],b[1],b[2],b[3]);\n"
+             "ushort4 ux1=ushort4(a[4],a[5],a[6],a[7]),uy1=ushort4(b[4],b[5],b[6],b[7]),t0,t1;\n"
              "ushort mk=ushort(%s-1u);uint i=%s;\n", d_f, s_lo);
         if (has_quad && has_xor) {
-            EMIT("#define SU(C,X,Y){t=select(ushort4(C.y),Y,C.z!=0)*Y+C.x;X=select(X+t,X^t,C.w!=0);}\n");
+            EMIT("#define SU2(C,X0,Y0,X1,Y1){"
+                 "t0=select(ushort4(C.y),Y0,C.z!=0)*Y0+C.x;t1=select(ushort4(C.y),Y1,C.z!=0)*Y1+C.x;"
+                 "X0=select(X0+t0,X0^t0,C.w!=0);X1=select(X1+t1,X1^t1,C.w!=0);}\n");
         } else if (has_quad) {
-            EMIT("#define SU(C,X,Y){t=select(ushort4(C.y),Y,C.z!=0)*Y+C.x;X=X+t;}\n");
+            EMIT("#define SU2(C,X0,Y0,X1,Y1){"
+                 "t0=select(ushort4(C.y),Y0,C.z!=0)*Y0+C.x;t1=select(ushort4(C.y),Y1,C.z!=0)*Y1+C.x;"
+                 "X0=X0+t0;X1=X1+t1;}\n");
         } else if (has_xor) {
-            EMIT("#define SU(C,X,Y){t=C.y*Y+C.x;X=select(X+t,X^t,C.w!=0);}\n");
+            EMIT("#define SU2(C,X0,Y0,X1,Y1){"
+                 "t0=C.y*Y0+C.x;t1=C.y*Y1+C.x;"
+                 "X0=select(X0+t0,X0^t0,C.w!=0);X1=select(X1+t1,X1^t1,C.w!=0);}\n");
         } else {
-            EMIT("#define SU(C,X,Y){X=X+C.y*Y+C.x;}\n");
+            EMIT("#define SU2(C,X0,Y0,X1,Y1){X0=X0+C.y*Y0+C.x;X1=X1+C.y*Y1+C.x;}\n");
         }
         EMIT("for(;i+7u<%s;i+=8u){ushort4 c0=u4[i],c1=u4[i+1u],c2=u4[i+2u],c3=u4[i+3u],"
              "c4=u4[i+4u],c5=u4[i+5u],c6=u4[i+6u],c7=u4[i+7u];\n"
-             "SU(c0,ux,uy);SU(c1,uy,ux);SU(c2,ux,uy);SU(c3,uy,ux);"
-             "SU(c4,ux,uy);SU(c5,uy,ux);SU(c6,ux,uy);SU(c7,uy,ux);}\n"
-             "for(;i<%s;i++){ushort4 c0=u4[i];SU(c0,ux,uy);ushort4 sw=ux;ux=uy;uy=sw;}\n"
-             "#undef SU\n", s_hi, s_hi);
-        EMIT("ux&=mk;uy&=mk;\n"
-             "ab[base]=uint2(ux.x,uy.x);\n"
-             "if(v1)ab[base+1u]=uint2(ux.y,uy.y);\n"
-             "if(v2)ab[base+2u]=uint2(ux.z,uy.z);\n"
-             "if(v3)ab[base+3u]=uint2(ux.w,uy.w);}\n");
+             "SU2(c0,ux0,uy0,ux1,uy1);SU2(c1,uy0,ux0,uy1,ux1);SU2(c2,ux0,uy0,ux1,uy1);SU2(c3,uy0,ux0,uy1,ux1);"
+             "SU2(c4,ux0,uy0,ux1,uy1);SU2(c5,uy0,ux0,uy1,ux1);SU2(c6,ux0,uy0,ux1,uy1);SU2(c7,uy0,ux0,uy1,ux1);}\n"
+             "for(;i<%s;i++){ushort4 c0=u4[i];SU2(c0,ux0,uy0,ux1,uy1);ushort4 s0=ux0;ux0=uy0;uy0=s0;ushort4 s1=ux1;ux1=uy1;uy1=s1;}\n"
+             "#undef SU2\n", s_hi, s_hi);
+        EMIT("ux0&=mk;uy0&=mk;ux1&=mk;uy1&=mk;\n"
+             "uint ox[8]={ux0.x,ux0.y,ux0.z,ux0.w,ux1.x,ux1.y,ux1.z,ux1.w};\n"
+             "uint oy[8]={uy0.x,uy0.y,uy0.z,uy0.w,uy1.x,uy1.y,uy1.z,uy1.w};\n"
+             "for(uint j=0u;j<8u;j++){uint idx=base+j;if(idx<P.npx)ab[idx]=uint2(ox[j],oy[j]);}}\n");
     } else {
         /* 2 pixels/thread exact integer Barrett */
         EMIT("uint base=gid*2u;if(base>=P.npx)return;bool v1=(base+1u)<P.npx;\n"
@@ -530,8 +547,8 @@ bp_metal_int_ctx *bp_metal_int_create(const int *bias, const int *coef, const ui
         mctx->pipe1 = pipe1;
         mctx->pipe2 = pipe2;
         mctx->has_p2 = has_p2;
-        mctx->px1 = (m1 == 0u) ? 2u : 4u;
-        mctx->px2 = (m2 == 0u) ? 2u : 4u;
+        mctx->px1 = (m1 == 0u) ? 2u : 8u;
+        mctx->px2 = (m2 == 0u) ? 2u : 8u;
         mctx->st_buf = st_buf;
         mctx->fp_buf = fp_buf;
         mctx->u4_buf = u4_buf;
