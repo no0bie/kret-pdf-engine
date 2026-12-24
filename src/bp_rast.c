@@ -5527,6 +5527,51 @@ bp_clip_aa *bp_clip_aa_create(int w, int h) {
     return aa;
 }
 
+bp_clip_aa *bp_clip_aa_create_from_mask(int w, int h, const uint8_t *mask) {
+    if (!mask) return bp_clip_aa_create(w, h);
+    if (w <= 0 || h <= 0) return NULL;
+    bp_clip_aa *aa = (bp_clip_aa *)calloc(1, sizeof(*aa));
+    if (!aa) return NULL;
+    size_t n = (size_t)w * (size_t)h;
+    aa->w = w; aa->h = h;
+    aa->bits = (uint16_t *)calloc(n, sizeof(*aa->bits));
+    aa->sum = (float *)calloc(n * 3u, sizeof(*aa->sum));
+    aa->bare = (uint8_t *)calloc(n, sizeof(*aa->bare));
+    aa->lo = (int *)malloc((size_t)h * sizeof(*aa->lo));
+    aa->hi = (int *)malloc((size_t)h * sizeof(*aa->hi));
+    aa->rowstate = (uint8_t *)calloc((size_t)h, sizeof(*aa->rowstate));
+    if (!aa->bits || !aa->sum || !aa->bare || !aa->lo || !aa->hi || !aa->rowstate) {
+        free(aa->bits); free(aa->sum); free(aa->bare); free(aa->lo); free(aa->hi);
+        free(aa->rowstate);
+        free(aa);
+        return NULL;
+    }
+    int ay0 = h, ay1 = 0;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *m = mask + (size_t)y * (size_t)w;
+        int lo = 0;
+        while (lo < w && m[lo] == 0) lo++;
+        if (lo >= w) {
+            aa->lo[y] = 0;
+            aa->hi[y] = 0;
+            aa->rowstate[y] = 2;
+            continue;
+        }
+        int hi = w;
+        while (hi > lo && m[hi - 1] == 0) hi--;
+        aa->lo[y] = lo;
+        aa->hi[y] = hi;
+        aa->rowstate[y] = 1;
+        uint16_t *b = aa->bits + (size_t)y * (size_t)w;
+        for (int x = lo; x < hi; x++) b[x] = m[x] ? 0xFFFFu : 0u;
+        if (y < ay0) ay0 = y;
+        ay1 = y + 1;
+    }
+    aa->ay0 = ay0;
+    aa->ay1 = ay1;
+    return aa;
+}
+
 void bp_clip_aa_destroy(bp_clip_aa *aa) {
     if (!aa) return;
     free(aa->bits); free(aa->sum); free(aa->bare); free(aa->lo); free(aa->hi);
@@ -6886,17 +6931,25 @@ static void *bp_clip_band_worker(void *arg) {
                             float32x4_t iry4 = vld1q_f32(soa_iry + i0);
                             float32x4_t dx0 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 0)), vdupq_laneq_f32(vxh, 0)), irx4);
                             float32x4_t dy0 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 0), cy4), iry4);
-                            if (vminvq_u32(vcleq_f32(vmlaq_f32(vmulq_f32(dx0, dx0), dy0, dy0), vone_safe)) == 0u) break;
+                            uint32x4_t vin = vcleq_f32(vmlaq_f32(vmulq_f32(dx0, dx0), dy0, dy0), vone_safe);
+                            if (vmaxvq_u32(vin) == 0u) break;
                             float32x4_t dx3 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 3)), vdupq_laneq_f32(vxh, 3)), irx4);
                             float32x4_t dy3 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 3), cy4), iry4);
-                            if (vminvq_u32(vcleq_f32(vmlaq_f32(vmulq_f32(dx3, dx3), dy3, dy3), vone_safe)) == 0u) break;
+                            vin = vandq_u32(vin, vcleq_f32(vmlaq_f32(vmulq_f32(dx3, dx3), dy3, dy3), vone_safe));
+                            if (vmaxvq_u32(vin) == 0u) break;
                             float32x4_t dx1 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 1)), vdupq_laneq_f32(vxh, 1)), irx4);
                             float32x4_t dy1 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 1), cy4), iry4);
-                            if (vminvq_u32(vcleq_f32(vmlaq_f32(vmulq_f32(dx1, dx1), dy1, dy1), vone_safe)) == 0u) break;
+                            vin = vandq_u32(vin, vcleq_f32(vmlaq_f32(vmulq_f32(dx1, dx1), dy1, dy1), vone_safe));
+                            if (vmaxvq_u32(vin) == 0u) break;
                             float32x4_t dx2 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 2)), vdupq_laneq_f32(vxh, 2)), irx4);
                             float32x4_t dy2 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 2), cy4), iry4);
-                            if (vminvq_u32(vcleq_f32(vmlaq_f32(vmulq_f32(dx2, dx2), dy2, dy2), vone_safe)) == 0u) break;
-                            i0 += 4;
+                            vin = vandq_u32(vin, vcleq_f32(vmlaq_f32(vmulq_f32(dx2, dx2), dy2, dy2), vone_safe));
+                            if (vminvq_u32(vin) != 0u) { i0 += 4; continue; }
+                            /* Advance past any leading lanes that passed so we land directly on the failing ellipse! */
+                            uint32_t vm[4];
+                            vst1q_u32(vm, vin);
+                            if (vm[0]) { i0++; if (vm[1]) { i0++; if (vm[2]) i0++; } }
+                            break;
                         }
                         k = jb->k0 + i0;
                         if (k >= jb->k1) break;
@@ -7403,12 +7456,34 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
     bool saved_have = aa->have_color;
     float saved_col[3] = { aa->color[0], aa->color[1], aa->color[2] };
 
+    bool all_pre_ell = true;
+    bool all_raw_ell_cand = true;
+    for (int i = 0; i < count; i++) {
+        if (!items[i].pre_ellipse) all_pre_ell = false;
+        if (!items[i].pre_ellipse && items[i].raw_cn != 4 && items[i].raw_cn != 8) all_raw_ell_cand = false;
+    }
+
     int nt = num_threads;
     if (nt > BP_POOL_MAX_WORKERS + 1) nt = BP_POOL_MAX_WORKERS + 1;
-    if (nt <= 1 || count < 4 || aa->ay1 - aa->ay0 < 32) {
+    if (!all_pre_ell && (nt <= 1 || count < 4 || aa->ay1 - aa->ay0 < 32)) {
         bool all_ok = true;
         for (int k = 0; k < count; k++) {
-            if (items[k].raw_cn > 0) {
+            if (items[k].pre_ellipse) {
+                /* Reconstruct 4-cubic ellipse path for sequential fallback */
+                bp_path_reset(&items[k].path);
+                const double kap = 0.5522847498307933984;
+                double cx = items[k].ell_cx, cy = items[k].ell_cy;
+                double rx = items[k].ell_rx, ry = items[k].ell_ry;
+                double kx = rx * kap, ky = ry * kap;
+                bp_path_move(&items[k].path, cx + rx, cy);
+                bp_path_cubic(&items[k].path, cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry, 0.25);
+                bp_path_cubic(&items[k].path, cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy, 0.25);
+                bp_path_cubic(&items[k].path, cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry, 0.25);
+                bp_path_cubic(&items[k].path, cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy, 0.25);
+                bp_path_close(&items[k].path);
+                items[k].ctm = (bp_mat){1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+                items[k].pre_ellipse = false;
+            } else if (items[k].raw_cn > 0) {
                 bp_path_reset(&items[k].path);
                 bp_path_move(&items[k].path, items[k].raw_mx, items[k].raw_my);
                 for (int c = 0; c < items[k].raw_cn; c++) {
@@ -7447,12 +7522,6 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
         return bp_clip_aa_shrink_batch(items, count, surf, aa, mask, rows, act_y0, act_y1, 1, aa_ok);
     }
 
-    bool all_pre_ell = true;
-    bool all_raw_ell_cand = true;
-    for (int i = 0; i < count; i++) {
-        if (!items[i].pre_ellipse) all_pre_ell = false;
-        if (!items[i].pre_ellipse && items[i].raw_cn != 4 && items[i].raw_cn != 8) all_raw_ell_cand = false;
-    }
     bp_edge *slab = NULL;
     if (all_pre_ell) {
         /* All clips already detected as ellipses in parallel tokenizer: skip Phase 1 pool & 3MB slab! */
@@ -7491,9 +7560,10 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
     bool all_ok = true;
     int k = 0;
     while (k < count && all_ok) {
-        if (built[k].simple && aa->ay1 - aa->ay0 >= 32) {
+        if (built[k].simple && (built[k].is_ellipse || aa->ay1 - aa->ay0 >= 32) && aa->ay1 > aa->ay0) {
             int k0 = k;
-            while (k < count && built[k].simple) k++;
+            bool is_ell = built[k].is_ellipse;
+            while (k < count && built[k].simple && built[k].is_ellipse == is_ell) k++;
             int span = aa->ay1 - aa->ay0;
             int rnt = nt;
             if (rnt > span / 16) rnt = span / 16;
@@ -7508,7 +7578,8 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
                     items, built, k0, k, surf, aa, mask, rows, aa->ay0, aa->ay1, n_bands, &next_band, true
                 };
             }
-            bp_pool_run_range(rnt, bp_clip_band_worker, rjobs, sizeof(rjobs[0]));
+            if (rnt == 1) bp_clip_band_worker(&rjobs[0]);
+            else bp_pool_run_range(rnt, bp_clip_band_worker, rjobs, sizeof(rjobs[0]));
             for (int t = 0; t < rnt; t++) {
                 if (!rjobs[t].ok) {
                     if (aa_ok) *aa_ok = false;

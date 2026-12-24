@@ -3071,6 +3071,10 @@ static inline uint64_t bp_dbits(double v) {
  * power-of-two Brent snapshots with an O(1) state-hash history so that a
  * cycle is recognised the first time a state repeats, skipping whole cycles
  * immediately instead of after the snapshot window doubles. */
+static bool esc_newton_fixed_point_out(int x_mode, bool use_abs, double m2, double bound,
+                                       double zx, double zy, double cx, double cy,
+                                       double *out_ax, double *out_ay, double *out_R, double *out_l);
+
 static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp, int qkind) {
     const int x_mode = (qkind & 0xF) - 1;
     const bool use_abs = (qkind >> 4) != 0;
@@ -3083,6 +3087,23 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
     const double a_hi = (z_hi > 0.0) ? (sqrt(2.0 * z_hi) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
     uint64_t left = a->repeat_count;
     int written = 0;
+    /* Fixed-point + sine-trap contraction certificate: if orbit is already trapped
+     * inside a contractive disk D(ax,ay; R) < rad and sin(x*sc)*sin(y*sc) <= thr
+     * throughout D, the remaining iterations never escape and never trigger the trap. */
+    if (left >= 64 && thr > 0.0 && fabs(sc) <= 1e7) {
+        double ax, ay, R, l_lip;
+        if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, x, y, cx, cy, &ax, &ay, &R, &l_lip)) {
+            double rx = fmod(ax * sc, 360.0), ry = fmod(ay * sc, 360.0);
+            double sa = fabs(sin(rx * BP_PS_DEG_TO_RAD));
+            double sb = fabs(sin(ry * BP_PS_DEG_TO_RAD));
+            double dr = R * fabs(sc) * BP_PS_DEG_TO_RAD + 1e-9;
+            if ((sa + dr) * (sb + dr) < thr - 1e-9) {
+                st[-1] = ax; st[-2] = ay; st[-3] = cnt + (double)left;
+                if (types) memset(types + sp - 3, 0, 3);
+                return 3;
+            }
+        }
+    }
     enum { QH_BITS = 6, QH_N = 1 << QH_BITS, QH_WARM = 192 };
     uint64_t hx[QH_N], hy[QH_N];
     int64_t hc[QH_N];
@@ -3544,8 +3565,171 @@ static void esc4_cold(Esc4 *s, esc2i f0v, esc2i f1v, esc2i b0v, esc2i b1v) {
     s->done = (active == 0);
 }
 
+typedef struct {
+    int64_t bx, by;
+    double u0, u1, v0, v1;
+    int8_t res; /* 0=empty, 1=proven_inside, -1=unknown */
+} esc_tile_entry;
+
+typedef struct {
+    const repeat_if_info *ri;
+    double L, ih, rad_c;
+    double x[2][128], y[2][128], x2[2][128], y2[2][128];
+    esc_tile_entry tiles[64];
+    uint64_t vis[128][2];
+    uint16_t q[128 * 128];
+} esc_region_cache;
+
+static _Thread_local esc_region_cache g_esc_reg;
+
+static inline void esc_abs_int(double *a, double *b) {
+    double lo = (*a > 0.0) ? *a : ((*b < 0.0) ? -*b : 0.0);
+    double hi = fabs(*a);
+    double fb = fabs(*b);
+    if (fb > hi) hi = fb;
+    *a = lo;
+    *b = hi;
+}
+
+static bool esc_region_prove(const repeat_if_info *ri, int x_mode, bool use_abs,
+                             double m2, double bound, double x0, double y0,
+                             double u0, double u1, double v0, double v1, int max_cells) {
+    if (bound <= 0.0 || !isfinite(bound) || !isfinite(m2)) return false;
+    esc_region_cache *G = &g_esc_reg;
+    if (G->ri != ri) {
+        double L = sqrt(bound);
+        if (L > 2.0) L = 2.0;
+        if (L < 1e-6) return false;
+        double h = (2.0 * L) / 128.0;
+        double ih = 1.0 / h;
+        bool mx = (x_mode == 2 || x_mode == 4);
+        bool my = (x_mode == 3 || x_mode == 4);
+        for (int i = 0; i < 128; i++) {
+            double a = -L + i * h, b = a + h;
+            double ca = a, cb = b;
+            esc_abs_int(&ca, &cb);
+            G->x2[0][i] = G->y2[0][i] = ca * ca * ih;
+            G->x2[1][i] = G->y2[1][i] = cb * cb * ih;
+            G->y[0][i] = my ? ca : a;
+            G->y[1][i] = my ? cb : b;
+            double e = m2 * ih * (mx ? ca : a);
+            double f = m2 * ih * (mx ? cb : b);
+            G->x[0][i] = e < f ? e : f;
+            G->x[1][i] = e < f ? f : e;
+        }
+        G->L = L;
+        G->ih = ih;
+        G->rad_c = bound * ih * (1.0 - 0x1p-30);
+        G->ri = ri;
+        memset(G->tiles, 0, sizeof(G->tiles));
+    }
+    const double L = G->L, ih = G->ih, rad_c = G->rad_c;
+    const double pad = 0x1p-20;
+    const double cu0 = (u0 + L) * ih - pad, cu1 = (u1 + L) * ih + pad;
+    const double cv0 = (v0 + L) * ih - pad, cv1 = (v1 + L) * ih + pad;
+    double fx = floor((x0 + L) * ih), fy = floor((y0 + L) * ih);
+    if (!(fx >= 0.0 && fx < 128.0 && fy >= 0.0 && fy < 128.0)) return false;
+    memset(G->vis, 0, sizeof(G->vis));
+    int n = 0, qh = 0;
+    int ix0 = (int)fx, iy0 = (int)fy;
+    for (int j = iy0 - 1; j <= iy0 + 1; j++) {
+        for (int i = ix0 - 1; i <= ix0 + 1; i++) {
+            if (i < 0 || j < 0 || i >= 128 || j >= 128) return false;
+            G->vis[j][i >> 6] |= 1ULL << (i & 63);
+            G->q[n++] = (uint16_t)((j << 7) | i);
+        }
+    }
+    while (qh < n) {
+        int c = G->q[qh++];
+        int i = c & 127, j = c >> 7;
+        if (!(G->x2[1][i] + G->y2[1][j] < rad_c)) return false;
+        double a = G->x[0][i] * G->y[0][j], b = G->x[0][i] * G->y[1][j];
+        double d = G->x[1][i] * G->y[0][j], e = G->x[1][i] * G->y[1][j];
+        double ab0 = a < b ? a : b, ab1 = a < b ? b : a;
+        double de0 = d < e ? d : e, de1 = d < e ? e : d;
+        double t0 = ab0 < de0 ? ab0 : de0, t1 = ab1 > de1 ? ab1 : de1;
+        if (x_mode == 1) esc_abs_int(&t0, &t1);
+        double d0 = G->y2[0][j] - G->x2[1][i];
+        double d1 = G->y2[1][j] - G->x2[0][i];
+        if (use_abs) esc_abs_int(&d0, &d1);
+        t0 += cu0; t1 += cu1;
+        d0 += cv0; d1 += cv1;
+        if (!(t0 >= 0.0 && t1 < 128.0 && d0 >= 0.0 && d1 < 128.0)) return false;
+        int i0 = (int)t0, i1 = (int)t1, j0 = (int)d0, j1 = (int)d1;
+        for (int f = j0; f <= j1; f++) {
+            for (int w = i0 >> 6; w <= i1 >> 6; w++) {
+                uint64_t m = ~0ULL;
+                if (w == (i0 >> 6)) m &= ~0ULL << (i0 & 63);
+                if (w == (i1 >> 6)) m &= ~0ULL >> (63 - (i1 & 63));
+                m &= ~G->vis[f][w];
+                if (!m) continue;
+                G->vis[f][w] |= m;
+                while (m) {
+                    if (n >= max_cells) return false;
+                    int bit = __builtin_ctzll(m);
+                    m &= m - 1ULL;
+                    G->q[n++] = (uint16_t)((f << 7) | (w << 6) | bit);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static bool esc_newton_fixed_point_out(int x_mode, bool use_abs, double m2, double bound,
+                                       double zx, double zy, double cx, double cy,
+                                       double *out_ax, double *out_ay, double *out_R, double *out_l) {
+    if (!(fabs(cx) < 4.0 && fabs(cy) < 4.0 && fabs(zx) < 1.0 && fabs(zy) < 1.0)) return false;
+    double x = zx, y = zy;
+    for (int it = 0; it < 5; it++) {
+        double ax = (x_mode == 2 || x_mode == 4) ? fabs(x) : x;
+        double ay = (x_mode == 3 || x_mode == 4) ? fabs(y) : y;
+        double prod = m2 * ax * ay;
+        double fx = ((x_mode == 1) ? fabs(prod) : prod) + cx;
+        double diff = y * y - x * x;
+        double fy = (use_abs ? fabs(diff) : diff) + cy;
+        double q = m2;
+        if ((x_mode == 2 || x_mode == 4) && x < 0.0) q = -q;
+        if ((x_mode == 3 || x_mode == 4) && y < 0.0) q = -q;
+        if (x_mode == 1 && prod < 0.0) q = -q;
+        double g = (use_abs && diff < 0.0) ? -2.0 : 2.0;
+        double a = q * y - 1.0, b = q * x, c = -g * x, e = g * y - 1.0;
+        double det = a * e - b * c;
+        if (fabs(det) < 0x1p-12) return false;
+        double r0 = x - fx, r1 = y - fy;
+        x += (e * r0 - b * r1) / det;
+        y += (a * r1 - c * r0) / det;
+        if (!(fabs(x) < 1.0 && fabs(y) < 1.0)) return false;
+    }
+    double ax = (x_mode == 2 || x_mode == 4) ? fabs(x) : x;
+    double ay = (x_mode == 3 || x_mode == 4) ? fabs(y) : y;
+    double prod = m2 * ax * ay;
+    double fx = ((x_mode == 1) ? fabs(prod) : prod) + cx;
+    double diff = y * y - x * x;
+    double fy = (use_abs ? fabs(diff) : diff) + cy;
+    if (!(fabs(fx - x) < 0x1p-40 && fabs(fy - y) < 0x1p-40)) return false;
+    double ma = sqrt((x * x + y * y) * (1.0 + 0x1p-40) + 0x1p-60);
+    double dx = zx - x, dy = zy - y;
+    double R = sqrt((dx * dx + dy * dy) * (1.0 + 0x1p-40) + 0x1p-60) + 0x1p-20;
+    double K = fabs(m2) * 0.5;
+    if (K < 1.0) K = 1.0;
+    double l_lip = K * (2.0 * ma + R) + 0x1p-40;
+    double h = ma + R;
+    if (!((l_lip <= 1.0 - 0x1p-10) && (h * h < bound))) return false;
+    if (out_ax) *out_ax = x;
+    if (out_ay) *out_ay = y;
+    if (out_R) *out_R = R;
+    if (out_l) *out_l = l_lip;
+    return true;
+}
+
+static inline bool esc_newton_fixed_point(int x_mode, bool use_abs, double m2, double bound,
+                                          double zx, double zy, double cx, double cy) {
+    return esc_newton_fixed_point_out(x_mode, use_abs, m2, bound, zx, zy, cx, cy, NULL, NULL, NULL, NULL);
+}
+
 __attribute__((noinline))
-static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp) {
+static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp, bool xy_dead) {
     int base = sp - 1;
     const int qkind = escape_shape(ri);
     const int x_mode = (qkind & 0xF) - 1;
@@ -3572,6 +3756,65 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
             escape_lane(ri, cinx[l], ciny[l], st.cntin[l], cix[l], ciy[l], &st.ox[l], &st.oy[l], &st.oc[l]);
         }
     } else {
+        /* Fast tile-level forward-invariant region certificate when (x, y) are discarded after loop */
+        if (xy_dead && rep >= 256) {
+            double cix[4], ciy[4], ix0[4], iy0[4];
+            memcpy(cix, &st.cx0, 16); memcpy(cix + 2, &st.cx1, 16);
+            memcpy(ciy, &st.cy0, 16); memcpy(ciy + 2, &st.cy1, 16);
+            memcpy(ix0, &st.x0, 16);  memcpy(ix0 + 2, &st.x1, 16);
+            memcpy(iy0, &st.y0, 16);  memcpy(iy0 + 2, &st.y1, 16);
+            if (ix0[0] == ix0[1] && ix0[0] == ix0[2] && ix0[0] == ix0[3] &&
+                iy0[0] == iy0[1] && iy0[0] == iy0[2] && iy0[0] == iy0[3]) {
+                double umin = cix[0], umax = cix[0], vmin = ciy[0], vmax = ciy[0];
+                for (int l = 1; l < 4; l++) {
+                    if (cix[l] < umin) umin = cix[l];
+                    if (cix[l] > umax) umax = cix[l];
+                    if (ciy[l] < vmin) vmin = ciy[l];
+                    if (ciy[l] > vmax) vmax = ciy[l];
+                }
+                double step = fabs(cix[1] - cix[0]);
+                if (step < 1e-9) step = fabs(ciy[1] - ciy[0]);
+                if (step > 1e-9 && step < 0.25 &&
+                    umin > -2.5 && umax < 2.5 && vmin > -2.5 && vmax < 2.5) {
+                    double bw = step * 16.0;
+                    int64_t bx = (int64_t)floor(umin / bw);
+                    int64_t by = (int64_t)floor(vmin / bw);
+                    esc_region_cache *G = &g_esc_reg;
+                    uint32_t tslot = (uint32_t)((uint64_t)bx + (uint64_t)by * 7u) & 63u;
+                    esc_tile_entry *te = &G->tiles[tslot];
+                    if (G->ri == ri && te->res != 0 && te->bx == bx && te->by == by &&
+                        umin >= te->u0 && umax <= te->u1 &&
+                        vmin >= te->v0 && vmax <= te->v1) {
+                        if (te->res == 1) {
+                            for (int l = 0; l < 4; l++) {
+                                st.ox[l] = 0.0; st.oy[l] = 0.0; st.oc[l] = st.cntin[l] + (double)rep;
+                            }
+                            goto out4;
+                        }
+                    } else if (umax - umin <= bw && vmax - vmin <= bw) {
+                        double tu0 = (double)bx * bw, tu1 = tu0 + bw;
+                        double tv0 = (double)by * bw, tv1 = tv0 + bw;
+                        if (umin < tu0) tu0 = umin;
+                        if (umax > tu1) tu1 = umax;
+                        if (vmin < tv0) tv0 = vmin;
+                        if (vmax > tv1) tv1 = vmax;
+                        bool ok_tile = esc_region_prove(ri, x_mode, use_abs, m2, bound,
+                                                        ix0[0], iy0[0], tu0, tu1, tv0, tv1, 1500);
+                        te = &G->tiles[tslot];
+                        te->bx = bx; te->by = by;
+                        te->u0 = tu0; te->u1 = tu1;
+                        te->v0 = tv0; te->v1 = tv1;
+                        te->res = ok_tile ? 1 : -1;
+                        if (ok_tile) {
+                            for (int l = 0; l < 4; l++) {
+                                st.ox[l] = 0.0; st.oy[l] = 0.0; st.oc[l] = st.cntin[l] + (double)rep;
+                            }
+                            goto out4;
+                        }
+                    }
+                }
+            }
+        }
         esc2d x0 = st.x0, y0 = st.y0, x1 = st.x1, y1 = st.y1;
         const esc2d cx0 = st.cx0, cy0 = st.cy0, cx1 = st.cx1, cy1 = st.cy1;
         esc2d snx0 = x0, sny0 = y0, snx1 = x1, sny1 = y1;
@@ -3635,7 +3878,74 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
                 goto out4;
             }
         }
+        /* Between Phase A (16 iters) and Phase B: try Newton fixed-point contraction
+         * certificate on any still-active lane when (x, y) are discarded after loop. */
+        if (xy_dead && rep >= 256 && active) {
+            double tx[4], ty[4], tcx[4], tcy[4];
+            memcpy(tx, &x0, 16); memcpy(tx + 2, &x1, 16);
+            memcpy(ty, &y0, 16); memcpy(ty + 2, &y1, 16);
+            memcpy(tcx, &cx0, 16); memcpy(tcx + 2, &cx1, 16);
+            memcpy(tcy, &cy0, 16); memcpy(tcy + 2, &cy1, 16);
+            uint32_t retired = 0;
+            for (int l = 0; l < 4; l++) {
+                if (!(active & (1u << l))) continue;
+                if (esc_newton_fixed_point(x_mode, use_abs, m2, bound, tx[l], ty[l], tcx[l], tcy[l])) {
+                    st.ox[l] = 0.0; st.oy[l] = 0.0; st.oc[l] = st.cntin[l] + (double)rep;
+                    retired |= (1u << l);
+                }
+            }
+            if (retired) {
+                active &= ~retired;
+                if (!active) goto out4;
+                am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+            }
+        }
         /* phase B: iterations >= 16, Brent match check each iteration */
+        if (x_mode == 1 && !use_abs) {
+            for (;;) {
+                esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
+                esc2d s0 = xx0 + yy0;
+                esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
+                esc2d s1 = xx1 + yy1;
+                esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
+                esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
+                esc2d nx0 = esc_round2(esc_abs2(esc_mul2(esc_mul2(x0, y0), vm2)) + cx0);
+                esc2d ny0 = esc_round2(cy0 + esc_round2(yy0 - xx0));
+                esc2d nx1 = esc_round2(esc_abs2(esc_mul2(esc_mul2(x1, y1), vm2)) + cx1);
+                esc2d ny1 = esc_round2(cy1 + esc_round2(yy1 - xx1));
+                esc2i bm0 = esc_brent_mask(nx0, ny0, snx0, sny0, veps, am0);
+                esc2i bm1 = esc_brent_mask(nx1, ny1, snx1, sny1, veps, am1);
+                esc2i ev = (fail0 | fail1) | (bm0 | bm1);
+                if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
+                    st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
+                    st.nx0 = nx0; st.ny0 = ny0; st.nx1 = nx1; st.ny1 = ny1;
+                    st.snx0 = snx0; st.sny0 = sny0; st.snx1 = snx1; st.sny1 = sny1;
+                    st.active = active; st.it = it; st.lam = lam; st.power = power; st.rep = rep;
+                    esc4_cold(&st, fail0, fail1, bm0, bm1);
+                    if (st.done) goto out4;
+                    x0 = st.nx0; y0 = st.ny0; x1 = st.nx1; y1 = st.ny1;
+                    snx0 = st.snx0; sny0 = st.sny0; snx1 = st.snx1; sny1 = st.sny1;
+                    active = st.active; it = st.it; lam = st.lam; power = st.power;
+                    am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                    am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                    continue;
+                }
+                x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+                lam++;
+                if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
+                it++;
+                if (__builtin_expect(it >= rep, 0)) {
+                    double tx[4], ty[4];
+                    *(esc2d *)&tx[0] = x0; *(esc2d *)&tx[2] = x1;
+                    *(esc2d *)&ty[0] = y0; *(esc2d *)&ty[2] = y1;
+                    for (int l = 0; l < 4; l++) {
+                        if (active & (1u << l)) { st.ox[l] = tx[l]; st.oy[l] = ty[l]; st.oc[l] = st.cntin[l] + (double)rep; }
+                    }
+                    goto out4;
+                }
+            }
+        }
         for (;;) {
             esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
             esc2d s0 = xx0 + yy0;
@@ -5715,9 +6025,9 @@ static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int
     }
 }
 
-static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp) {
+static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp, bool xy_dead) {
     if (sp < ri->R) return;
-    if (escape_shape(ri)) { exec_escape4(ri, stack4, is_bool4, sp); return; }
+    if (escape_shape(ri)) { exec_escape4(ri, stack4, is_bool4, sp, xy_dead); return; }
     int base = sp - 1;
     if (ri->total_regs > 64) {
         for (int l = 0; l < 4; l++) {
@@ -5980,9 +6290,13 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                 }
                 break;
             }
-            case BC_REPEAT_IF:
-                exec_repeat_if4(&prog->repeats[bi->u.repeat_idx], stack4, is_bool4, sp);
+            case BC_REPEAT_IF: {
+                bool xy_dead = (pc + 1 < len &&
+                                code[pc].kind == BC_OP && code[pc].u.op == PS_OP_POP &&
+                                code[pc + 1].kind == BC_OP && code[pc + 1].u.op == PS_OP_POP);
+                exec_repeat_if4(&prog->repeats[bi->u.repeat_idx], stack4, is_bool4, sp, xy_dead);
                 break;
+            }
             case BC_ADD_K:
                 if (sp >= 1) {
                     double k = bi->u.num;
@@ -7349,16 +7663,21 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
     sh1_metal_sched *sc = (sh1_metal_sched *)arg;
     const sh_type1_ctx *ctx = sc->ctx;
     const bp_ps_func *fn = ctx->funcs[0];
+    const bp_ps_prog *p = fn->u.t4.prog;
     int w = ctx->surf->w;
     bp_metal_int_ctx *mctx = sc->mctx;
     if (!mctx) {
-        sc->gpu_failed = true;
-        return NULL;
+        mctx = bp_metal_int_create(p->bias, p->coef, p->step_xor,
+                                   p->steps, p->phase2_start, p->divisor, p->divisor2);
+        if (!mctx) {
+            sc->gpu_failed = true;
+            return NULL;
+        }
     }
-    int batch_rows = 320;
-    if (w > 1024) batch_rows = 262144 / w;
-    if (batch_rows < 64) batch_rows = 64;
-    if (batch_rows > 320) batch_rows = 320;
+    int batch_rows = 128;
+    if (w > 1024) batch_rows = 131072 / w;
+    if (batch_rows < 32) batch_rows = 32;
+    if (batch_rows > 128) batch_rows = 128;
     int max_npx = batch_rows * w;
     uint32_t *ab[2];
     ab[0] = bp_metal_int_slot_ptr(mctx, 0, max_npx);
@@ -7379,9 +7698,10 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
             pthread_mutex_unlock(&sc->mu);
             break;
         }
-        int take = rem;
+        int take = (rem * 3) / 4;
+        if (take < 16) take = rem;
         if (take > batch_rows) take = batch_rows;
-        if (rem > 32 && take > rem - 8) take = rem - 8;
+        if (rem > 24 && take > rem - 8) take = rem - 8;
         y1 = sc->bot_y;
         y0 = y1 - take;
         sc->bot_y = y0;

@@ -29,6 +29,9 @@ typedef struct {
     uint32_t inv2;
     float d2_f;
     float inv2_f;
+    uint32_t c_nseg;
+    uint32_t c_A0, c_B0, c_E0, c_C0, c_D0, c_F0;
+    uint32_t c_al, c_ga, c_la, c_mu;
 } bp_metal_int_params;
 
 typedef struct bp_metal_int_ctx {
@@ -69,6 +72,172 @@ static void bp_metal_dev_init(void) {
     }
 }
 
+static bool bp_is_odd_prime(uint32_t p) {
+    if (p < 3u || (p & 1u) == 0u) return false;
+    for (uint32_t q = 3u; q * q <= p; q += 2u) {
+        if (p % q == 0u) return false;
+    }
+    return true;
+}
+
+static uint32_t bp_mod_pow(uint32_t a, uint32_t e, uint32_t p) {
+    uint64_t r = 1u, b = a % p;
+    while (e > 0u) {
+        if (e & 1u) r = (r * b) % p;
+        b = (b * b) % p;
+        e >>= 1;
+    }
+    return (uint32_t)r;
+}
+
+static inline float bp_center_f32(uint32_t v, uint32_t p) {
+    uint32_t half = p >> 1;
+    return (v > half) ? (float)((int32_t)v - (int32_t)p) : (float)v;
+}
+
+/* Compile Phase 1 steps over odd prime field Z/pZ into canonical quadratic form:
+ * every linear run is absorbed into the adjacent quadratic step (u^2 + d*v + k),
+ * cutting mixed linear/quad chains ~2x with zero branches in the GPU inner loop. */
+static bool bp_canon_compile_p1(const int *bias, const int *coef, int p2, uint32_t p,
+                                float **out_fsteps, size_t *out_nfsteps,
+                                bp_metal_int_params *par) {
+    double H = 0.5 * (double)p + 3.0;
+    if (H * H + 0.5 * (double)p * H + 0.5 * (double)p >= 16777216.0) return false;
+
+    int n_quad = 0;
+    for (int i = 0; i < p2; i++) {
+        if (coef[i] < 0) n_quad++;
+    }
+    if (n_quad <= 0 || n_quad * 5 >= p2 * 4) return false;
+
+    typedef struct { uint8_t is_sw; uint32_t a_lin, d_coef, c_const; } c_round;
+    c_round *rds = (c_round *)malloc((size_t)(n_quad * 2 + 2) * sizeof(c_round));
+    if (!rds) return false;
+    int nr = 0;
+
+    uint32_t M0[6] = { 1u, 0u, 0u, 0u, 1u, 0u };
+    int i = 0;
+    while (i < p2 && coef[i] >= 0) {
+        uint32_t c = (uint32_t)(coef[i] % (int)p);
+        uint32_t k = (uint32_t)(bias[i] % (int)p);
+        uint32_t nA = (uint32_t)((M0[0] + (uint64_t)c * M0[3]) % p);
+        uint32_t nB = (uint32_t)((M0[1] + (uint64_t)c * M0[4]) % p);
+        uint32_t nE = (uint32_t)((M0[2] + (uint64_t)c * M0[5] + k) % p);
+        M0[0] = M0[3]; M0[1] = M0[4]; M0[2] = M0[5];
+        M0[3] = nA;    M0[4] = nB;    M0[5] = nE;
+        i++;
+    }
+
+    uint32_t al = 1u, ga = 1u, la = 0u, mu = 0u;
+    while (i < p2) {
+        uint32_t kq = (uint32_t)(bias[i] % (int)p);
+        i++;
+        uint32_t M[6] = { 1u, 0u, 0u, 0u, 1u, 0u };
+        while (i < p2 && coef[i] >= 0) {
+            uint32_t c = (uint32_t)(coef[i] % (int)p);
+            uint32_t k = (uint32_t)(bias[i] % (int)p);
+            uint32_t nA = (uint32_t)((M[0] + (uint64_t)c * M[3]) % p);
+            uint32_t nB = (uint32_t)((M[1] + (uint64_t)c * M[4]) % p);
+            uint32_t nE = (uint32_t)((M[2] + (uint64_t)c * M[5] + k) % p);
+            M[0] = M[3]; M[1] = M[4]; M[2] = M[5];
+            M[3] = nA;   M[4] = nB;   M[5] = nE;
+            i++;
+        }
+        uint32_t A = M[0], B = M[1], E = M[2], C = M[3], D = M[4], F = M[5];
+        if (D != 0u) {
+            uint32_t S = (uint32_t)(((uint64_t)D * al % p) * al % p);
+            uint32_t invS = bp_mod_pow(S, p - 2u, p);
+            uint32_t invD = bp_mod_pow(D, p - 2u, p);
+            uint32_t a_lin = (uint32_t)((((uint64_t)C * al + (uint64_t)D * la) % p) * invS % p);
+            uint32_t d_coef = (uint32_t)(((uint64_t)D * ga % p) * invS % p);
+            uint32_t c_const = (uint32_t)((((uint64_t)D * ((mu + kq) % p) + F) % p) * invS % p);
+            rds[nr++] = (c_round){ 0u, a_lin, d_coef, c_const };
+            uint32_t ad = (uint32_t)((uint64_t)A * D % p);
+            uint32_t bc = (uint32_t)((uint64_t)B * C % p);
+            uint32_t det = (ad >= bc) ? (ad - bc) : (ad + p - bc);
+            uint32_t ga_n = (uint32_t)(((uint64_t)det * invD % p) * al % p);
+            uint32_t la_n = (uint32_t)(((uint64_t)B * invD % p) * S % p);
+            uint32_t bf_d = (uint32_t)(((uint64_t)B * invD % p) * F % p);
+            uint32_t mu_n = (E >= bf_d) ? (E - bf_d) : (E + p - bf_d);
+            al = S; ga = ga_n; la = la_n; mu = mu_n;
+        } else {
+            uint32_t S = (uint32_t)((uint64_t)al * al % p);
+            uint32_t invS = bp_mod_pow(S, p - 2u, p);
+            uint32_t a_lin = (uint32_t)((uint64_t)la * invS % p);
+            uint32_t d_coef = (uint32_t)((uint64_t)ga * invS % p);
+            uint32_t c_const = (uint32_t)((uint64_t)((mu + kq) % p) * invS % p);
+            rds[nr++] = (c_round){ 0u, a_lin, d_coef, c_const };
+            uint32_t cal = (uint32_t)((uint64_t)C * al % p);
+            uint32_t c_swap = (uint32_t)((uint64_t)F * bp_mod_pow(cal, p - 2u, p) % p);
+            rds[nr++] = (c_round){ 1u, 0u, 1u, c_swap };
+            uint32_t al_n = cal;
+            uint32_t ga_n = (uint32_t)((uint64_t)B * S % p);
+            uint32_t la_n = (uint32_t)((uint64_t)A * al % p);
+            uint32_t aal_cs = (uint32_t)((uint64_t)la_n * c_swap % p);
+            uint32_t mu_n = (E >= aal_cs) ? (E - aal_cs) : (E + p - aal_cs);
+            al = al_n; ga = ga_n; la = la_n; mu = mu_n;
+        }
+    }
+
+    uint32_t *sh = (uint32_t *)calloc((size_t)(nr + 2), sizeof(uint32_t));
+    if (!sh) { free(rds); return false; }
+    uint32_t inv2 = (p + 1u) >> 1;
+    int n_swaps = 0;
+    for (int r = 0; r < nr; r++) {
+        if (rds[r].is_sw == 0u) {
+            sh[r + 1] = (uint32_t)((uint64_t)rds[r].a_lin * inv2 % p);
+        } else {
+            n_swaps++;
+        }
+    }
+
+    uint32_t n_seg = (uint32_t)(n_swaps + 1);
+    size_t total_f2 = (size_t)n_seg + (size_t)(nr - n_swaps);
+    float *fs = (float *)malloc(total_f2 * 2u * sizeof(float));
+    if (!fs) { free(sh); free(rds); return false; }
+
+    uint32_t seg = 0u;
+    uint32_t pos = n_seg;
+    for (int r = 0; r < nr; r++) {
+        if (rds[r].is_sw == 0u) {
+            uint64_t pos_part = (uint64_t)rds[r].c_const + sh[r + 2];
+            uint64_t neg_part = ((uint64_t)sh[r + 1] * sh[r + 1] + (uint64_t)rds[r].d_coef * sh[r]) % p;
+            uint32_t k_new = (uint32_t)((pos_part + p - neg_part) % p);
+            fs[pos * 2u + 0u] = bp_center_f32(k_new, p);
+            fs[pos * 2u + 1u] = bp_center_f32(rds[r].d_coef, p);
+            pos++;
+        } else {
+            uint32_t k_new = (uint32_t)(((uint64_t)rds[r].c_const + sh[r + 2] + p - sh[r]) % p);
+            uint32_t seg_end = pos;
+            memcpy(&fs[seg * 2u + 0u], &seg_end, sizeof(uint32_t));
+            fs[seg * 2u + 1u] = bp_center_f32(k_new, p);
+            seg++;
+        }
+    }
+    uint32_t final_end = pos;
+    memcpy(&fs[seg * 2u + 0u], &final_end, sizeof(uint32_t));
+    fs[seg * 2u + 1u] = 0.0f;
+
+    par->c_nseg = n_seg;
+    par->c_A0 = M0[0];
+    par->c_B0 = M0[1];
+    par->c_E0 = M0[2];
+    par->c_C0 = M0[3];
+    par->c_D0 = M0[4];
+    par->c_F0 = (M0[5] + sh[1]) % p;
+    par->c_al = al;
+    par->c_ga = ga;
+    par->c_la = la;
+    uint32_t ga_s = (uint32_t)((uint64_t)ga * sh[nr] % p);
+    par->c_mu = (mu >= ga_s) ? (mu - ga_s) : (mu + p - ga_s);
+
+    free(sh);
+    free(rds);
+    *out_fsteps = fs;
+    *out_nfsteps = total_f2;
+    return true;
+}
+
 static uint32_t pick_phase_mode(const uint8_t *sxor, int s0, int s1, int d) {
     if ((d & (d - 1)) == 0 && d <= 65536) return 1u; /* pow2_u16 */
     bool has_xor = false;
@@ -93,7 +262,39 @@ static void emit_phase_kernel(char *buf, size_t cap, size_t *pos,
     EMIT("kernel void %s(device uint2*ab[[buffer(0)]],constant uint*packed[[buffer(1)]],\n"
          "constant float2*fsteps[[buffer(2)]],constant ushort4*u4[[buffer(3)]],\n"
          "constant P_t&P[[buffer(4)]],uint gid[[thread_position_in_grid]]){\n", kname);
-    if (mode == 2u) {
+    if (mode == 3u) {
+        /* 4 pixels/thread float4 canonical quadratic chain (u^2 + d*v + k mod p) */
+        EMIT("uint base=gid*4u;if(base>=P.npx)return;\n"
+             "bool v1=(base+1u)<P.npx,v2=(base+2u)<P.npx,v3=(base+3u)<P.npx;\n"
+             "uint2 p0=ab[base],p1=v1?ab[base+1u]:uint2(0u),p2=v2?ab[base+2u]:uint2(0u),p3=v3?ab[base+3u]:uint2(0u);\n"
+             "uint d=%s;\n"
+             "uint a0=p0.x%%d,b0=p0.y%%d,a1=p1.x%%d,b1=p1.y%%d,a2=p2.x%%d,b2=p2.y%%d,a3=p3.x%%d,b3=p3.y%%d;\n"
+             "uint iv0=(P.c_A0*a0+P.c_B0*b0+P.c_E0)%%d,iu0=(P.c_C0*a0+P.c_D0*b0+P.c_F0)%%d;\n"
+             "uint iv1=(P.c_A0*a1+P.c_B0*b1+P.c_E0)%%d,iu1=(P.c_C0*a1+P.c_D0*b1+P.c_F0)%%d;\n"
+             "uint iv2=(P.c_A0*a2+P.c_B0*b2+P.c_E0)%%d,iu2=(P.c_C0*a2+P.c_D0*b2+P.c_F0)%%d;\n"
+             "uint iv3=(P.c_A0*a3+P.c_B0*b3+P.c_E0)%%d,iu3=(P.c_C0*a3+P.c_D0*b3+P.c_F0)%%d;\n"
+             "float df=%s,iv=%s,hd=0.5f*df;\n"
+             "float4 fv=float4(iv0,iv1,iv2,iv3),fu=float4(iu0,iu1,iu2,iu3);\n"
+             "fv=select(fv,fv-df,fv>hd);fu=select(fu,fu-df,fu>hd);\n"
+             "#define QC(K,V,U){V=fma(U,U,fma(K.y,V,K.x));V=fma(-rint(V*iv),df,V);}\n"
+             "for(uint t=0u,s=P.c_nseg;;t++){\n"
+             "uint f=as_type<uint2>(fsteps[t]).x;\n"
+             "for(;s+3u<f;s+=4u){float2 k0=fsteps[s],k1=fsteps[s+1u],k2=fsteps[s+2u],k3=fsteps[s+3u];\n"
+             "QC(k0,fv,fu);QC(k1,fu,fv);QC(k2,fv,fu);QC(k3,fu,fv);}\n"
+             "for(;s<f;s++){float2 k0=fsteps[s];float4 tv=fv;QC(k0,tv,fu);fv=fu;fu=tv;}\n"
+             "if(t+1u==P.c_nseg)break;\n"
+             "float4 sw=fv+fsteps[t].y;fv=fu;fu=fma(-rint(sw*iv),df,sw);}\n"
+             "#undef QC\n"
+             "fv=select(fv,fv+df,fv<0.0f);fv=select(fv,fv-df,fv>=df);\n"
+             "fu=select(fu,fu+df,fu<0.0f);fu=select(fu,fu-df,fu>=df);\n"
+             "uint ov0=uint(fv.x),ou0=uint(fu.x),ov1=uint(fv.y),ou1=uint(fu.y);\n"
+             "uint ov2=uint(fv.z),ou2=uint(fu.z),ov3=uint(fv.w),ou3=uint(fu.w);\n"
+             "ab[base]=uint2((P.c_ga*ov0+P.c_la*ou0+P.c_mu)%%d,(P.c_al*ou0)%%d);\n"
+             "if(v1)ab[base+1u]=uint2((P.c_ga*ov1+P.c_la*ou1+P.c_mu)%%d,(P.c_al*ou1)%%d);\n"
+             "if(v2)ab[base+2u]=uint2((P.c_ga*ov2+P.c_la*ou2+P.c_mu)%%d,(P.c_al*ou2)%%d);\n"
+             "if(v3)ab[base+3u]=uint2((P.c_ga*ov3+P.c_la*ou3+P.c_mu)%%d,(P.c_al*ou3)%%d);}\n",
+             d_f, df, ivf);
+    } else if (mode == 2u) {
         /* 4 pixels/thread float4 centered FMA */
         EMIT("uint base=gid*4u;if(base>=P.npx)return;\n"
              "bool v1=(base+1u)<P.npx,v2=(base+2u)<P.npx,v3=(base+3u)<P.npx;\n"
@@ -182,7 +383,8 @@ static bool bp_metal_get_pipes(
     size_t pos = 0;
     pos += (size_t)snprintf(src_buf + pos, sizeof(src_buf) - pos,
         "#include <metal_stdlib>\nusing namespace metal;\n"
-        "struct P_t{uint npx,p2,steps,d1,inv1;float d1_f,inv1_f;uint d2,inv2;float d2_f,inv2_f;};\n"
+        "struct P_t{uint npx,p2,steps,d1,inv1;float d1_f,inv1_f;uint d2,inv2;float d2_f,inv2_f;"
+        "uint c_nseg,c_A0,c_B0,c_E0,c_C0,c_D0,c_F0,c_al,c_ga,c_la,c_mu;};\n"
         "inline void sm(thread uint &a,thread uint &b,uint w,uint d,uint iv){\n"
         "uint bi=w&0xFFFFu,c=(w>>16)&0x7FFFu,f=((c==0x7FFFu)?b:c)*b+bi;\n"
         "uint t=(w&0x80000000u)?(a^f):(a+f);uint r=t-mulhi(t,iv)*d;if(r>=d)r-=d;a=b;b=r;}\n");
@@ -196,7 +398,7 @@ static bool bp_metal_get_pipes(
     id<MTLFunction> fn1 = [lib newFunctionWithName:@"k1"];
     if (!fn1) return false;
 
-    NSString *archPath = [NSString stringWithFormat:@"%@/bp_metal_int_v3_%u.metallib", NSTemporaryDirectory(), key];
+    NSString *archPath = [NSString stringWithFormat:@"%@/bp_metal_int_v6_%u.metallib", NSTemporaryDirectory(), key];
     NSURL *archURL = [NSURL fileURLWithPath:archPath];
     id<MTLBinaryArchive> arch = nil;
     bool arch_existed = [[NSFileManager defaultManager] fileExistsAtPath:archPath];
@@ -268,21 +470,42 @@ bp_metal_int_ctx *bp_metal_int_create(const int *bias, const int *coef, const ui
         if (sxor[i]) x2 = true;
     }
 
+    bp_metal_int_params canon_par;
+    memset(&canon_par, 0, sizeof(canon_par));
+    float *canon_fsteps = NULL;
+    size_t canon_nfsteps = 0;
+    if (m1 == 2u && d1 >= 3 && d1 <= 4096 && bp_is_odd_prime((uint32_t)d1) &&
+        bp_canon_compile_p1(bias, coef, p2, (uint32_t)d1, &canon_fsteps, &canon_nfsteps, &canon_par)) {
+        m1 = 3u;
+    }
+
     @autoreleasepool {
         id<MTLComputePipelineState> pipe1 = nil, pipe2 = nil;
-        if (!bp_metal_get_pipes(m1, q1, x1, has_p2, m2, q2, x2, &pipe1, &pipe2)) return NULL;
+        if (!bp_metal_get_pipes(m1, q1, x1, has_p2, m2, q2, x2, &pipe1, &pipe2)) {
+            free(canon_fsteps);
+            return NULL;
+        }
 
         size_t st_bytes = (size_t)steps * sizeof(uint32_t);
-        size_t fp_bytes = (size_t)steps * 2u * sizeof(float);
+        size_t fp_elems = (m1 == 3u && canon_nfsteps > (size_t)steps) ? canon_nfsteps : (size_t)steps;
+        size_t fp_bytes = fp_elems * 2u * sizeof(float);
         size_t u4_bytes = (size_t)steps * 4u * sizeof(uint16_t);
         id<MTLBuffer> st_buf = [g_device newBufferWithLength:st_bytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> fp_buf = [g_device newBufferWithLength:fp_bytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> u4_buf = [g_device newBufferWithLength:u4_bytes options:MTLResourceStorageModeShared];
-        if (!st_buf || !fp_buf || !u4_buf) return NULL;
+        if (!st_buf || !fp_buf || !u4_buf) {
+            free(canon_fsteps);
+            return NULL;
+        }
 
         uint32_t *pk = (uint32_t *)[st_buf contents];
         float *fp = (float *)[fp_buf contents];
         uint16_t *u4 = (uint16_t *)[u4_buf contents];
+        if (m1 == 3u && canon_fsteps) {
+            memcpy(fp, canon_fsteps, canon_nfsteps * 2u * sizeof(float));
+        }
+        free(canon_fsteps);
+        canon_fsteps = NULL;
         for (int i = 0; i < steps; i++) {
             int bi = bias[i];
             int ci = coef[i];
@@ -312,6 +535,7 @@ bp_metal_int_ctx *bp_metal_int_create(const int *bias, const int *coef, const ui
         mctx->st_buf = st_buf;
         mctx->fp_buf = fp_buf;
         mctx->u4_buf = u4_buf;
+        mctx->base_params = canon_par;
         mctx->base_params.p2 = (uint32_t)p2;
         mctx->base_params.steps = (uint32_t)steps;
         mctx->base_params.d1 = (uint32_t)d1;

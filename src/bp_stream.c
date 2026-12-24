@@ -3802,10 +3802,36 @@ static void *bp_png_resolve_worker(void *arg) {
         for (int i = run->start; i < run->end; i++) {
             int64_t r = c->png_pend[i].row_idx;
             uint8_t *dst = bufs[slot];
-            bp_unfilter_png_row_disjoint(c->png_pend[i].enc[0], c->png_pend[i].enc + 1,
-                                         prev, dst, c->row_bytes, c->png_bpp);
-            if (r >= c->r_vis_min && r < c->r_vis_max) {
-                bp_par_process_row(c, t, r, dst, &cur_dy, &row_has_data, local_row_acc);
+            bool fused = false;
+            if (r >= c->r_vis_min && r < c->r_vis_max && c->single_row_accum && c->use_vacc &&
+                c->vx0 == 0 && (size_t)c->vx1 * 3u == c->row_bytes) {
+                double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
+                int dy = (int)floor(c->ctm.d * v + c->ctm.f) - c->dy0;
+                if (dy != cur_dy) {
+                    if (cur_dy >= 0 && row_has_data) {
+                        bp_vacc_flush(c, t, local_row_acc);
+                        bp_par_flush_local_row(c, cur_dy, local_row_acc);
+                        memset(local_row_acc, 0, (size_t)c->dst_w * 4u * sizeof(uint64_t));
+                        row_has_data = false;
+                    }
+                    cur_dy = (dy >= 0 && dy < c->dst_h) ? dy : -1;
+                }
+                if (cur_dy >= 0) {
+                    row_has_data = true;
+                    if (c->thread_vrows[t] >= 257) bp_vacc_flush(c, t, local_row_acc);
+                    bp_unfilter_png_row_disjoint_vacc(c->png_pend[i].enc[0], c->png_pend[i].enc + 1,
+                                                      prev, dst, c->thread_vacc[t],
+                                                      c->row_bytes, c->png_bpp);
+                    c->thread_vrows[t]++;
+                    fused = true;
+                }
+            }
+            if (!fused) {
+                bp_unfilter_png_row_disjoint(c->png_pend[i].enc[0], c->png_pend[i].enc + 1,
+                                             prev, dst, c->row_bytes, c->png_bpp);
+                if (r >= c->r_vis_min && r < c->r_vis_max) {
+                    bp_par_process_row(c, t, r, dst, &cur_dy, &row_has_data, local_row_acc);
+                }
             }
             if (r == j->last_row_idx && j->last_row_out) {
                 memcpy(j->last_row_out, dst, c->row_bytes);

@@ -916,6 +916,7 @@ bool bp_clip_shrink(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mas
                     int *act_y0, int *act_y1);
 typedef struct bp_clip_aa bp_clip_aa;
 bp_clip_aa *bp_clip_aa_create(int w, int h);
+bp_clip_aa *bp_clip_aa_create_from_mask(int w, int h, const uint8_t *mask);
 void bp_clip_aa_destroy(bp_clip_aa *aa);
 bool bp_clip_aa_shrink(const bp_path *path, bp_mat ctm, bool even_odd,
                        bp_surface *surf, bp_clip_aa *aa);
