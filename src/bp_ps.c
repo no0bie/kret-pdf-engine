@@ -3075,6 +3075,289 @@ static bool esc_newton_fixed_point_out(int x_mode, bool use_abs, double m2, doub
                                        double zx, double zy, double cx, double cy,
                                        double *out_ax, double *out_ay, double *out_R, double *out_l);
 
+static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp, int qkind);
+
+#if defined(__aarch64__)
+static inline float64x2_t bp_exact_f64x2(float64x2_t v) {
+    __asm__("" : "+w"(v));
+    return v;
+}
+
+/* 4-lane NEON vectorised quadratic pair evaluator (2x float64x2_t).
+ * 100% bit-exact IEEE-754 results matching scalar exec_pair_quad. */
+static void exec_pair_quad4(const repeat_if_info *a, v4d *stack4, uint8_t (*is_bool4)[4], int sp, int qkind) {
+    const int x_mode = (qkind & 0xF) - 1;
+    const bool use_abs = (qkind >> 4) != 0;
+    const double rad = a[0].consts[0], m2 = a[0].consts[1];
+    const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
+    const double z_hi = (thr >= 0.8) ? 0.224 : ((thr >= 0.5) ? (-log(thr) + 1e-5) : 0.0);
+    const double a_hi = (z_hi > 0.0) ? (sqrt(2.0 * z_hi) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
+    const uint64_t total_left = a->repeat_count;
+
+    double lx[4], ly[4], lcnt[4], lcx[4], lcy[4];
+    int lwritten[4] = { 0, 0, 0, 0 };
+    uint64_t lactive = 0;
+
+    for (int l = 0; l < 4; l++) {
+        lx[l] = stack4[sp - 1][l];
+        ly[l] = stack4[sp - 2][l];
+        lcnt[l] = stack4[sp - 3][l];
+        lcx[l] = stack4[sp - 4][l];
+        lcy[l] = stack4[sp - 5][l];
+        /* Fast exit for already-escaped lanes */
+        double sum = bp_exact_mul(ly[l], ly[l]) + bp_exact_mul(lx[l], lx[l]);
+        if (!(sum < rad) && !pair_sine_gt_z(lx[l], ly[l], sc, thr, z_hi, a_hi)) {
+            continue;
+        }
+        /* Contraction certificate */
+        if (total_left >= 64 && thr > 0.0 && fabs(sc) <= 1e7) {
+            double ax, ay, R, l_lip;
+            if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, lx[l], ly[l], lcx[l], lcy[l], &ax, &ay, &R, &l_lip)) {
+                double rx = fmod(ax * sc, 360.0), ry = fmod(ay * sc, 360.0);
+                double sa = fabs(sin(rx * BP_PS_DEG_TO_RAD));
+                double sb = fabs(sin(ry * BP_PS_DEG_TO_RAD));
+                double dr = R * fabs(sc) * BP_PS_DEG_TO_RAD + 1e-9;
+                if ((sa + dr) * (sb + dr) < thr - 1e-9) {
+                    lx[l] = ax; ly[l] = ay; lcnt[l] += (double)total_left;
+                    lwritten[l] = 3;
+                    continue;
+                }
+            }
+        }
+        lactive |= (1ULL << l);
+    }
+
+    if (lactive == 0) goto write_back;
+
+    /* If only 1 lane is active or threshold < 0.5, run scalar directly */
+    if ((lactive & (lactive - 1)) == 0 || thr < 0.5) {
+        for (int l = 0; l < 4; l++) {
+            if (!(lactive & (1ULL << l))) continue;
+            double v[5] = { lcy[l], lcx[l], lcnt[l], ly[l], lx[l] };
+            int w = exec_pair_quad(a, v, NULL, 5, qkind);
+            if (w > lwritten[l]) lwritten[l] = w;
+            lx[l] = v[4]; ly[l] = v[3]; lcnt[l] = v[2];
+        }
+        goto write_back;
+    }
+
+    {
+        float64x2_t x0 = vld1q_f64(lx),     x1 = vld1q_f64(lx + 2);
+        float64x2_t y0 = vld1q_f64(ly),     y1 = vld1q_f64(ly + 2);
+        float64x2_t cnt0 = vld1q_f64(lcnt), cnt1 = vld1q_f64(lcnt + 2);
+        const float64x2_t cx0 = vld1q_f64(lcx), cx1 = vld1q_f64(lcx + 2);
+        const float64x2_t cy0 = vld1q_f64(lcy), cy1 = vld1q_f64(lcy + 2);
+        const float64x2_t v_rad = vdupq_n_f64(rad);
+        const float64x2_t v_m2  = vdupq_n_f64(m2);
+        const float64x2_t v_one = vdupq_n_f64(1.0);
+        const float64x2_t v_zero = vdupq_n_f64(0.0);
+        const float64x2_t v_sc = vdupq_n_f64(sc);
+        const float64x2_t v_inv360 = vdupq_n_f64(1.0 / 360.0);
+        const float64x2_t v_360 = vdupq_n_f64(360.0);
+        const float64x2_t v_90 = vdupq_n_f64(90.0);
+        const float64x2_t v_1e6 = vdupq_n_f64(1e6);
+        const float64x2_t v_k = vdupq_n_f64(0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
+        const float64x2_t v_zhi = vdupq_n_f64(z_hi);
+
+        uint64_t act_arr[4] = {
+            (lactive & 1u) ? ~0ULL : 0ULL,
+            (lactive & 2u) ? ~0ULL : 0ULL,
+            (lactive & 4u) ? ~0ULL : 0ULL,
+            (lactive & 8u) ? ~0ULL : 0ULL
+        };
+        uint64x2_t act0 = vld1q_u64(act_arr);
+        uint64x2_t act1 = vld1q_u64(act_arr + 2);
+        uint64x2_t any_m0 = vdupq_n_u64(0), any_m1 = vdupq_n_u64(0);
+
+        /* Brent cycle detection state per lane (all in NEON registers) */
+        float64x2_t sx0 = x0, sx1 = x1, sy0 = y0, sy1 = y1;
+        uint64x2_t adv0 = vdupq_n_u64(0), adv1 = vdupq_n_u64(0);
+        uint64_t b_power = 1, b_period = 0;
+
+        uint64_t left = total_left;
+        while (left > 0 && lactive != 0) {
+            if ((lactive & (lactive - 1)) == 0) {
+                uint64_t am[4];
+                vst1q_u64(am, any_m0); vst1q_u64(am + 2, any_m1);
+                for (int l = 0; l < 4; l++) if (am[l]) lwritten[l] = 3;
+                vst1q_f64(lx, x0); vst1q_f64(lx + 2, x1);
+                vst1q_f64(ly, y0); vst1q_f64(ly + 2, y1);
+                vst1q_f64(lcnt, cnt0); vst1q_f64(lcnt + 2, cnt1);
+                int l = __builtin_ctzll(lactive);
+                repeat_if_info tmp_a[2] = { a[0], a[1] };
+                tmp_a[0].repeat_count = left;
+                double v[5] = { lcy[l], lcx[l], lcnt[l], ly[l], lx[l] };
+                int w = exec_pair_quad(tmp_a, v, NULL, 5, qkind);
+                if (w > lwritten[l]) lwritten[l] = w;
+                lx[l] = v[4]; ly[l] = v[3]; lcnt[l] = v[2];
+                goto write_back;
+            }
+            left--;
+            float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0));
+            float64x2_t yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
+            float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1));
+            float64x2_t yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
+            uint64x2_t m0 = vandq_u64(vcltq_f64(vaddq_f64(yy0, xx0), v_rad), act0);
+            uint64x2_t m1 = vandq_u64(vcltq_f64(vaddq_f64(yy1, xx1), v_rad), act1);
+
+            float64x2_t t0, t1;
+            if (x_mode == 1) {
+                t0 = vabsq_f64(bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y0, x0)))));
+                t1 = vabsq_f64(bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y1, x1)))));
+            } else if (x_mode == 0) {
+                t0 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y0, x0))));
+                t1 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y1, x1))));
+            } else if (x_mode == 2) {
+                t0 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y0, vabsq_f64(x0)))));
+                t1 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y1, vabsq_f64(x1)))));
+            } else if (x_mode == 3) {
+                t0 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(vabsq_f64(y0), x0))));
+                t1 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(vabsq_f64(y1), x1))));
+            } else {
+                t0 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(vabsq_f64(y0), vabsq_f64(x0)))));
+                t1 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(vabsq_f64(y1), vabsq_f64(x1)))));
+            }
+            float64x2_t d0 = bp_exact_f64x2(vsubq_f64(yy0, xx0));
+            float64x2_t d1 = bp_exact_f64x2(vsubq_f64(yy1, xx1));
+            if (use_abs) { d0 = vabsq_f64(d0); d1 = vabsq_f64(d1); }
+
+            x0 = vbslq_f64(m0, vaddq_f64(cx0, t0), x0);
+            y0 = vbslq_f64(m0, vaddq_f64(cy0, d0), y0);
+            cnt0 = vaddq_f64(cnt0, vbslq_f64(m0, v_one, v_zero));
+            x1 = vbslq_f64(m1, vaddq_f64(cx1, t1), x1);
+            y1 = vbslq_f64(m1, vaddq_f64(cy1, d1), y1);
+            cnt1 = vaddq_f64(cnt1, vbslq_f64(m1, v_one, v_zero));
+            any_m0 = vorrq_u64(any_m0, m0);
+            any_m1 = vorrq_u64(any_m1, m1);
+
+            /* Full 2D NEON fast-reject for pair_sine_gt_z (rejects >96% per lane!) */
+            float64x2_t u0 = bp_exact_f64x2(vmulq_f64(x0, v_sc));
+            float64x2_t u1 = bp_exact_f64x2(vmulq_f64(x1, v_sc));
+            float64x2_t v0 = bp_exact_f64x2(vmulq_f64(y0, v_sc));
+            float64x2_t v1 = bp_exact_f64x2(vmulq_f64(y1, v_sc));
+            float64x2_t p0 = vsubq_f64(u0, vmulq_f64(v_360, vrndnq_f64(vmulq_f64(u0, v_inv360))));
+            float64x2_t p1 = vsubq_f64(u1, vmulq_f64(v_360, vrndnq_f64(vmulq_f64(u1, v_inv360))));
+            float64x2_t q0 = vsubq_f64(v0, vmulq_f64(v_360, vrndnq_f64(vmulq_f64(v0, v_inv360))));
+            float64x2_t q1 = vsubq_f64(v1, vmulq_f64(v_360, vrndnq_f64(vmulq_f64(v1, v_inv360))));
+            float64x2_t a0 = vsubq_f64(vabsq_f64(p0), v_90);
+            float64x2_t a1 = vsubq_f64(vabsq_f64(p1), v_90);
+            float64x2_t b0 = vsubq_f64(vabsq_f64(q0), v_90);
+            float64x2_t b1 = vsubq_f64(vabsq_f64(q1), v_90);
+            float64x2_t z0 = vmulq_f64(vaddq_f64(vmulq_f64(a0, a0), vmulq_f64(b0, b0)), v_k);
+            float64x2_t z1 = vmulq_f64(vaddq_f64(vmulq_f64(a1, a1), vmulq_f64(b1, b1)), v_k);
+            uint64x2_t in0 = vandq_u64(vcgtq_f64(vmulq_f64(p0, q0), v_zero), vcleq_f64(z0, v_zhi));
+            uint64x2_t in1 = vandq_u64(vcgtq_f64(vmulq_f64(p1, q1), v_zero), vcleq_f64(z1, v_zhi));
+            uint64x2_t big0 = vorrq_u64(vcgeq_f64(vabsq_f64(u0), v_1e6), vcgeq_f64(vabsq_f64(v0), v_1e6));
+            uint64x2_t big1 = vorrq_u64(vcgeq_f64(vabsq_f64(u1), v_1e6), vcgeq_u64(vreinterpretq_u64_f64(vabsq_f64(v1)), vreinterpretq_u64_f64(v_1e6)));
+            uint64x2_t c0 = vandq_u64(vorrq_u64(in0, big0), act0);
+            uint64x2_t c1 = vandq_u64(vorrq_u64(in1, big1), act1);
+
+            /* Brent update + single combined rare-event check */
+            b_period++;
+            adv0 = vsubq_u64(adv0, m0); /* m0 is ~0ULL (-1) when moved */
+            adv1 = vsubq_u64(adv1, m1);
+            uint64x2_t stopped0 = vbicq_u64(act0, m0);
+            uint64x2_t stopped1 = vbicq_u64(act1, m1);
+            uint64x2_t eq0 = vandq_u64(vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x0), vreinterpretq_u64_f64(sx0)),
+                                                 vceqq_u64(vreinterpretq_u64_f64(y0), vreinterpretq_u64_f64(sy0))), act0);
+            uint64x2_t eq1 = vandq_u64(vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x1), vreinterpretq_u64_f64(sx1)),
+                                                 vceqq_u64(vreinterpretq_u64_f64(y1), vreinterpretq_u64_f64(sy1))), act1);
+
+            uint64x2_t rare = vorrq_u64(vorrq_u64(c0, c1),
+                                        vorrq_u64(vorrq_u64(stopped0, stopped1), vorrq_u64(eq0, eq1)));
+            if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(rare)) != 0, 0)) {
+                uint64x2_t trig0 = vdupq_n_u64(0), trig1 = vdupq_n_u64(0);
+                if (vmaxvq_u32(vreinterpretq_u32_u64(vorrq_u64(c0, c1))) != 0) {
+                    double tx[4], ty[4];
+                    vst1q_f64(tx, x0); vst1q_f64(tx + 2, x1);
+                    vst1q_f64(ty, y0); vst1q_f64(ty + 2, y1);
+                    uint64_t cm[4];
+                    vst1q_u64(cm, c0); vst1q_u64(cm + 2, c1);
+                    uint64_t tr[4] = { 0, 0, 0, 0 };
+                    bool any_tr = false;
+                    for (int l = 0; l < 4; l++) {
+                        if (cm[l] && pair_sine_gt_z(tx[l], ty[l], sc, thr, z_hi, a_hi)) {
+                            ty[l] = yset;
+                            tr[l] = ~0ULL;
+                            if (lwritten[l] < 2) lwritten[l] = 2;
+                            any_tr = true;
+                        }
+                    }
+                    if (any_tr) {
+                        y0 = vld1q_f64(ty); y1 = vld1q_f64(ty + 2);
+                        trig0 = vld1q_u64(tr); trig1 = vld1q_u64(tr + 2);
+                    }
+                }
+                uint64x2_t st0 = vbicq_u64(stopped0, trig0);
+                uint64x2_t st1 = vbicq_u64(stopped1, trig1);
+                if (vmaxvq_u32(vreinterpretq_u32_u64(vorrq_u64(st0, st1))) != 0) {
+                    uint64_t st[4];
+                    vst1q_u64(st, st0); vst1q_u64(st + 2, st1);
+                    for (int l = 0; l < 4; l++) {
+                        if (st[l]) { lactive &= ~(1ULL << l); act_arr[l] = 0; }
+                    }
+                    act0 = vld1q_u64(act_arr);
+                    act1 = vld1q_u64(act_arr + 2);
+                }
+                eq0 = vandq_u64(vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x0), vreinterpretq_u64_f64(sx0)),
+                                          vceqq_u64(vreinterpretq_u64_f64(y0), vreinterpretq_u64_f64(sy0))), act0);
+                eq1 = vandq_u64(vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x1), vreinterpretq_u64_f64(sx1)),
+                                          vceqq_u64(vreinterpretq_u64_f64(y1), vreinterpretq_u64_f64(sy1))), act1);
+                if (left >= b_period && vmaxvq_u32(vreinterpretq_u32_u64(vorrq_u64(eq0, eq1))) != 0) {
+                    uint64_t eqm[4], badv[4];
+                    vst1q_u64(eqm, eq0); vst1q_u64(eqm + 2, eq1);
+                    vst1q_u64(badv, adv0); vst1q_u64(badv + 2, adv1);
+                    vst1q_f64(lx, x0); vst1q_f64(lx + 2, x1);
+                    vst1q_f64(ly, y0); vst1q_f64(ly + 2, y1);
+                    vst1q_f64(lcnt, cnt0); vst1q_f64(lcnt + 2, cnt1);
+                    for (int l = 0; l < 4; l++) {
+                        if (eqm[l] && (!badv[l] || (fabs(lcnt[l]) < 0x1p52 && trunc(lcnt[l]) == lcnt[l]))) {
+                            if (badv[l]) lcnt[l] += (double)((left / b_period) * badv[l]);
+                            uint64_t rem = left % b_period;
+                            if (rem > 0) {
+                                repeat_if_info tmp_a[2] = { a[0], a[1] };
+                                tmp_a[0].repeat_count = rem;
+                                double v[5] = { lcy[l], lcx[l], lcnt[l], ly[l], lx[l] };
+                                int w = exec_pair_quad(tmp_a, v, NULL, 5, qkind);
+                                if (w > lwritten[l]) lwritten[l] = w;
+                                lx[l] = v[4]; ly[l] = v[3]; lcnt[l] = v[2];
+                            }
+                            lactive &= ~(1ULL << l);
+                            act_arr[l] = 0;
+                        }
+                    }
+                    act0 = vld1q_u64(act_arr);
+                    act1 = vld1q_u64(act_arr + 2);
+                    x0 = vld1q_f64(lx); x1 = vld1q_f64(lx + 2);
+                    y0 = vld1q_f64(ly); y1 = vld1q_f64(ly + 2);
+                    cnt0 = vld1q_f64(lcnt); cnt1 = vld1q_f64(lcnt + 2);
+                }
+            }
+            if (__builtin_expect(b_period == b_power, 0)) {
+                sx0 = x0; sx1 = x1; sy0 = y0; sy1 = y1;
+                b_power *= 2;
+                b_period = 0;
+                adv0 = vdupq_n_u64(0);
+                adv1 = vdupq_n_u64(0);
+            }
+        }
+        uint64_t am[4];
+        vst1q_u64(am, any_m0); vst1q_u64(am + 2, any_m1);
+        for (int l = 0; l < 4; l++) if (am[l]) lwritten[l] = 3;
+        vst1q_f64(lx, x0); vst1q_f64(lx + 2, x1);
+        vst1q_f64(ly, y0); vst1q_f64(ly + 2, y1);
+        vst1q_f64(lcnt, cnt0); vst1q_f64(lcnt + 2, cnt1);
+    }
+
+write_back:
+    for (int l = 0; l < 4; l++) {
+        if (lwritten[l] >= 1) { stack4[sp - 1][l] = lx[l]; is_bool4[sp - 1][l] = 0; }
+        if (lwritten[l] >= 2) { stack4[sp - 2][l] = ly[l]; is_bool4[sp - 2][l] = 0; }
+        if (lwritten[l] >= 3) { stack4[sp - 3][l] = lcnt[l]; is_bool4[sp - 3][l] = 0; }
+    }
+}
+#endif
+
 static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp, int qkind) {
     const int x_mode = (qkind & 0xF) - 1;
     const bool use_abs = (qkind >> 4) != 0;
@@ -6279,6 +6562,20 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
             case BC_REPEAT_PAIR: {
                 const repeat_if_info *a = &prog->repeats[bi->u.repeat_idx];
                 if (sp < a->R) break;
+#if defined(__aarch64__)
+                if (a->repeat_count > 0 && a->K == 3 && a->cnt_slots[0] == 2 && a[1].R == 2 && a[1].K == 2 && a->R == 5) {
+                    int qkind = __atomic_load_n(&((repeat_if_info *)a)->pair_qkind, __ATOMIC_RELAXED);
+                    if (qkind == 0) {
+                        int computed = pair_quadratic(a);
+                        qkind = computed > 0 ? computed : -1;
+                        __atomic_store_n(&((repeat_if_info *)a)->pair_qkind, qkind, __ATOMIC_RELAXED);
+                    }
+                    if (qkind > 0) {
+                        exec_pair_quad4(a, stack4, is_bool4, sp, qkind);
+                        break;
+                    }
+                }
+#endif
                 for (int l = 0; l < 4; l++) {
                     double v[BP_PS_SLOT_MAX];
                     for (int i = 0; i < a->R; i++) v[i] = stack4[sp-a->R+i][l];

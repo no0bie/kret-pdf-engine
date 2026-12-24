@@ -4462,7 +4462,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
 
                     bp_par_flate_opts pfo;
                     memset(&pfo, 0, sizeof(pfo));
-                    if (!pc.reverse_occ && doc->owns_mmap && doc->fd >= 0) {
+                    if (doc->owns_mmap && doc->fd >= 0) {
                         pfo.use_pread = true;
                         pfo.fd = doc->fd;
                         pfo.file_off = resolved->u.stream.data_off;
