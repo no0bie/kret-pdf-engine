@@ -7101,6 +7101,109 @@ static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val 
     return SH_CS_RGB;
 }
 
+#ifdef __APPLE__
+extern bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
+                             const int *bias, const int *coef, const uint8_t *sxor,
+                             int steps, int p2, int d1, int d2);
+
+typedef struct {
+    const sh_type1_ctx *ctx;
+    const uint32_t *ab;
+    int y0, y1;
+} sh1_metal_tail_job;
+
+static void *sh1_metal_tail_worker(void *arg) {
+    sh1_metal_tail_job *j = (sh1_metal_tail_job *)arg;
+    const sh_type1_ctx *ctx = j->ctx;
+    const bp_ps_func *fn = ctx->funcs[0];
+    const bp_ps_prog *p = fn->u.t4.prog;
+    int w = ctx->surf->w;
+    int nc = (int)ctx->cs_kind;
+    bool opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
+    for (int py = j->y0; py < j->y1; py++) {
+        size_t base = (size_t)py * (size_t)w;
+        for (int px = 0; px < w; px++) {
+            size_t idx = base + (size_t)px;
+            double stack[BP_PS_STACK_MAX], comp[4] = {0};
+            uint8_t types[BP_PS_STACK_MAX];
+            stack[0] = (double)j->ab[idx * 2u + 0u];
+            stack[1] = (double)j->ab[idx * 2u + 1u];
+            types[0] = types[1] = 0;
+            ps_prog_exec_from(p, p->resume, stack, types, 2, comp, nc);
+            if (fn->range) {
+                for (int k = 0; k < nc; k++) {
+                    double l = fn->range[k * 2], h = fn->range[k * 2 + 1];
+                    comp[k] = bp_clampd(comp[k], fmin(l, h), fmax(l, h));
+                }
+            }
+            float r, g, bl;
+            sh_comp_to_rgb(ctx->cs_kind, comp, nc, &r, &g, &bl);
+            sh_write_pixel(ctx->surf, (int)idx, r, g, bl, 255, opaque, ctx->alpha, ctx->bm);
+        }
+    }
+    return NULL;
+}
+
+static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
+    if (ctx->clip_mask || ctx->has_bbox || ctx->n_funcs != 1) return false;
+    const bp_ps_func *fn = ctx->funcs[0];
+    if (!fn || fn->kind != BP_FUNC_TYPE4 || !fn->u.t4.prog || !fn->u.t4.prog->bias) return false;
+    const bp_ps_prog *p = fn->u.t4.prog;
+    int nc = (int)ctx->cs_kind;
+    if (fn->n_in != 2 || fn->n_out != nc || nc > 4) return false;
+    int w = ctx->surf->w, h = ctx->surf->h;
+    int64_t npx64 = (int64_t)w * (int64_t)h;
+    if (npx64 < 65536 || npx64 > 16777216 || p->steps < 1000) return false;
+    if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;
+    if (p->steps_bmin < 0) return false;
+    int npx = (int)npx64;
+    uint32_t *ab = (uint32_t *)malloc((size_t)npx * 2u * sizeof(uint32_t));
+    if (!ab) return false;
+    for (int py = 0; py < h; py++) {
+        double u0, v0;
+        bp_mat_apply(ctx->inv, 0.5, (double)py + 0.5, &u0, &v0);
+        size_t base = (size_t)py * (size_t)w;
+        for (int px = 0; px < w; px++) {
+            double r = u0 + (double)px * ctx->inv.a;
+            double s = v0 + (double)px * ctx->inv.b;
+            if (!(r >= ctx->dom[0] && r <= ctx->dom[1] && s >= ctx->dom[2] && s <= ctx->dom[3] &&
+                  r >= fn->domain[0] && r <= fn->domain[1] && s >= fn->domain[2] && s <= fn->domain[3] &&
+                  r >= 0.0 && r < 32768.0 && s >= 0.0 && s < 32768.0)) {
+                free(ab);
+                return false;
+            }
+            ab[(base + (size_t)px) * 2u + 0u] = (uint32_t)(int)r;
+            ab[(base + (size_t)px) * 2u + 1u] = (uint32_t)(int)s;
+        }
+    }
+    if (!bp_metal_int_run(ab, npx, p->bias, p->coef, p->step_xor,
+                          p->steps, p->phase2_start, p->divisor, p->divisor2)) {
+        free(ab);
+        return false;
+    }
+    if (nt <= 1 || h < 32) {
+        sh1_metal_tail_job j = { ctx, ab, 0, h };
+        sh1_metal_tail_worker(&j);
+    } else {
+        if (nt > 64) nt = 64;
+        if (nt > h) nt = h;
+        pthread_t th[64];
+        sh1_metal_tail_job jobs[64];
+        int rows_per = h / nt, rem = h % nt, cy = 0;
+        for (int t = 0; t < nt; t++) {
+            int span = rows_per + (t < rem ? 1 : 0);
+            jobs[t] = (sh1_metal_tail_job){ ctx, ab, cy, cy + span };
+            cy += span;
+        }
+        for (int t = 0; t < nt - 1; t++) pthread_create(&th[t], NULL, sh1_metal_tail_worker, &jobs[t]);
+        sh1_metal_tail_worker(&jobs[nt - 1]);
+        for (int t = 0; t < nt - 1; t++) pthread_join(th[t], NULL);
+    }
+    free(ab);
+    return true;
+}
+#endif
+
 int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             bp_mat ctm, const uint8_t *clip_mask, int clip_w, int clip_h,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
@@ -7180,6 +7283,13 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     int nt = (num_threads > 0) ? num_threads : 1;
     if (nt > surf->h) nt = surf->h;
     if (nt > 64) nt = 64;
+
+#ifdef __APPLE__
+    if (sh1_try_metal_int(&ctx, nt)) {
+        for (int i = 0; i < ctx.n_funcs; i++) bp_func_free(ctx.funcs[i]);
+        return 0;
+    }
+#endif
 
     if (nt <= 1 || surf->h < 32) {
         for (int py = 0; py < surf->h; py++) {

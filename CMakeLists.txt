@@ -58,7 +58,11 @@ target_include_directories(kret_pdf_engine
 )
 
 if(APPLE)
+    enable_language(OBJC)
     target_compile_definitions(kret_pdf_engine PRIVATE _DARWIN_C_SOURCE)
+    target_sources(kret_pdf_engine PRIVATE src/bp_metal_int.m)
+    set_source_files_properties(src/bp_metal_int.m PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+    target_link_libraries(kret_pdf_engine PRIVATE "-framework Metal" "-framework Foundation")
 endif()
 
 # The public API has no __declspec(dllexport); export all symbols for a Windows

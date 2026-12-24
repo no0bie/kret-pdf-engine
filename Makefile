@@ -97,6 +97,10 @@ SRCS += src/bp_cidmap.c src/bp_jpx.c src/bp_fax.c src/bp_jbig2.c src/bp_layout.c
 SRCS += src/bp_docfonts.c src/bp_pagecache.c src/bp_prefetch.c src/bp_icc.c
 SRCS += src/bp_dlist.c src/bp_crypt.c src/bp_save.c src/bp_form.c src/bp_sig.c
 OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SRCS))
+ifeq ($(UNAME_S),Darwin)
+  OBJS += $(BUILD_DIR)/bp_metal_int.o
+  SYS_LIBS += -framework Metal -framework Foundation
+endif
 
 .PHONY: all static shared clean
 
@@ -110,6 +114,9 @@ $(BUILD_DIR):
 
 $(BUILD_DIR)/%.o: src/%.c include/kret_pdf_engine.h $(wildcard src/*.h) | $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/bp_metal_int.o: src/bp_metal_int.m | $(BUILD_DIR)
+	$(CC) -fobjc-arc -fPIC -O3 -Wall -Wextra -c $< -o $@
 
 $(BUILD_DIR)/libkret_pdf_engine.a: $(OBJS)
 	$(AR) rcs $@ $^
