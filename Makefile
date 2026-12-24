@@ -64,13 +64,11 @@ else
 endif
 
 # Optional codecs and colour management. Each defaults to 1 when pkg-config
-# finds the library; pass OPENJPEG=0 / JBIG2DEC=0 / LCMS2=0 to drop it, or =1
-# with OPENJPEG_{CFLAGS,LIBS} / JBIG2DEC_{CFLAGS,LIBS} / LCMS2_{CFLAGS,LIBS}
-# set by hand on systems without pkg-config. TIFF needs no toggle: bp_fax.c
-# carries its own CCITT G3/G4 decoder and bp_jbig2.c / bp_jpx.c their own
-# decoders, so no external TIFF library is linked.
+# finds the library; pass OPENJPEG=0 / LCMS2=0 / LIBJPEG=0 to drop it, or =1
+# with OPENJPEG_{CFLAGS,LIBS} / LCMS2_{CFLAGS,LIBS} / LIBJPEG_{CFLAGS,LIBS}
+# set by hand on systems without pkg-config. bp_fax.c carries its own CCITT
+# G3/G4 decoder and bp_jbig2.c its own built-in ITU-T T.88 JBIG2 decoder.
 OPENJPEG ?= $(shell pkg-config --exists libopenjp2 2>/dev/null && echo 1)
-JBIG2DEC ?= $(shell pkg-config --exists jbig2dec 2>/dev/null && echo 1)
 LCMS2 ?= $(shell pkg-config --exists lcms2 2>/dev/null && echo 1)
 LIBJPEG ?= $(shell pkg-config --exists libjpeg 2>/dev/null && echo 1)
 ifeq ($(OPENJPEG),1)
@@ -78,12 +76,6 @@ ifeq ($(OPENJPEG),1)
   OPENJPEG_LIBS ?= $(shell pkg-config --libs libopenjp2 2>/dev/null || echo -lopenjp2)
   CPPFLAGS += -DBP_HAVE_OPENJPEG $(OPENJPEG_CFLAGS)
   OPT_LIBS += $(OPENJPEG_LIBS)
-endif
-ifeq ($(JBIG2DEC),1)
-  JBIG2DEC_CFLAGS ?= $(shell pkg-config --cflags jbig2dec 2>/dev/null)
-  JBIG2DEC_LIBS ?= $(shell pkg-config --libs jbig2dec 2>/dev/null || echo -ljbig2dec)
-  CPPFLAGS += -DBP_HAVE_JBIG2DEC $(JBIG2DEC_CFLAGS)
-  OPT_LIBS += $(JBIG2DEC_LIBS)
 endif
 ifeq ($(LCMS2),1)
   LCMS2_CFLAGS ?= $(shell pkg-config --cflags lcms2 2>/dev/null)

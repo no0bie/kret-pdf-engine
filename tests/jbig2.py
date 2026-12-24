@@ -169,24 +169,14 @@ def _pkg_config(args, fallback):
         return fallback
 
 
-def build_library(tmpdir, enabled):
+def build_library(tmpdir, enabled=True):
+    (void_enabled := enabled)
     cc = shlex.split(os.environ.get("CC", "cc"))
     shared = "-dynamiclib" if sys.platform == "darwin" else "-shared"
-    out = tmpdir / ("libbp_jbig2_decoder.dylib" if enabled else "libbp_jbig2_stub.dylib") \
-        if sys.platform == "darwin" else tmpdir / ("libbp_jbig2_decoder.so" if enabled else "libbp_jbig2_stub.so")
+    out = tmpdir / ("libbp_jbig2_decoder.dylib" if sys.platform == "darwin" else "libbp_jbig2_decoder.so")
     cmd = cc + ["-std=c11", "-fPIC", shared, "-Wall", "-Wextra",
-                "-I", str(ROOT / "include"), "-I", str(ROOT / "src")]
-    if enabled:
-        cflags = os.environ.get("JBIG2DEC_CFLAGS")
-        if cflags is None:
-            cflags = _pkg_config(["--cflags"], "")
-        libs = os.environ.get("JBIG2DEC_LIBS")
-        if libs is None:
-            libs = _pkg_config(["--libs"], "-ljbig2dec")
-        cmd += ["-DBP_HAVE_JBIG2DEC", *shlex.split(cflags), str(SRC),
-                *shlex.split(libs), "-o", str(out)]
-    else:
-        cmd += [str(SRC), "-o", str(out)]
+                "-I", str(ROOT / "include"), "-I", str(ROOT / "src"),
+                str(SRC), "-o", str(out)]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError("compiler failed:\n  %s\n%s\n%s" %
@@ -363,7 +353,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bp_jbig2_test_") as td:
         tmpdir = Path(td)
         dec = Decoder(build_library(tmpdir, enabled=True))
-        stub = Decoder(build_library(tmpdir, enabled=False))
 
         tests = [
             ("packed 1-bit output and PDF polarity", test_packed_1bit_output),
@@ -378,9 +367,7 @@ def main():
         for name, fn in tests:
             fn(dec)
             print("ok:", name)
-        test_absent_stub(stub)
-        print("ok: absent-jbig2dec stub")
-    print("PASS: %d JBIG2 decoder tests" % (len(tests) + 1))
+    print("PASS: %d JBIG2 decoder tests" % len(tests))
     return 0
 
 
