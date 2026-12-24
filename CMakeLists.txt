@@ -34,6 +34,9 @@ add_library(kret_pdf_engine
     src/bp_ps.c
     src/bp_rast.c
     src/bp_render.c
+    src/bp_save.c
+    src/bp_form.c
+    src/bp_sig.c
     src/bp_stream.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)
@@ -176,6 +179,27 @@ if(KRET_PDF_LCMS2)
         if(KRET_PDF_LCMS2_INCLUDE)
             target_include_directories(kret_pdf_engine PRIVATE ${KRET_PDF_LCMS2_INCLUDE})
         endif()
+    endif()
+endif()
+
+option(KRET_PDF_LIBJPEG "Use libjpeg / libjpeg-turbo for fast DCT / CMYK JPEG decoding when available" ON)
+if(KRET_PDF_LIBJPEG)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBJPEG QUIET IMPORTED_TARGET libjpeg)
+        if(LIBJPEG_FOUND)
+            set(KRET_PDF_LIBJPEG_LINK PkgConfig::LIBJPEG)
+        endif()
+    endif()
+    if(NOT KRET_PDF_LIBJPEG_LINK)
+        find_package(JPEG QUIET)
+        if(JPEG_FOUND)
+            set(KRET_PDF_LIBJPEG_LINK JPEG::JPEG)
+        endif()
+    endif()
+    if(KRET_PDF_LIBJPEG_LINK)
+        target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_LIBJPEG)
+        target_link_libraries(kret_pdf_engine PRIVATE ${KRET_PDF_LIBJPEG_LINK})
     endif()
 endif()
 
