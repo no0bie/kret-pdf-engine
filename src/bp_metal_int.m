@@ -37,6 +37,8 @@ typedef struct bp_metal_int_ctx {
     id<MTLBuffer> st_buf;
     id<MTLBuffer> fp_buf;
     id<MTLBuffer> u4_buf;
+    id<MTLBuffer> ab_buf[2];
+    size_t ab_cap[2];
     bp_metal_int_params base_params;
     NSUInteger tg1;
     NSUInteger tg2;
@@ -337,6 +339,57 @@ typedef struct bp_metal_int_job {
     size_t ab_bytes;
 } bp_metal_int_job;
 
+uint32_t *bp_metal_int_slot_ptr(bp_metal_int_ctx *mctx, int slot, int max_npx) {
+    if (!mctx || slot < 0 || slot > 1 || max_npx <= 0) return NULL;
+    size_t need = (size_t)max_npx * 2u * sizeof(uint32_t);
+    if (!mctx->ab_buf[slot] || mctx->ab_cap[slot] < need) {
+        @autoreleasepool {
+            id<MTLBuffer> nb = [g_device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            if (!nb) return NULL;
+            mctx->ab_buf[slot] = nb;
+            mctx->ab_cap[slot] = need;
+        }
+    }
+    return (uint32_t *)[mctx->ab_buf[slot] contents];
+}
+
+bp_metal_int_job *bp_metal_int_submit_slot(bp_metal_int_ctx *mctx, int slot, int npx) {
+    if (!mctx || slot < 0 || slot > 1 || npx <= 0 || !mctx->ab_buf[slot]) return NULL;
+    @autoreleasepool {
+        bp_metal_int_params params = mctx->base_params;
+        params.npx = (uint32_t)npx;
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        if (!cb) return NULL;
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (!enc) return NULL;
+        [enc setComputePipelineState:mctx->pipe1];
+        [enc setBuffer:mctx->ab_buf[slot] offset:0 atIndex:0];
+        [enc setBuffer:mctx->st_buf offset:0 atIndex:1];
+        [enc setBuffer:mctx->fp_buf offset:0 atIndex:2];
+        [enc setBuffer:mctx->u4_buf offset:0 atIndex:3];
+        [enc setBytes:&params length:sizeof(params) atIndex:4];
+        NSUInteger nthreads1 = ((NSUInteger)npx + mctx->px1 - 1u) / mctx->px1;
+        [enc dispatchThreads:MTLSizeMake(nthreads1, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(mctx->tg1, 1, 1)];
+        if (mctx->has_p2 && mctx->pipe2) {
+            [enc setComputePipelineState:mctx->pipe2];
+            NSUInteger nthreads2 = ((NSUInteger)npx + mctx->px2 - 1u) / mctx->px2;
+            [enc dispatchThreads:MTLSizeMake(nthreads2, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(mctx->tg2, 1, 1)];
+        }
+        [enc endEncoding];
+        [cb commit];
+
+        bp_metal_int_job *job = (bp_metal_int_job *)calloc(1, sizeof(*job));
+        if (!job) { [cb waitUntilCompleted]; return NULL; }
+        job->cb = cb;
+        job->ab_buf = nil;
+        job->dst = NULL;
+        job->ab_bytes = 0;
+        return job;
+    }
+}
+
 bp_metal_int_job *bp_metal_int_submit(bp_metal_int_ctx *mctx, uint32_t *ab_pairs, int npx) {
     if (!mctx || !ab_pairs || npx <= 0) return NULL;
     @autoreleasepool {
@@ -386,7 +439,9 @@ bool bp_metal_int_wait(bp_metal_int_job *job) {
     @autoreleasepool {
         [job->cb waitUntilCompleted];
         if (job->cb.status == MTLCommandBufferStatusCompleted) {
-            memcpy(job->dst, [job->ab_buf contents], job->ab_bytes);
+            if (job->dst && job->ab_buf && job->ab_bytes > 0) {
+                memcpy(job->dst, [job->ab_buf contents], job->ab_bytes);
+            }
             ok = true;
         }
         job->cb = nil;
@@ -409,6 +464,8 @@ void bp_metal_int_destroy(bp_metal_int_ctx *mctx) {
         mctx->st_buf = nil;
         mctx->fp_buf = nil;
         mctx->u4_buf = nil;
+        mctx->ab_buf[0] = nil;
+        mctx->ab_buf[1] = nil;
         free(mctx);
     }
 }

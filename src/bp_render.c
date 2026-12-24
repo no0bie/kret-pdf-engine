@@ -8730,7 +8730,35 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                        (uint64_t)(unsigned)(q[1] - '0')) * 0.01;
                         fdig = 2;
                         q += 2;
+                    } else if (idig <= 12u && (unsigned)(q[3] - '0') >= 10u) {
+                        val = (double)(mant * 1000u + (uint64_t)(unsigned)(q[0] - '0') * 100u +
+                                       (uint64_t)(unsigned)(q[1] - '0') * 10u +
+                                       (uint64_t)(unsigned)(q[2] - '0')) * 1e-3;
+                        fdig = 3;
+                        q += 3;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                    } else if (idig <= 10u && (unsigned)(q[4] - '0') >= 10u) {
+                        uint32_t sub4;
+                        if (bp_swar_is_4_digits(q, &sub4)) {
+                            val = (double)(mant * 10000u + (uint64_t)bp_swar_val_4_digits(sub4)) * 1e-4;
+                            fdig = 4;
+                            q += 4;
+                        } else {
+                            goto slow_frac;
+                        }
+                    } else if (idig <= 10u && (unsigned)(q[5] - '0') >= 10u) {
+                        uint32_t sub4;
+                        if (bp_swar_is_4_digits(q, &sub4)) {
+                            val = (double)(mant * 100000u + (uint64_t)bp_swar_val_4_digits(sub4) * 10u +
+                                           (uint64_t)(unsigned)(q[4] - '0')) * 1e-5;
+                            fdig = 5;
+                            q += 5;
+                        } else {
+                            goto slow_frac;
+                        }
+#endif
                     } else {
+                    slow_frac:;
                     const uint8_t *fstart = q;
                     if (idig <= 15u) {
                         const uint8_t *mlim = fstart + (15u - idig);

@@ -7278,6 +7278,8 @@ typedef struct bp_metal_int_ctx bp_metal_int_ctx;
 typedef struct bp_metal_int_job bp_metal_int_job;
 extern bp_metal_int_ctx *bp_metal_int_create(const int *bias, const int *coef, const uint8_t *sxor,
                                              int steps, int p2, int d1, int d2);
+extern uint32_t *bp_metal_int_slot_ptr(bp_metal_int_ctx *mctx, int slot, int max_npx);
+extern bp_metal_int_job *bp_metal_int_submit_slot(bp_metal_int_ctx *mctx, int slot, int npx);
 extern bp_metal_int_job *bp_metal_int_submit(bp_metal_int_ctx *mctx, uint32_t *ab_pairs, int npx);
 extern bool bp_metal_int_wait(bp_metal_int_job *job);
 extern void bp_metal_int_destroy(bp_metal_int_ctx *mctx);
@@ -7353,14 +7355,15 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
         sc->gpu_failed = true;
         return NULL;
     }
-    int batch_rows = 262144 / (w > 0 ? w : 1);
+    int batch_rows = 320;
+    if (w > 1024) batch_rows = 262144 / w;
     if (batch_rows < 64) batch_rows = 64;
-    if (batch_rows > 256) batch_rows = 256;
+    if (batch_rows > 320) batch_rows = 320;
+    int max_npx = batch_rows * w;
     uint32_t *ab[2];
-    ab[0] = (uint32_t *)malloc((size_t)batch_rows * (size_t)w * 2u * sizeof(uint32_t));
-    ab[1] = (uint32_t *)malloc((size_t)batch_rows * (size_t)w * 2u * sizeof(uint32_t));
+    ab[0] = bp_metal_int_slot_ptr(mctx, 0, max_npx);
+    ab[1] = bp_metal_int_slot_ptr(mctx, 1, max_npx);
     if (!ab[0] || !ab[1]) {
-        free(ab[0]); free(ab[1]);
         bp_metal_int_destroy(mctx);
         sc->gpu_failed = true;
         return NULL;
@@ -7402,7 +7405,7 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
                 ab[cur_slot][(base + (size_t)px) * 2u + 1u] = (uint32_t)(int)s;
             }
         }
-        bp_metal_int_job *next_job = ok ? bp_metal_int_submit(mctx, ab[cur_slot], (y1 - y0) * w) : NULL;
+        bp_metal_int_job *next_job = ok ? bp_metal_int_submit_slot(mctx, cur_slot, (y1 - y0) * w) : NULL;
         /* While GPU executes next_job, wait and shade the previous inflight job! */
         if (inflight) {
             if (bp_metal_int_wait(inflight)) {
@@ -7429,7 +7432,6 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
             for (int r = inf_y0; r < inf_y1; r++) render_sh1_row_span(ctx, r, 0, w);
         }
     }
-    free(ab[0]); free(ab[1]);
     bp_metal_int_destroy(mctx);
     return NULL;
 }
