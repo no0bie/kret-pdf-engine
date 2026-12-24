@@ -7683,7 +7683,10 @@ typedef struct bp_pbin_ctx {
 
     bp_oc_state oc;
     bp_clip_aa *aa;
+    bp_clip_batch_item *cbatch_pool;
 } bp_pbin_ctx;
+
+enum { BP_CLIP_BATCH_CAP = 512 };
 
 static void bp_pbin_aa_finish(bp_pbin_ctx *ctx) {
     if (!ctx || !ctx->aa) return;
@@ -9545,8 +9548,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     int rows_ay0 = 0, rows_ay1 = sh_i;
     uint8_t color[4] = {0};
     float color_f[3] = {0};
-    enum { BP_CLIP_BATCH_CAP = 512 };
-    bp_clip_batch_item *cbatch = NULL;
+    bp_clip_batch_item *cbatch = ctx->cbatch_pool;
     int cbatch_n = 0;
     double raw_c[32][6];
     double raw_mx = 0.0, raw_my = 0.0, raw_flat = 0.25;
@@ -10653,10 +10655,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     }
     BP_MAT_RAW_C();
     BP_FLUSH_CBATCH();
-    if (cbatch) {
-        for (int i = 0; i < BP_CLIP_BATCH_CAP; i++) bp_path_free(&cbatch[i].path);
-        free(cbatch);
-    }
+    if (cbatch) ctx->cbatch_pool = cbatch;
     if (rows) bp_finish_clip_run(ctx->surf, gs, rows, color);
 #undef BP_MAT_RAW_C
 #undef BP_FLUSH_CBATCH
@@ -11033,6 +11032,11 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
         ctx->gs_top--;
     }
     bp_func_cache_destroy(&ctx->fc);
+    if (ctx->cbatch_pool) {
+        for (int i = 0; i < BP_CLIP_BATCH_CAP; i++) bp_path_free(&ctx->cbatch_pool[i].path);
+        free(ctx->cbatch_pool);
+        ctx->cbatch_pool = NULL;
+    }
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);
     bp_path_free(&ctx->path);
@@ -11100,6 +11104,11 @@ static void bp_exec_dlist_page(bp_doc *doc, bp_arena *arena, const bp_val *resou
         ctx->gs_top--;
     }
     bp_func_cache_destroy(&ctx->fc);
+    if (ctx->cbatch_pool) {
+        for (int i = 0; i < BP_CLIP_BATCH_CAP; i++) bp_path_free(&ctx->cbatch_pool[i].path);
+        free(ctx->cbatch_pool);
+        ctx->cbatch_pool = NULL;
+    }
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);
     bp_path_free(&ctx->path);

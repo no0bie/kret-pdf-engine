@@ -3251,33 +3251,113 @@ static inline esc2i esc_brent_mask(esc2d nx, esc2d ny, esc2d snx, esc2d sny, esc
     return (esc2i)(q <= veps) & am;
 }
 
-static bool escape_shape_check(const repeat_if_info *ri) {
-    if (ri->R != 5 || ri->n_consts != 2 || ri->n_insns != 8 || ri->n_cond_insns != 4) return false;
-    if (ri->cond_reg != 10 || ri->total_regs != 15) return false;
-    if (ri->K != 3 || ri->n_cnt != 1 || ri->cnt_slots[0] != 2 || ri->cnt_deltas[0] != 1.0) return false;
-    if (ri->n_nc != 2 || ri->nc_slots[0] != 0 || ri->nc_slots[1] != 1) return false;
-    if (ri->out_regs[0] != 12 || ri->out_regs[1] != 14 || ri->out_regs[2] != 2) return false;
-    if (ri->out_is_bool[0] || ri->out_is_bool[1] || ri->out_is_bool[2]) return false;
-    if (ri->repeat_count < 1) return false;
-    if (!(ri->consts[0] > 0.0) || !(ri->consts[0] <= 1e300)) return false;
-    if (ri->consts[1] != 2.0) return false;
-    static const ir_insn map[8] = {
-        { IR_MUL, 7, 0, 0, 0 }, { IR_MUL, 8, 1, 1, 0 }, { IR_ADD, 9, 7, 8, 0 }, { IR_LT, 10, 9, 5, 0 },
-        { IR_MUL, 11, 1, 0, 0 }, { IR_FMA, 12, 6, 11, 3 }, { IR_SUB, 13, 8, 7, 0 }, { IR_ADD, 14, 4, 13, 0 }
+static int escape_shape_check(const repeat_if_info *ri) {
+    if (ri->R != 5 || ri->n_consts != 2 || ri->n_cond_insns != 4 || ri->cond_reg != 10) return 0;
+    if (ri->n_insns < 8 || ri->n_insns > 14 || ri->total_regs > 24) return 0;
+    if (ri->K != 3 || ri->n_cnt != 1 || ri->cnt_slots[0] != 2 || ri->cnt_deltas[0] != 1.0) return 0;
+    if (ri->n_nc != 2 || ri->nc_slots[0] != 0 || ri->nc_slots[1] != 1) return 0;
+    if (ri->out_regs[2] != 2) return 0;
+    if (ri->out_is_bool[0] || ri->out_is_bool[1] || ri->out_is_bool[2]) return 0;
+    if (ri->repeat_count < 1) return 0;
+    if (!(ri->consts[0] > 0.0) || !(ri->consts[0] <= 1e300)) return 0;
+    static const ir_insn cond4[4] = {
+        { IR_MUL, 7, 0, 0, 0 }, { IR_MUL, 8, 1, 1, 0 }, { IR_ADD, 9, 7, 8, 0 }, { IR_LT, 10, 9, 5, 0 }
     };
-    for (int i = 0; i < 8; i++) {
-        const ir_insn *p = &map[i], *q = &ri->insns[i];
-        if (p->op != q->op || p->dst != q->dst || p->a != q->a || p->b != q->b) return false;
-        if (p->op == IR_FMA && q->c != p->c) return false;
+    for (int i = 0; i < 4; i++) {
+        const ir_insn *p = &cond4[i], *q = &ri->insns[i];
+        if (p->op != q->op || p->dst != q->dst) return 0;
+        if (i == 2) {
+            if (!((q->a == 7 && q->b == 8) || (q->a == 8 && q->b == 7))) return 0;
+        } else if (p->a != q->a || p->b != q->b) return 0;
     }
-    return true;
+    enum {
+        T_NONE = 0, T_X, T_Y, T_CX, T_CY, T_M2, T_XX, T_YY,
+        T_AX, T_AY, T_XY, T_AXY, T_XAY, T_AXAY,
+        T_TERM0, T_TERM1, T_TERM2, T_TERM3, T_TERM4,
+        T_XOUT0, T_XOUT1, T_XOUT2, T_XOUT3, T_XOUT4,
+        T_DIFF, T_ADIFF, T_YOUT0, T_YOUT1
+    };
+    int tag[24] = {0};
+    tag[0] = T_X; tag[1] = T_Y; tag[3] = T_CX; tag[4] = T_CY; tag[6] = T_M2;
+    tag[7] = T_XX; tag[8] = T_YY;
+    for (int i = 4; i < ri->n_insns; i++) {
+        const ir_insn *q = &ri->insns[i];
+        if (q->dst < 0 || q->dst >= 24) return 0;
+        int ta = (q->a >= 0 && q->a < 24) ? tag[q->a] : T_NONE;
+        int tb = (q->b >= 0 && q->b < 24) ? tag[q->b] : T_NONE;
+        int tc = (q->c >= 0 && q->c < 24) ? tag[q->c] : T_NONE;
+        int out = T_NONE;
+        if (q->op == IR_ABS) {
+            if (ta == T_X) out = T_AX;
+            else if (ta == T_Y) out = T_AY;
+            else if (ta == T_TERM0) out = T_TERM1;
+            else if (ta == T_XY) out = T_AXAY;
+            else if (ta == T_DIFF) out = T_ADIFF;
+        } else if (q->op == IR_MUL) {
+            if ((ta == T_X && tb == T_Y) || (ta == T_Y && tb == T_X)) out = T_XY;
+            else if ((ta == T_AX && tb == T_Y) || (ta == T_Y && tb == T_AX)) out = T_AXY;
+            else if ((ta == T_X && tb == T_AY) || (ta == T_AY && tb == T_X)) out = T_XAY;
+            else if ((ta == T_AX && tb == T_AY) || (ta == T_AY && tb == T_AX)) out = T_AXAY;
+            else if ((ta == T_M2 && tb == T_XY) || (ta == T_XY && tb == T_M2)) out = T_TERM0;
+            else if ((ta == T_M2 && tb == T_AXY) || (ta == T_AXY && tb == T_M2)) out = T_TERM2;
+            else if ((ta == T_M2 && tb == T_XAY) || (ta == T_XAY && tb == T_M2)) out = T_TERM3;
+            else if ((ta == T_M2 && tb == T_AXAY) || (ta == T_AXAY && tb == T_M2)) out = T_TERM4;
+        } else if (q->op == IR_FMA) {
+            if (ri->consts[1] == 2.0 && tc == T_CX) {
+                if ((ta == T_M2 && tb == T_XY) || (ta == T_XY && tb == T_M2)) out = T_XOUT0;
+                else if ((ta == T_M2 && tb == T_AXY) || (ta == T_AXY && tb == T_M2)) out = T_XOUT2;
+                else if ((ta == T_M2 && tb == T_XAY) || (ta == T_XAY && tb == T_M2)) out = T_XOUT3;
+                else if ((ta == T_M2 && tb == T_AXAY) || (ta == T_AXAY && tb == T_M2)) out = T_XOUT4;
+            }
+        } else if (q->op == IR_SUB) {
+            if (ta == T_YY && tb == T_XX) out = T_DIFF;
+            else if (ta == T_XX && tb == T_YY) out = T_DIFF;
+        } else if (q->op == IR_ADD) {
+            if (ta == T_CX && tb >= T_TERM0 && tb <= T_TERM4) out = T_XOUT0 + (tb - T_TERM0);
+            else if (tb == T_CX && ta >= T_TERM0 && ta <= T_TERM4) out = T_XOUT0 + (ta - T_TERM0);
+            else if ((ta == T_CY && tb == T_DIFF) || (tb == T_CY && ta == T_DIFF)) out = T_YOUT0;
+            else if ((ta == T_CY && tb == T_ADIFF) || (tb == T_CY && ta == T_ADIFF)) out = T_YOUT1;
+        }
+        if (out == T_NONE) return 0;
+        if (q->op == IR_SUB && ta == T_XX && tb == T_YY) {
+            bool used_by_abs = false;
+            for (int k = i + 1; k < ri->n_insns; k++) {
+                if (ri->insns[k].op == IR_ABS && ri->insns[k].a == q->dst) used_by_abs = true;
+            }
+            if (!used_by_abs) return 0;
+        }
+        tag[q->dst] = out;
+    }
+    int tx = (ri->out_regs[0] >= 0 && ri->out_regs[0] < 24) ? tag[ri->out_regs[0]] : T_NONE;
+    int ty = (ri->out_regs[1] >= 0 && ri->out_regs[1] < 24) ? tag[ri->out_regs[1]] : T_NONE;
+    if (tx < T_XOUT0 || tx > T_XOUT4) return 0;
+    if (ty != T_YOUT0 && ty != T_YOUT1) return 0;
+    int x_mode = tx - T_XOUT0;
+    int y_mode = (ty == T_YOUT1) ? 1 : 0;
+    return (y_mode << 4) | (x_mode + 1);
 }
 
-static bool escape_shape(const repeat_if_info *ri) {
-    if (ri->esc_cache) return ri->esc_cache == 2;
-    bool ok = escape_shape_check(ri);
-    ((repeat_if_info *)ri)->esc_cache = ok ? 2 : 1;
-    return ok;
+static int escape_shape(const repeat_if_info *ri) {
+    int c = __atomic_load_n(&((repeat_if_info *)ri)->esc_cache, __ATOMIC_RELAXED);
+    if (c) return (c >= 2) ? (c - 1) : 0;
+    int qk = escape_shape_check(ri);
+    __atomic_store_n(&((repeat_if_info *)ri)->esc_cache, qk ? (qk + 1) : 1, __ATOMIC_RELAXED);
+    return qk;
+}
+
+static inline void escape_step_scalar(double x, double y, double cx, double cy, double m2,
+                                      int x_mode, bool use_abs, double *nx, double *ny) {
+    double xx = bp_exact_mul(x, x), yy = bp_exact_mul(y, y);
+    double term;
+    if (x_mode == 0) term = bp_exact_mul(m2, bp_exact_mul(y, x));
+    else if (x_mode == 1) term = fabs(bp_exact_mul(m2, bp_exact_mul(y, x)));
+    else if (x_mode == 2) term = bp_exact_mul(m2, bp_exact_mul(y, fabs(x)));
+    else if (x_mode == 3) term = bp_exact_mul(m2, bp_exact_mul(fabs(y), x));
+    else term = bp_exact_mul(m2, bp_exact_mul(fabs(y), fabs(x)));
+    double delta = bp_exact_sub(yy, xx);
+    if (use_abs) delta = fabs(delta);
+    *nx = bp_exact_step(cx + term);
+    *ny = bp_exact_step(cy + delta);
 }
 
 /* scalar single-lane version (scalar shading paths / non-brent repeats) */
@@ -3288,7 +3368,10 @@ static void escape_lane(const repeat_if_info *ri, double x_in, double y_in, doub
 #pragma clang fp contract(off)
 #pragma clang fp reassociate(off)
 #endif
-    const double bound = ri->consts[0];
+    const int qkind = escape_shape(ri);
+    const int x_mode = (qkind & 0xF) - 1;
+    const bool use_abs = (qkind >> 4) != 0;
+    const double bound = ri->consts[0], m2 = ri->consts[1];
     const uint64_t rep = ri->repeat_count;
     double x = x_in, y = y_in, ox = x, oy = y;
     if (rep >= 64) {
@@ -3298,9 +3381,8 @@ static void escape_lane(const repeat_if_info *ri, double x_in, double y_in, doub
             double xx = x * x, yy = y * y;
             double s = xx + yy;
             if (!(s < bound)) { ox = x; oy = y; *out_cnt = cnt_in + (double)it; break; }
-            double t = bp_exact_step(y * x);
-            double nx = bp_exact_step(t * 2.0) + cx;
-            double ny = cy + bp_exact_sub(yy, xx);
+            double nx, ny;
+            escape_step_scalar(x, y, cx, cy, m2, x_mode, use_abs, &nx, &ny);
             x = nx; y = ny;
             lam++;
             if (it >= 16) {
@@ -3309,10 +3391,8 @@ static void escape_lane(const repeat_if_info *ri, double x_in, double y_in, doub
                 if (dx <= 1e-15 && dy <= 1e-15) {
                     uint64_t rem = rep - 1ULL - it, phase = rem % lam;
                     for (uint64_t q = 0; q < phase; q++) {
-                        double px2 = x * x, py2 = y * y;
-                        double t2 = y * x;
-                        double nx2 = bp_exact_step(bp_exact_step(t2 * 2.0) + cx);
-                        double ny2 = bp_exact_step(cy + bp_exact_sub(py2, px2));
+                        double nx2, ny2;
+                        escape_step_scalar(x, y, cx, cy, m2, x_mode, use_abs, &nx2, &ny2);
                         x = nx2; y = ny2;
                     }
                     ox = x; oy = y; *out_cnt = cnt_in + (double)rep;
@@ -3329,9 +3409,8 @@ static void escape_lane(const repeat_if_info *ri, double x_in, double y_in, doub
             double xx = x * x, yy = y * y;
             double s = xx + yy;
             if (!(s < bound)) { ox = x; oy = y; *out_cnt = cnt_in + (double)it; break; }
-            double t = bp_exact_step(y * x);
-            double nx = bp_exact_step(t * 2.0) + cx;
-            double ny = cy + bp_exact_sub(yy, xx);
+            double nx, ny;
+            escape_step_scalar(x, y, cx, cy, m2, x_mode, use_abs, &nx, &ny);
             x = nx; y = ny;
             it++;
             if (it >= rep) { ox = x; oy = y; *out_cnt = cnt_in + (double)rep; break; }
@@ -3346,6 +3425,9 @@ typedef struct {
     esc2d cx0, cy0, cx1, cy1;
     esc2d snx0, sny0, snx1, sny1;
     double cntin[4], ox[4], oy[4], oc[4];
+    double m2;
+    int x_mode;
+    bool use_abs;
     uint32_t active;
     uint64_t it, lam, power, rep;
     int done;
@@ -3387,10 +3469,8 @@ static void esc4_cold(Esc4 *s, esc2i f0v, esc2i f1v, esc2i b0v, esc2i b1v) {
                 uint64_t rem = rep - 1ULL - it, phase = rem % lam;
                 double px = tx[l], py = ty[l];
                 for (uint64_t q = 0; q < phase; q++) {
-                    double px2 = px * px, py2 = py * py;
-                    double t2 = py * px;
-                    double nx2 = bp_exact_step(bp_exact_step(t2 * 2.0) + cx);
-                    double ny2 = bp_exact_step(cy + bp_exact_sub(py2, px2));
+                    double nx2, ny2;
+                    escape_step_scalar(px, py, cx, cy, s->m2, s->x_mode, s->use_abs, &nx2, &ny2);
                     px = nx2; py = ny2;
                 }
                 s->ox[l] = px; s->oy[l] = py; s->oc[l] = s->cntin[l] + (double)rep;
@@ -3418,9 +3498,13 @@ static void esc4_cold(Esc4 *s, esc2i f0v, esc2i f1v, esc2i b0v, esc2i b1v) {
 __attribute__((noinline))
 static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp) {
     int base = sp - 1;
-    const double bound = ri->consts[0];
+    const int qkind = escape_shape(ri);
+    const int x_mode = (qkind & 0xF) - 1;
+    const bool use_abs = (qkind >> 4) != 0;
+    const double bound = ri->consts[0], m2 = ri->consts[1];
     const uint64_t rep = ri->repeat_count;
     Esc4 st;
+    st.m2 = m2; st.x_mode = x_mode; st.use_abs = use_abs;
     {
         const char *b = (const char *)&stack4[base];
         memcpy(&st.x0, b, 16); memcpy(&st.x1, b + 16, 16);
@@ -3445,10 +3529,22 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
         esc2i am0 = { -1LL, -1LL }, am1 = { -1LL, -1LL };
         const esc2d vbound = { bound, bound };
         const esc2d veps = { 1e-15, 1e-15 };
-        const esc2d vtwo = { 2.0, 2.0 };
+        const esc2d vm2 = { m2, m2 };
         const esc2i vzero = { 0LL, 0LL };
         uint32_t active = 0xFu;
         uint64_t it = 0, lam = 0, power = 1;
+#define ESC_STEP2(X, Y, XX, YY, CX, CY, NX, NY) do { \
+    esc2d _t; \
+    if (x_mode == 0) _t = esc_mul2(esc_mul2(X, Y), vm2); \
+    else if (x_mode == 1) _t = esc_abs2(esc_mul2(esc_mul2(X, Y), vm2)); \
+    else if (x_mode == 2) _t = esc_mul2(esc_mul2(esc_abs2(X), Y), vm2); \
+    else if (x_mode == 3) _t = esc_mul2(esc_mul2(X, esc_abs2(Y)), vm2); \
+    else _t = esc_mul2(esc_mul2(esc_abs2(X), esc_abs2(Y)), vm2); \
+    esc2d _d = esc_round2(YY - XX); \
+    if (use_abs) _d = esc_abs2(_d); \
+    NX = esc_round2(_t + CX); \
+    NY = esc_round2(CY + _d); \
+} while (0)
         /* phase A: iterations 0..15 (no Brent checks yet) */
         for (;;) {
             if (it >= 16) break;
@@ -3458,12 +3554,9 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
             esc2d s1 = xx1 + yy1;
             esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
             esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
-            esc2d t0 = esc_mul2(x0, y0);
-            esc2d nx0 = esc_round2(esc_mul2(t0, vtwo) + cx0);
-            esc2d ny0 = esc_round2(cy0 + esc_round2(yy0 - xx0));
-            esc2d t1 = esc_mul2(x1, y1);
-            esc2d nx1 = esc_round2(esc_mul2(t1, vtwo) + cx1);
-            esc2d ny1 = esc_round2(cy1 + esc_round2(yy1 - xx1));
+            esc2d nx0, ny0, nx1, ny1;
+            ESC_STEP2(x0, y0, xx0, yy0, cx0, cy0, nx0, ny0);
+            ESC_STEP2(x1, y1, xx1, yy1, cx1, cy1, nx1, ny1);
             esc2i ev = fail0 | fail1;
             if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
                 st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
@@ -3501,12 +3594,10 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
             esc2d s1 = xx1 + yy1;
             esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
             esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
-            esc2d t0 = esc_mul2(x0, y0);
-            esc2d nx0 = esc_round2(esc_mul2(t0, vtwo) + cx0);
-            esc2d ny0 = esc_round2(cy0 + esc_round2(yy0 - xx0));
-            esc2d t1 = esc_mul2(x1, y1);
-            esc2d nx1 = esc_round2(esc_mul2(t1, vtwo) + cx1);
-            esc2d ny1 = esc_round2(cy1 + esc_round2(yy1 - xx1));
+            esc2d nx0, ny0, nx1, ny1;
+            ESC_STEP2(x0, y0, xx0, yy0, cx0, cy0, nx0, ny0);
+            ESC_STEP2(x1, y1, xx1, yy1, cx1, cy1, nx1, ny1);
+#undef ESC_STEP2
             esc2i bm0 = esc_brent_mask(nx0, ny0, snx0, sny0, veps, am0);
             esc2i bm1 = esc_brent_mask(nx1, ny1, snx1, sny1, veps, am1);
             esc2i ev = (fail0 | fail1) | (bm0 | bm1);

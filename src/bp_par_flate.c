@@ -1545,6 +1545,33 @@ static PF_NOINLINE int pf_u8_fast_block_2x(
             bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
         }
 
+        /* Fast dual-match path: both lanes are normal matches — overlap dtab & ltab loads! */
+        if ((((e0 | e1) & (0x80000000u | PF_ENTRY_EXCEPT)) == 0u)) {
+            uint32_t ltot0 = (uint8_t)e0, llen0 = (uint8_t)(e0 >> 8);
+            uint32_t ltot1 = (uint8_t)e1, llen1 = (uint8_t)(e1 >> 8);
+            uint32_t mlen0 = (e0 >> 16) + ((uint32_t)(bb0 >> llen0) & ((1u << (ltot0 - llen0)) - 1u));
+            uint32_t mlen1 = (e1 >> 16) + ((uint32_t)(bb1 >> llen1) & ((1u << (ltot1 - llen1)) - 1u));
+            uint64_t bb_d0 = bb0 >> (e0 & 63u);
+            uint64_t bb_d1 = bb1 >> (e1 & 63u);
+            uint32_t de0 = dtab0[bb_d0 & PF_DIST_MASK];
+            uint32_t de1 = dtab1[bb_d1 & PF_DIST_MASK];
+            if (PF_LIKELY(((int32_t)(de0 | de1)) >= 0)) {
+                uint32_t dtot0 = (uint8_t)de0, dlen0 = (uint8_t)(de0 >> 8);
+                uint32_t dtot1 = (uint8_t)de1, dlen1 = (uint8_t)(de1 >> 8);
+                uint32_t dist0 = (de0 >> 16) + ((uint32_t)(bb_d0 >> dlen0) & ((1u << (dtot0 - dlen0)) - 1u));
+                uint32_t dist1 = (de1 >> 16) + ((uint32_t)(bb_d1 >> dlen1) & ((1u << (dtot1 - dlen1)) - 1u));
+                bb0 = bb_d0 >> (de0 & 63u); cnt0 -= ltot0 + dtot0;
+                bb1 = bb_d1 >> (de1 & 63u); cnt1 -= ltot1 + dtot1;
+                bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+                bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+                e0 = ltab0[bb0 & PF_LIT_MASK];
+                e1 = ltab1[bb1 & PF_LIT_MASK];
+                pf_copy_match_u8(out0, dist0, mlen0); out0 += mlen0;
+                pf_copy_match_u8(out1, dist1, mlen1); out1 += mlen1;
+                continue;
+            }
+        }
+
         /* Step lane 0 */
         if ((int32_t)e0 < 0) {
             unsigned l0 = (uint8_t)e0;
@@ -3576,7 +3603,8 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     /* Thread 0 decodes the wave's first chunk from a real dictionary with the
      * same u8 decoder kernel at the same speed as the speculative chunks, so
      * it gets the same compressed size as every other chunk. */
-    size_t t0_chunk = use_ws ? sub_chunk : (sub_chunk + sub_chunk / 4u);
+    size_t t0_chunk = use_ws ? (sub_chunk / 4u) : (sub_chunk + sub_chunk / 4u);
+    if (t0_chunk < 64u * 1024u) t0_chunk = sub_chunk < (64u * 1024u) ? sub_chunk : (64u * 1024u);
     size_t wave_comp_bytes = t0_chunk + (size_t)(n_chunks - 1) * sub_chunk;
     size_t wave_in_cap = wave_comp_bytes + PF_TAIL_BYTES + 256u * 1024u;
 
