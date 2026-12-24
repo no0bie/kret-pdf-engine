@@ -933,6 +933,8 @@ typedef struct bp_clip_batch_item {
     int raw_cn;
     double raw_mx, raw_my, raw_flat;
     double raw_c[32][6];
+    bool pre_ellipse;
+    double ell_cx, ell_cy, ell_rx, ell_ry;
 } bp_clip_batch_item;
 bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
                              bp_surface *surf, bp_clip_aa *aa, uint8_t *mask,

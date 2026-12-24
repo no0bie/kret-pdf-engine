@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Apple Metal GPU compute path for long integer modular recurrence shadings.
- * Emits a tiny specialized MSL kernel for the exact phase modes (no dead loops)
- * with scalar 2px/thread ILP (optimal register occupancy on Apple Silicon GPU)
- * and concurrent CPU NEON overlap after GPU commit. 100% bit-exact vs CPU. */
+ * - Minimal specialized MSL kernel per phase mode (no dead loops)
+ * - constant address space for uniform step tables (L1 uniform broadcast)
+ * - 4x-unrolled centered FP32 FMA with rint() for non-XOR d <= 4096
+ * - 4x-unrolled ushort2 with pre-unpacked ushort4 steps for pow2 d <= 65536
+ * - Batch API (create/run_batch/destroy) for dynamic CPU+GPU work-stealing.
+ * 100% bit-exact vs CPU. */
 #ifdef __APPLE__
 
 #import <Foundation/Foundation.h>
@@ -12,6 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     uint32_t npx;
@@ -26,6 +30,15 @@ typedef struct {
     float d2_f;
     float inv2_f;
 } bp_metal_int_params;
+
+typedef struct bp_metal_int_ctx {
+    id<MTLComputePipelineState> pipe;
+    id<MTLBuffer> st_buf;
+    id<MTLBuffer> fp_buf;
+    id<MTLBuffer> u4_buf;
+    bp_metal_int_params base_params;
+    NSUInteger tg;
+} bp_metal_int_ctx;
 
 static pthread_once_t g_dev_once = PTHREAD_ONCE_INIT;
 static id<MTLDevice> g_device = nil;
@@ -78,60 +91,37 @@ static void emit_phase(char *buf, size_t cap, size_t *pos,
         EMIT("if(fa0>hd)fa0-=df;if(fb0>hd)fb0-=df;if(fa1>hd)fa1-=df;if(fb1>hd)fb1-=df;\n");
         EMIT("uint i=s0;\n");
         if (!has_quad) {
-            EMIT("for(;i+1u<%s;i+=2u){float2 k0=fsteps[i],k1=fsteps[i+1u];\n", s_hi);
-            EMIT("float t0=fma(k0.y,fb0,fa0+k0.x);fa0=fma(-rint(t0*iv),df,t0);\n");
-            EMIT("float t1=fma(k0.y,fb1,fa1+k0.x);fa1=fma(-rint(t1*iv),df,t1);\n");
-            EMIT("float u0=fma(k1.y,fa0,fb0+k1.x);fb0=fma(-rint(u0*iv),df,u0);\n");
-            EMIT("float u1=fma(k1.y,fa1,fb1+k1.x);fb1=fma(-rint(u1*iv),df,u1);}\n");
-            EMIT("if(i<%s){float2 k0=fsteps[i];"
-                 "float t0=fma(k0.y,fb0,fa0+k0.x);float r0=fma(-rint(t0*iv),df,t0);fa0=fb0;fb0=r0;"
-                 "float t1=fma(k0.y,fb1,fa1+k0.x);float r1=fma(-rint(t1*iv),df,t1);fa1=fb1;fb1=r1;}\n", s_hi);
+            EMIT("#define SF(A0,B0,A1,B1,K) {float t0=fma(K.y,B0,A0+K.x),t1=fma(K.y,B1,A1+K.x);"
+                 "A0=fma(-rint(t0*iv),df,t0);A1=fma(-rint(t1*iv),df,t1);}\n");
         } else {
-            EMIT("for(;i+1u<%s;i+=2u){float2 k0=fsteps[i],k1=fsteps[i+1u];\n", s_hi);
-            EMIT("float m0=(k0.y<0.0f)?fb0:k0.y;float t0=fma(m0,fb0,fa0+k0.x);fa0=fma(-rint(t0*iv),df,t0);\n");
-            EMIT("float m1=(k0.y<0.0f)?fb1:k0.y;float t1=fma(m1,fb1,fa1+k0.x);fa1=fma(-rint(t1*iv),df,t1);\n");
-            EMIT("float n0=(k1.y<0.0f)?fa0:k1.y;float u0=fma(n0,fa0,fb0+k1.x);fb0=fma(-rint(u0*iv),df,u0);\n");
-            EMIT("float n1=(k1.y<0.0f)?fa1:k1.y;float u1=fma(n1,fa1,fb1+k1.x);fb1=fma(-rint(u1*iv),df,u1);}\n");
-            EMIT("if(i<%s){float2 k0=fsteps[i];"
-                 "float m0=(k0.y<0.0f)?fb0:k0.y;float t0=fma(m0,fb0,fa0+k0.x);float r0=fma(-rint(t0*iv),df,t0);fa0=fb0;fb0=r0;"
-                 "float m1=(k0.y<0.0f)?fb1:k0.y;float t1=fma(m1,fb1,fa1+k0.x);float r1=fma(-rint(t1*iv),df,t1);fa1=fb1;fb1=r1;}\n", s_hi);
+            EMIT("#define SF(A0,B0,A1,B1,K) {float m0=(K.y<0.0f)?B0:K.y,m1=(K.y<0.0f)?B1:K.y;"
+                 "float t0=fma(m0,B0,A0+K.x),t1=fma(m1,B1,A1+K.x);"
+                 "A0=fma(-rint(t0*iv),df,t0);A1=fma(-rint(t1*iv),df,t1);}\n");
         }
+        EMIT("for(;i+3u<%s;i+=4u){float2 k0=fsteps[i],k1=fsteps[i+1u],k2=fsteps[i+2u],k3=fsteps[i+3u];\n", s_hi);
+        EMIT("SF(fa0,fb0,fa1,fb1,k0);SF(fb0,fa0,fb1,fa1,k1);SF(fa0,fb0,fa1,fb1,k2);SF(fb0,fa0,fb1,fa1,k3);}\n");
+        EMIT("for(;i<%s;i++){float2 k0=fsteps[i];float ta0=fa0,ta1=fa1;SF(ta0,fb0,ta1,fb1,k0);fa0=fb0;fb0=ta0;fa1=fb1;fb1=ta1;}\n", s_hi);
+        EMIT("#undef SF\n");
         EMIT("if(fa0<0.0f)fa0+=df;if(fa0>=df)fa0-=df;if(fb0<0.0f)fb0+=df;if(fb0>=df)fb0-=df;\n");
         EMIT("if(fa1<0.0f)fa1+=df;if(fa1>=df)fa1-=df;if(fb1<0.0f)fb1+=df;if(fb1>=df)fb1-=df;\n");
         EMIT("a0=uint(fa0);b0=uint(fb0);a1=uint(fa1);b1=uint(fb1);\n");
     } else if (mode == 1u) {
-        EMIT("ushort ua0=ushort(a0),ub0=ushort(b0),ua1=ushort(a1),ub1=ushort(b1),mk=ushort(%s-1u);\n", d_f);
+        EMIT("ushort2 ux=ushort2(a0,a1), uy=ushort2(b0,b1), t; ushort mk=ushort(%s-1u);\n", d_f);
         EMIT("uint i=%s;\n", s_lo);
-        EMIT("for(;i+1u<%s;i+=2u){uint w0=packed[i],w1=packed[i+1u];\n", s_hi);
-        EMIT("ushort c0=ushort((w0>>16)&0x7FFFu),bi0=ushort(w0);\n");
-        EMIT("ushort f0=%s*ub0+bi0, f1=%s*ub1+bi0;\n",
-             has_quad ? "((c0==0x7FFFu)?ub0:c0)" : "c0",
-             has_quad ? "((c0==0x7FFFu)?ub1:c0)" : "c0");
-        if (has_xor) {
-            EMIT("ua0=(w0&0x80000000u)?(ua0^f0):(ua0+f0); ua1=(w0&0x80000000u)?(ua1^f1):(ua1+f1);\n");
+        if (has_quad && has_xor) {
+            EMIT("#define SU(C,X,Y) {t=select(ushort2(C.y),Y,C.z!=0)*Y+C.x; X=select(X+t,X^t,C.w!=0);}\n");
+        } else if (has_quad) {
+            EMIT("#define SU(C,X,Y) {t=select(ushort2(C.y),Y,C.z!=0)*Y+C.x; X=X+t;}\n");
+        } else if (has_xor) {
+            EMIT("#define SU(C,X,Y) {t=C.y*Y+C.x; X=select(X+t,X^t,C.w!=0);}\n");
         } else {
-            EMIT("ua0=ua0+f0; ua1=ua1+f1;\n");
+            EMIT("#define SU(C,X,Y) {X=X+C.y*Y+C.x;}\n");
         }
-        EMIT("ushort c1=ushort((w1>>16)&0x7FFFu),bi1=ushort(w1);\n");
-        EMIT("ushort g0=%s*ua0+bi1, g1=%s*ua1+bi1;\n",
-             has_quad ? "((c1==0x7FFFu)?ua0:c1)" : "c1",
-             has_quad ? "((c1==0x7FFFu)?ua1:c1)" : "c1");
-        if (has_xor) {
-            EMIT("ub0=(w1&0x80000000u)?(ub0^g0):(ub0+g0); ub1=(w1&0x80000000u)?(ub1^g1):(ub1+g1);}\n");
-        } else {
-            EMIT("ub0=ub0+g0; ub1=ub1+g1;}\n");
-        }
-        EMIT("if(i<%s){uint w0=packed[i];ushort c0=ushort((w0>>16)&0x7FFFu),bi0=ushort(w0);\n", s_hi);
-        EMIT("ushort f0=%s*ub0+bi0, f1=%s*ub1+bi0;\n",
-             has_quad ? "((c0==0x7FFFu)?ub0:c0)" : "c0",
-             has_quad ? "((c0==0x7FFFu)?ub1:c0)" : "c0");
-        if (has_xor) {
-            EMIT("ushort r0=(w0&0x80000000u)?(ua0^f0):(ua0+f0); ua0=ub0; ub0=r0;\n");
-            EMIT("ushort r1=(w0&0x80000000u)?(ua1^f1):(ua1+f1); ua1=ub1; ub1=r1;}\n");
-        } else {
-            EMIT("ushort r0=ua0+f0; ua0=ub0; ub0=r0; ushort r1=ua1+f1; ua1=ub1; ub1=r1;}\n");
-        }
-        EMIT("a0=uint(ua0&mk);b0=uint(ub0&mk);a1=uint(ua1&mk);b1=uint(ub1&mk);\n");
+        EMIT("for(;i+3u<%s;i+=4u){ushort4 c0=u4[i],c1=u4[i+1u],c2=u4[i+2u],c3=u4[i+3u];\n", s_hi);
+        EMIT("SU(c0,ux,uy);SU(c1,uy,ux);SU(c2,ux,uy);SU(c3,uy,ux);}\n");
+        EMIT("for(;i<%s;i++){ushort4 c0=u4[i];SU(c0,ux,uy);ushort2 sw=ux;ux=uy;uy=sw;}\n", s_hi);
+        EMIT("#undef SU\n");
+        EMIT("ux&=mk; uy&=mk; a0=ux.x; a1=ux.y; b0=uy.x; b1=uy.y;\n");
     } else {
         EMIT("uint d=%s,inv=%s;for(uint i=%s;i<%s;i++){uint w=packed[i];sm(a0,b0,w,d,inv);sm(a1,b1,w,d,inv);}\n",
              d_f, iv_f, s_lo, s_hi);
@@ -163,8 +153,9 @@ static id<MTLComputePipelineState> bp_metal_get_pipe(
         "inline void sm(thread uint &a,thread uint &b,uint w,uint d,uint iv){\n"
         "uint bi=w&0xFFFFu,c=(w>>16)&0x7FFFu,f=((c==0x7FFFu)?b:c)*b+bi;\n"
         "uint t=(w&0x80000000u)?(a^f):(a+f);uint r=t-mulhi(t,iv)*d;if(r>=d)r-=d;a=b;b=r;}\n"
-        "kernel void ki(device uint2*ab[[buffer(0)]],device const uint*packed[[buffer(1)]],\n"
-        "device const float2*fsteps[[buffer(2)]],constant P_t&P[[buffer(3)]],uint gid[[thread_position_in_grid]]){\n"
+        "kernel void ki(device uint2*ab[[buffer(0)]],constant uint*packed[[buffer(1)]],\n"
+        "constant float2*fsteps[[buffer(2)]],constant ushort4*u4[[buffer(3)]],\n"
+        "constant P_t&P[[buffer(4)]],uint gid[[thread_position_in_grid]]){\n"
         "uint base=gid*2u;if(base>=P.npx)return;bool v1=(base+1u)<P.npx;\n"
         "uint2 s0=ab[base],s1=v1?ab[base+1u]:uint2(0u);\n"
         "uint a0=s0.x,b0=s0.y,a1=s1.x,b1=s1.y;\n");
@@ -192,16 +183,13 @@ static id<MTLComputePipelineState> bp_metal_get_pipe(
     return pipe;
 }
 
-bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
-                      const int *bias, const int *coef, const uint8_t *sxor,
-                      int steps, int p2, int d1, int d2,
-                      void (*cpu_cb)(void *), void *cpu_ctx) {
-    if (!ab_pairs || npx <= 0 || steps <= 0) return false;
-    if (d1 < 2 || d1 > 32768 || d2 < 2 || d2 > 32768) return false;
-    if (p2 < 0 || p2 > steps) return false;
-
+bp_metal_int_ctx *bp_metal_int_create(const int *bias, const int *coef, const uint8_t *sxor,
+                                      int steps, int p2, int d1, int d2) {
+    if (steps <= 0 || d1 < 2 || d1 > 32768 || d2 < 2 || d2 > 32768 || p2 < 0 || p2 > steps) {
+        return NULL;
+    }
     pthread_once(&g_dev_once, bp_metal_dev_init);
-    if (!g_device || !g_queue) return false;
+    if (!g_device || !g_queue) return NULL;
 
     uint32_t m1 = pick_phase_mode(sxor, 0, p2, d1);
     bool has_p2 = (p2 < steps);
@@ -218,70 +206,174 @@ bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
 
     @autoreleasepool {
         id<MTLComputePipelineState> pipe = bp_metal_get_pipe(m1, q1, x1, has_p2, m2, q2, x2);
-        if (!pipe) return false;
+        if (!pipe) return NULL;
 
-        size_t ab_bytes = (size_t)npx * 2u * sizeof(uint32_t);
         size_t st_bytes = (size_t)steps * sizeof(uint32_t);
         size_t fp_bytes = (size_t)steps * 2u * sizeof(float);
-        id<MTLBuffer> ab_buf = [g_device newBufferWithBytes:ab_pairs
-                                                     length:ab_bytes
-                                                    options:MTLResourceStorageModeShared];
-        id<MTLBuffer> st_buf = [g_device newBufferWithLength:st_bytes
-                                                     options:MTLResourceStorageModeShared];
-        id<MTLBuffer> fp_buf = [g_device newBufferWithLength:fp_bytes
-                                                     options:MTLResourceStorageModeShared];
-        if (!ab_buf || !st_buf || !fp_buf) return false;
+        size_t u4_bytes = (size_t)steps * 4u * sizeof(uint16_t);
+        id<MTLBuffer> st_buf = [g_device newBufferWithLength:st_bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> fp_buf = [g_device newBufferWithLength:fp_bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> u4_buf = [g_device newBufferWithLength:u4_bytes options:MTLResourceStorageModeShared];
+        if (!st_buf || !fp_buf || !u4_buf) return NULL;
 
         uint32_t *pk = (uint32_t *)[st_buf contents];
         float *fp = (float *)[fp_buf contents];
+        uint16_t *u4 = (uint16_t *)[u4_buf contents];
         for (int i = 0; i < steps; i++) {
             int bi = bias[i];
             int ci = coef[i];
-            if (bi < 0 || bi > 65535 || (ci != -1 && (ci < 0 || ci >= 0x7FFF))) return false;
+            if (bi < 0 || bi > 65535 || (ci != -1 && (ci < 0 || ci >= 0x7FFF))) return NULL;
             uint32_t cfield = (ci < 0) ? 0x7FFFu : (uint32_t)ci;
             pk[i] = ((uint32_t)bi & 0xFFFFu) | (cfield << 16) | (sxor[i] ? 0x80000000u : 0u);
             int d_cur = (i < p2) ? d1 : d2;
             fp[i * 2 + 0] = (float)(bi % d_cur);
             fp[i * 2 + 1] = (ci < 0) ? -1.0f : (float)ci;
+            u4[i * 4 + 0] = (uint16_t)bi;
+            u4[i * 4 + 1] = (ci < 0) ? 0u : (uint16_t)ci;
+            u4[i * 4 + 2] = (ci < 0) ? 1u : 0u;
+            u4[i * 4 + 3] = sxor[i] ? 1u : 0u;
         }
 
-        bp_metal_int_params params;
-        params.npx = (uint32_t)npx;
-        params.p2 = (uint32_t)p2;
-        params.steps = (uint32_t)steps;
-        params.d1 = (uint32_t)d1;
-        params.inv1 = (uint32_t)((1ULL << 32) / (uint64_t)d1);
-        params.d1_f = (float)d1;
-        params.inv1_f = (float)(1.0 / (double)d1);
-        params.d2 = (uint32_t)d2;
-        params.inv2 = (uint32_t)((1ULL << 32) / (uint64_t)d2);
-        params.d2_f = (float)d2;
-        params.inv2_f = (float)(1.0 / (double)d2);
-
-        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        if (!cb) return false;
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        if (!enc) return false;
-        [enc setComputePipelineState:pipe];
-        [enc setBuffer:ab_buf offset:0 atIndex:0];
-        [enc setBuffer:st_buf offset:0 atIndex:1];
-        [enc setBuffer:fp_buf offset:0 atIndex:2];
-        [enc setBytes:&params length:sizeof(params) atIndex:3];
-
+        bp_metal_int_ctx *mctx = (bp_metal_int_ctx *)calloc(1, sizeof(*mctx));
+        if (!mctx) return NULL;
+        mctx->pipe = pipe;
+        mctx->st_buf = st_buf;
+        mctx->fp_buf = fp_buf;
+        mctx->u4_buf = u4_buf;
+        mctx->base_params.p2 = (uint32_t)p2;
+        mctx->base_params.steps = (uint32_t)steps;
+        mctx->base_params.d1 = (uint32_t)d1;
+        mctx->base_params.inv1 = (uint32_t)((1ULL << 32) / (uint64_t)d1);
+        mctx->base_params.d1_f = (float)d1;
+        mctx->base_params.inv1_f = (float)(1.0 / (double)d1);
+        mctx->base_params.d2 = (uint32_t)d2;
+        mctx->base_params.inv2 = (uint32_t)((1ULL << 32) / (uint64_t)d2);
+        mctx->base_params.d2_f = (float)d2;
+        mctx->base_params.inv2_f = (float)(1.0 / (double)d2);
         NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
         if (tg > 256) tg = 256;
+        mctx->tg = tg;
+        return mctx;
+    }
+}
+
+typedef struct bp_metal_int_job {
+    id<MTLCommandBuffer> cb;
+    id<MTLBuffer> ab_buf;
+    uint32_t *dst;
+    size_t ab_bytes;
+} bp_metal_int_job;
+
+bp_metal_int_job *bp_metal_int_submit(bp_metal_int_ctx *mctx, uint32_t *ab_pairs, int npx) {
+    if (!mctx || !ab_pairs || npx <= 0) return NULL;
+    @autoreleasepool {
+        size_t ab_bytes = (size_t)npx * 2u * sizeof(uint32_t);
+        id<MTLBuffer> ab_buf = [g_device newBufferWithBytes:ab_pairs
+                                                     length:ab_bytes
+                                                    options:MTLResourceStorageModeShared];
+        if (!ab_buf) return NULL;
+        bp_metal_int_params params = mctx->base_params;
+        params.npx = (uint32_t)npx;
+
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        if (!cb) return NULL;
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (!enc) return NULL;
+        [enc setComputePipelineState:mctx->pipe];
+        [enc setBuffer:ab_buf offset:0 atIndex:0];
+        [enc setBuffer:mctx->st_buf offset:0 atIndex:1];
+        [enc setBuffer:mctx->fp_buf offset:0 atIndex:2];
+        [enc setBuffer:mctx->u4_buf offset:0 atIndex:3];
+        [enc setBytes:&params length:sizeof(params) atIndex:4];
+
         NSUInteger nthreads = ((NSUInteger)npx + 1u) / 2u;
         [enc dispatchThreads:MTLSizeMake(nthreads, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+            threadsPerThreadgroup:MTLSizeMake(mctx->tg, 1, 1)];
         [enc endEncoding];
         [cb commit];
-        if (cpu_cb) cpu_cb(cpu_ctx);
-        [cb waitUntilCompleted];
-        if (cb.status != MTLCommandBufferStatusCompleted) return false;
 
-        memcpy(ab_pairs, [ab_buf contents], ab_bytes);
-        return true;
+        bp_metal_int_job *job = (bp_metal_int_job *)calloc(1, sizeof(*job));
+        if (!job) { [cb waitUntilCompleted]; return NULL; }
+        job->cb = cb;
+        job->ab_buf = ab_buf;
+        job->dst = ab_pairs;
+        job->ab_bytes = ab_bytes;
+        return job;
     }
+}
+
+bool bp_metal_int_wait(bp_metal_int_job *job) {
+    if (!job) return false;
+    bool ok = false;
+    @autoreleasepool {
+        [job->cb waitUntilCompleted];
+        if (job->cb.status == MTLCommandBufferStatusCompleted) {
+            memcpy(job->dst, [job->ab_buf contents], job->ab_bytes);
+            ok = true;
+        }
+        job->cb = nil;
+        job->ab_buf = nil;
+        free(job);
+    }
+    return ok;
+}
+
+bool bp_metal_int_batch(bp_metal_int_ctx *mctx, uint32_t *ab_pairs, int npx) {
+    bp_metal_int_job *job = bp_metal_int_submit(mctx, ab_pairs, npx);
+    return bp_metal_int_wait(job);
+}
+
+void bp_metal_int_destroy(bp_metal_int_ctx *mctx) {
+    if (!mctx) return;
+    @autoreleasepool {
+        mctx->pipe = nil;
+        mctx->st_buf = nil;
+        mctx->fp_buf = nil;
+        mctx->u4_buf = nil;
+        free(mctx);
+    }
+}
+
+bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
+                      const int *bias, const int *coef, const uint8_t *sxor,
+                      int steps, int p2, int d1, int d2,
+                      void (*cpu_cb)(void *), void *cpu_ctx) {
+    bp_metal_int_ctx *mctx = bp_metal_int_create(bias, coef, sxor, steps, p2, d1, d2);
+    if (!mctx) return false;
+    bool ok = false;
+    @autoreleasepool {
+        size_t ab_bytes = (size_t)npx * 2u * sizeof(uint32_t);
+        id<MTLBuffer> ab_buf = [g_device newBufferWithBytes:ab_pairs
+                                                     length:ab_bytes
+                                                    options:MTLResourceStorageModeShared];
+        if (ab_buf) {
+            bp_metal_int_params params = mctx->base_params;
+            params.npx = (uint32_t)npx;
+            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+            if (enc) {
+                [enc setComputePipelineState:mctx->pipe];
+                [enc setBuffer:ab_buf offset:0 atIndex:0];
+                [enc setBuffer:mctx->st_buf offset:0 atIndex:1];
+                [enc setBuffer:mctx->fp_buf offset:0 atIndex:2];
+                [enc setBuffer:mctx->u4_buf offset:0 atIndex:3];
+                [enc setBytes:&params length:sizeof(params) atIndex:4];
+                NSUInteger nthreads = ((NSUInteger)npx + 1u) / 2u;
+                [enc dispatchThreads:MTLSizeMake(nthreads, 1, 1)
+                    threadsPerThreadgroup:MTLSizeMake(mctx->tg, 1, 1)];
+                [enc endEncoding];
+                [cb commit];
+                if (cpu_cb) cpu_cb(cpu_ctx);
+                [cb waitUntilCompleted];
+                if (cb.status == MTLCommandBufferStatusCompleted) {
+                    memcpy(ab_pairs, [ab_buf contents], ab_bytes);
+                    ok = true;
+                }
+            }
+        }
+    }
+    bp_metal_int_destroy(mctx);
+    return ok;
 }
 
 #endif /* __APPLE__ */

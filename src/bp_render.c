@@ -7524,7 +7524,8 @@ enum {
     BP_PBIN_POLY_FILL  = 5,
     BP_PBIN_TEXT_BLOCK = 6,
     BP_PBIN_POLY_STROKE = 7,
-    BP_PBIN_DOT_STROKE = 8
+    BP_PBIN_DOT_STROKE = 8,
+    BP_PBIN_ELLIPSE_CLIP = 9
 };
 
 typedef struct bp_pbin_cmd {
@@ -8984,6 +8985,104 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 cmd->n_args = 0;
                 cmd->kind = tmp_kind;
             } else {
+                /* Fold closed 4-cubic or 8-cubic axis-aligned ellipse clip (m + 4/8*c + W/W* + n)
+                 * into one BP_PBIN_ELLIPSE_CLIP command carrying 4 doubles (cx, cy, rx, ry). */
+                if (op_code == BP_OP1('n') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {
+                    size_t tot = s->cmds_len + (size_t)stg_n;
+                    if (tot >= 7) {
+                        const bp_pbin_cmd *wc = bp_pbin_tail_at(stg, s, tot - 1);
+                        if (wc->kind == BP_PBIN_NUMS && wc->n_args == 0 &&
+                            (wc->op_code == BP_OP1('W') || wc->op_code == BP_OP2('W', '*'))) {
+                            size_t idx = tot - 1;
+                            int cn = 0;
+                            while (idx > 0 && cn < 8) {
+                                const bp_pbin_cmd *cc = bp_pbin_tail_at(stg, s, idx - 1);
+                                if (cc->kind == BP_PBIN_NUMS && cc->op_code == BP_OP1('c') && cc->n_args == 6) {
+                                    idx--; cn++;
+                                } else break;
+                            }
+                            if ((cn == 4 || cn == 8) && idx > 0) {
+                                bp_pbin_cmd *mc = bp_pbin_tail_at(stg, s, idx - 1);
+                                if (mc->kind == BP_PBIN_NUMS && mc->op_code == BP_OP1('m') && mc->n_args == 2 &&
+                                    mc->arg_off + (uint32_t)(2 + cn * 6) == (uint32_t)s->nums_len) {
+                                    bool prev_clean = false;
+                                    if (idx > 1) {
+                                        const bp_pbin_cmd *pr = bp_pbin_tail_at(stg, s, idx - 2);
+                                        prev_clean = (pr->kind == BP_PBIN_ELLIPSE_CLIP ||
+                                                      pr->kind == BP_PBIN_POLY_FILL ||
+                                                      pr->kind == BP_PBIN_DOT_STROKE ||
+                                                      pr->kind == BP_PBIN_TEXT_BLOCK ||
+                                                      (pr->kind == BP_PBIN_NUMS &&
+                                                       (pr->op_code == BP_OP1('f') || pr->op_code == BP_OP1('F') ||
+                                                        pr->op_code == BP_OP2('f', '*') || pr->op_code == BP_OP1('S') ||
+                                                        pr->op_code == BP_OP1('n') || pr->op_code == BP_OP3('E', 'M', 'C') ||
+                                                        pr->op_code == BP_OP2('E', 'T') || pr->op_code == BP_OP1('q') ||
+                                                        pr->op_code == BP_OP1('Q') || pr->op_code == BP_OP2('r', 'g') ||
+                                                        pr->op_code == BP_OP2('s', 'c') || pr->op_code == BP_OP3('s', 'c', 'n'))));
+                                    }
+                                    if (prev_clean) {
+                                        const double *v = s->nums + mc->arg_off;
+                                        double sx = v[0], sy = v[1];
+                                        double minx = sx, maxx = sx, miny = sy, maxy = sy;
+                                        for (int ci = 0; ci < cn; ci++) {
+                                            double ex = v[2 + ci * 6 + 4], ey = v[2 + ci * 6 + 5];
+                                            if (ex < minx) minx = ex;
+                                            if (ex > maxx) maxx = ex;
+                                            if (ey < miny) miny = ey;
+                                            if (ey > maxy) maxy = ey;
+                                        }
+                                        double ecx = 0.5 * (minx + maxx), ecy = 0.5 * (miny + maxy);
+                                        double erx = 0.5 * (maxx - minx), ery = 0.5 * (maxy - miny);
+                                        double last_ex = v[2 + (cn - 1) * 6 + 4], last_ey = v[2 + (cn - 1) * 6 + 5];
+                                        if (erx > 1.0 && ery > 1.0 &&
+                                            fabs(last_ex - sx) <= 1e-2 && fabs(last_ey - sy) <= 1e-2) {
+                                            double inv_rx = 1.0 / erx, inv_ry = 1.0 / ery;
+                                            double px = sx, py = sy;
+                                            int sdir = 0;
+                                            bool ell_ok = true;
+                                            for (int ci = 0; ci < cn; ci++) {
+                                                const double *cv = v + 2 + ci * 6;
+                                                double ex = cv[4], ey = cv[5];
+                                                double nx = (ex - ecx) * inv_rx, ny = (ey - ecy) * inv_ry;
+                                                if (fabs(nx * nx + ny * ny - 1.0) > 5e-4) { ell_ok = false; break; }
+                                                double cr = (px - ecx) * (ey - ecy) - (py - ecy) * (ex - ecx);
+                                                if (fabs(cr) < 1e-6 * erx * ery) { ell_ok = false; break; }
+                                                int sd = (cr > 0.0) ? 1 : -1;
+                                                if (sdir == 0) sdir = sd;
+                                                else if (sd != sdir) { ell_ok = false; break; }
+                                                double mx = 0.125 * px + 0.375 * cv[0] + 0.375 * cv[2] + 0.125 * ex;
+                                                double my = 0.125 * py + 0.375 * cv[1] + 0.375 * cv[3] + 0.125 * ey;
+                                                double mnx = (mx - ecx) * inv_rx, mny = (my - ecy) * inv_ry;
+                                                if (fabs(mnx * mnx + mny * mny - 1.0) > 2e-3) { ell_ok = false; break; }
+                                                px = ex; py = ey;
+                                            }
+                                            if (ell_ok) {
+                                                uint32_t wop = wc->op_code;
+                                                uint32_t aoff = mc->arg_off;
+                                                size_t keep = idx; /* keep mc slot */
+                                                if (keep >= s->cmds_len) stg_n = (int)(keep - s->cmds_len);
+                                                else { s->cmds_len = keep; stg_n = 0; }
+                                                bp_pbin_cmd *ec = bp_pbin_tail_at(stg, s, idx - 1);
+                                                ec->op_code = wop;
+                                                ec->arg_off = aoff;
+                                                ec->str_off = 0;
+                                                ec->str_len = 0;
+                                                ec->n_args = 4;
+                                                ec->kind = BP_PBIN_ELLIPSE_CLIP;
+                                                s->nums[aoff + 0] = ecx;
+                                                s->nums[aoff + 1] = ecy;
+                                                s->nums[aoff + 2] = erx;
+                                                s->nums[aoff + 3] = ery;
+                                                s->nums_len = (size_t)aoff + 4u;
+                                                goto cmd_emitted;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 /* Fold a stroked pure-line subpath (m + 2..14 l + S) into one
                  * BP_PBIN_POLY_STROKE command; the S is still emitted below and
                  * strokes the path that command lays down, so the paint order
@@ -9427,17 +9526,50 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         }
         /* The 'n' fast path can intersect the clip mask in place: settle queued
          * zero-length strokes that reference the mask before it changes. */
-        if (cmd->op_code == BP_OP1('n') && ctx->surf->sbatch)
+        if ((cmd->op_code == BP_OP1('n') || kind == BP_PBIN_ELLIPSE_CLIP) && ctx->surf->sbatch)
             bp_surface_flush_sbatch(ctx->surf, ctx->num_threads);
-        if (rgba8 && (rows || cmd->op_code == BP_OP1('n'))) {
+        if (rgba8 && (rows || cmd->op_code == BP_OP1('n') || kind == BP_PBIN_ELLIPSE_CLIP)) {
             uint32_t op = cmd->op_code;
             bool simple = kind == BP_PBIN_NUMS;
             bool safe = simple && (op == BP_OP1('m') || op == BP_OP1('l') || op == BP_OP1('c') ||
                 op == BP_OP1('v') || op == BP_OP1('y') || op == BP_OP1('h') || op == BP_OP1('W') ||
                 op == BP_OP2('W','*') || op == BP_OP2('r','e') || op == BP_OP2('r','g') || op == BP_OP1('g'));
-            safe |= (kind == BP_PBIN_NAME && (op == BP_OP2('c','s') || op == BP_OP2('r','i'))) ||
+            safe |= (kind == BP_PBIN_ELLIPSE_CLIP) ||
+                    (kind == BP_PBIN_NAME && (op == BP_OP2('c','s') || op == BP_OP2('r','i'))) ||
                     (simple && (op == BP_OP2('s','c') || op == BP_OP3('s','c','n') ||
                                 op == BP_OP1('q') || op == BP_OP1('Q') || op == BP_OP2('c','m')));
+            if (kind == BP_PBIN_ELLIPSE_CLIP && raw_cn == 0 && !ctx->path.pt_len &&
+                !ctx->stag_n && !ctx->rbatch.len && gs->fill_alpha == 1 && !gs->smask_dict &&
+                gs->bm == BP_BM_NORMAL && sw_i > 1 && sh_i > 1 && sh_i <= 65536 &&
+                fabs(gs->ctm.b) < 1e-9 && fabs(gs->ctm.c) < 1e-9 &&
+                bp_gstate_ensure_clip_owned(gs, sw_i, sh_i)) {
+                if (!rows) {
+                    rows = malloc(3u * (size_t)sh_i * sizeof(*rows));
+                    if (rows) {
+                        for (int y = 0; y < sh_i; y++) rows[y] = (bp_clip_row){0, sw_i};
+                        if (!ctx->aa) ctx->aa = bp_clip_aa_create(sw_i, sh_i);
+                    }
+                }
+                if (rows && ctx->aa && ctx->num_threads > 1 && sh_i >= 64) {
+                    if (!cbatch) cbatch = (bp_clip_batch_item *)calloc(BP_CLIP_BATCH_CAP, sizeof(*cbatch));
+                    if (cbatch) {
+                        const double *ev = nums + cmd->arg_off;
+                        bp_clip_batch_item *it = &cbatch[cbatch_n++];
+                        it->raw_cn = 0;
+                        it->pre_ellipse = true;
+                        it->ell_cx = gs->ctm.a * ev[0] + gs->ctm.e;
+                        it->ell_cy = gs->ctm.d * ev[1] + gs->ctm.f;
+                        it->ell_rx = fabs(gs->ctm.a) * ev[2];
+                        it->ell_ry = fabs(gs->ctm.d) * ev[3];
+                        it->ctm = gs->ctm;
+                        it->even_odd = (op == BP_OP2('W', '*'));
+                        it->have_color = bp_clip_aa_get_color(ctx->aa, it->prev_color_f);
+                        memcpy(it->prev_color, color, 4);
+                        if (cbatch_n >= BP_CLIP_BATCH_CAP) BP_FLUSH_CBATCH();
+                        continue;
+                    }
+                }
+            }
             /* Q restoring a different clip mask changes which pixels a pending
              * clip run retires; only a neutral Q may stay inside the run. */
             if (op == BP_OP1('Q') && (ctx->gs_top <= 0 ||
@@ -9479,7 +9611,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                             it->have_color = bp_clip_aa_get_color(ctx->aa, it->prev_color_f);
                             memcpy(it->prev_color, color, 4);
                             ctx->pending_clip = 0;
-                            if (cbatch_n >= BP_CLIP_BATCH_CAP) BP_FLUSH_CBATCH();
+                            if (cbatch_n >= 512) BP_FLUSH_CBATCH();
                             continue;
                         }
                     }
@@ -9682,6 +9814,76 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 for (int k = 1; k < nv; k++) bp_path_line(&ctx->path, v[k * 2], v[k * 2 + 1]);
                 if (cmd->n_args & 0x80u) bp_path_close(&ctx->path);
             }
+            continue;
+        }
+        if (kind == BP_PBIN_ELLIPSE_CLIP) {
+            const double *v = nums + cmd->arg_off;
+            double ecx = v[0], ecy = v[1], erx = v[2], ery = v[3];
+            bool eo = (cmd->op_code == BP_OP2('W', '*'));
+            if (raw_cn == 0 && ctx->path.pt_len == 0 && rows && ctx->aa &&
+                ctx->num_threads > 1 && sh_i >= 64 &&
+                fabs(gs->ctm.b) < 1e-9 && fabs(gs->ctm.c) < 1e-9) {
+                if (!cbatch) cbatch = (bp_clip_batch_item *)calloc(BP_CLIP_BATCH_CAP, sizeof(*cbatch));
+                if (cbatch) {
+                    bp_clip_batch_item *it = &cbatch[cbatch_n++];
+                    it->raw_cn = 0;
+                    it->pre_ellipse = true;
+                    it->ell_cx = gs->ctm.a * ecx + gs->ctm.e;
+                    it->ell_cy = gs->ctm.d * ecy + gs->ctm.f;
+                    it->ell_rx = fabs(gs->ctm.a) * erx;
+                    it->ell_ry = fabs(gs->ctm.d) * ery;
+                    it->ctm = gs->ctm;
+                    it->even_odd = eo;
+                    it->have_color = bp_clip_aa_get_color(ctx->aa, it->prev_color_f);
+                    memcpy(it->prev_color, color, 4);
+                    if (cbatch_n >= BP_CLIP_BATCH_CAP) BP_FLUSH_CBATCH();
+                    continue;
+                }
+            }
+            /* Fallback: reconstruct 4-cubic ellipse path */
+            BP_MAT_RAW_C();
+            BP_FLUSH_CBATCH();
+            bp_path_reset(&ctx->path);
+            const double k = 0.5522847498307933984;
+            double kx = erx * k, ky = ery * k;
+            double sc = bp_mat_scale(gs->ctm);
+            double flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
+            bp_path_move(&ctx->path, ecx + erx, ecy);
+            bp_path_cubic(&ctx->path, ecx + erx, ecy + ky, ecx + kx, ecy + ery, ecx, ecy + ery, flat);
+            bp_path_cubic(&ctx->path, ecx - kx, ecy + ery, ecx - erx, ecy + ky, ecx - erx, ecy, flat);
+            bp_path_cubic(&ctx->path, ecx - erx, ecy - ky, ecx - kx, ecy - ery, ecx, ecy - ery, flat);
+            bp_path_cubic(&ctx->path, ecx + kx, ecy - ery, ecx + erx, ecy - ky, ecx + erx, ecy, flat);
+            bp_path_close(&ctx->path);
+            ctx->pending_clip = eo ? 2 : 1;
+            if (!gs->clip_mask) {
+                gs->clip_mask = (uint8_t *)malloc((size_t)sw_i * (size_t)sh_i);
+                if (gs->clip_mask) memset(gs->clip_mask, 255, (size_t)sw_i * (size_t)sh_i);
+            }
+            if (gs->clip_mask) {
+                if (rows && ctx->aa) {
+                    bool aa_ok = true;
+                    if (!bp_clip_aa_shrink_rows(&ctx->path, gs->ctm, eo, ctx->surf, ctx->aa,
+                                                gs->clip_mask, rows, color[3] ? color : NULL,
+                                                &rows_ay0, &rows_ay1, &aa_ok) || !aa_ok) {
+                        bp_clip_aa_destroy(ctx->aa);
+                        ctx->aa = NULL;
+                    }
+                } else if (rows) {
+                    if (bp_clip_shrink(&ctx->path, gs->ctm, eo, gs->clip_mask, ctx->surf, rows,
+                                       color[3] ? color : NULL, &rows_ay0, &rows_ay1)) {
+                        ctx->pending_clip = 0;
+                        bp_path_reset(&ctx->path);
+                        continue;
+                    }
+                    bp_finish_clip_run(ctx->surf, gs, rows, color);
+                    rows = NULL;
+                    bp_rast_clip_path_mt(&ctx->path, gs->ctm, eo, gs->clip_mask, sw_i, sh_i, ctx->num_threads);
+                } else {
+                    bp_rast_clip_path_mt(&ctx->path, gs->ctm, eo, gs->clip_mask, sw_i, sh_i, ctx->num_threads);
+                }
+            }
+            ctx->pending_clip = 0;
+            bp_path_reset(&ctx->path);
             continue;
         }
         if (kind == BP_PBIN_POLY_FILL) {

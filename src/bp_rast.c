@@ -6633,16 +6633,19 @@ static bool bp_try_detect_ellipse(const bp_clip_batch_item *it,
     if (rx < 1.0 || ry < 1.0) return false;
     double inv_rx = 1.0 / rx, inv_ry = 1.0 / ry;
     /* Verify all endpoints and cubic midpoints lie on the axis-aligned ellipse
-     * and sweep monotonically in angle (no figure-8 / self-intersection). */
+     * and sweep monotonically around the center using 2D cross-product sign
+     * (zero trig calls). */
     double prev_x = sx, prev_y = sy;
-    double prev_ang = atan2((sy - cy) * inv_ry, (sx - cx) * inv_rx);
-    double total_ang = 0.0;
-    const double pi2 = 6.28318530717958647692;
-    const double pi  = 3.14159265358979323846;
+    int sign_dir = 0;
     for (int i = 0; i < cn; i++) {
         double nx = (ex[i] - cx) * inv_rx;
         double ny = (ey[i] - cy) * inv_ry;
         if (fabs(nx * nx + ny * ny - 1.0) > 5e-4) return false;
+        double cross = (prev_x - cx) * (ey[i] - cy) - (prev_y - cy) * (ex[i] - cx);
+        if (fabs(cross) < 1e-6 * rx * ry) return false;
+        int sd = (cross > 0.0) ? 1 : -1;
+        if (sign_dir == 0) sign_dir = sd;
+        else if (sd != sign_dir) return false;
         double c1x = m.a * it->raw_c[i][0] + m.c * it->raw_c[i][1] + m.e;
         double c1y = m.b * it->raw_c[i][0] + m.d * it->raw_c[i][1] + m.f;
         double c2x = m.a * it->raw_c[i][2] + m.c * it->raw_c[i][3] + m.e;
@@ -6652,17 +6655,9 @@ static bool bp_try_detect_ellipse(const bp_clip_batch_item *it,
         double mnx = (mx - cx) * inv_rx;
         double mny = (my - cy) * inv_ry;
         if (fabs(mnx * mnx + mny * mny - 1.0) > 2e-3) return false;
-        double ang = atan2(ny, nx);
-        double da = ang - prev_ang;
-        if (da > pi) da -= pi2;
-        else if (da < -pi) da += pi2;
-        if (i > 0 && ((da > 0.0) != (total_ang > 0.0))) return false;
-        total_ang += da;
-        prev_ang = ang;
         prev_x = ex[i];
         prev_y = ey[i];
     }
-    if (fabs(fabs(total_ang) - pi2) > 5e-2) return false;
     *out_cx = cx; *out_cy = cy; *out_rx = rx; *out_ry = ry;
     return true;
 }
@@ -6732,6 +6727,20 @@ static void *bp_clip_build_worker(void *arg) {
             bp_clip_built *b = &j->built[k];
             b->heap = false;
             b->is_ellipse = false;
+            if (it->pre_ellipse) {
+                int y0 = (int)floor(it->ell_cy - it->ell_ry);
+                int y1 = (int)ceil(it->ell_cy + it->ell_ry);
+                if (y0 < 0) y0 = 0;
+                if (y1 > j->h) y1 = j->h;
+                b->edges = NULL; b->ne = 0; b->left = NULL;
+                b->y0 = y0; b->y1 = y1;
+                b->is_ellipse = true;
+                b->ell_cx = it->ell_cx; b->ell_cy = it->ell_cy;
+                b->ell_rx = it->ell_rx; b->ell_ry = it->ell_ry;
+                b->simple = true;
+                it->pre_ellipse = false;
+                continue;
+            }
             if (it->raw_cn > 0) {
                 double ecx, ecy, erx, ery;
                 if (bp_try_detect_ellipse(it, &ecx, &ecy, &erx, &ery)) {
@@ -7197,15 +7206,42 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
         return bp_clip_aa_shrink_batch(items, count, surf, aa, mask, rows, act_y0, act_y1, 1, aa_ok);
     }
 
-    bp_edge *slab = (bp_edge *)malloc((size_t)count * BP_CLIP_SLAB_EDGES * sizeof(bp_edge));
-    /* Phase 1: build clipped edges and verify single-span eligibility in parallel. */
-    int bnt = nt < count ? nt : count;
-    int next_k = 0;
-    bp_clip_build_job bjobs[BP_POOL_MAX_WORKERS + 1];
-    for (int t = 0; t < bnt; t++) {
-        bjobs[t] = (bp_clip_build_job){ items, built, slab, count, surf->w, surf->h, &next_k };
+    bool all_pre_ell = true;
+    bool all_raw_ell_cand = true;
+    for (int i = 0; i < count; i++) {
+        if (!items[i].pre_ellipse) all_pre_ell = false;
+        if (!items[i].pre_ellipse && items[i].raw_cn != 4 && items[i].raw_cn != 8) all_raw_ell_cand = false;
     }
-    bp_pool_run_range(bnt, bp_clip_build_worker, bjobs, sizeof(bjobs[0]));
+    bp_edge *slab = NULL;
+    if (all_pre_ell) {
+        /* All clips already detected as ellipses in parallel tokenizer: skip Phase 1 pool & 3MB slab! */
+        for (int i = 0; i < count; i++) {
+            bp_clip_batch_item *it = &items[i];
+            bp_clip_built *b = &built[i];
+            int y0 = (int)floor(it->ell_cy - it->ell_ry);
+            int y1 = (int)ceil(it->ell_cy + it->ell_ry);
+            if (y0 < 0) y0 = 0;
+            if (y1 > surf->h) y1 = surf->h;
+            b->y0 = y0; b->y1 = y1;
+            b->is_ellipse = true;
+            b->ell_cx = it->ell_cx; b->ell_cy = it->ell_cy;
+            b->ell_rx = it->ell_rx; b->ell_ry = it->ell_ry;
+            b->simple = true;
+            it->pre_ellipse = false;
+        }
+    } else {
+        if (!all_raw_ell_cand) {
+            slab = (bp_edge *)malloc((size_t)count * BP_CLIP_SLAB_EDGES * sizeof(bp_edge));
+        }
+        /* Phase 1: build clipped edges and verify single-span eligibility in parallel. */
+        int bnt = nt < count ? nt : count;
+        int next_k = 0;
+        bp_clip_build_job bjobs[BP_POOL_MAX_WORKERS + 1];
+        for (int t = 0; t < bnt; t++) {
+            bjobs[t] = (bp_clip_build_job){ items, built, slab, count, surf->w, surf->h, &next_k };
+        }
+        bp_pool_run_range(bnt, bp_clip_build_worker, bjobs, sizeof(bjobs[0]));
+    }
 
     /* Phase 2: run contiguous runs of simple y-monotone clips in parallel across row bands;
      * any non-simple clip runs sequentially through bp_clip_aa_shrink_rows. */

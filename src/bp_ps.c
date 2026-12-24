@@ -7121,80 +7121,59 @@ static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val 
 }
 
 #ifdef __APPLE__
-extern bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
-                             const int *bias, const int *coef, const uint8_t *sxor,
-                             int steps, int p2, int d1, int d2,
-                             void (*cpu_cb)(void *), void *cpu_ctx);
+typedef struct bp_metal_int_ctx bp_metal_int_ctx;
+typedef struct bp_metal_int_job bp_metal_int_job;
+extern bp_metal_int_ctx *bp_metal_int_create(const int *bias, const int *coef, const uint8_t *sxor,
+                                             int steps, int p2, int d1, int d2);
+extern bp_metal_int_job *bp_metal_int_submit(bp_metal_int_ctx *mctx, uint32_t *ab_pairs, int npx);
+extern bool bp_metal_int_wait(bp_metal_int_job *job);
+extern void bp_metal_int_destroy(bp_metal_int_ctx *mctx);
 
 typedef struct {
     const sh_type1_ctx *ctx;
-    const uint32_t *ab;
-    int y0, y1;
-} sh1_metal_tail_job;
+    pthread_mutex_t mu;
+    int top_y;
+    int bot_y;
+    bool gpu_failed;
+} sh1_metal_sched;
 
-typedef struct {
-    const sh_type1_ctx *ctx;
-    int y0, y1;
-    int nt;
-} sh1_metal_cpu_overlap;
-
-typedef struct {
-    const sh_type1_ctx *ctx;
-    int y0, y1;
-    int *next_y;
-} sh1_cpu_row_job;
-
-static void *sh1_cpu_row_worker(void *arg) {
-    sh1_cpu_row_job *j = (sh1_cpu_row_job *)arg;
-    const sh_type1_ctx *ctx = j->ctx;
+static void *sh1_dyn_cpu_worker(void *arg) {
+    sh1_metal_sched *sc = (sh1_metal_sched *)arg;
+    const sh_type1_ctx *ctx = sc->ctx;
     int w = ctx->surf->w;
     for (;;) {
-        int py = __atomic_fetch_add(j->next_y, 2, __ATOMIC_RELAXED);
-        if (py >= j->y1) break;
-        int py1 = py + 2;
-        if (py1 > j->y1) py1 = j->y1;
-        for (int r = py; r < py1; r++) render_sh1_row_span(ctx, r, 0, w);
+        int y0, y1;
+        pthread_mutex_lock(&sc->mu);
+        if (sc->top_y >= sc->bot_y) {
+            pthread_mutex_unlock(&sc->mu);
+            break;
+        }
+        y0 = sc->top_y;
+        y1 = y0 + 2;
+        if (y1 > sc->bot_y) y1 = sc->bot_y;
+        sc->top_y = y1;
+        pthread_mutex_unlock(&sc->mu);
+        for (int r = y0; r < y1; r++) render_sh1_row_span(ctx, r, 0, w);
     }
     return NULL;
 }
 
-static void sh1_metal_cpu_overlap_cb(void *arg) {
-    sh1_metal_cpu_overlap *ov = (sh1_metal_cpu_overlap *)arg;
-    if (ov->y0 >= ov->y1) return;
-    int nt = ov->nt;
-    if (nt > 64) nt = 64;
-    if (nt > ov->y1 - ov->y0) nt = ov->y1 - ov->y0;
-    int next_y = ov->y0;
-    sh1_cpu_row_job jobs[64];
-    pthread_t th[64];
-    for (int t = 0; t < nt; t++) {
-        jobs[t] = (sh1_cpu_row_job){ ov->ctx, ov->y0, ov->y1, &next_y };
-    }
-    if (nt <= 1) {
-        sh1_cpu_row_worker(&jobs[0]);
-    } else {
-        for (int t = 0; t < nt - 1; t++) pthread_create(&th[t], NULL, sh1_cpu_row_worker, &jobs[t]);
-        sh1_cpu_row_worker(&jobs[nt - 1]);
-        for (int t = 0; t < nt - 1; t++) pthread_join(th[t], NULL);
-    }
-}
-
-static void *sh1_metal_tail_worker(void *arg) {
-    sh1_metal_tail_job *j = (sh1_metal_tail_job *)arg;
-    const sh_type1_ctx *ctx = j->ctx;
+static void sh1_metal_shade_rows(const sh_type1_ctx *ctx, const uint32_t *ab, int y0, int y1) {
     const bp_ps_func *fn = ctx->funcs[0];
     const bp_ps_prog *p = fn->u.t4.prog;
     int w = ctx->surf->w;
     int nc = (int)ctx->cs_kind;
     bool opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
-    for (int py = j->y0; py < j->y1; py++) {
-        size_t base = (size_t)py * (size_t)w;
+    for (int py = y0; py < y1; py++) {
+        size_t sbase = (size_t)py * (size_t)w;
+        size_t bbase = (size_t)(py - y0) * (size_t)w;
         for (int px = 0; px < w; px++) {
-            size_t idx = base + (size_t)px;
+            size_t sidx = sbase + (size_t)px;
+            size_t bidx = bbase + (size_t)px;
             double stack[BP_PS_STACK_MAX], comp[4] = {0};
             uint8_t types[BP_PS_STACK_MAX];
-            stack[0] = (double)j->ab[idx * 2u + 0u];
-            stack[1] = (double)j->ab[idx * 2u + 1u];
+            stack[0] = (double)ab[bidx * 2u + 0u];
+            stack[1] = (double)ab[bidx * 2u + 1u];
             types[0] = types[1] = 0;
             ps_prog_exec_from(p, p->resume, stack, types, 2, comp, nc);
             if (fn->range) {
@@ -7205,9 +7184,101 @@ static void *sh1_metal_tail_worker(void *arg) {
             }
             float r, g, bl;
             sh_comp_to_rgb(ctx->cs_kind, comp, nc, &r, &g, &bl);
-            sh_write_pixel(ctx->surf, (int)idx, r, g, bl, 255, opaque, ctx->alpha, ctx->bm);
+            sh_write_pixel(ctx->surf, (int)sidx, r, g, bl, 255, opaque, ctx->alpha, ctx->bm);
         }
     }
+}
+
+static void *sh1_dyn_gpu_feeder(void *arg) {
+    sh1_metal_sched *sc = (sh1_metal_sched *)arg;
+    const sh_type1_ctx *ctx = sc->ctx;
+    const bp_ps_func *fn = ctx->funcs[0];
+    const bp_ps_prog *p = fn->u.t4.prog;
+    int w = ctx->surf->w;
+    bp_metal_int_ctx *mctx = bp_metal_int_create(p->bias, p->coef, p->step_xor,
+                                                 p->steps, p->phase2_start, p->divisor, p->divisor2);
+    if (!mctx) {
+        sc->gpu_failed = true;
+        return NULL;
+    }
+    int batch_rows = 262144 / (w > 0 ? w : 1);
+    if (batch_rows < 64) batch_rows = 64;
+    if (batch_rows > 256) batch_rows = 256;
+    uint32_t *ab[2];
+    ab[0] = (uint32_t *)malloc((size_t)batch_rows * (size_t)w * 2u * sizeof(uint32_t));
+    ab[1] = (uint32_t *)malloc((size_t)batch_rows * (size_t)w * 2u * sizeof(uint32_t));
+    if (!ab[0] || !ab[1]) {
+        free(ab[0]); free(ab[1]);
+        bp_metal_int_destroy(mctx);
+        sc->gpu_failed = true;
+        return NULL;
+    }
+    bp_metal_int_job *inflight = NULL;
+    int inf_slot = 0, inf_y0 = 0, inf_y1 = 0;
+    int cur_slot = 0;
+    for (;;) {
+        int y0, y1;
+        pthread_mutex_lock(&sc->mu);
+        int rem = sc->bot_y - sc->top_y;
+        if (rem < 16) {
+            pthread_mutex_unlock(&sc->mu);
+            break;
+        }
+        int take = rem;
+        if (take > batch_rows) take = batch_rows;
+        if (rem > 32 && take > rem - 8) take = rem - 8;
+        y1 = sc->bot_y;
+        y0 = y1 - take;
+        sc->bot_y = y0;
+        pthread_mutex_unlock(&sc->mu);
+
+        bool ok = true;
+        for (int py = y0; py < y1 && ok; py++) {
+            double u0, v0;
+            bp_mat_apply(ctx->inv, 0.5, (double)py + 0.5, &u0, &v0);
+            size_t base = (size_t)(py - y0) * (size_t)w;
+            for (int px = 0; px < w; px++) {
+                double r = u0 + (double)px * ctx->inv.a;
+                double s = v0 + (double)px * ctx->inv.b;
+                if (!(r >= ctx->dom[0] && r <= ctx->dom[1] && s >= ctx->dom[2] && s <= ctx->dom[3] &&
+                      r >= fn->domain[0] && r <= fn->domain[1] && s >= fn->domain[2] && s <= fn->domain[3] &&
+                      r >= 0.0 && r < 32768.0 && s >= 0.0 && s < 32768.0)) {
+                    ok = false;
+                    break;
+                }
+                ab[cur_slot][(base + (size_t)px) * 2u + 0u] = (uint32_t)(int)r;
+                ab[cur_slot][(base + (size_t)px) * 2u + 1u] = (uint32_t)(int)s;
+            }
+        }
+        bp_metal_int_job *next_job = ok ? bp_metal_int_submit(mctx, ab[cur_slot], (y1 - y0) * w) : NULL;
+        /* While GPU executes next_job, wait and shade the previous inflight job! */
+        if (inflight) {
+            if (bp_metal_int_wait(inflight)) {
+                sh1_metal_shade_rows(ctx, ab[inf_slot], inf_y0, inf_y1);
+            } else {
+                for (int r = inf_y0; r < inf_y1; r++) render_sh1_row_span(ctx, r, 0, w);
+            }
+            inflight = NULL;
+        }
+        if (next_job) {
+            inflight = next_job;
+            inf_slot = cur_slot;
+            inf_y0 = y0;
+            inf_y1 = y1;
+            cur_slot ^= 1;
+        } else {
+            for (int r = y0; r < y1; r++) render_sh1_row_span(ctx, r, 0, w);
+        }
+    }
+    if (inflight) {
+        if (bp_metal_int_wait(inflight)) {
+            sh1_metal_shade_rows(ctx, ab[inf_slot], inf_y0, inf_y1);
+        } else {
+            for (int r = inf_y0; r < inf_y1; r++) render_sh1_row_span(ctx, r, 0, w);
+        }
+    }
+    free(ab[0]); free(ab[1]);
+    bp_metal_int_destroy(mctx);
     return NULL;
 }
 
@@ -7223,59 +7294,25 @@ static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
     if (npx64 < 65536 || npx64 > 16777216 || p->steps < 1000) return false;
     if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;
     if (p->steps_bmin < 0) return false;
-    /* Overlap CPU NEON on the bottom ~14% of rows while Metal GPU runs the top ~86%. */
-    int gpu_h = h;
-    if (nt > 1 && h >= 64) {
-        gpu_h = (h * 86) / 100;
-        if (gpu_h < 32) gpu_h = h;
+
+    sh1_metal_sched sc;
+    sc.ctx = ctx;
+    pthread_mutex_init(&sc.mu, NULL);
+    sc.top_y = 0;
+    sc.bot_y = h;
+    sc.gpu_failed = false;
+
+    int cpu_nt = (nt > 1) ? (nt - 1) : 0;
+    if (cpu_nt > 63) cpu_nt = 63;
+    pthread_t cth[64];
+    int spawned = 0;
+    for (int t = 0; t < cpu_nt; t++) {
+        if (pthread_create(&cth[t], NULL, sh1_dyn_cpu_worker, &sc) == 0) spawned++;
     }
-    int gpu_npx = gpu_h * w;
-    uint32_t *ab = (uint32_t *)malloc((size_t)gpu_npx * 2u * sizeof(uint32_t));
-    if (!ab) return false;
-    for (int py = 0; py < gpu_h; py++) {
-        double u0, v0;
-        bp_mat_apply(ctx->inv, 0.5, (double)py + 0.5, &u0, &v0);
-        size_t base = (size_t)py * (size_t)w;
-        for (int px = 0; px < w; px++) {
-            double r = u0 + (double)px * ctx->inv.a;
-            double s = v0 + (double)px * ctx->inv.b;
-            if (!(r >= ctx->dom[0] && r <= ctx->dom[1] && s >= ctx->dom[2] && s <= ctx->dom[3] &&
-                  r >= fn->domain[0] && r <= fn->domain[1] && s >= fn->domain[2] && s <= fn->domain[3] &&
-                  r >= 0.0 && r < 32768.0 && s >= 0.0 && s < 32768.0)) {
-                free(ab);
-                return false;
-            }
-            ab[(base + (size_t)px) * 2u + 0u] = (uint32_t)(int)r;
-            ab[(base + (size_t)px) * 2u + 1u] = (uint32_t)(int)s;
-        }
-    }
-    sh1_metal_cpu_overlap ov = { ctx, gpu_h, h, nt };
-    if (!bp_metal_int_run(ab, gpu_npx, p->bias, p->coef, p->step_xor,
-                          p->steps, p->phase2_start, p->divisor, p->divisor2,
-                          (gpu_h < h) ? sh1_metal_cpu_overlap_cb : NULL, &ov)) {
-        free(ab);
-        return false;
-    }
-    if (nt <= 1 || gpu_h < 32) {
-        sh1_metal_tail_job j = { ctx, ab, 0, gpu_h };
-        sh1_metal_tail_worker(&j);
-    } else {
-        int tnt = nt;
-        if (tnt > 64) tnt = 64;
-        if (tnt > gpu_h) tnt = gpu_h;
-        pthread_t th[64];
-        sh1_metal_tail_job jobs[64];
-        int rows_per = gpu_h / tnt, rem = gpu_h % tnt, cy = 0;
-        for (int t = 0; t < tnt; t++) {
-            int span = rows_per + (t < rem ? 1 : 0);
-            jobs[t] = (sh1_metal_tail_job){ ctx, ab, cy, cy + span };
-            cy += span;
-        }
-        for (int t = 0; t < tnt - 1; t++) pthread_create(&th[t], NULL, sh1_metal_tail_worker, &jobs[t]);
-        sh1_metal_tail_worker(&jobs[tnt - 1]);
-        for (int t = 0; t < tnt - 1; t++) pthread_join(th[t], NULL);
-    }
-    free(ab);
+    sh1_dyn_gpu_feeder(&sc);
+    sh1_dyn_cpu_worker(&sc);
+    for (int t = 0; t < spawned; t++) pthread_join(cth[t], NULL);
+    pthread_mutex_destroy(&sc.mu);
     return true;
 }
 #endif
