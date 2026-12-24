@@ -731,6 +731,7 @@ typedef struct sym_dag {
     int *ht;        /* Open-addressing hash table: stores node_idx + 1 (0 = empty) */
     int ht_cap;     /* Power of 2 */
     int slot_ids[16];
+    bool allow_neg_add_dist; /* safe when program has no exp/atan signed-zero observer */
 } sym_dag;
 
 static inline uint64_t hash_mix64(uint64_t x) {
@@ -907,6 +908,11 @@ static int dag_make_unary(sym_dag *d, dag_op op, int a) {
 
     if (op == DAG_NEG) {
         if (na->op == DAG_NEG) return na->a;
+        if (d->allow_neg_add_dist && na->op == DAG_ADD) {
+            return dag_make_binary(d, DAG_ADD,
+                dag_make_unary(d, DAG_NEG, na->a),
+                dag_make_unary(d, DAG_NEG, na->b));
+        }
         if (na->op == DAG_MUL && d->nodes[na->a].op == DAG_CONST) {
             return dag_make_binary(d, DAG_MUL, dag_const(d, -d->nodes[na->a].cval, false), na->b);
         }
@@ -2267,8 +2273,23 @@ reject:
     return false;
 }
 
+static bool ast_has_signed_zero_observer(const ps_ast_node *items, int len) {
+    for (int i = 0; i < len; i++) {
+        if (items[i].kind == PS_AST_OP &&
+            (items[i].u.op == PS_OP_EXP || items[i].u.op == PS_OP_ATAN)) {
+            return true;
+        }
+        if (items[i].kind == PS_AST_PROC &&
+            ast_has_signed_zero_observer(items[i].u.proc.items, items[i].u.proc.len)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, int raw_len, int depth) {
     if (depth > 64) return false;
+    bool allow_neg_dist = !ast_has_signed_zero_observer(raw_items, raw_len);
     const ps_ast_node *items = NULL;
     ps_ast_node *owned_items = NULL;
     int len = 0;
@@ -2327,6 +2348,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
         /* Summarize either if_1 (normal 2-block lookahead) or if_0 directly (when parse-folded rep0_extra > 0) */
         sym_dag dag;
         dag_init(&dag);
+        dag.allow_neg_add_dist = allow_neg_dist;
         if_summary sum1;
         int split_c = -1;
         uint64_t rep_count = 0;
@@ -2840,50 +2862,94 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
         }
     }
 }
-/* Match register dependencies, never coefficients or iteration counts.
- * Returns 0 = no match, 1 = quadratic (y^2-x^2), 2 = abs-quadratic (|y^2-x^2|). */
+/* Match register dependencies symbolically, never coefficients or iteration counts.
+ * Returns 0 = no match, or ((y_mode << 4) | (x_mode + 1)):
+ *   x_mode: 0 = m2*(y*x), 1 = |m2*(y*x)|, 2 = m2*(|x|*y), 3 = m2*(x*|y|), 4 = m2*(|x|*|y|)
+ *   y_mode: 0 = (y^2 - x^2), 1 = |y^2 - x^2|. */
 static int pair_quadratic(const repeat_if_info *a) {
     const repeat_if_info *b = a + 1;
     if (a->R != 5 || a->n_consts != 2 ||
-        a->n_cond_insns != 4 || a->cond_reg != 10 || a->out_regs[0] != 13 ||
+        a->n_cond_insns != 4 || a->cond_reg != 10 || a->n_insns < 9 || a->n_insns > 14 ||
+        a->total_regs > 24 ||
         b->n_consts != 3 || b->n_insns != 6 || b->n_cond_insns != 6 ||
         b->cond_reg != 10 || b->out_regs[0] != 0 || b->out_regs[1] != 4) return 0;
-    int kind = 0;
-    if (a->n_insns == 9 && a->out_regs[1] == 15) kind = 1;
-    else if (a->n_insns == 10 && a->out_regs[1] == 16) kind = 2;
-    else return 0;
-    static const ir_insn map1[] = {
-        {IR_MUL,7,0,0,0}, {IR_MUL,8,1,1,0}, {IR_ADD,9,7,8,0}, {IR_LT,10,9,5,0},
-        {IR_MUL,11,1,0,0}, {IR_MUL,12,6,11,0}, {IR_ADD,13,3,12,0},
-        {IR_SUB,14,8,7,0}, {IR_ADD,15,4,14,0}
-    };
-    static const ir_insn map2[] = {
-        {IR_MUL,7,0,0,0}, {IR_MUL,8,1,1,0}, {IR_ADD,9,7,8,0}, {IR_LT,10,9,5,0},
-        {IR_MUL,11,1,0,0}, {IR_MUL,12,6,11,0}, {IR_ADD,13,3,12,0},
-        {IR_SUB,14,8,7,0}, {IR_ABS,15,14,0,0}, {IR_ADD,16,4,15,0}
+    static const ir_insn cond4[] = {
+        {IR_MUL,7,0,0,0}, {IR_MUL,8,1,1,0}, {IR_ADD,9,7,8,0}, {IR_LT,10,9,5,0}
     };
     static const ir_insn reset[] = {
         {IR_MUL,5,0,3,0}, {IR_SIN,6,5,0,0}, {IR_MUL,7,1,3,0},
         {IR_SIN,8,7,0,0}, {IR_MUL,9,6,8,0}, {IR_LT,10,2,9,0}
     };
-    const ir_insn *pm = (kind == 1) ? map1 : map2;
-    for (int i = 0; i < a->n_insns; i++) {
-        const ir_insn *p = &pm[i], *q = &a->insns[i];
+    for (int i = 0; i < 4; i++) {
+        const ir_insn *p = &cond4[i], *q = &a->insns[i];
         if (p->op != q->op || p->dst != q->dst) return 0;
-        if (i == 5) {
-            if (!((q->a == 6 && q->b == 11) || (q->a == 11 && q->b == 6))) return 0;
-        } else if (kind == 2 && i == 7) {
-            if (!((q->a == 8 && q->b == 7) || (q->a == 7 && q->b == 8))) return 0;
-        } else if (p->a != q->a || (p->op != IR_ABS && p->b != q->b)) {
-            return 0;
-        }
+        if (i == 2) {
+            if (!((q->a == 7 && q->b == 8) || (q->a == 8 && q->b == 7))) return 0;
+        } else if (p->a != q->a || p->b != q->b) return 0;
     }
     for (int i = 0; i < b->n_insns; i++) {
         const ir_insn *p = &reset[i], *q = &b->insns[i];
         if (p->op != q->op || p->dst != q->dst || p->a != q->a ||
             (p->op != IR_SIN && p->b != q->b)) return 0;
     }
-    return kind;
+    enum {
+        T_NONE = 0, T_X, T_Y, T_CX, T_CY, T_M2, T_XX, T_YY,
+        T_AX, T_AY, T_XY, T_AXY, T_XAY, T_AXAY,
+        T_TERM0, T_TERM1, T_TERM2, T_TERM3, T_TERM4,
+        T_XOUT0, T_XOUT1, T_XOUT2, T_XOUT3, T_XOUT4,
+        T_DIFF, T_ADIFF, T_YOUT0, T_YOUT1
+    };
+    int tag[24] = {0};
+    tag[0] = T_X; tag[1] = T_Y; tag[3] = T_CX; tag[4] = T_CY; tag[6] = T_M2;
+    tag[7] = T_XX; tag[8] = T_YY;
+    for (int i = 4; i < a->n_insns; i++) {
+        const ir_insn *q = &a->insns[i];
+        if (q->dst < 0 || q->dst >= 24) return 0;
+        int ta = (q->a >= 0 && q->a < 24) ? tag[q->a] : T_NONE;
+        int tb = (q->b >= 0 && q->b < 24) ? tag[q->b] : T_NONE;
+        int out = T_NONE;
+        if (q->op == IR_ABS) {
+            if (ta == T_X) out = T_AX;
+            else if (ta == T_Y) out = T_AY;
+            else if (ta == T_TERM0) out = T_TERM1;
+            else if (ta == T_XY) out = T_AXAY;
+            else if (ta == T_DIFF) out = T_ADIFF;
+        } else if (q->op == IR_MUL) {
+            if ((ta == T_X && tb == T_Y) || (ta == T_Y && tb == T_X)) out = T_XY;
+            else if ((ta == T_AX && tb == T_Y) || (ta == T_Y && tb == T_AX)) out = T_AXY;
+            else if ((ta == T_X && tb == T_AY) || (ta == T_AY && tb == T_X)) out = T_XAY;
+            else if ((ta == T_AX && tb == T_AY) || (ta == T_AY && tb == T_AX)) out = T_AXAY;
+            else if ((ta == T_M2 && tb == T_XY) || (ta == T_XY && tb == T_M2)) out = T_TERM0;
+            else if ((ta == T_M2 && tb == T_AXY) || (ta == T_AXY && tb == T_M2)) out = T_TERM2;
+            else if ((ta == T_M2 && tb == T_XAY) || (ta == T_XAY && tb == T_M2)) out = T_TERM3;
+            else if ((ta == T_M2 && tb == T_AXAY) || (ta == T_AXAY && tb == T_M2)) out = T_TERM4;
+        } else if (q->op == IR_SUB) {
+            if (ta == T_YY && tb == T_XX) out = T_DIFF;
+            else if (ta == T_XX && tb == T_YY) out = T_DIFF; /* only valid if followed by ABS; checked below */
+        } else if (q->op == IR_ADD) {
+            if (ta == T_CX && tb >= T_TERM0 && tb <= T_TERM4) out = T_XOUT0 + (tb - T_TERM0);
+            else if (tb == T_CX && ta >= T_TERM0 && ta <= T_TERM4) out = T_XOUT0 + (ta - T_TERM0);
+            else if ((ta == T_CY && tb == T_DIFF) || (tb == T_CY && ta == T_DIFF)) out = T_YOUT0;
+            else if ((ta == T_CY && tb == T_ADIFF) || (tb == T_CY && ta == T_ADIFF)) out = T_YOUT1;
+        }
+        if (out == T_NONE) return 0;
+        /* Reject xx - yy unless wrapped in ABS */
+        if (q->op == IR_SUB && ta == T_XX && tb == T_YY) {
+            bool used_by_abs = false;
+            for (int k = i + 1; k < a->n_insns; k++) {
+                if (a->insns[k].op == IR_ABS && a->insns[k].a == q->dst) used_by_abs = true;
+            }
+            if (!used_by_abs) return 0;
+        }
+        tag[q->dst] = out;
+    }
+    int tx = (a->out_regs[0] >= 0 && a->out_regs[0] < 24) ? tag[a->out_regs[0]] : T_NONE;
+    int ty = (a->out_regs[1] >= 0 && a->out_regs[1] < 24) ? tag[a->out_regs[1]] : T_NONE;
+    if (tx < T_XOUT0 || tx > T_XOUT4) return 0;
+    if (ty != T_YOUT0 && ty != T_YOUT1) return 0;
+    int x_mode = tx - T_XOUT0;
+    int y_mode = (ty == T_YOUT1) ? 1 : 0;
+    return (y_mode << 4) | (x_mode + 1);
 }
 
 /* Bound the product near equal-sign extrema. For angular distances a,b
@@ -2949,7 +3015,9 @@ static inline uint64_t bp_dbits(double v) {
  * power-of-two Brent snapshots with an O(1) state-hash history so that a
  * cycle is recognised the first time a state repeats, skipping whole cycles
  * immediately instead of after the snapshot window doubles. */
-static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp, bool use_abs) {
+static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp, int qkind) {
+    const int x_mode = (qkind & 0xF) - 1;
+    const bool use_abs = (qkind >> 4) != 0;
     double *st = stack + sp;
     double x = st[-1], y = st[-2], cnt = st[-3];
     const double cx = st[-4], cy = st[-5];
@@ -2975,8 +3043,18 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
         double sum = yy + xx;
         int moved = sum < rad;
         if (moved) {
-            double xy = bp_exact_mul(y, x);
-            double term = bp_exact_mul(m2, xy);
+            double term;
+            if (x_mode == 0) {
+                term = bp_exact_mul(m2, bp_exact_mul(y, x));
+            } else if (x_mode == 1) {
+                term = fabs(bp_exact_mul(m2, bp_exact_mul(y, x)));
+            } else if (x_mode == 2) {
+                term = bp_exact_mul(m2, bp_exact_mul(y, fabs(x)));
+            } else if (x_mode == 3) {
+                term = bp_exact_mul(m2, bp_exact_mul(fabs(y), x));
+            } else {
+                term = bp_exact_mul(m2, bp_exact_mul(fabs(y), fabs(x)));
+            }
             double delta = bp_exact_step(yy - xx);
             if (use_abs) delta = fabs(delta);
             x = cx + term;
@@ -3052,7 +3130,7 @@ static int exec_pair(const repeat_if_info *a, double *stack, uint8_t *types, int
     unsigned period = 0, power = 1, advances = 0;
     uint64_t left = a->repeat_count;
     int qkind = small ? pair_quadratic(a) : 0;
-    if (qkind) return exec_pair_quad(a, stack, types, sp, qkind == 2);
+    if (qkind) return exec_pair_quad(a, stack, types, sp, qkind);
     while (left) {
         left--;
         for (int j = 0; j < 2; j++) {

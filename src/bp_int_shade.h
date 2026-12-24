@@ -208,6 +208,46 @@ static void ps_int_run_phase_a64(int *a, int *b, int n, int G,
         }
         return;
     }
+    if (all_nonneg && d >= 2 && bmin >= 0 && bmax < d &&
+        (int64_t)d * (int64_t)d + 2 * (int64_t)d + bmax + 65536 < 0x7fffffffLL) {
+        /* Exact NEON reduction for phases containing XOR (and/or linear+quadratic):
+         * keeps residues strictly in [0, d) so veorq_s32 matches scalar bit-for-bit. */
+        int32x4_t inv = vdupq_n_s32((int)(2147483648u / (unsigned)d));
+        int32x4_t mod = vdupq_n_s32(d);
+        __asm__ volatile("" : "+w"(inv), "+w"(mod));
+        for (int off = 0; off < n; off += 32) {
+            int chunk = n - off;
+            if (chunk > 32) chunk = 32;
+            for (int j = chunk; j < 32; j++) a[off + j] = b[off + j] = 0;
+            int32x4_t ax[8], by[8];
+            for (int j = 0; j < 8; j++) {
+                ax[j] = vld1q_s32(a + off + j * 4);
+                by[j] = vld1q_s32(b + off + j * 4);
+            }
+            for (int i = s0; i < s1; i++) {
+                int k = coef[i];
+                int is_x = sxor[i];
+                int32x4_t c = vld1q_dup_s32(bias + i);
+                int32x4_t kv = vdupq_n_s32(k);
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+                for (int j = 0; j < 8; j++) {
+                    int32x4_t f = (k < 0) ? vmlaq_s32(c, by[j], by[j]) : vmlaq_s32(c, by[j], kv);
+                    int32x4_t t = is_x ? veorq_s32(ax[j], f) : vaddq_s32(ax[j], f);
+                    int32x4_t rem = vmlsq_s32(t, vqdmulhq_s32(t, inv), mod);
+                    ax[j] = by[j];
+                    by[j] = vreinterpretq_s32_u32(vminq_u32(vreinterpretq_u32_s32(rem),
+                                                           vreinterpretq_u32_s32(vsubq_s32(rem, mod))));
+                }
+            }
+            for (int j = 0; j < 8; j++) {
+                vst1q_s32(a + off + j * 4, ax[j]);
+                vst1q_s32(b + off + j * 4, by[j]);
+            }
+        }
+        return;
+    }
     for (int i = s0; i < s1; i++) {
         for (int j = 0; j < n; j++) ps_int_scalar_step(&a[j], &b[j], bias[i], coef[i], d, sxor[i]);
     }

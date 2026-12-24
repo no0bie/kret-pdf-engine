@@ -673,57 +673,99 @@ typedef struct {
 
 typedef struct {
     jb2_huff_line *lines;
+    jb2_huff_line *sorted;
     int nlines;
+    int max_len;
     bool has_oob;
+    uint32_t first_code[33];
+    int len_count[33];
+    int len_offset[33];
 } jb2_huff;
 
 static void jb2_huff_free(jb2_mem *m, jb2_huff *h) {
     if (!h) return;
     if (h->lines) jb2_free(m, h->lines, (size_t)h->nlines * sizeof(jb2_huff_line));
+    if (h->sorted) jb2_free(m, h->sorted, (size_t)h->nlines * sizeof(jb2_huff_line));
     jb2_free(m, h, sizeof(jb2_huff));
 }
 
-/* Assign canonical prefix codes per ISO 14492 B.3 */
-static bool jb2_huff_assign_codes(jb2_huff *h) {
+/* Assign canonical prefix codes per ISO 14492 B.3 and build O(1) lookup arrays */
+static bool jb2_huff_assign_codes(jb2_mem *m, jb2_huff *h) {
     int max_len = 0;
+    memset(h->len_count, 0, sizeof(h->len_count));
     for (int i = 0; i < h->nlines; i++) {
         if (h->lines[i].pref_len > 32) return false;
         if (h->lines[i].pref_len > max_len) max_len = h->lines[i].pref_len;
+        if (h->lines[i].pref_len > 0) h->len_count[h->lines[i].pref_len]++;
     }
-    int len_count[33];
-    uint32_t first_code[33];
-    memset(len_count, 0, sizeof(len_count));
-    for (int i = 0; i < h->nlines; i++) {
-        if (h->lines[i].pref_len > 0) len_count[h->lines[i].pref_len]++;
-    }
+    h->max_len = max_len;
     uint32_t code = 0;
-    first_code[0] = 0;
+    uint32_t next_code[33];
+    h->first_code[0] = 0;
+    next_code[0] = 0;
+    int off = 0;
     for (int l = 1; l <= max_len; l++) {
-        code = (code + (uint32_t)len_count[l - 1]) << 1;
-        first_code[l] = code;
+        code = (code + (uint32_t)h->len_count[l - 1]) << 1;
+        h->first_code[l] = code;
+        next_code[l] = code;
+        h->len_offset[l] = off;
+        off += h->len_count[l];
     }
+    if (h->sorted) {
+        jb2_free(m, h->sorted, (size_t)h->nlines * sizeof(jb2_huff_line));
+        h->sorted = NULL;
+    }
+    if (h->nlines > 0 && m) {
+        h->sorted = (jb2_huff_line *)jb2_calloc(m, (size_t)h->nlines, sizeof(jb2_huff_line));
+        if (!h->sorted) return false;
+    }
+    int write_pos[33];
+    for (int l = 1; l <= max_len; l++) write_pos[l] = h->len_offset[l];
     for (int i = 0; i < h->nlines; i++) {
         int l = h->lines[i].pref_len;
-        if (l > 0) h->lines[i].prefix = first_code[l]++;
-        else h->lines[i].prefix = 0;
+        if (l > 0) {
+            h->lines[i].prefix = next_code[l]++;
+            if (h->sorted) h->sorted[write_pos[l]++] = h->lines[i];
+        } else {
+            h->lines[i].prefix = 0;
+        }
     }
     return true;
 }
 
-/* Decode one value using Huffman table. Returns true if value decoded, false if OOB,
- * sets *err = true on malformed prefix. */
+/* Decode one value using O(1)-per-length canonical Huffman lookup.
+ * Returns true if value decoded, false if OOB, sets *err = true on malformed prefix. */
 static bool jb2_huff_decode(jb2_bits *b, const jb2_huff *h, int32_t *out, bool *err) {
     uint32_t acc = 0;
-    for (int len = 1; len <= 32; len++) {
-        acc = (acc << 1) | (uint32_t)jb2_bits_get1(b);
-        for (int i = 0; i < h->nlines; i++) {
-            const jb2_huff_line *ln = &h->lines[i];
-            if (ln->pref_len == len && ln->prefix == acc) {
-                if (ln->flags & 1u) return false; /* OOB */
-                uint32_t off = ln->range_len ? jb2_bits_get(b, ln->range_len) : 0u;
-                if (ln->flags & 2u) *out = ln->range_low - (int32_t)off;
-                else *out = ln->range_low + (int32_t)off;
-                return true;
+    int mlen = h->max_len;
+    if (h->sorted) {
+        for (int len = 1; len <= mlen; len++) {
+            acc = (acc << 1) | (uint32_t)jb2_bits_get1(b);
+            int cnt = h->len_count[len];
+            if (cnt > 0) {
+                uint32_t diff = acc - h->first_code[len];
+                if (diff < (uint32_t)cnt) {
+                    const jb2_huff_line *ln = &h->sorted[h->len_offset[len] + (int)diff];
+                    if (ln->flags & 1u) return false; /* OOB */
+                    uint32_t off = ln->range_len ? jb2_bits_get(b, ln->range_len) : 0u;
+                    if (ln->flags & 2u) *out = ln->range_low - (int32_t)off;
+                    else *out = ln->range_low + (int32_t)off;
+                    return true;
+                }
+            }
+        }
+    } else {
+        for (int len = 1; len <= mlen; len++) {
+            acc = (acc << 1) | (uint32_t)jb2_bits_get1(b);
+            for (int i = 0; i < h->nlines; i++) {
+                const jb2_huff_line *ln = &h->lines[i];
+                if (ln->pref_len == len && ln->prefix == acc) {
+                    if (ln->flags & 1u) return false; /* OOB */
+                    uint32_t off = ln->range_len ? jb2_bits_get(b, ln->range_len) : 0u;
+                    if (ln->flags & 2u) *out = ln->range_low - (int32_t)off;
+                    else *out = ln->range_low + (int32_t)off;
+                    return true;
+                }
             }
         }
     }
@@ -836,7 +878,7 @@ static jb2_huff *jb2_huff_std(jb2_mem *m, int table_num) {
         h->lines[i].flags = src[i].flags;
         if (src[i].flags & 1u) h->has_oob = true;
     }
-    jb2_huff_assign_codes(h);
+    jb2_huff_assign_codes(m, h);
     return h;
 }
 
@@ -912,7 +954,7 @@ static jb2_huff *jb2_huff_parse_custom(jb2_mem *m, const uint8_t *data, size_t l
     h->lines = exact;
     h->nlines = n;
     h->has_oob = has_oob;
-    if (!jb2_huff_assign_codes(h)) {
+    if (!jb2_huff_assign_codes(m, h)) {
         jb2_huff_free(m, h);
         return NULL;
     }
@@ -1215,8 +1257,11 @@ static jb2_huff *jb2_decode_symid_huff(jb2_mem *m, jb2_bits *b, int nsyms) {
         rc_lines[i].flags = 0;
         rc_lines[i].prefix = 0;
     }
-    jb2_huff rc_tab = {rc_lines, 35, false};
-    if (!jb2_huff_assign_codes(&rc_tab)) return NULL;
+    jb2_huff rc_tab;
+    memset(&rc_tab, 0, sizeof(rc_tab));
+    rc_tab.lines = rc_lines;
+    rc_tab.nlines = 35;
+    if (!jb2_huff_assign_codes(NULL, &rc_tab)) return NULL;
 
     jb2_huff *h = (jb2_huff *)jb2_calloc(m, 1, sizeof(jb2_huff));
     if (!h) return NULL;
@@ -1273,7 +1318,7 @@ static jb2_huff *jb2_decode_symid_huff(jb2_mem *m, jb2_bits *b, int nsyms) {
         }
     }
     jb2_bits_align(b);
-    if (!jb2_huff_assign_codes(h)) { jb2_huff_free(m, h); return NULL; }
+    if (!jb2_huff_assign_codes(m, h)) { jb2_huff_free(m, h); return NULL; }
     return h;
 }
 
@@ -1706,8 +1751,8 @@ static jb2_symdict *jb2_decode_symdict(jb2_doc *doc, const uint8_t *data, size_t
                                     for (int si = 0; si < total_syms; si++) {
                                         th_sym->lines[si].range_low = si;
                                         th_sym->lines[si].pref_len = (uint8_t)id_bits;
-                                        th_sym->lines[si].prefix = (uint32_t)si;
                                     }
+                                    jb2_huff_assign_codes(m, th_sym);
                                 }
                             }
                             tp.h_fs = th_fs; tp.h_ds = th_ds; tp.h_dt = th_dt;
