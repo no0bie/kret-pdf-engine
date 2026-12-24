@@ -5775,33 +5775,45 @@ static inline void aa_clear_range(bp_clip_aa *aa, const bp_surface *surf, int w,
 static inline void aa_scan_pixels_scalar(bp_clip_aa *aa, const bp_surface *surf, int w, int y,
                                          int x0, int x1, const double l[4], const double r[4]) {
     if (x0 >= x1) return;
-    static const double off[4] = { 0.125, 0.375, 0.625, 0.875 };
-    int lx[4], rx[4];
-    unsigned lm[4], rm[4];
-    for (int k = 0; k < 4; k++) {
-        if (r[k] < l[k]) {
-            lx[k] = x1 + 1; lm[k] = 0u;
-            rx[k] = x0 - 1; rm[k] = 0u;
-        } else {
-            double fl = floor(l[k] - 0.125);
-            int lxi = (fl < (double)(x0 - 1)) ? (x0 - 1) : ((fl > (double)(x1 + 1)) ? (x1 + 1) : (int)fl);
-            lx[k] = lxi;
-            unsigned ml = 0u;
-            double dxl = (double)lxi;
-            for (int j = 0; j < 4; j++) if (dxl + off[j] >= l[k]) ml |= (1u << j);
-            lm[k] = ml;
-
-            double fr = floor(r[k] - 0.125);
-            int rxi = (fr < (double)(x0 - 1)) ? (x0 - 1) : ((fr > (double)(x1 + 1)) ? (x1 + 1) : (int)fr);
-            rx[k] = rxi;
-            unsigned mr = 0u;
-            double dxr = (double)rxi;
-            for (int j = 0; j < 4; j++) if (dxr + off[j] <= r[k]) mr |= (1u << j);
-            rm[k] = mr;
-        }
-    }
     size_t base = (size_t)y * (size_t)w;
     uint16_t * restrict row = aa->bits + base;
+    /* Fast skip when the tiny boundary span is already empty */
+    if (x1 - x0 == 1) {
+        if (!row[x0]) return;
+    } else if (x1 - x0 == 2) {
+        if ((row[x0] | row[x0 + 1]) == 0u) return;
+    }
+    int lx[4], rx[4];
+    unsigned lm[4], rm[4];
+    const double lo_edge = (double)x0 + 0.125;
+    const double hi_edge = (double)(x1 - 1) + 0.875;
+    for (int k = 0; k < 4; k++) {
+        if (r[k] < l[k]) {
+            lx[k] = x1; lm[k] = 0u;
+            rx[k] = x0 - 1; rm[k] = 0u;
+        } else {
+            double lk = l[k];
+            if (lk <= lo_edge) {
+                lx[k] = x0 - 1; lm[k] = 0u;
+            } else if (lk > hi_edge) {
+                lx[k] = x1; lm[k] = 0u;
+            } else {
+                int ql = (int)ceil(lk * 4.0 - 0.5);
+                lx[k] = ql >> 2;
+                lm[k] = (0xFu << (ql & 3)) & 0xFu;
+            }
+            double rk = r[k];
+            if (rk >= hi_edge) {
+                rx[k] = x1; rm[k] = 0u;
+            } else if (rk < lo_edge) {
+                rx[k] = x0 - 1; rm[k] = 0u;
+            } else {
+                int qr = (int)floor(rk * 4.0 - 0.5);
+                rx[k] = qr >> 2;
+                rm[k] = 0xFu >> (3 - (qr & 3));
+            }
+        }
+    }
     if (aa->have_color) {
         const float cr = aa->color[0], cg = aa->color[1], cb = aa->color[2];
         float * restrict sum = aa->sum + base * 3u;
@@ -5894,45 +5906,151 @@ static inline void aa_clear_row(bp_clip_aa *aa, const bp_surface *surf, int w, i
  * around the span boundaries need a per-sample test. */
 static inline bool aa_process_row_lr(bp_clip_aa *aa, const bp_surface *surf, int w, int y,
                                      int oldlo, int oldhi, const double l[4], const double r[4]) {
-    bool full = true;
+    const double d_lo = (double)oldlo + 0.125;
+    const double d_hi = (double)oldhi - 0.125;
+    if (l[0] <= d_lo && l[1] <= d_lo && l[2] <= d_lo && l[3] <= d_lo &&
+        r[0] >= d_hi && r[1] >= d_hi && r[2] >= d_hi && r[3] >= d_hi) {
+        return true;
+    }
     int nonempty = 0;
-    double lmin = 1e300, lmax = -1e300, rmin = 1e300, rmax = -1e300;
+    int ql[4], qr[4];
+    const int q_lo = oldlo << 2;
+    const int q_hi = (oldhi << 2) - 1;
+    int min_ql = q_hi + 1, max_ql = q_lo - 1;
+    int min_qr = q_hi + 1, max_qr = q_lo - 1;
     for (int k = 0; k < 4; k++) {
-        if (!(l[k] <= (double)oldlo + 0.125 && r[k] >= (double)oldhi - 0.125)) full = false;
-        if (r[k] > l[k]) {
-            nonempty++;
-            if (l[k] < lmin) lmin = l[k];
-            if (l[k] > lmax) lmax = l[k];
-            if (r[k] < rmin) rmin = r[k];
-            if (r[k] > rmax) rmax = r[k];
+        double lk = l[k], rk = r[k];
+        if (rk > lk) {
+            int q0;
+            if (lk <= d_lo) q0 = q_lo;
+            else if (lk > d_hi) q0 = q_hi + 1;
+            else q0 = (int)ceil(lk * 4.0 - 0.5);
+            int q1;
+            if (rk >= d_hi) q1 = q_hi;
+            else if (rk < d_lo) q1 = q_lo - 1;
+            else q1 = (int)floor(rk * 4.0 - 0.5);
+            ql[k] = q0;
+            qr[k] = q1;
+            if (q0 <= q1) {
+                nonempty++;
+                if (q0 < min_ql) min_ql = q0;
+                if (q0 > max_ql) max_ql = q0;
+                if (q1 < min_qr) min_qr = q1;
+                if (q1 > max_qr) max_qr = q1;
+            }
+        } else {
+            ql[k] = q_hi + 1;
+            qr[k] = q_lo - 1;
         }
     }
-    if (full) return true;
     if (nonempty == 0) {
         aa_clear_range(aa, surf, w, y, oldlo, oldhi);
         aa->lo[y] = aa->hi[y] = oldlo;
         return true;
     }
+    if (nonempty == 4 && max_ql <= q_lo && min_qr >= q_hi) return true;
+
     size_t base = (size_t)y * (size_t)w;
-    uint16_t *row = aa->bits + base;
-    int dead_l = (int)ceil(lmin - 0.875);
-    int dead_r = (int)floor(rmax - 0.125) + 1;
-    int clr_l_end = dead_l < oldhi ? dead_l : oldhi;
+    uint16_t * restrict row = aa->bits + base;
+    int clr_l_end = min_ql >> 2;
     if (clr_l_end < oldlo) clr_l_end = oldlo;
-    int clr_r_start = dead_r > oldlo ? dead_r : oldlo;
-    if (clr_r_start > oldhi) clr_r_start = oldhi;
+    else if (clr_l_end > oldhi) clr_l_end = oldhi;
+    int clr_r_start = (max_qr >> 2) + 1;
+    if (clr_r_start < oldlo) clr_r_start = oldlo;
+    else if (clr_r_start > oldhi) clr_r_start = oldhi;
     if (clr_l_end > oldlo) aa_clear_range(aa, surf, w, y, oldlo, clr_l_end);
     if (clr_r_start < oldhi) aa_clear_range(aa, surf, w, y, clr_r_start, oldhi);
-    int live_l = clr_l_end > oldlo ? clr_l_end : oldlo;
-    int live_r = clr_r_start < oldhi ? clr_r_start : oldhi;
-    if (nonempty == 4 && lmax <= rmin) {
-        int full_lo = (int)ceil(lmax - 0.125);
-        int full_hi = (int)floor(rmin - 0.875) + 1;
+    int live_l = clr_l_end;
+    int live_r = clr_r_start;
+
+    if (nonempty == 4 && max_ql <= min_qr) {
+        int full_lo = (max_ql + 3) >> 2;
+        int full_hi = (min_qr + 1) >> 2;
         if (full_hi > full_lo) {
-            int l1 = full_lo < oldhi ? full_lo : oldhi;
-            if (l1 > live_l) aa_scan_pixels(aa, surf, w, y, live_l, l1, l, r);
-            int r0 = full_hi > oldlo ? full_hi : oldlo;
-            if (live_r > r0) aa_scan_pixels(aa, surf, w, y, r0, live_r, l, r);
+            int l1 = full_lo < live_r ? full_lo : live_r;
+            if (l1 > live_l) {
+                int lx0 = ql[0] >> 2, lx1 = ql[1] >> 2, lx2 = ql[2] >> 2, lx3 = ql[3] >> 2;
+                unsigned lm0 = (0xFu << (ql[0] & 3)) & 0xFu;
+                unsigned lm1 = (0xFu << (ql[1] & 3)) & 0xFu;
+                unsigned lm2 = (0xFu << (ql[2] & 3)) & 0xFu;
+                unsigned lm3 = (0xFu << (ql[3] & 3)) & 0xFu;
+                if (aa->have_color) {
+                    const float cr = aa->color[0], cg = aa->color[1], cb = aa->color[2];
+                    float * restrict sum = aa->sum + base * 3u;
+                    for (int x = live_l; x < l1; x++) {
+                        uint16_t old = row[x];
+                        if (!old) continue;
+                        unsigned m0 = (x > lx0 ? 0xFu : (x == lx0 ? lm0 : 0u));
+                        unsigned m1 = (x > lx1 ? 0xFu : (x == lx1 ? lm1 : 0u));
+                        unsigned m2 = (x > lx2 ? 0xFu : (x == lx2 ? lm2 : 0u));
+                        unsigned m3 = (x > lx3 ? 0xFu : (x == lx3 ? lm3 : 0u));
+                        uint16_t nb = (uint16_t)(m0 | (m1 << 4) | (m2 << 8) | (m3 << 12));
+                        uint16_t now = (uint16_t)(old & nb);
+                        if (now == old) continue;
+                        float c = (float)bp_popcnt16((unsigned)(old & (uint16_t)~nb));
+                        float *s = sum + (size_t)x * 3u;
+                        s[0] += c * cr; s[1] += c * cg; s[2] += c * cb;
+                        row[x] = now;
+                    }
+                } else {
+                    for (int x = live_l; x < l1; x++) {
+                        uint16_t old = row[x];
+                        if (!old) continue;
+                        unsigned m0 = (x > lx0 ? 0xFu : (x == lx0 ? lm0 : 0u));
+                        unsigned m1 = (x > lx1 ? 0xFu : (x == lx1 ? lm1 : 0u));
+                        unsigned m2 = (x > lx2 ? 0xFu : (x == lx2 ? lm2 : 0u));
+                        unsigned m3 = (x > lx3 ? 0xFu : (x == lx3 ? lm3 : 0u));
+                        uint16_t nb = (uint16_t)(m0 | (m1 << 4) | (m2 << 8) | (m3 << 12));
+                        uint16_t now = (uint16_t)(old & nb);
+                        if (now == old) continue;
+                        aa_retire(aa, surf, base + (size_t)x,
+                                  bp_popcnt16((unsigned)(old & (uint16_t)~nb)));
+                        row[x] = now;
+                    }
+                }
+            }
+            int r0 = full_hi > live_l ? full_hi : live_l;
+            if (live_r > r0) {
+                int rx0 = qr[0] >> 2, rx1 = qr[1] >> 2, rx2 = qr[2] >> 2, rx3 = qr[3] >> 2;
+                unsigned rm0 = 0xFu >> (3 - (qr[0] & 3));
+                unsigned rm1 = 0xFu >> (3 - (qr[1] & 3));
+                unsigned rm2 = 0xFu >> (3 - (qr[2] & 3));
+                unsigned rm3 = 0xFu >> (3 - (qr[3] & 3));
+                if (aa->have_color) {
+                    const float cr = aa->color[0], cg = aa->color[1], cb = aa->color[2];
+                    float * restrict sum = aa->sum + base * 3u;
+                    for (int x = r0; x < live_r; x++) {
+                        uint16_t old = row[x];
+                        if (!old) continue;
+                        unsigned m0 = (x < rx0 ? 0xFu : (x == rx0 ? rm0 : 0u));
+                        unsigned m1 = (x < rx1 ? 0xFu : (x == rx1 ? rm1 : 0u));
+                        unsigned m2 = (x < rx2 ? 0xFu : (x == rx2 ? rm2 : 0u));
+                        unsigned m3 = (x < rx3 ? 0xFu : (x == rx3 ? rm3 : 0u));
+                        uint16_t nb = (uint16_t)(m0 | (m1 << 4) | (m2 << 8) | (m3 << 12));
+                        uint16_t now = (uint16_t)(old & nb);
+                        if (now == old) continue;
+                        float c = (float)bp_popcnt16((unsigned)(old & (uint16_t)~nb));
+                        float *s = sum + (size_t)x * 3u;
+                        s[0] += c * cr; s[1] += c * cg; s[2] += c * cb;
+                        row[x] = now;
+                    }
+                } else {
+                    for (int x = r0; x < live_r; x++) {
+                        uint16_t old = row[x];
+                        if (!old) continue;
+                        unsigned m0 = (x < rx0 ? 0xFu : (x == rx0 ? rm0 : 0u));
+                        unsigned m1 = (x < rx1 ? 0xFu : (x == rx1 ? rm1 : 0u));
+                        unsigned m2 = (x < rx2 ? 0xFu : (x == rx2 ? rm2 : 0u));
+                        unsigned m3 = (x < rx3 ? 0xFu : (x == rx3 ? rm3 : 0u));
+                        uint16_t nb = (uint16_t)(m0 | (m1 << 4) | (m2 << 8) | (m3 << 12));
+                        uint16_t now = (uint16_t)(old & nb);
+                        if (now == old) continue;
+                        aa_retire(aa, surf, base + (size_t)x,
+                                  bp_popcnt16((unsigned)(old & (uint16_t)~nb)));
+                        row[x] = now;
+                    }
+                }
+            }
         } else if (live_r > live_l) {
             aa_scan_pixels(aa, surf, w, y, live_l, live_r, l, r);
         }
@@ -6531,34 +6649,41 @@ typedef struct bp_clip_build_job {
     bp_clip_batch_item *items;
     bp_clip_built *built;
     bp_edge *slab;
-    int count, w, h, tid, nt;
+    int count, w, h;
+    int *next_k;
 } bp_clip_build_job;
 
 static void *bp_clip_build_worker(void *arg) {
     bp_clip_build_job *j = (bp_clip_build_job *)arg;
-    for (int k = j->tid; k < j->count; k += j->nt) {
-        bp_clip_batch_item *it = &j->items[k];
-        if (it->raw_cn > 0) {
-            bp_path_reset(&it->path);
-            bp_path_move(&it->path, it->raw_mx, it->raw_my);
-            for (int c = 0; c < it->raw_cn; c++) {
-                bp_path_cubic(&it->path,
-                              it->raw_c[c][0], it->raw_c[c][1],
-                              it->raw_c[c][2], it->raw_c[c][3],
-                              it->raw_c[c][4], it->raw_c[c][5], it->raw_flat);
+    for (;;) {
+        int k0 = __atomic_fetch_add(j->next_k, 8, __ATOMIC_RELAXED);
+        if (k0 >= j->count) break;
+        int k1 = k0 + 8;
+        if (k1 > j->count) k1 = j->count;
+        for (int k = k0; k < k1; k++) {
+            bp_clip_batch_item *it = &j->items[k];
+            if (it->raw_cn > 0) {
+                bp_path_reset(&it->path);
+                bp_path_move(&it->path, it->raw_mx, it->raw_my);
+                for (int c = 0; c < it->raw_cn; c++) {
+                    bp_path_cubic(&it->path,
+                                  it->raw_c[c][0], it->raw_c[c][1],
+                                  it->raw_c[c][2], it->raw_c[c][3],
+                                  it->raw_c[c][4], it->raw_c[c][5], it->raw_flat);
+                }
+                it->raw_cn = 0;
             }
-            it->raw_cn = 0;
+            bp_clip_built *b = &j->built[k];
+            bp_edge *sc = j->slab ? (j->slab + (size_t)k * BP_CLIP_SLAB_EDGES) : NULL;
+            int sc_cap = j->slab ? BP_CLIP_SLAB_EDGES : 0;
+            b->heap = false;
+            b->edges = build_clipped_edges_band(&it->path, it->ctm,
+                                                j->w, 0, j->h, &b->ne, &b->y0, &b->y1,
+                                                &b->left, sc, sc_cap, &b->heap);
+            b->simple = (b->edges != NULL && b->left == NULL &&
+                         bp_path_is_y_monotone(&it->path, it->ctm) &&
+                         bp_edges_active_le16(b->edges, b->ne));
         }
-        bp_clip_built *b = &j->built[k];
-        bp_edge *sc = j->slab ? (j->slab + (size_t)k * BP_CLIP_SLAB_EDGES) : NULL;
-        int sc_cap = j->slab ? BP_CLIP_SLAB_EDGES : 0;
-        b->heap = false;
-        b->edges = build_clipped_edges_band(&it->path, it->ctm,
-                                            j->w, 0, j->h, &b->ne, &b->y0, &b->y1,
-                                            &b->left, sc, sc_cap, &b->heap);
-        b->simple = (b->edges != NULL && b->left == NULL &&
-                     bp_path_is_y_monotone(&it->path, it->ctm) &&
-                     bp_edges_active_le16(b->edges, b->ne));
     }
     return NULL;
 }
@@ -6571,161 +6696,172 @@ typedef struct bp_clip_band_job {
     const bp_clip_aa *aa_template;
     uint8_t *mask;
     bp_clip_row *rows;
-    int band_y0, band_y1;
+    int ay0, ay1, n_bands;
+    int *next_band;
     bool ok;
 } bp_clip_band_job;
 
 static void *bp_clip_band_worker(void *arg) {
     bp_clip_band_job *jb = (bp_clip_band_job *)arg;
-    bp_clip_aa local_aa = *jb->aa_template;
-    int w = local_aa.w, h = local_aa.h;
-    local_aa.ay0 = jb->band_y0;
-    local_aa.ay1 = jb->band_y1;
     bp_surface *surf = jb->surf;
     uint8_t *mask = jb->mask;
     bp_clip_row *rows = jb->rows;
-    bp_clip_row *dirty = rows + h + 2 * jb->band_y0;
-    uint8_t *rs = local_aa.rowstate;
+    int w = jb->aa_template->w, h = jb->aa_template->h;
+    int span = jb->ay1 - jb->ay0;
     jb->ok = true;
 
-    for (int k = jb->k0; k < jb->k1; k++) {
-        if (local_aa.ay0 >= local_aa.ay1) break;
-        const bp_clip_batch_item *it = &jb->items[k];
-        const bp_clip_built *b = &jb->built[k];
-        local_aa.have_color = it->have_color;
-        local_aa.color[0] = it->prev_color_f[0];
-        local_aa.color[1] = it->prev_color_f[1];
-        local_aa.color[2] = it->prev_color_f[2];
-        const uint8_t *previous = it->prev_color[3] ? it->prev_color : NULL;
+    for (;;) {
+        int bidx = __atomic_fetch_add(jb->next_band, 1, __ATOMIC_RELAXED);
+        if (bidx >= jb->n_bands) break;
+        int band_y0 = jb->ay0 + (span * bidx) / jb->n_bands;
+        int band_y1 = jb->ay0 + (span * (bidx + 1)) / jb->n_bands;
+        if (band_y0 >= band_y1) continue;
 
-        int scan0 = local_aa.ay0 > b->y0 ? local_aa.ay0 : b->y0;
-        int scan1 = local_aa.ay1 < b->y1 ? local_aa.ay1 : b->y1;
-        if (scan0 > scan1) scan0 = scan1;
-        int ndirty = 0;
+        bp_clip_aa local_aa = *jb->aa_template;
+        local_aa.ay0 = band_y0;
+        local_aa.ay1 = band_y1;
+        bp_clip_row *dirty = rows + h + 2 * band_y0;
+        uint8_t *rs = local_aa.rowstate;
 
-        for (int y = local_aa.ay0; y < scan0; y++) {
-            if (rs[y] == 0) { rs[y] = 2; local_aa.lo[y] = local_aa.hi[y] = 0; }
-            else if (local_aa.lo[y] < local_aa.hi[y]) aa_clear_row(&local_aa, surf, w, y);
-            if (rows[y].lo < rows[y].hi) stage_binary_row(rows, dirty, &ndirty, y, rows[y].lo, rows[y].lo);
-        }
-        for (int y = scan1; y < local_aa.ay1; y++) {
-            if (rs[y] == 0) { rs[y] = 2; local_aa.lo[y] = local_aa.hi[y] = 0; }
-            else if (local_aa.lo[y] < local_aa.hi[y]) aa_clear_row(&local_aa, surf, w, y);
-            if (rows[y].lo < rows[y].hi) stage_binary_row(rows, dirty, &ndirty, y, rows[y].lo, rows[y].lo);
-        }
-        for (int y = scan0; y < scan1; y++) if (rs[y] == 0) rs[y] = 1;
+        for (int k = jb->k0; k < jb->k1; k++) {
+            if (local_aa.ay0 >= local_aa.ay1) break;
+            const bp_clip_batch_item *it = &jb->items[k];
+            const bp_clip_built *b = &jb->built[k];
+            local_aa.have_color = it->have_color;
+            local_aa.color[0] = it->prev_color_f[0];
+            local_aa.color[1] = it->prev_color_f[1];
+            local_aa.color[2] = it->prev_color_f[2];
+            const uint8_t *previous = it->prev_color[3] ? it->prev_color : NULL;
 
-        if (scan0 < scan1) {
-            const bp_edge *edges = b->edges;
-            int ne = b->ne;
-            int active[16], n = 0, ei = 0;
-            while (ei < ne && edges[ei].ymin < (float)scan0) {
-                if (bp_edge_ymax(&edges[ei]) > (float)scan0) {
-                    if (n == 16) { jb->ok = false; return NULL; }
-                    active[n++] = ei;
-                }
-                ei++;
+            int scan0 = local_aa.ay0 > b->y0 ? local_aa.ay0 : b->y0;
+            int scan1 = local_aa.ay1 < b->y1 ? local_aa.ay1 : b->y1;
+            if (scan0 > scan1) scan0 = scan1;
+            int ndirty = 0;
+
+            for (int y = local_aa.ay0; y < scan0; y++) {
+                if (rs[y] == 0) { rs[y] = 2; local_aa.lo[y] = local_aa.hi[y] = 0; }
+                else if (local_aa.lo[y] < local_aa.hi[y]) aa_clear_row(&local_aa, surf, w, y);
+                if (rows[y].lo < rows[y].hi) stage_binary_row(rows, dirty, &ndirty, y, rows[y].lo, rows[y].lo);
             }
-            int y = scan0;
-            while (y < scan1) {
-                int keep = 0;
-                for (int j = 0; j < n; j++)
-                    if (bp_edge_ymax(&edges[active[j]]) > (float)y) active[keep++] = active[j];
-                n = keep;
-                while (ei < ne && edges[ei].ymin < (float)(y + 1)) {
-                    if (bp_edge_ymax(&edges[ei]) > (float)y) {
+            for (int y = scan1; y < local_aa.ay1; y++) {
+                if (rs[y] == 0) { rs[y] = 2; local_aa.lo[y] = local_aa.hi[y] = 0; }
+                else if (local_aa.lo[y] < local_aa.hi[y]) aa_clear_row(&local_aa, surf, w, y);
+                if (rows[y].lo < rows[y].hi) stage_binary_row(rows, dirty, &ndirty, y, rows[y].lo, rows[y].lo);
+            }
+            for (int y = scan0; y < scan1; y++) if (rs[y] == 0) rs[y] = 1;
+
+            if (scan0 < scan1) {
+                const bp_edge *edges = b->edges;
+                int ne = b->ne;
+                int active[16], n = 0, ei = 0;
+                while (ei < ne && edges[ei].ymin < (float)scan0) {
+                    if (bp_edge_ymax(&edges[ei]) > (float)scan0) {
                         if (n == 16) { jb->ok = false; return NULL; }
                         active[n++] = ei;
                     }
                     ei++;
                 }
-                int R = scan1 - y;
-                if (ei < ne) {
-                    double t = edges[ei].ymin;
-                    int ya = t >= (double)scan1 ? scan1 : (int)floor(t);
-                    if (ya > y) { int r = ya - y; if (r < R) R = r; }
-                }
-                for (int j = 0; j < n; j++) {
-                    double ym = bp_edge_ymax(&edges[active[j]]);
-                    int yr = ym >= (double)scan1 ? scan1 : (int)ceil(ym);
-                    if (yr > y) { int r = yr - y; if (r < R) R = r; }
-                }
-                if (R < 1) R = 1;
-                bool linear2 = false;
-                const bp_edge *Le = NULL, *Re = NULL;
-                if (n == 2) {
-                    const bp_edge *p = &edges[active[0]], *q = &edges[active[1]];
-                    double yt = (double)y + 0.125, yb = (double)y + R - 0.125;
-                    if (bp_edge_dir(p) != bp_edge_dir(q) &&
-                        p->ymin <= yt && q->ymin <= yt &&
-                        bp_edge_ymax(p) > yb && bp_edge_ymax(q) > yb) {
-                        double px0 = (double)p->x0 + (yt - (double)p->ymin) * (double)p->dx_dy;
-                        double qx0 = (double)q->x0 + (yt - (double)q->ymin) * (double)q->dx_dy;
-                        double px1 = (double)p->x0 + (yb - (double)p->ymin) * (double)p->dx_dy;
-                        double qx1 = (double)q->x0 + (yb - (double)q->ymin) * (double)q->dx_dy;
-                        if (px0 != qx0 && px1 != qx1 && ((px0 < qx0) == (px1 < qx1))) {
-                            Le = px0 < qx0 ? p : q;
-                            Re = px0 < qx0 ? q : p;
-                            linear2 = true;
+                int y = scan0;
+                while (y < scan1) {
+                    int keep = 0;
+                    for (int j = 0; j < n; j++)
+                        if (bp_edge_ymax(&edges[active[j]]) > (float)y) active[keep++] = active[j];
+                    n = keep;
+                    while (ei < ne && edges[ei].ymin < (float)(y + 1)) {
+                        if (bp_edge_ymax(&edges[ei]) > (float)y) {
+                            if (n == 16) { jb->ok = false; return NULL; }
+                            active[n++] = ei;
+                        }
+                        ei++;
+                    }
+                    int R = scan1 - y;
+                    if (ei < ne) {
+                        double t = edges[ei].ymin;
+                        int ya = t >= (double)scan1 ? scan1 : (int)floor(t);
+                        if (ya > y) { int r = ya - y; if (r < R) R = r; }
+                    }
+                    for (int j = 0; j < n; j++) {
+                        double ym = bp_edge_ymax(&edges[active[j]]);
+                        int yr = ym >= (double)scan1 ? scan1 : (int)ceil(ym);
+                        if (yr > y) { int r = yr - y; if (r < R) R = r; }
+                    }
+                    if (R < 1) R = 1;
+                    bool linear2 = false;
+                    const bp_edge *Le = NULL, *Re = NULL;
+                    if (n == 2 && !b->left) {
+                        const bp_edge *p = &edges[active[0]], *q = &edges[active[1]];
+                        double yt = (double)y + 0.125, yb = (double)y + R - 0.125;
+                        if (bp_edge_dir(p) != bp_edge_dir(q) &&
+                            p->ymin <= yt && q->ymin <= yt &&
+                            bp_edge_ymax(p) > yb && bp_edge_ymax(q) > yb) {
+                            double px0 = (double)p->x0 + (yt - (double)p->ymin) * (double)p->dx_dy;
+                            double qx0 = (double)q->x0 + (yt - (double)q->ymin) * (double)q->dx_dy;
+                            double px1 = (double)p->x0 + (yb - (double)p->ymin) * (double)p->dx_dy;
+                            double qx1 = (double)q->x0 + (yb - (double)q->ymin) * (double)q->dx_dy;
+                            if (px0 != qx0 && px1 != qx1 && ((px0 < qx0) == (px1 < qx1))) {
+                                Le = px0 < qx0 ? p : q;
+                                Re = px0 < qx0 ? q : p;
+                                linear2 = true;
+                            }
                         }
                     }
-                }
-                int yend = y + R;
-                int yy = y;
-                while (yy < yend) {
-                    int blk = yend - yy;
-                    if (blk > 16) blk = 16;
-                    if (linear2) {
-                        int min_a = 0x7fffffff, max_b = -0x7fffffff;
-                        bool any = false;
+                    int yend = y + R;
+                    int yy = y;
+                    while (yy < yend) {
+                        int blk = yend - yy;
+                        if (blk > 16) blk = 16;
+                        if (linear2) {
+                            int min_a = 0x7fffffff, max_b = -0x7fffffff;
+                            bool any = false;
+                            for (int t = 0; t < blk; t++) {
+                                int ta = local_aa.lo[yy + t], tb = local_aa.hi[yy + t];
+                                if (ta >= tb) continue;
+                                any = true;
+                                if (ta < min_a) min_a = ta;
+                                if (tb > max_b) max_b = tb;
+                            }
+                            if (!any) { yy += blk; continue; }
+                            double yt = (double)yy + 0.125, yb = (double)yy + blk - 0.125;
+                            double l0 = (double)Le->x0 + (yt - (double)Le->ymin) * (double)Le->dx_dy;
+                            double l1 = (double)Le->x0 + (yb - (double)Le->ymin) * (double)Le->dx_dy;
+                            double lmaxb = l0 > l1 ? l0 : l1;
+                            double r0 = (double)Re->x0 + (yt - (double)Re->ymin) * (double)Re->dx_dy;
+                            double r1 = (double)Re->x0 + (yb - (double)Re->ymin) * (double)Re->dx_dy;
+                            double rminb = r0 < r1 ? r0 : r1;
+                            if (lmaxb <= (double)min_a + 0.125 && rminb >= (double)max_b - 0.125) {
+                                yy += blk;
+                                continue;
+                            }
+                        }
                         for (int t = 0; t < blk; t++) {
-                            int ta = local_aa.lo[yy + t], tb = local_aa.hi[yy + t];
-                            if (ta >= tb) continue;
-                            any = true;
-                            if (ta < min_a) min_a = ta;
-                            if (tb > max_b) max_b = tb;
+                            if (!aa_rows_apply(&local_aa, surf, w, yy + t, linear2, Le, Re,
+                                               edges, active, n, b->left, it->even_odd,
+                                               rows, dirty, &ndirty)) {
+                                jb->ok = false;
+                                return NULL;
+                            }
                         }
-                        if (!any) { yy += blk; continue; }
-                        double yt = (double)yy + 0.125, yb = (double)yy + blk - 0.125;
-                        double l0 = (double)Le->x0 + (yt - (double)Le->ymin) * (double)Le->dx_dy;
-                        double l1 = (double)Le->x0 + (yb - (double)Le->ymin) * (double)Le->dx_dy;
-                        double lmaxb = l0 > l1 ? l0 : l1;
-                        double r0 = (double)Re->x0 + (yt - (double)Re->ymin) * (double)Re->dx_dy;
-                        double r1 = (double)Re->x0 + (yb - (double)Re->ymin) * (double)Re->dx_dy;
-                        double rminb = r0 < r1 ? r0 : r1;
-                        if (lmaxb <= (double)min_a + 0.125 && rminb >= (double)max_b - 0.125) {
-                            yy += blk;
-                            continue;
-                        }
+                        yy += blk;
                     }
-                    for (int t = 0; t < blk; t++) {
-                        if (!aa_rows_apply(&local_aa, surf, w, yy + t, linear2, Le, Re,
-                                           edges, active, n, NULL, it->even_odd,
-                                           rows, dirty, &ndirty)) {
-                            jb->ok = false;
-                            return NULL;
-                        }
-                    }
-                    yy += blk;
+                    y = yend;
                 }
-                y = yend;
             }
-        }
-        {
-            int n0 = local_aa.ay0, n1 = local_aa.ay1;
-            while (n0 < n1 && local_aa.lo[n0] >= local_aa.hi[n0]) n0++;
-            while (n1 > n0 && local_aa.lo[n1 - 1] >= local_aa.hi[n1 - 1]) n1--;
-            local_aa.ay0 = n0;
-            local_aa.ay1 = n1;
-        }
-        for (int i = 0; i < ndirty; i++) {
-            int y2 = dirty[2 * i].lo;
-            int nlo = dirty[2 * i].hi, nhi = dirty[2 * i + 1].lo;
-            bp_clip_row old = rows[y2];
-            size_t off = (size_t)y2 * (size_t)w;
-            clip_retire(mask + off, surf->rgba8_direct + 4 * off, old.lo, nlo, previous);
-            clip_retire(mask + off, surf->rgba8_direct + 4 * off, nhi, old.hi, previous);
-            rows[y2] = (bp_clip_row){nlo, nhi};
+            {
+                int n0 = local_aa.ay0, n1 = local_aa.ay1;
+                while (n0 < n1 && local_aa.lo[n0] >= local_aa.hi[n0]) n0++;
+                while (n1 > n0 && local_aa.lo[n1 - 1] >= local_aa.hi[n1 - 1]) n1--;
+                local_aa.ay0 = n0;
+                local_aa.ay1 = n1;
+            }
+            for (int i = 0; i < ndirty; i++) {
+                int y2 = dirty[2 * i].lo;
+                int nlo = dirty[2 * i].hi, nhi = dirty[2 * i + 1].lo;
+                bp_clip_row old = rows[y2];
+                size_t off = (size_t)y2 * (size_t)w;
+                clip_retire(mask + off, surf->rgba8_direct + 4 * off, old.lo, nlo, previous);
+                clip_retire(mask + off, surf->rgba8_direct + 4 * off, nhi, old.hi, previous);
+                rows[y2] = (bp_clip_row){nlo, nhi};
+            }
         }
     }
     return NULL;
@@ -6792,11 +6928,12 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
     }
 
     bp_edge *slab = (bp_edge *)malloc((size_t)count * BP_CLIP_SLAB_EDGES * sizeof(bp_edge));
-    /* Phase 1: build clipped edges and verify y-monotonicity in parallel. */
+    /* Phase 1: build clipped edges and verify single-span eligibility in parallel. */
     int bnt = nt < count ? nt : count;
+    int next_k = 0;
     bp_clip_build_job bjobs[BP_POOL_MAX_WORKERS + 1];
     for (int t = 0; t < bnt; t++) {
-        bjobs[t] = (bp_clip_build_job){ items, built, slab, count, surf->w, surf->h, t, bnt };
+        bjobs[t] = (bp_clip_build_job){ items, built, slab, count, surf->w, surf->h, &next_k };
     }
     bp_pool_run_range(bnt, bp_clip_build_worker, bjobs, sizeof(bjobs[0]));
 
@@ -6812,12 +6949,14 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
             int rnt = nt;
             if (rnt > span / 16) rnt = span / 16;
             if (rnt < 1) rnt = 1;
+            int n_bands = span / 16;
+            if (n_bands > 64) n_bands = 64;
+            if (n_bands < rnt) n_bands = rnt;
+            int next_band = 0;
             bp_clip_band_job rjobs[BP_POOL_MAX_WORKERS + 1];
             for (int t = 0; t < rnt; t++) {
-                int y0 = aa->ay0 + (span * t) / rnt;
-                int y1 = aa->ay0 + (span * (t + 1)) / rnt;
                 rjobs[t] = (bp_clip_band_job){
-                    items, built, k0, k, surf, aa, mask, rows, y0, y1, true
+                    items, built, k0, k, surf, aa, mask, rows, aa->ay0, aa->ay1, n_bands, &next_band, true
                 };
             }
             bp_pool_run_range(rnt, bp_clip_band_worker, rjobs, sizeof(rjobs[0]));

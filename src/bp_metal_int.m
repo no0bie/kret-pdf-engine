@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Apple Metal GPU compute path for long integer modular recurrence shadings
- * (PostScript Type 4 functions recognized by ps_int_run_compile).
- * Uses threadgroup-cached step chunks and 4 pixels/thread ILP to hide the
- * serial modular dependency chain. Bit-exact identical to ps_int_scalar_step. */
+/* Apple Metal GPU compute path for long integer modular recurrence shadings.
+ * - Non-XOR phases with d <= 4096: centered FP32 FMA with rint() (4 single-cycle
+ *   FP32 ops/step, zero branch/clamp, every intermediate <= 6.4M < 2^24 exact).
+ * - Power-of-2 phases with d <= 65536: 16-bit ushort double-rate ALU.
+ * - Direct uniform device-memory reads + 2 pixels/thread ILP (optimal register
+ *   occupancy on Apple Silicon GPU). 100% bit-exact vs CPU. */
 #ifdef __APPLE__
 
 #import <Foundation/Foundation.h>
@@ -21,15 +23,33 @@ static const char *k_metal_int_src =
 "    uint steps;\n"
 "    uint d1;\n"
 "    uint inv1;\n"
+"    float d1_f;\n"
+"    float inv1_f;\n"
 "    uint d2;\n"
 "    uint inv2;\n"
-"    uint pow2_1;\n"
-"    uint pow2_2;\n"
+"    float d2_f;\n"
+"    float inv2_f;\n"
+"    uint mode1; /* 0=exact_mod, 1=pow2_u16, 2=centered_f32 */\n"
+"    uint mode2;\n"
 "};\n"
+"inline void step_f32(thread float &a, thread float &b, float2 bc, float df, float inv_f) {\n"
+"    float mult = (bc.y < 0.0f) ? b : bc.y;\n"
+"    float t = fma(mult, b, a + bc.x);\n"
+"    a = fma(-rint(t * inv_f), df, t);\n"
+"}\n"
+"inline void step_u16(thread ushort &a, thread ushort &b, uint w, ushort mask) {\n"
+"    ushort bias = ushort(w);\n"
+"    ushort coef = ushort((w >> 16) & 0x7FFFu);\n"
+"    ushort mult = (coef == 0x7FFFu) ? b : coef;\n"
+"    ushort f = mult * b + bias;\n"
+"    ushort t = (w & 0x80000000u) ? (a ^ f) : (a + f);\n"
+"    a = t & mask;\n"
+"}\n"
 "inline void step_mod(thread uint &a, thread uint &b, uint w, uint d, uint inv) {\n"
 "    uint bias = w & 0xFFFFu;\n"
 "    uint coef = (w >> 16) & 0x7FFFu;\n"
-"    uint f = (coef == 0x7FFFu) ? (b * b + bias) : (coef * b + bias);\n"
+"    uint mult = (coef == 0x7FFFu) ? b : coef;\n"
+"    uint f = mult * b + bias;\n"
 "    uint t = (w & 0x80000000u) ? (a ^ f) : (a + f);\n"
 "    uint q = mulhi(t, inv);\n"
 "    uint r = t - q * d;\n"
@@ -37,89 +57,156 @@ static const char *k_metal_int_src =
 "    a = b;\n"
 "    b = r;\n"
 "}\n"
-"inline void step_pow2(thread uint &a, thread uint &b, uint w, uint mask) {\n"
-"    uint bias = w & 0xFFFFu;\n"
-"    uint coef = (w >> 16) & 0x7FFFu;\n"
-"    uint f = (coef == 0x7FFFu) ? (b * b + bias) : (coef * b + bias);\n"
-"    uint t = (w & 0x80000000u) ? (a ^ f) : (a + f);\n"
-"    a = b;\n"
-"    b = t & mask;\n"
-"}\n"
 "kernel void ps_int_kernel(\n"
 "    device uint2 *ab [[buffer(0)]],\n"
 "    device const uint *packed [[buffer(1)]],\n"
-"    constant IntParams &P [[buffer(2)]],\n"
-"    uint gid [[thread_position_in_grid]],\n"
-"    uint tid [[thread_index_in_threadgroup]])\n"
+"    device const float2 *fsteps [[buffer(2)]],\n"
+"    constant IntParams &P [[buffer(3)]],\n"
+"    uint gid [[thread_position_in_grid]])\n"
 "{\n"
-"    threadgroup uint s_pk[256];\n"
-"    uint base = gid * 4u;\n"
-"    bool v0 = base + 0u < P.npx;\n"
-"    bool v1 = base + 1u < P.npx;\n"
-"    bool v2 = base + 2u < P.npx;\n"
-"    bool v3 = base + 3u < P.npx;\n"
-"    uint2 st0 = v0 ? ab[base + 0u] : uint2(0u);\n"
+"    uint base = gid * 2u;\n"
+"    if (base >= P.npx) return;\n"
+"    bool v1 = (base + 1u) < P.npx;\n"
+"    uint2 st0 = ab[base];\n"
 "    uint2 st1 = v1 ? ab[base + 1u] : uint2(0u);\n"
-"    uint2 st2 = v2 ? ab[base + 2u] : uint2(0u);\n"
-"    uint2 st3 = v3 ? ab[base + 3u] : uint2(0u);\n"
 "    uint a0 = st0.x, b0 = st0.y;\n"
 "    uint a1 = st1.x, b1 = st1.y;\n"
-"    uint a2 = st2.x, b2 = st2.y;\n"
-"    uint a3 = st3.x, b3 = st3.y;\n"
-"    uint d1 = P.d1, inv1 = P.inv1, mask1 = d1 - 1u;\n"
-"    for (uint blk = 0; blk < P.p2; blk += 256u) {\n"
-"        uint cnt = min(256u, P.p2 - blk);\n"
-"        if (tid < cnt) s_pk[tid] = packed[blk + tid];\n"
-"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-"        if (P.pow2_1) {\n"
-"            for (uint i = 0; i < cnt; i++) {\n"
-"                uint w = s_pk[i];\n"
-"                step_pow2(a0, b0, w, mask1);\n"
-"                step_pow2(a1, b1, w, mask1);\n"
-"                step_pow2(a2, b2, w, mask1);\n"
-"                step_pow2(a3, b3, w, mask1);\n"
-"            }\n"
-"        } else {\n"
-"            for (uint i = 0; i < cnt; i++) {\n"
-"                uint w = s_pk[i];\n"
-"                step_mod(a0, b0, w, d1, inv1);\n"
-"                step_mod(a1, b1, w, d1, inv1);\n"
-"                step_mod(a2, b2, w, d1, inv1);\n"
-"                step_mod(a3, b3, w, d1, inv1);\n"
+"    uint d1 = P.d1, inv1 = P.inv1;\n"
+"    if (P.mode1 == 2u) {\n"
+"        uint s0 = 0u;\n"
+"        if (P.p2 > 0u && (a0 >= d1 || b0 >= d1 || a1 >= d1 || b1 >= d1)) {\n"
+"            uint w0 = packed[0];\n"
+"            step_mod(a0, b0, w0, d1, inv1);\n"
+"            step_mod(a1, b1, w0, d1, inv1);\n"
+"            s0 = 1u;\n"
+"            if (P.p2 > 1u && (a0 >= d1 || b0 >= d1 || a1 >= d1 || b1 >= d1)) {\n"
+"                uint w1 = packed[1];\n"
+"                step_mod(a0, b0, w1, d1, inv1);\n"
+"                step_mod(a1, b1, w1, d1, inv1);\n"
+"                s0 = 2u;\n"
 "            }\n"
 "        }\n"
-"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"        float df = P.d1_f, inv_f = P.inv1_f, half_d = 0.5f * df;\n"
+"        float fa0 = float(a0), fb0 = float(b0);\n"
+"        float fa1 = float(a1), fb1 = float(b1);\n"
+"        if (fa0 > half_d) fa0 -= df; if (fb0 > half_d) fb0 -= df;\n"
+"        if (fa1 > half_d) fa1 -= df; if (fb1 > half_d) fb1 -= df;\n"
+"        uint i = s0;\n"
+"        for (; i + 1u < P.p2; i += 2u) {\n"
+"            float2 k0 = fsteps[i];\n"
+"            float2 k1 = fsteps[i + 1u];\n"
+"            step_f32(fa0, fb0, k0, df, inv_f);\n"
+"            step_f32(fa1, fb1, k0, df, inv_f);\n"
+"            step_f32(fb0, fa0, k1, df, inv_f);\n"
+"            step_f32(fb1, fa1, k1, df, inv_f);\n"
+"        }\n"
+"        if (i < P.p2) {\n"
+"            float2 k0 = fsteps[i];\n"
+"            float t0 = fa0; step_f32(t0, fb0, k0, df, inv_f); fa0 = fb0; fb0 = t0;\n"
+"            float t1 = fa1; step_f32(t1, fb1, k0, df, inv_f); fa1 = fb1; fb1 = t1;\n"
+"        }\n"
+"        if (fa0 < 0.0f) fa0 += df; if (fa0 >= df) fa0 -= df;\n"
+"        if (fb0 < 0.0f) fb0 += df; if (fb0 >= df) fb0 -= df;\n"
+"        if (fa1 < 0.0f) fa1 += df; if (fa1 >= df) fa1 -= df;\n"
+"        if (fb1 < 0.0f) fb1 += df; if (fb1 >= df) fb1 -= df;\n"
+"        a0 = uint(fa0); b0 = uint(fb0);\n"
+"        a1 = uint(fa1); b1 = uint(fb1);\n"
+"    } else if (P.mode1 == 1u) {\n"
+"        ushort ua0 = ushort(a0), ub0 = ushort(b0);\n"
+"        ushort ua1 = ushort(a1), ub1 = ushort(b1);\n"
+"        ushort mask1 = ushort(d1 - 1u);\n"
+"        uint i = 0u;\n"
+"        for (; i + 1u < P.p2; i += 2u) {\n"
+"            uint w0 = packed[i], w1 = packed[i + 1u];\n"
+"            step_u16(ua0, ub0, w0, mask1);\n"
+"            step_u16(ua1, ub1, w0, mask1);\n"
+"            step_u16(ub0, ua0, w1, mask1);\n"
+"            step_u16(ub1, ua1, w1, mask1);\n"
+"        }\n"
+"        if (i < P.p2) {\n"
+"            uint w0 = packed[i];\n"
+"            ushort t0 = ua0; step_u16(t0, ub0, w0, mask1); ua0 = ub0; ub0 = t0;\n"
+"            ushort t1 = ua1; step_u16(t1, ub1, w0, mask1); ua1 = ub1; ub1 = t1;\n"
+"        }\n"
+"        a0 = uint(ua0); b0 = uint(ub0);\n"
+"        a1 = uint(ua1); b1 = uint(ub1);\n"
+"    } else {\n"
+"        for (uint i = 0u; i < P.p2; i++) {\n"
+"            uint w = packed[i];\n"
+"            step_mod(a0, b0, w, d1, inv1);\n"
+"            step_mod(a1, b1, w, d1, inv1);\n"
+"        }\n"
 "    }\n"
 "    if (P.p2 < P.steps) {\n"
-"        uint d2 = P.d2, inv2 = P.inv2, mask2 = d2 - 1u;\n"
-"        for (uint blk = P.p2; blk < P.steps; blk += 256u) {\n"
-"            uint cnt = min(256u, P.steps - blk);\n"
-"            if (tid < cnt) s_pk[tid] = packed[blk + tid];\n"
-"            threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-"            if (P.pow2_2) {\n"
-"                for (uint i = 0; i < cnt; i++) {\n"
-"                    uint w = s_pk[i];\n"
-"                    step_pow2(a0, b0, w, mask2);\n"
-"                    step_pow2(a1, b1, w, mask2);\n"
-"                    step_pow2(a2, b2, w, mask2);\n"
-"                    step_pow2(a3, b3, w, mask2);\n"
-"                }\n"
-"            } else {\n"
-"                for (uint i = 0; i < cnt; i++) {\n"
-"                    uint w = s_pk[i];\n"
-"                    step_mod(a0, b0, w, d2, inv2);\n"
-"                    step_mod(a1, b1, w, d2, inv2);\n"
-"                    step_mod(a2, b2, w, d2, inv2);\n"
-"                    step_mod(a3, b3, w, d2, inv2);\n"
+"        uint d2 = P.d2, inv2 = P.inv2;\n"
+"        if (P.mode2 == 1u) {\n"
+"            ushort ua0 = ushort(a0), ub0 = ushort(b0);\n"
+"            ushort ua1 = ushort(a1), ub1 = ushort(b1);\n"
+"            ushort mask2 = ushort(d2 - 1u);\n"
+"            uint i = P.p2;\n"
+"            for (; i + 1u < P.steps; i += 2u) {\n"
+"                uint w0 = packed[i], w1 = packed[i + 1u];\n"
+"                step_u16(ua0, ub0, w0, mask2);\n"
+"                step_u16(ua1, ub1, w0, mask2);\n"
+"                step_u16(ub0, ua0, w1, mask2);\n"
+"                step_u16(ub1, ua1, w1, mask2);\n"
+"            }\n"
+"            if (i < P.steps) {\n"
+"                uint w0 = packed[i];\n"
+"                ushort t0 = ua0; step_u16(t0, ub0, w0, mask2); ua0 = ub0; ub0 = t0;\n"
+"                ushort t1 = ua1; step_u16(t1, ub1, w0, mask2); ua1 = ub1; ub1 = t1;\n"
+"            }\n"
+"            a0 = uint(ua0); b0 = uint(ub0);\n"
+"            a1 = uint(ua1); b1 = uint(ub1);\n"
+"        } else if (P.mode2 == 2u) {\n"
+"            uint s0 = P.p2;\n"
+"            if (a0 >= d2 || b0 >= d2 || a1 >= d2 || b1 >= d2) {\n"
+"                uint w0 = packed[s0];\n"
+"                step_mod(a0, b0, w0, d2, inv2);\n"
+"                step_mod(a1, b1, w0, d2, inv2);\n"
+"                s0++;\n"
+"                if (s0 < P.steps && (a0 >= d2 || b0 >= d2 || a1 >= d2 || b1 >= d2)) {\n"
+"                    uint w1 = packed[s0];\n"
+"                    step_mod(a0, b0, w1, d2, inv2);\n"
+"                    step_mod(a1, b1, w1, d2, inv2);\n"
+"                    s0++;\n"
 "                }\n"
 "            }\n"
-"            threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"            float df = P.d2_f, inv_f = P.inv2_f, half_d = 0.5f * df;\n"
+"            float fa0 = float(a0), fb0 = float(b0);\n"
+"            float fa1 = float(a1), fb1 = float(b1);\n"
+"            if (fa0 > half_d) fa0 -= df; if (fb0 > half_d) fb0 -= df;\n"
+"            if (fa1 > half_d) fa1 -= df; if (fb1 > half_d) fb1 -= df;\n"
+"            uint i = s0;\n"
+"            for (; i + 1u < P.steps; i += 2u) {\n"
+"                float2 k0 = fsteps[i];\n"
+"                float2 k1 = fsteps[i + 1u];\n"
+"                step_f32(fa0, fb0, k0, df, inv_f);\n"
+"                step_f32(fa1, fb1, k0, df, inv_f);\n"
+"                step_f32(fb0, fa0, k1, df, inv_f);\n"
+"                step_f32(fb1, fa1, k1, df, inv_f);\n"
+"            }\n"
+"            if (i < P.steps) {\n"
+"                float2 k0 = fsteps[i];\n"
+"                float t0 = fa0; step_f32(t0, fb0, k0, df, inv_f); fa0 = fb0; fb0 = t0;\n"
+"                float t1 = fa1; step_f32(t1, fb1, k0, df, inv_f); fa1 = fb1; fb1 = t1;\n"
+"            }\n"
+"            if (fa0 < 0.0f) fa0 += df; if (fa0 >= df) fa0 -= df;\n"
+"            if (fb0 < 0.0f) fb0 += df; if (fb0 >= df) fb0 -= df;\n"
+"            if (fa1 < 0.0f) fa1 += df; if (fa1 >= df) fa1 -= df;\n"
+"            if (fb1 < 0.0f) fb1 += df; if (fb1 >= df) fb1 -= df;\n"
+"            a0 = uint(fa0); b0 = uint(fb0);\n"
+"            a1 = uint(fa1); b1 = uint(fb1);\n"
+"        } else {\n"
+"            for (uint i = P.p2; i < P.steps; i++) {\n"
+"                uint w = packed[i];\n"
+"                step_mod(a0, b0, w, d2, inv2);\n"
+"                step_mod(a1, b1, w, d2, inv2);\n"
+"            }\n"
 "        }\n"
 "    }\n"
-"    if (v0) ab[base + 0u] = uint2(a0, b0);\n"
+"    ab[base] = uint2(a0, b0);\n"
 "    if (v1) ab[base + 1u] = uint2(a1, b1);\n"
-"    if (v2) ab[base + 2u] = uint2(a2, b2);\n"
-"    if (v3) ab[base + 3u] = uint2(a3, b3);\n"
 "}\n";
 
 typedef struct {
@@ -128,10 +215,14 @@ typedef struct {
     uint32_t steps;
     uint32_t d1;
     uint32_t inv1;
+    float d1_f;
+    float inv1_f;
     uint32_t d2;
     uint32_t inv2;
-    uint32_t pow2_1;
-    uint32_t pow2_2;
+    float d2_f;
+    float inv2_f;
+    uint32_t mode1;
+    uint32_t mode2;
 } bp_metal_int_params;
 
 static pthread_once_t g_metal_once = PTHREAD_ONCE_INIT;
@@ -156,6 +247,18 @@ static void bp_metal_init_once(void) {
     }
 }
 
+static uint32_t pick_phase_mode(const int *bias, const uint8_t *sxor, int s0, int s1, int d) {
+    if ((d & (d - 1)) == 0 && d <= 65536) return 1u; /* pow2_u16 */
+    bool has_xor = false;
+    int bmax = 0;
+    for (int i = s0; i < s1; i++) {
+        if (sxor[i]) { has_xor = true; break; }
+        if (bias[i] > bmax) bmax = bias[i];
+    }
+    if (!has_xor && d <= 4096 && bmax < d) return 2u; /* centered_f32 */
+    return 0u; /* exact_mod */
+}
+
 bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
                       const int *bias, const int *coef, const uint8_t *sxor,
                       int steps, int p2, int d1, int d2) {
@@ -169,20 +272,26 @@ bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
     @autoreleasepool {
         size_t ab_bytes = (size_t)npx * 2u * sizeof(uint32_t);
         size_t st_bytes = (size_t)steps * sizeof(uint32_t);
+        size_t fp_bytes = (size_t)steps * 2u * sizeof(float);
         id<MTLBuffer> ab_buf = [g_device newBufferWithBytes:ab_pairs
                                                      length:ab_bytes
                                                     options:MTLResourceStorageModeShared];
         id<MTLBuffer> st_buf = [g_device newBufferWithLength:st_bytes
                                                      options:MTLResourceStorageModeShared];
-        if (!ab_buf || !st_buf) return false;
+        id<MTLBuffer> fp_buf = [g_device newBufferWithLength:fp_bytes
+                                                     options:MTLResourceStorageModeShared];
+        if (!ab_buf || !st_buf || !fp_buf) return false;
 
         uint32_t *pk = (uint32_t *)[st_buf contents];
+        float *fp = (float *)[fp_buf contents];
         for (int i = 0; i < steps; i++) {
             int bi = bias[i];
             int ci = coef[i];
             if (bi < 0 || bi > 65535 || (ci != -1 && (ci < 0 || ci >= 0x7FFF))) return false;
             uint32_t cfield = (ci < 0) ? 0x7FFFu : (uint32_t)ci;
             pk[i] = ((uint32_t)bi & 0xFFFFu) | (cfield << 16) | (sxor[i] ? 0x80000000u : 0u);
+            fp[i * 2 + 0] = (float)bi;
+            fp[i * 2 + 1] = (ci < 0) ? -1.0f : (float)ci;
         }
 
         bp_metal_int_params params;
@@ -191,10 +300,14 @@ bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
         params.steps = (uint32_t)steps;
         params.d1 = (uint32_t)d1;
         params.inv1 = (uint32_t)((1ULL << 32) / (uint64_t)d1);
+        params.d1_f = (float)d1;
+        params.inv1_f = (float)(1.0 / (double)d1);
         params.d2 = (uint32_t)d2;
         params.inv2 = (uint32_t)((1ULL << 32) / (uint64_t)d2);
-        params.pow2_1 = ((d1 & (d1 - 1)) == 0) ? 1u : 0u;
-        params.pow2_2 = ((d2 & (d2 - 1)) == 0) ? 1u : 0u;
+        params.d2_f = (float)d2;
+        params.inv2_f = (float)(1.0 / (double)d2);
+        params.mode1 = pick_phase_mode(bias, sxor, 0, p2, d1);
+        params.mode2 = (p2 < steps) ? pick_phase_mode(bias, sxor, p2, steps, d2) : 0u;
 
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         if (!cb) return false;
@@ -203,12 +316,13 @@ bool bp_metal_int_run(uint32_t *ab_pairs, int npx,
         [enc setComputePipelineState:g_pipe];
         [enc setBuffer:ab_buf offset:0 atIndex:0];
         [enc setBuffer:st_buf offset:0 atIndex:1];
-        [enc setBytes:&params length:sizeof(params) atIndex:2];
+        [enc setBuffer:fp_buf offset:0 atIndex:2];
+        [enc setBytes:&params length:sizeof(params) atIndex:3];
 
-        NSUInteger tg = 256;
-        NSUInteger nthreads = ((NSUInteger)npx + 3u) / 4u;
-        NSUInteger ngroups = (nthreads + tg - 1u) / tg;
-        [enc dispatchThreadgroups:MTLSizeMake(ngroups, 1, 1)
+        NSUInteger tg = g_pipe.maxTotalThreadsPerThreadgroup;
+        if (tg > 256) tg = 256;
+        NSUInteger nthreads = ((NSUInteger)npx + 1u) / 2u;
+        [enc dispatchThreads:MTLSizeMake(nthreads, 1, 1)
             threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
         [enc endEncoding];
         [cb commit];

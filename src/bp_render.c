@@ -1672,7 +1672,16 @@ static void bp_render_form_xobject_ex_gs(bp_doc *doc, bp_arena *arena, const bp_
     int cw = 0, ch = 0;
     int aa_scale = 0;
     if (surf->page_target && is_group) {
-        aa_scale = bp_aa_choose_scale(doc, edge_w, edge_h, &cw, &ch);
+        /* A full-page axis-aligned transparency group already maps 1:1 to device
+         * pixels; supersampling it to 3x (9x pixels) multiplies all nested form
+         * compositing and SMask work without improving 1:1 pixel fidelity. */
+        bool full_page_1to1 = (fabs(edge_w - (double)surf->w) <= 1.5 &&
+                               fabs(edge_h - (double)surf->h) <= 1.5 &&
+                               fabs(form_ctm.b) < 1e-4 && fabs(form_ctm.c) < 1e-4 &&
+                               (double)surf->w * (double)surf->h >= 250000.0);
+        if (!full_page_1to1) {
+            aa_scale = bp_aa_choose_scale(doc, edge_w, edge_h, &cw, &ch);
+        }
         if (aa_scale > 0) {
             int visited[64];
             int nvis = 0;
@@ -2173,7 +2182,9 @@ static const float *bp_doc_smask_acquire(bp_doc *doc, bp_arena *arena, bp_func_c
     *out_slot = -1;
     if (!doc || !smask_dict || smask_dict->type != BP_VAL_DICT || w <= 0 || h <= 0) return NULL;
     if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u) return NULL;
-    if ((uint64_t)w * (uint64_t)h > (4u << 20)) return NULL;
+    uint64_t smask_max_px = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u)
+                            ? (4u << 20) : (16u << 20);
+    if ((uint64_t)w * (uint64_t)h > smask_max_px) return NULL;
     bp_val *g_stm = bp_dict_get_resolved(doc, arena, smask_dict, "G");
     if (!g_stm || g_stm->type != BP_VAL_STREAM || g_stm->u.stream.obj_num <= 0) return NULL;
     bp_val *tr_val = bp_dict_get_resolved(doc, arena, smask_dict, "TR");

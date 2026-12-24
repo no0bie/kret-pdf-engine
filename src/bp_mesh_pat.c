@@ -7599,6 +7599,46 @@ static inline void bp_pat_replicate_row(const bp_pat_job *j, int py) {
     }
 }
 
+typedef struct {
+    const bp_pat_node *pat;
+    float *tile;
+    int tw, th, y0, y1;
+    double du_t, dv_t;
+    double ux, uy, vx, vy, root_pstep;
+} bp_pat_bake_task;
+
+static void *bp_pat_bake_worker(void *arg) {
+    const bp_pat_bake_task *b = (const bp_pat_bake_task *)arg;
+    const bp_pat_node *pat = b->pat;
+    float *tile = b->tile;
+    const int tw = b->tw;
+    const double du_t = b->du_t, dv_t = b->dv_t;
+    const double ux = b->ux, uy = b->uy, vx = b->vx, vy = b->vy, root_pstep = b->root_pstep;
+    static const double s2[2] = { 0.25, 0.75 };
+    for (int ty = b->y0; ty < b->y1; ty++) {
+        double vy0 = pat->by0 + (double)ty * dv_t;
+        for (int tx = 0; tx < tw; tx++) {
+            double ux0 = pat->bx0 + (double)tx * du_t;
+            float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa = 0.0f;
+            for (int sj = 0; sj < 2; sj++) {
+                double sv = vy0 + s2[sj] * dv_t;
+                for (int si = 0; si < 2; si++) {
+                    double su = ux0 + s2[si] * du_t;
+                    float pm[3], a1;
+                    bp_pat_eval_sample(pat, su, sv, ux, uy, vx, vy, root_pstep, pm, &a1);
+                    sr += pm[0]; sg += pm[1]; sb += pm[2]; sa += a1;
+                }
+            }
+            float *dst = tile + ((size_t)ty * (size_t)tw + (size_t)tx) * 4u;
+            dst[0] = sr * 0.25f;
+            dst[1] = sg * 0.25f;
+            dst[2] = sb * 0.25f;
+            dst[3] = sa * 0.25f;
+        }
+    }
+    return NULL;
+}
+
 static void *bp_pat_worker(void *arg) {
     const bp_pat_job *j = (const bp_pat_job *)arg;
     bp_surface *surf = j->surf;
@@ -8465,53 +8505,49 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
         }
     }
 
-    /* Pattern-space periodic cell tile for general leaf tiling patterns:
+    /* Pattern-space periodic cell tile for tiling patterns (both leaf and nested):
      * handles non-integer periods, transparency, rotations, and arbitrary clip masks
      * in O(1) per screen pixel instead of evaluating geometry per pixel. */
     float *cell_tile = NULL;
     if (!solid_fill && !cur_pat->sim_tree && (size_t)span_w * (size_t)span_h >= 4096u) {
-        bool is_leaf = true;
-        for (int i = 0; i < cur_pat->n_ops; i++) {
-            bp_pat_op_kind k = cur_pat->ops[i].kind;
-            if (k == BP_PAT_OP_RECT_PAT || k == BP_PAT_OP_POLY_PAT) { is_leaf = false; break; }
-        }
         double step_u = hypot(ux, vx);
         double step_v = hypot(uy, vy);
         double root_pstep = 0.5 * (hypot(ux, uy) + hypot(vx, vy));
         double min_step = cur_pat->xstep < cur_pat->ystep ? cur_pat->xstep : cur_pat->ystep;
-        if (is_leaf && step_u > 1e-12 && step_v > 1e-12 && root_pstep <= 0.25 * min_step) {
+        if (step_u > 1e-12 && step_v > 1e-12 && root_pstep <= 0.25 * min_step) {
             double raw_tw = cur_pat->xstep / step_u;
             double raw_th = cur_pat->ystep / step_v;
             int tw = (int)ceil(raw_tw * 2.0);
             int th = (int)ceil(raw_th * 2.0);
             if (tw < 16) tw = 16;
             if (th < 16) th = 16;
-            if (tw <= 256 && th <= 256 && (size_t)tw * (size_t)th * 4u < (size_t)span_w * (size_t)span_h) {
+            if (tw <= 512 && th <= 512 && (size_t)tw * (size_t)th * 4u < (size_t)span_w * (size_t)span_h) {
                 cell_tile = (float *)malloc((size_t)tw * (size_t)th * 4u * sizeof(float));
                 if (cell_tile) {
-                    static const double s2[2] = { 0.25, 0.75 };
                     double du_t = cur_pat->xstep / (double)tw;
                     double dv_t = cur_pat->ystep / (double)th;
-                    for (int ty = 0; ty < th; ty++) {
-                        double vy0 = cur_pat->by0 + (double)ty * dv_t;
-                        for (int tx = 0; tx < tw; tx++) {
-                            double ux0 = cur_pat->bx0 + (double)tx * du_t;
-                            float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa = 0.0f;
-                            for (int sj = 0; sj < 2; sj++) {
-                                double sv = vy0 + s2[sj] * dv_t;
-                                for (int si = 0; si < 2; si++) {
-                                    double su = ux0 + s2[si] * du_t;
-                                    float pm[3], a1;
-                                    bp_pat_eval_sample(cur_pat, su, sv, ux, uy, vx, vy, root_pstep, pm, &a1);
-                                    sr += pm[0]; sg += pm[1]; sb += pm[2]; sa += a1;
-                                }
-                            }
-                            float *dst = cell_tile + ((size_t)ty * (size_t)tw + (size_t)tx) * 4u;
-                            dst[0] = sr * 0.25f;
-                            dst[1] = sg * 0.25f;
-                            dst[2] = sb * 0.25f;
-                            dst[3] = sa * 0.25f;
-                        }
+                    int bnt = num_threads > 0 ? num_threads : 1;
+                    if ((size_t)tw * (size_t)th < 2048u) bnt = 1;
+                    if (bnt > th) bnt = th;
+                    if (bnt > 16) bnt = 16;
+                    bp_pat_bake_task bjobs[16];
+                    for (int t = 0; t < bnt; t++) {
+                        bjobs[t].pat = cur_pat;
+                        bjobs[t].tile = cell_tile;
+                        bjobs[t].tw = tw;
+                        bjobs[t].th = th;
+                        bjobs[t].y0 = (th * t) / bnt;
+                        bjobs[t].y1 = (th * (t + 1)) / bnt;
+                        bjobs[t].du_t = du_t;
+                        bjobs[t].dv_t = dv_t;
+                        bjobs[t].ux = ux; bjobs[t].uy = uy;
+                        bjobs[t].vx = vx; bjobs[t].vy = vy;
+                        bjobs[t].root_pstep = root_pstep;
+                    }
+                    if (bnt <= 1) {
+                        bp_pat_bake_worker(&bjobs[0]);
+                    } else {
+                        bp_pool_run_range(bnt, bp_pat_bake_worker, bjobs, sizeof(bjobs[0]));
                     }
                     base_job.cell_tile = cell_tile;
                     base_job.cell_tw = tw;
