@@ -832,6 +832,148 @@ static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
     }
 }
 
+/* Disjoint fast path (src, prev, dst never alias): lets the compiler keep
+ * loads/stores in registers without reload stalls on Average and Paeth. */
+static void bp_unfilter_png_row_disjoint(uint8_t ftype, const uint8_t * restrict src,
+                                         const uint8_t * restrict prev, uint8_t * restrict dst,
+                                         size_t row_bytes, size_t bpp) {
+    switch (ftype) {
+        default:
+        case 0: /* None */
+            memcpy(dst, src, row_bytes);
+            break;
+        case 1: /* Sub */
+            if (bpp == 3 && row_bytes >= 3) {
+                size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                if (row_bytes >= 16) {
+                    const uint8x16_t vzero = vdupq_n_u8(0);
+                    static const uint8_t s_m3[16] = {0xFF,0xFF,0xFF,0,0,0,0,0,0,0,0,0,0,0,0,0};
+                    const uint8x16_t vm3 = vld1q_u8(s_m3);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t v = vaddq_u8(vld1q_u8(src + i), carry);
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 13));
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 10));
+                        vst1q_u8(dst + i, v);
+                        carry = vandq_u8(vextq_u8(v, vzero, 9), vm3);
+                    }
+                }
+#endif
+                uint8_t r = (i >= 3) ? dst[i - 3] : 0;
+                uint8_t g = (i >= 3) ? dst[i - 2] : 0;
+                uint8_t b = (i >= 3) ? dst[i - 1] : 0;
+                for (; i + 3 <= row_bytes; i += 3) {
+                    r = (uint8_t)(r + src[i]);
+                    g = (uint8_t)(g + src[i + 1]);
+                    b = (uint8_t)(b + src[i + 2]);
+                    dst[i] = r; dst[i + 1] = g; dst[i + 2] = b;
+                }
+                for (; i < row_bytes; i++) dst[i] = (uint8_t)(src[i] + dst[i - 3]);
+            } else {
+                bp_unfilter_png_row(ftype, src, prev, dst, row_bytes, bpp);
+            }
+            break;
+        case 2: /* Up */
+            if (!prev) {
+                memcpy(dst, src, row_bytes);
+            } else {
+                size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                for (; i + 32 <= row_bytes; i += 32) {
+                    vst1q_u8(dst + i,      vaddq_u8(vld1q_u8(src + i),      vld1q_u8(prev + i)));
+                    vst1q_u8(dst + i + 16, vaddq_u8(vld1q_u8(src + i + 16), vld1q_u8(prev + i + 16)));
+                }
+                for (; i + 16 <= row_bytes; i += 16) {
+                    vst1q_u8(dst + i, vaddq_u8(vld1q_u8(src + i), vld1q_u8(prev + i)));
+                }
+#endif
+                for (; i < row_bytes; i++) dst[i] = (uint8_t)(src[i] + prev[i]);
+            }
+            break;
+        case 3: /* Average */
+            if (bpp == 3 && prev && row_bytes >= 3) {
+                unsigned r = (uint8_t)(src[0] + (prev[0] >> 1));
+                unsigned g = (uint8_t)(src[1] + (prev[1] >> 1));
+                unsigned b = (uint8_t)(src[2] + (prev[2] >> 1));
+                dst[0] = (uint8_t)r; dst[1] = (uint8_t)g; dst[2] = (uint8_t)b;
+                size_t i = 3;
+                for (; i + 6 <= row_bytes; i += 6) {
+                    r = (src[i]     + ((r + prev[i])     >> 1)) & 0xFFu;
+                    g = (src[i + 1] + ((g + prev[i + 1]) >> 1)) & 0xFFu;
+                    b = (src[i + 2] + ((b + prev[i + 2]) >> 1)) & 0xFFu;
+                    dst[i] = (uint8_t)r; dst[i + 1] = (uint8_t)g; dst[i + 2] = (uint8_t)b;
+                    r = (src[i + 3] + ((r + prev[i + 3]) >> 1)) & 0xFFu;
+                    g = (src[i + 4] + ((g + prev[i + 4]) >> 1)) & 0xFFu;
+                    b = (src[i + 5] + ((b + prev[i + 5]) >> 1)) & 0xFFu;
+                    dst[i + 3] = (uint8_t)r; dst[i + 4] = (uint8_t)g; dst[i + 5] = (uint8_t)b;
+                }
+                for (; i + 3 <= row_bytes; i += 3) {
+                    r = (src[i]     + ((r + prev[i])     >> 1)) & 0xFFu;
+                    g = (src[i + 1] + ((g + prev[i + 1]) >> 1)) & 0xFFu;
+                    b = (src[i + 2] + ((b + prev[i + 2]) >> 1)) & 0xFFu;
+                    dst[i] = (uint8_t)r; dst[i + 1] = (uint8_t)g; dst[i + 2] = (uint8_t)b;
+                }
+                for (; i < row_bytes; i++) {
+                    dst[i] = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
+                }
+            } else {
+                bp_unfilter_png_row(ftype, src, prev, dst, row_bytes, bpp);
+            }
+            break;
+        case 4: /* Paeth */
+            if (bpp == 3 && prev && row_bytes >= 6) {
+                int ar = (int)(uint8_t)(src[0] + prev[0]);
+                int ag = (int)(uint8_t)(src[1] + prev[1]);
+                int ab = (int)(uint8_t)(src[2] + prev[2]);
+                int cr = prev[0], cg = prev[1], cb = prev[2];
+                dst[0] = (uint8_t)ar; dst[1] = (uint8_t)ag; dst[2] = (uint8_t)ab;
+                size_t i = 3;
+                for (; i + 3 <= row_bytes; i += 3) {
+                    int br = prev[i],     bg = prev[i + 1], bb = prev[i + 2];
+                    int sr = src[i],      sg = src[i + 1],  sb = src[i + 2];
+
+                    int dbr = br - cr, dar = ar - cr;
+                    int par = dbr < 0 ? -dbr : dbr;
+                    int pbr = dar < 0 ? -dar : dar;
+                    int dcr = dbr + dar;
+                    int pcr = dcr < 0 ? -dcr : dcr;
+                    int prr = (par <= pbr && par <= pcr) ? ar : (pbr <= pcr ? br : cr);
+                    ar = (sr + prr) & 0xFF;
+                    cr = br;
+
+                    int dbg = bg - cg, dag = ag - cg;
+                    int pag = dbg < 0 ? -dbg : dbg;
+                    int pbg = dag < 0 ? -dag : dag;
+                    int dcg = dbg + dag;
+                    int pcg = dcg < 0 ? -dcg : dcg;
+                    int prg = (pag <= pbg && pag <= pcg) ? ag : (pbg <= pcg ? bg : cg);
+                    ag = (sg + prg) & 0xFF;
+                    cg = bg;
+
+                    int dbb = bb - cb, dab = ab - cb;
+                    int pab = dbb < 0 ? -dbb : dbb;
+                    int pbb = dab < 0 ? -dab : dab;
+                    int dcb = dbb + dab;
+                    int pcb = dcb < 0 ? -dcb : dcb;
+                    int prb = (pab <= pbb && pab <= pcb) ? ab : (pbb <= pcb ? bb : cb);
+                    ab = (sb + prb) & 0xFF;
+                    cb = bb;
+
+                    dst[i]     = (uint8_t)ar;
+                    dst[i + 1] = (uint8_t)ag;
+                    dst[i + 2] = (uint8_t)ab;
+                }
+                for (; i < row_bytes; i++) {
+                    dst[i] = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
+                }
+            } else {
+                bp_unfilter_png_row(ftype, src, prev, dst, row_bytes, bpp);
+            }
+            break;
+    }
+}
+
 static void bp_apply_tiff_row(uint8_t *row, size_t row_bytes, size_t columns, int colors, int bpc) {
     if (bpc == 8) {
         size_t stride = (size_t)colors;
@@ -3426,7 +3568,7 @@ static inline int bp_par_png_handle_row(bp_par_render_ctx *c, int thread_idx, in
         const uint8_t *prev = (r == 0 || ftype == 0 || ftype == 1)
                             ? NULL : c->png_tbuf[thread_idx][prev_slot];
         uint8_t *dst = c->png_tbuf[thread_idx][cur_slot];
-        bp_unfilter_png_row(ftype, rp + 1, prev, dst, c->row_bytes, c->png_bpp);
+        bp_unfilter_png_row_disjoint(ftype, rp + 1, prev, dst, c->row_bytes, c->png_bpp);
         c->png_tcur[thread_idx] = cur_slot;
         c->png_tprev_row[thread_idx] = r;
         if (r >= c->r_vis_min && r < c->r_vis_max) {

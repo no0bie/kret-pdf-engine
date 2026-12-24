@@ -1226,11 +1226,7 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        static const uint32_t pf_bmask[16] = {
-            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
-            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
-        };
-        mlen += (uint32_t)(bb >> llen) & pf_bmask[lex & 15u];
+        mlen += (uint32_t)(bb >> llen) & ((1u << (lex & 15u)) - 1u);
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1258,11 +1254,7 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        static const uint32_t pf_dmask[16] = {
-            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
-            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
-        };
-        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & pf_dmask[dex & 15u]);
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & ((1u << (dex & 15u)) - 1u));
 #endif
 
         const uint8_t *src_p = out_p - dist;
@@ -1517,11 +1509,6 @@ static PF_NOINLINE int pf_u8_fast_block_2x(
 
     if (in0 > in_safe0 || out0 >= out_safe0 || in1 > in_safe1 || out1 >= out_safe1) return 0;
 
-    static const uint32_t bmask[16] = {
-        0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
-        255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
-    };
-
     uint32_t e0 = ltab0[bb0 & PF_LIT_MASK];
     uint32_t e1 = ltab1[bb1 & PF_LIT_MASK];
     int rc = 0;
@@ -1592,7 +1579,7 @@ static PF_NOINLINE int pf_u8_fast_block_2x(
             }
             uint32_t ltot = (uint8_t)e0;
             uint32_t llen = (uint8_t)(e0 >> 8);
-            uint32_t mlen = (e0 >> 16) + ((uint32_t)(bb0 >> llen) & bmask[(ltot - llen) & 15u]);
+            uint32_t mlen = (e0 >> 16) + ((uint32_t)(bb0 >> llen) & ((1u << (ltot - llen)) - 1u));
             uint64_t bb_d = bb0 >> (e0 & 63u);
             uint32_t de = dtab0[bb_d & PF_DIST_MASK];
             cnt0 -= ltot;
@@ -1605,7 +1592,7 @@ static PF_NOINLINE int pf_u8_fast_block_2x(
             }
             uint32_t dtot = (uint8_t)de;
             uint32_t dlen = (uint8_t)(de >> 8);
-            uint32_t dist = (de >> 16) + ((uint32_t)(bb_d >> dlen) & bmask[(dtot - dlen) & 15u]);
+            uint32_t dist = (de >> 16) + ((uint32_t)(bb_d >> dlen) & ((1u << (dtot - dlen)) - 1u));
             bb0 = bb_d >> (de & 63u);
             cnt0 -= dtot;
             bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
@@ -1649,7 +1636,7 @@ step_lane1:
             }
             uint32_t ltot = (uint8_t)e1;
             uint32_t llen = (uint8_t)(e1 >> 8);
-            uint32_t mlen = (e1 >> 16) + ((uint32_t)(bb1 >> llen) & bmask[(ltot - llen) & 15u]);
+            uint32_t mlen = (e1 >> 16) + ((uint32_t)(bb1 >> llen) & ((1u << (ltot - llen)) - 1u));
             uint64_t bb_d = bb1 >> (e1 & 63u);
             uint32_t de = dtab1[bb_d & PF_DIST_MASK];
             cnt1 -= ltot;
@@ -1662,7 +1649,7 @@ step_lane1:
             }
             uint32_t dtot = (uint8_t)de;
             uint32_t dlen = (uint8_t)(de >> 8);
-            uint32_t dist = (de >> 16) + ((uint32_t)(bb_d >> dlen) & bmask[(dtot - dlen) & 15u]);
+            uint32_t dist = (de >> 16) + ((uint32_t)(bb_d >> dlen) & ((1u << (dtot - dlen)) - 1u));
             bb1 = bb_d >> (de & 63u);
             cnt1 -= dtot;
             bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
@@ -1780,11 +1767,7 @@ static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        static const uint32_t pf_bmask[16] = {
-            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
-            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
-        };
-        mlen += (uint32_t)(bb >> llen) & pf_bmask[lex & 15u];
+        mlen += (uint32_t)(bb >> llen) & ((1u << (lex & 15u)) - 1u);
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1812,11 +1795,7 @@ static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        static const uint32_t pf_dmask[16] = {
-            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
-            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
-        };
-        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & pf_dmask[dex & 15u]);
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & ((1u << (dex & 15u)) - 1u));
 #endif
 
         if (PF_UNLIKELY(dist > (size_t)(out_p - dst_base))) return -1;
@@ -1958,11 +1937,7 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        static const uint32_t pf_bmask[16] = {
-            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
-            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
-        };
-        mlen += (uint32_t)(bb >> llen) & pf_bmask[lex & 15u];
+        mlen += (uint32_t)(bb >> llen) & ((1u << (lex & 15u)) - 1u);
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1992,11 +1967,7 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        static const uint32_t pf_dmask[16] = {
-            0u, 1u, 3u, 7u, 15u, 31u, 63u, 127u,
-            255u, 511u, 1023u, 2047u, 4095u, 8191u, 16383u, 32767u
-        };
-        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & pf_dmask[dex & 15u]);
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & ((1u << (dex & 15u)) - 1u));
 #endif
 
         const uint16_t *src_p = out_p - dist;

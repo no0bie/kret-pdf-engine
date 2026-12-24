@@ -6600,6 +6600,7 @@ typedef struct bp_clip_built {
     bool heap;
     bool is_ellipse;
     double ell_cx, ell_cy, ell_rx, ell_ry;
+    float f_cx, f_cy, f_rx, f_inv_rx, f_inv_ry;
 } bp_clip_built;
 
 /* Recognize closed 4-cubic or 8-cubic axis-aligned ellipses directly from raw
@@ -6737,6 +6738,8 @@ static void *bp_clip_build_worker(void *arg) {
                 b->is_ellipse = true;
                 b->ell_cx = it->ell_cx; b->ell_cy = it->ell_cy;
                 b->ell_rx = it->ell_rx; b->ell_ry = it->ell_ry;
+                b->f_cx = (float)it->ell_cx; b->f_cy = (float)it->ell_cy;
+                b->f_rx = (float)it->ell_rx; b->f_inv_rx = (float)(1.0 / it->ell_rx); b->f_inv_ry = (float)(1.0 / it->ell_ry);
                 b->simple = true;
                 it->pre_ellipse = false;
                 continue;
@@ -6758,6 +6761,11 @@ static void *bp_clip_build_worker(void *arg) {
                     b->ell_cy = ecy;
                     b->ell_rx = erx;
                     b->ell_ry = ery;
+                    b->f_cx = (float)ecx;
+                    b->f_cy = (float)ecy;
+                    b->f_rx = (float)erx;
+                    b->f_inv_rx = (float)(1.0 / erx);
+                    b->f_inv_ry = (float)(1.0 / ery);
                     b->simple = true;
                     it->raw_cn = 0;
                     continue;
@@ -6819,6 +6827,178 @@ static void *bp_clip_band_worker(void *arg) {
         local_aa.ay1 = band_y1;
         bp_clip_row *dirty = rows + h + 2 * band_y0;
         uint8_t *rs = local_aa.rowstate;
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        bool all_ell = (jb->k1 > jb->k0);
+        for (int k = jb->k0; k < jb->k1; k++) {
+            if (!jb->built[k].is_ellipse) { all_ell = false; break; }
+        }
+        if (all_ell) {
+            const float32x4_t voffs = { 0.125f, 0.375f, 0.625f, 0.875f };
+            const float32x4_t vone  = vdupq_n_f32(1.0f);
+            const float32x4_t vzero = vdupq_n_f32(0.0f);
+            const float32x4_t v4    = vdupq_n_f32(4.0f);
+            const float32x4_t vhalf = vdupq_n_f32(0.5f);
+            const float32x4_t v025  = vdupq_n_f32(0.25f);
+            for (int y = band_y0; y < band_y1; y++) {
+                int oldlo = local_aa.lo[y], oldhi = local_aa.hi[y];
+                if (oldlo >= oldhi) continue;
+                int rlo = rows[y].lo, rhi = rows[y].hi;
+                size_t base = (size_t)y * (size_t)w;
+                uint16_t * restrict row = local_aa.bits + base;
+                float * restrict sum = local_aa.sum + base * 3u;
+                uint8_t * restrict mrow = mask + base;
+                uint8_t * restrict pxrow = surf->rgba8_direct + 4u * base;
+                int32x4_t cql = vdupq_n_s32(oldlo << 2);
+                int32x4_t cqr = vdupq_n_s32((oldhi << 2) - 1);
+                float32x4_t vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
+                float32x4_t vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
+                float32x4_t vys = vaddq_f32(vdupq_n_f32((float)y), voffs);
+
+                for (int k = jb->k0; k < jb->k1; k++) {
+                    const bp_clip_built *b = &jb->built[k];
+                    const bp_clip_batch_item *it = &jb->items[k];
+                    if (y < b->y0 || y >= b->y1) {
+                        local_aa.have_color = it->have_color;
+                        local_aa.color[0] = it->prev_color_f[0];
+                        local_aa.color[1] = it->prev_color_f[1];
+                        local_aa.color[2] = it->prev_color_f[2];
+                        if (rs[y] == 0) { rs[y] = 2; oldlo = oldhi = 0; }
+                        else if (oldlo < oldhi) {
+                            local_aa.lo[y] = oldlo; local_aa.hi[y] = oldhi;
+                            aa_clear_row(&local_aa, surf, w, y);
+                            oldlo = local_aa.lo[y]; oldhi = local_aa.hi[y];
+                        }
+                        if (rlo < rhi) {
+                            const uint8_t *prev = it->prev_color[3] ? it->prev_color : NULL;
+                            clip_retire(mrow, pxrow, rlo, rhi, prev);
+                            rhi = rlo;
+                        }
+                        break;
+                    }
+                    if (rs[y] == 0) rs[y] = 1;
+                    /* Exact per-subrow sqrt-free containment test: if all 4 subrows' outermost
+                     * live quarter-pixel centers (vxl, vxr) are strictly inside ellipse k, skip! */
+                    float32x4_t vcx = vdupq_n_f32(b->f_cx);
+                    float32x4_t vdy = vmulq_f32(vsubq_f32(vys, vdupq_n_f32(b->f_cy)), vdupq_n_f32(b->f_inv_ry));
+                    float32x4_t vdy2 = vmulq_f32(vdy, vdy);
+                    float32x4_t virx = vdupq_n_f32(b->f_inv_rx);
+                    float32x4_t vdxl = vmulq_f32(vsubq_f32(vxl, vcx), virx);
+                    float32x4_t vdxr = vmulq_f32(vsubq_f32(vxr, vcx), virx);
+                    uint32x4_t vin_l = vcleq_f32(vmlaq_f32(vdy2, vdxl, vdxl), vone);
+                    uint32x4_t vin_r = vcleq_f32(vmlaq_f32(vdy2, vdxr, vdxr), vone);
+                    if (vminvq_u32(vandq_u32(vin_l, vin_r)) != 0u) continue;
+
+                    float32x4_t vq  = vsubq_f32(vone, vdy2);
+                    uint32x4_t  vpos = vcgtq_f32(vq, vzero);
+                    float32x4_t vdx = vmulq_f32(vdupq_n_f32(b->f_rx), vsqrtq_f32(vmaxq_f32(vq, vzero)));
+                    float32x4_t vl  = vsubq_f32(vcx, vdx);
+                    float32x4_t vr  = vaddq_f32(vcx, vdx);
+                    if (vminvq_u32(vpos) != 0u) {
+                        int32x4_t nql = vcvtpq_s32_f32(vsubq_f32(vmulq_f32(vl, v4), vhalf));
+                        int32x4_t nqr = vcvtmq_s32_f32(vsubq_f32(vmulq_f32(vr, v4), vhalf));
+                        uint32x4_t keep = vandq_u32(vcleq_s32(nql, cql), vcgeq_s32(nqr, cqr));
+                        if (vminvq_u32(keep) != 0u) continue;
+                        int32x4_t uql = vmaxq_s32(cql, nql);
+                        int32x4_t uqr = vminq_s32(cqr, nqr);
+                        int32_t dql_max = vmaxvq_s32(vsubq_s32(uql, cql));
+                        int32_t dqr_max = vmaxvq_s32(vsubq_s32(cqr, uqr));
+                        int32_t min_rem = vminvq_s32(vsubq_s32(uqr, uql));
+                        if (dql_max <= 8 && dqr_max <= 8 && min_rem >= 0 && it->have_color) {
+                            int32_t oql_a[4], oqr_a[4], uql_a[4], uqr_a[4];
+                            vst1q_s32(oql_a, cql); vst1q_s32(oqr_a, cqr);
+                            vst1q_s32(uql_a, uql); vst1q_s32(uqr_a, uqr);
+                            cql = uql; cqr = uqr;
+                            vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
+                            vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
+                            const float cr = it->prev_color_f[0], cg = it->prev_color_f[1], cb = it->prev_color_f[2];
+                            for (int s = 0; s < 4; s++) {
+                                int sh = s << 2;
+                                for (int q = oql_a[s]; q < uql_a[s]; q++) {
+                                    int px = q >> 2;
+                                    if (px >= oldlo && px < oldhi) {
+                                        uint16_t bit = (uint16_t)(1u << (sh | (q & 3)));
+                                        if (row[px] & bit) {
+                                            row[px] &= (uint16_t)~bit;
+                                            float *ds = sum + (size_t)px * 3u;
+                                            ds[0] += cr; ds[1] += cg; ds[2] += cb;
+                                        }
+                                    }
+                                }
+                                for (int q = uqr_a[s] + 1; q <= oqr_a[s]; q++) {
+                                    int px = q >> 2;
+                                    if (px >= oldlo && px < oldhi) {
+                                        uint16_t bit = (uint16_t)(1u << (sh | (q & 3)));
+                                        if (row[px] & bit) {
+                                            row[px] &= (uint16_t)~bit;
+                                            float *ds = sum + (size_t)px * 3u;
+                                            ds[0] += cr; ds[1] += cg; ds[2] += cb;
+                                        }
+                                    }
+                                }
+                            }
+                            while (oldlo < oldhi && row[oldlo] == 0) oldlo++;
+                            while (oldhi > oldlo && row[oldhi - 1] == 0) oldhi--;
+                            if (rlo < rhi) {
+                                int mid_l = (uql_a[1] + uql_a[2]) >> 1;
+                                int mid_r = (uqr_a[1] + uqr_a[2]) >> 1;
+                                int nrlo = (mid_l + 2) >> 2;
+                                int nrhi = (mid_r + 2) >> 2;
+                                if (nrlo < rlo) nrlo = rlo;
+                                if (nrhi > rhi) nrhi = rhi;
+                                if (nrlo > nrhi) nrhi = nrlo;
+                                if (nrlo != rlo || nrhi != rhi) {
+                                    const uint8_t *prev = it->prev_color[3] ? it->prev_color : NULL;
+                                    clip_retire(mrow, pxrow, rlo, nrlo, prev);
+                                    clip_retire(mrow, pxrow, nrhi, rhi, prev);
+                                    rlo = nrlo; rhi = nrhi;
+                                }
+                            }
+                            if (oldlo >= oldhi) break;
+                            continue;
+                        }
+                        cql = uql; cqr = uqr;
+                        vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
+                        vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
+                    }
+                    /* General fallback for large trims or top/bottom cap rows */
+                    local_aa.have_color = it->have_color;
+                    local_aa.color[0] = it->prev_color_f[0];
+                    local_aa.color[1] = it->prev_color_f[1];
+                    local_aa.color[2] = it->prev_color_f[2];
+                    local_aa.lo[y] = oldlo; local_aa.hi[y] = oldhi;
+                    double l[4], r[4];
+                    float lf[4], rf[4];
+                    uint32_t pm[4];
+                    vst1q_f32(lf, vl); vst1q_f32(rf, vr); vst1q_u32(pm, vpos);
+                    for (int s = 0; s < 4; s++) {
+                        if (pm[s]) { l[s] = (double)lf[s]; r[s] = (double)rf[s]; }
+                        else { l[s] = 1.0; r[s] = 0.0; }
+                    }
+                    if (!aa_process_row_lr(&local_aa, surf, w, y, oldlo, oldhi, l, r)) {
+                        jb->ok = false;
+                        return NULL;
+                    }
+                    oldlo = local_aa.lo[y]; oldhi = local_aa.hi[y];
+                    if (rlo < rhi) {
+                        int nrlo = rlo, nrhi = rhi;
+                        if (clip_row_from_aa_spans(rlo, rhi, l, r, &nrlo, &nrhi) &&
+                            (nrlo != rlo || nrhi != rhi)) {
+                            const uint8_t *prev = it->prev_color[3] ? it->prev_color : NULL;
+                            clip_retire(mrow, pxrow, rlo, nrlo, prev);
+                            clip_retire(mrow, pxrow, nrhi, rhi, prev);
+                            rlo = nrlo; rhi = nrhi;
+                        }
+                    }
+                    if (oldlo >= oldhi) break;
+                }
+                local_aa.lo[y] = oldlo;
+                local_aa.hi[y] = oldhi;
+                rows[y] = (bp_clip_row){ rlo, rhi };
+            }
+            continue;
+        }
+#endif
         int band_h = band_y1 - band_y0;
         int32_t cur_ql_buf[64 * 4];
         int32_t cur_qr_buf[64 * 4];
@@ -7226,6 +7406,8 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
             b->is_ellipse = true;
             b->ell_cx = it->ell_cx; b->ell_cy = it->ell_cy;
             b->ell_rx = it->ell_rx; b->ell_ry = it->ell_ry;
+            b->f_cx = (float)it->ell_cx; b->f_cy = (float)it->ell_cy;
+            b->f_rx = (float)it->ell_rx; b->f_inv_rx = (float)(1.0 / it->ell_rx); b->f_inv_ry = (float)(1.0 / it->ell_ry);
             b->simple = true;
             it->pre_ellipse = false;
         }
