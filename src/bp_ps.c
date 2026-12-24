@@ -1592,9 +1592,13 @@ struct bp_ps_prog {
     int steps_bmin, steps_bmax, has_linear, has_xor;
     bp_canon_p1 *canon_p1;      /* canonical quadratic chain for Phase 1 over odd prime Z/pZ */
     void *psf;                  /* cached fast-path plan (bp_ps_fast.h) */
+    bool ep_affine;             /* true if code[resume..code_len) is affine in (a, b) */
+    int ep_nout;
+    double ep_a[4], ep_b[4], ep_c[4];
 };
 
 static void ps_canon_compile_p1(bp_ps_prog *prog);
+static void ps_compile_affine_epilogue(bp_ps_prog *prog);
 
 static void ps_prog_free(bp_ps_prog *p) {
     if (!p) return;
@@ -2826,7 +2830,11 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
                     if (ok && compile_proc_items(fprog, eroot.u.proc.items, eroot.u.proc.len, 0)) {
                         free(eroot.u.proc.items);
                         ps_ast_arena_free(&earena);
+#if defined(__aarch64__)
+                        ps_canon_compile_p1(fprog);
+#endif
                         bc_optimize(fprog);
+                        ps_compile_affine_epilogue(fprog);
                         for (int i = 0; i < fprog->code_len; i++) {
                             bc_insn *bi = &fprog->code[i];
                             bi->flat_op = (bi->kind == BC_OP) ? (uint8_t)(BC_OP_COUNT + bi->u.op) : bi->kind;
@@ -2874,6 +2882,7 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     ps_canon_compile_p1(prog);
 #endif
     bc_optimize(prog);
+    ps_compile_affine_epilogue(prog);
     for (int i = 0; i < prog->code_len; i++) {
         bc_insn *bi = &prog->code[i];
         bi->flat_op = (bi->kind == BC_OP) ? (uint8_t)(BC_OP_COUNT + bi->u.op) : bi->kind;
@@ -2902,6 +2911,127 @@ static uint32_t ps_mod_pow(uint32_t a, uint32_t e, uint32_t p) {
 static inline float ps_center_f32(uint32_t v, uint32_t p) {
     uint32_t half = p >> 1;
     return (v > half) ? (float)((int32_t)v - (int32_t)p) : (float)v;
+}
+
+static void ps_compile_affine_epilogue(bp_ps_prog *p) {
+    if (!p || p->steps <= 0 || p->resume < 0 || p->resume >= p->code_len) return;
+    typedef struct { double a, b, c; } aff_t;
+    aff_t st[BP_PS_STACK_MAX];
+    int sp = 2;
+    st[0] = (aff_t){ 1.0, 0.0, 0.0 };
+    st[1] = (aff_t){ 0.0, 1.0, 0.0 };
+    for (int i = p->resume; i < p->code_len; i++) {
+        const bc_insn *in = &p->code[i];
+        if (in->kind == BC_PUSH_NUM) {
+            if (sp >= BP_PS_STACK_MAX) return;
+            st[sp++] = (aff_t){ 0.0, 0.0, in->u.num };
+        } else if (in->kind == BC_OP) {
+            switch (in->u.op) {
+                case PS_OP_ADD:
+                    if (sp < 2) return;
+                    st[sp - 2].a += st[sp - 1].a;
+                    st[sp - 2].b += st[sp - 1].b;
+                    st[sp - 2].c += st[sp - 1].c;
+                    sp--;
+                    break;
+                case PS_OP_SUB:
+                    if (sp < 2) return;
+                    st[sp - 2].a -= st[sp - 1].a;
+                    st[sp - 2].b -= st[sp - 1].b;
+                    st[sp - 2].c -= st[sp - 1].c;
+                    sp--;
+                    break;
+                case PS_OP_NEG:
+                    if (sp < 1) return;
+                    st[sp - 1].a = -st[sp - 1].a;
+                    st[sp - 1].b = -st[sp - 1].b;
+                    st[sp - 1].c = -st[sp - 1].c;
+                    break;
+                case PS_OP_MUL: {
+                    if (sp < 2) return;
+                    aff_t x = st[sp - 2], y = st[sp - 1];
+                    if (y.a == 0.0 && y.b == 0.0) {
+                        st[sp - 2] = (aff_t){ x.a * y.c, x.b * y.c, x.c * y.c };
+                    } else if (x.a == 0.0 && x.b == 0.0) {
+                        st[sp - 2] = (aff_t){ y.a * x.c, y.b * x.c, y.c * x.c };
+                    } else return;
+                    sp--;
+                    break;
+                }
+                case PS_OP_DIV: {
+                    if (sp < 2) return;
+                    aff_t x = st[sp - 2], y = st[sp - 1];
+                    if (y.a != 0.0 || y.b != 0.0 || y.c == 0.0) return;
+                    st[sp - 2] = (aff_t){ x.a / y.c, x.b / y.c, x.c / y.c };
+                    sp--;
+                    break;
+                }
+                case PS_OP_DUP:
+                    if (sp < 1 || sp >= BP_PS_STACK_MAX) return;
+                    st[sp] = st[sp - 1];
+                    sp++;
+                    break;
+                case PS_OP_POP:
+                    if (sp < 1) return;
+                    sp--;
+                    break;
+                case PS_OP_EXCH: {
+                    if (sp < 2) return;
+                    aff_t t = st[sp - 1]; st[sp - 1] = st[sp - 2]; st[sp - 2] = t;
+                    break;
+                }
+                case PS_OP_INDEX: {
+                    if (sp < 1) return;
+                    aff_t idx = st[--sp];
+                    if (idx.a != 0.0 || idx.b != 0.0) return;
+                    int k = (int)idx.c;
+                    if (k < 0 || k >= sp || sp >= BP_PS_STACK_MAX) return;
+                    st[sp] = st[sp - 1 - k];
+                    sp++;
+                    break;
+                }
+                case PS_OP_ROLL: {
+                    if (sp < 2) return;
+                    aff_t jj = st[--sp], nn = st[--sp];
+                    if (jj.a != 0.0 || jj.b != 0.0 || nn.a != 0.0 || nn.b != 0.0) return;
+                    int n = (int)nn.c, j = (int)jj.c;
+                    if (n < 0 || n > sp) return;
+                    if (n > 1) {
+                        j = ((j % n) + n) % n;
+                        if (j > 0) {
+                            aff_t tmp[BP_PS_STACK_MAX];
+                            int base = sp - n;
+                            for (int k = 0; k < n; k++) tmp[(k + j) % n] = st[base + k];
+                            for (int k = 0; k < n; k++) st[base + k] = tmp[k];
+                        }
+                    }
+                    break;
+                }
+                case PS_OP_COPY: {
+                    if (sp < 1) return;
+                    aff_t nn = st[--sp];
+                    if (nn.a != 0.0 || nn.b != 0.0) return;
+                    int n = (int)nn.c;
+                    if (n < 0 || n > sp || sp + n > BP_PS_STACK_MAX) return;
+                    for (int k = 0; k < n; k++) st[sp + k] = st[sp - n + k];
+                    sp += n;
+                    break;
+                }
+                default:
+                    return;
+            }
+        } else {
+            return;
+        }
+    }
+    if (sp < 1 || sp > 4) return;
+    p->ep_affine = true;
+    p->ep_nout = sp;
+    for (int k = 0; k < sp; k++) {
+        p->ep_a[k] = st[k].a;
+        p->ep_b[k] = st[k].b;
+        p->ep_c[k] = st[k].c;
+    }
 }
 
 static void ps_canon_compile_p1(bp_ps_prog *prog) {
@@ -4443,7 +4573,47 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
                 }
                 x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
                 lam++;
-                if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
+                if (lam == power) {
+                    snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0;
+                    if (__builtin_expect(power == 128 && rep >= 256, 0)) {
+                        double tx[4], ty[4], tcx[4], tcy[4];
+                        memcpy(tx, &x0, 16); memcpy(tx + 2, &x1, 16);
+                        memcpy(ty, &y0, 16); memcpy(ty + 2, &y1, 16);
+                        memcpy(tcx, &cx0, 16); memcpy(tcx + 2, &cx1, 16);
+                        memcpy(tcy, &cy0, 16); memcpy(tcy + 2, &cy1, 16);
+                        uint32_t retired = 0;
+                        double rem_d = (double)(rep - it);
+                        for (int l = 0; l < 4; l++) {
+                            if (!(active & (1u << l))) continue;
+                            if (xy_dead) {
+                                if (esc_newton_fixed_point(x_mode, use_abs, m2, bound, tx[l], ty[l], tcx[l], tcy[l])) {
+                                    st.ox[l] = 0.0; st.oy[l] = 0.0; st.oc[l] = st.cntin[l] + (double)rep;
+                                    retired |= (1u << l);
+                                }
+                            } else {
+                                double ax, ay, R, l_lip;
+                                if (esc_newton_fixed_point_out(x_mode, use_abs, m2, bound, tx[l], ty[l], tcx[l], tcy[l],
+                                                               &ax, &ay, &R, &l_lip)) {
+                                    if ((l_lip <= 0.90 && rem_d >= 350.0) || R * pow(l_lip, rem_d) < 1e-15) {
+                                        for (int pi = 0; pi < 2; pi++) {
+                                            double px2, py2;
+                                            escape_step_scalar(ax, ay, tcx[l], tcy[l], m2, x_mode, use_abs, &px2, &py2);
+                                            ax = px2; ay = py2;
+                                        }
+                                        st.ox[l] = ax; st.oy[l] = ay; st.oc[l] = st.cntin[l] + (double)rep;
+                                        retired |= (1u << l);
+                                    }
+                                }
+                            }
+                        }
+                        if (retired) {
+                            active &= ~retired;
+                            if (!active) goto out4;
+                            am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                            am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                        }
+                    }
+                }
                 it++;
                 if (__builtin_expect(it >= rep, 0)) {
                     double tx[4], ty[4];
@@ -7962,7 +8132,8 @@ static void render_sh1_row_span(const sh_type1_ctx *ctx, int py, int px_a, int p
         int row_off = py * w;
         bool clip_y_ok = (!cm || py < ch);
         int px = px_a;
-        if (px_a == 0 && !cm && !ctx->has_bbox && ctx->n_funcs == 1 && ctx->funcs[0] &&
+        if (px_a == 0 && (!cm || (cw >= w && ch >= ctx->surf->h)) && !ctx->has_bbox &&
+            ctx->n_funcs == 1 && ctx->funcs[0] &&
             ctx->funcs[0]->kind == BP_FUNC_TYPE4 && ctx->funcs[0]->u.t4.prog &&
             ctx->funcs[0]->u.t4.prog->bias)
             px = ps_int_shade_row(ctx, py, fast_opaque, n_comp);
@@ -8158,18 +8329,30 @@ static void sh1_metal_shade_rows(const sh_type1_ctx *ctx, const uint32_t *ab, in
     int w = ctx->surf->w;
     int nc = (int)ctx->cs_kind;
     bool opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
+    bool use_aff = (p->ep_affine && p->ep_nout == nc);
     for (int py = y0; py < y1; py++) {
         size_t sbase = (size_t)py * (size_t)w;
         size_t bbase = (size_t)(py - y0) * (size_t)w;
         for (int px = 0; px < w; px++) {
             size_t sidx = sbase + (size_t)px;
+            uint8_t cov = ctx->clip_mask ? ctx->clip_mask[sidx] : 255u;
+            if (cov == 0) continue;
             size_t bidx = bbase + (size_t)px;
-            double stack[BP_PS_STACK_MAX], comp[4] = {0};
-            uint8_t types[BP_PS_STACK_MAX];
-            stack[0] = (double)ab[bidx * 2u + 0u];
-            stack[1] = (double)ab[bidx * 2u + 1u];
-            types[0] = types[1] = 0;
-            ps_prog_exec_from(p, p->resume, stack, types, 2, comp, nc);
+            double comp[4] = {0};
+            if (use_aff) {
+                double da = (double)ab[bidx * 2u + 0u];
+                double db = (double)ab[bidx * 2u + 1u];
+                for (int k = 0; k < nc; k++) {
+                    comp[k] = p->ep_a[k] * da + p->ep_b[k] * db + p->ep_c[k];
+                }
+            } else {
+                double stack[BP_PS_STACK_MAX];
+                uint8_t types[BP_PS_STACK_MAX];
+                stack[0] = (double)ab[bidx * 2u + 0u];
+                stack[1] = (double)ab[bidx * 2u + 1u];
+                types[0] = types[1] = 0;
+                ps_prog_exec_from(p, p->resume, stack, types, 2, comp, nc);
+            }
             if (fn->range) {
                 for (int k = 0; k < nc; k++) {
                     double l = fn->range[k * 2], h = fn->range[k * 2 + 1];
@@ -8178,7 +8361,7 @@ static void sh1_metal_shade_rows(const sh_type1_ctx *ctx, const uint32_t *ab, in
             }
             float r, g, bl;
             sh_comp_to_rgb(ctx->cs_kind, comp, nc, &r, &g, &bl);
-            sh_write_pixel(ctx->surf, (int)sidx, r, g, bl, 255, opaque, ctx->alpha, ctx->bm);
+            sh_write_pixel(ctx->surf, (int)sidx, r, g, bl, cov, opaque && cov == 255u, ctx->alpha, ctx->bm);
         }
     }
 }
@@ -8222,7 +8405,7 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
             pthread_mutex_unlock(&sc->mu);
             break;
         }
-        int take = (rem * 3) / 4;
+        int take = (rem * 3) / 5;
         if (take < 16) take = rem;
         if (take > batch_rows) take = batch_rows;
         if (rem > 24 && take > rem - 8) take = rem - 8;
@@ -8281,13 +8464,14 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
 }
 
 static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
-    if (ctx->clip_mask || ctx->has_bbox || ctx->n_funcs != 1) return false;
+    if (ctx->has_bbox || ctx->n_funcs != 1) return false;
     const bp_ps_func *fn = ctx->funcs[0];
     if (!fn || fn->kind != BP_FUNC_TYPE4 || !fn->u.t4.prog || !fn->u.t4.prog->bias) return false;
     const bp_ps_prog *p = fn->u.t4.prog;
     int nc = (int)ctx->cs_kind;
     if (fn->n_in != 2 || fn->n_out != nc || nc > 4) return false;
     int w = ctx->surf->w, h = ctx->surf->h;
+    if (ctx->clip_mask && (ctx->clip_w < w || ctx->clip_h < h)) return false;
     int64_t npx64 = (int64_t)w * (int64_t)h;
     if (npx64 < 65536 || npx64 > 16777216 || p->steps < 1000) return false;
     if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;

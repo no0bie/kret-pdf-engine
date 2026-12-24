@@ -6950,13 +6950,7 @@ static void *bp_clip_build_worker(void *arg) {
                 }
                 it->raw_cn = 0;
             }
-            if (j->has_act_box &&
-                bp_path_contains_rect(&it->path, it->ctm, it->even_odd,
-                                      j->ax0, j->ay0, j->ax1, j->ay1)) {
-                b->noop = true;
-                continue;
-            }
-            /* Fast axis-aligned rectangle detection (skips edge-table build & scanline sweep) */
+            /* Fast axis-aligned rectangle detection BEFORE general bp_path_contains_rect */
             if (it->path.sub_len == 1 && (it->path.pt_len == 4 || it->path.pt_len == 5)) {
                 int np = (int)it->path.pt_len;
                 double vx[5], vy[5];
@@ -6977,6 +6971,12 @@ static void *bp_clip_build_worker(void *arg) {
                         double ry0 = vy[0] < vy[2] ? vy[0] : vy[2];
                         double ry1 = vy[0] > vy[2] ? vy[0] : vy[2];
                         if (rx1 > rx0 && ry1 > ry0) {
+                            if (j->has_act_box &&
+                                rx0 <= j->ax0 && rx1 >= j->ax1 &&
+                                ry0 <= j->ay0 && ry1 >= j->ay1) {
+                                b->noop = true;
+                                continue;
+                            }
                             int y0 = (int)floor(ry0), y1 = (int)ceil(ry1);
                             if (y0 < 0) y0 = 0;
                             if (y1 > j->h) y1 = j->h;
@@ -6990,6 +6990,12 @@ static void *bp_clip_build_worker(void *arg) {
                         }
                     }
                 }
+            }
+            if (j->has_act_box &&
+                bp_path_contains_rect(&it->path, it->ctm, it->even_odd,
+                                      j->ax0, j->ay0, j->ax1, j->ay1)) {
+                b->noop = true;
+                continue;
             }
             bp_edge *sc = j->slab ? (j->slab + (size_t)k * BP_CLIP_SLAB_EDGES) : NULL;
             int sc_cap = j->slab ? BP_CLIP_SLAB_EDGES : 0;
@@ -7036,8 +7042,8 @@ static void *bp_clip_band_worker(void *arg) {
     for (int k = jb->k0; k < jb->k1; k++) {
         if (jb->built[k].noop || !jb->built[k].is_ellipse) { all_ell_job = false; break; }
     }
-    float soa_cx[516], soa_cy[516], soa_irx[516], soa_iry[516];
-    bool have_soa = (all_ell_job && kn <= 512);
+    float soa_cx[1028], soa_cy[1028], soa_irx[1028], soa_iry[1028];
+    bool have_soa = (all_ell_job && kn <= 1024);
     if (have_soa) {
         for (int i = 0; i < kn; i++) {
             const bp_clip_built *b = &jb->built[jb->k0 + i];
@@ -7723,12 +7729,23 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
         return all_ok;
     }
 
-    bp_clip_built *built = (bp_clip_built *)calloc((size_t)count, sizeof(*built));
-    if (!built) {
-        aa->have_color = saved_have;
-        aa->color[0] = saved_col[0]; aa->color[1] = saved_col[1]; aa->color[2] = saved_col[2];
-        return bp_clip_aa_shrink_batch(items, count, surf, aa, mask, rows, act_y0, act_y1, 1, aa_ok);
+    static _Thread_local bp_clip_built *tl_built = NULL;
+    static _Thread_local int tl_built_cap = 0;
+    static _Thread_local bp_edge *tl_slab = NULL;
+    static _Thread_local size_t tl_slab_cap = 0;
+
+    if (count > tl_built_cap) {
+        bp_clip_built *nb = (bp_clip_built *)realloc(tl_built, (size_t)count * sizeof(*nb));
+        if (!nb) {
+            aa->have_color = saved_have;
+            aa->color[0] = saved_col[0]; aa->color[1] = saved_col[1]; aa->color[2] = saved_col[2];
+            return bp_clip_aa_shrink_batch(items, count, surf, aa, mask, rows, act_y0, act_y1, 1, aa_ok);
+        }
+        tl_built = nb;
+        tl_built_cap = count;
     }
+    bp_clip_built *built = tl_built;
+    memset(built, 0, (size_t)count * sizeof(*built));
 
     bp_edge *slab = NULL;
     if (all_pre_ell) {
@@ -7751,7 +7768,12 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
         }
     } else {
         if (!all_raw_ell_cand) {
-            slab = (bp_edge *)malloc((size_t)count * BP_CLIP_SLAB_EDGES * sizeof(bp_edge));
+            size_t need = (size_t)count * BP_CLIP_SLAB_EDGES;
+            if (need > tl_slab_cap) {
+                bp_edge *ns = (bp_edge *)realloc(tl_slab, need * sizeof(bp_edge));
+                if (ns) { tl_slab = ns; tl_slab_cap = need; }
+            }
+            slab = (need <= tl_slab_cap) ? tl_slab : NULL;
         }
         /* Compute active clip bounding box (union of aa and rows) padded by 0.5px
          * so Phase 1 can skip strictly containing polygons/ellipses in O(n_verts). */
@@ -7861,8 +7883,6 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
         if (built[i].heap) free(built[i].edges);
         free(built[i].left);
     }
-    free(slab);
-    free(built);
 
     aa->have_color = saved_have;
     aa->color[0] = saved_col[0]; aa->color[1] = saved_col[1]; aa->color[2] = saved_col[2];

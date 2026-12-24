@@ -7691,7 +7691,7 @@ typedef struct bp_pbin_ctx {
     bp_clip_batch_item *cbatch_pool;
 } bp_pbin_ctx;
 
-enum { BP_CLIP_BATCH_CAP = 512 };
+enum { BP_CLIP_BATCH_CAP = 1024 };
 
 static void bp_pbin_aa_finish(bp_pbin_ctx *ctx) {
     if (!ctx || !ctx->aa) return;
@@ -8546,26 +8546,13 @@ static inline bool bp_pbin_fast_dec(const uint8_t **pp, const uint8_t *fast_end,
     size_t fdig = 0;
     if (*q == '.') {
         q++;
-        if ((unsigned)(q[0] - '0') >= 10u) {
-            val = (double)mant;
-        } else if ((unsigned)(q[1] - '0') >= 10u) {
-            val = (double)(mant * 10u + (uint64_t)(unsigned)(q[0] - '0')) * 0.1;
-            fdig = 1;
-            q += 1;
-        } else if ((unsigned)(q[2] - '0') >= 10u) {
-            val = (double)(mant * 100u + (uint64_t)(unsigned)(q[0] - '0') * 10u +
-                           (uint64_t)(unsigned)(q[1] - '0')) * 0.01;
-            fdig = 2;
-            q += 2;
-        } else {
-            while (fdig < 6u && (dig = (unsigned)(*q - '0')) < 10u) {
-                mant = mant * 10u + (uint64_t)dig;
-                q++;
-                fdig++;
-            }
-            if ((unsigned)(*q - '0') < 10u) return false;
-            val = (double)mant * inv10[fdig];
+        while (fdig < 8u && (dig = (unsigned)(*q - '0')) < 10u) {
+            mant = mant * 10u + (uint64_t)dig;
+            q++;
+            fdig++;
         }
+        if ((unsigned)(*q - '0') < 10u) return false;
+        val = (double)mant * inv10[fdig];
     } else {
         val = (double)mant;
     }
@@ -10116,7 +10103,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                             it->have_color = bp_clip_aa_get_color(ctx->aa, it->prev_color_f);
                             memcpy(it->prev_color, color, 4);
                             ctx->pending_clip = 0;
-                            if (cbatch_n >= 512) BP_FLUSH_CBATCH();
+                            if (cbatch_n >= BP_CLIP_BATCH_CAP) BP_FLUSH_CBATCH();
                             continue;
                         }
                     }
@@ -11436,12 +11423,12 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
                 }
                 atomic_store_explicit(&ctx->ring_next_z, 0, memory_order_relaxed);
                 atomic_store_explicit(&ctx->ring_waiters, 0, memory_order_relaxed);
-                o.num_threads = nt;
+                o.num_threads = (nt > 4) ? (nt - 1) : nt;
                 if (stm->u.stream.data_len < 256u * 1024u * 1024u && doc->data) {
                     o.use_pread = false;
                     o.src = doc->data + stm->u.stream.data_off;
                 }
-                o.chunk_comp_bytes = 256u * 1024u;
+                o.chunk_comp_bytes = 512u * 1024u;
                 o.on_chunk = bp_pbin_on_chunk;
                 o.on_wave = NULL;
                 o.ctx = ctx;
@@ -11477,7 +11464,8 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
                     o.chunk_comp_bytes = 64u * 1024u;
                 else if (tight_mem && stm->u.stream.data_len >= 32u * 1024u * 1024u)
                     o.chunk_comp_bytes = 60u * 1024u;
-                else if (stm->u.stream.data_len >= 32u * 1024u * 1024u)
+                else if (stm->u.stream.data_len >= 2u * 1024u * 1024u &&
+                         stm->u.stream.data_len < 8u * 1024u * 1024u)
                     o.chunk_comp_bytes = 256u * 1024u;
                 else
                     o.chunk_comp_bytes = 96u * 1024u;
