@@ -5540,6 +5540,36 @@ void bp_rast_fill_path_clipped(const bp_path *path, bp_mat ctm, bool even_odd,
     if (band_min_y < 0) band_min_y = 0;
     if (band_max_y > surf->h) band_max_y = surf->h;
     if (band_min_y >= band_max_y) return;
+    if (surf->pending_bg && surf->rgba8_direct && !surf->rgba && !surf->rgba16 && !surf->premul &&
+        !clip_mask && bm == BP_BM_NORMAL && a >= 1.0f - 1e-6f &&
+        band_min_y == 0 && band_max_y == surf->h && path->sub_len == 1) {
+        int np = BP_SUB_COUNT(&path->subs[0]);
+        if (np == 4 || np == 5) {
+            double vx[5], vy[5];
+            for (int pi = 0; pi < np; pi++) {
+                bp_pt sp = path->pts[path->subs[0].start + pi];
+                bp_mat_apply(ctm, sp.x, sp.y, &vx[pi], &vy[pi]);
+            }
+            if (np == 5 && fabs(vx[4] - vx[0]) < 1e-6 && fabs(vy[4] - vy[0]) < 1e-6) np = 4;
+            if (np == 4) {
+                bool e0h = fabs(vy[0] - vy[1]) < 1e-6;
+                bool e0v = fabs(vx[0] - vx[1]) < 1e-6;
+                bool rect_ok = (e0h && fabs(vx[1] - vx[2]) < 1e-6 && fabs(vy[2] - vy[3]) < 1e-6 && fabs(vx[3] - vx[0]) < 1e-6) ||
+                               (e0v && fabs(vy[1] - vy[2]) < 1e-6 && fabs(vx[2] - vx[3]) < 1e-6 && fabs(vy[3] - vy[0]) < 1e-6);
+                if (rect_ok) {
+                    double rx0 = vx[0] < vx[2] ? vx[0] : vx[2];
+                    double rx1 = vx[0] > vx[2] ? vx[0] : vx[2];
+                    double ry0 = vy[0] < vy[2] ? vy[0] : vy[2];
+                    double ry1 = vy[0] > vy[2] ? vy[0] : vy[2];
+                    if (rx0 <= 0.0 && ry0 <= 0.0 && rx1 >= (double)surf->w && ry1 >= (double)surf->h) {
+                        uint8_t br = bp_f32_to_u8(r), bg = bp_f32_to_u8(g), bb = bp_f32_to_u8(b);
+                        surf->pending_bg_px = (uint32_t)br | ((uint32_t)bg << 8) | ((uint32_t)bb << 16) | 0xFF000000u;
+                        return;
+                    }
+                }
+            }
+        }
+    }
     bp_surface_ensure_bg(surf);
     if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
 
