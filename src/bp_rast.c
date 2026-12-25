@@ -9875,10 +9875,158 @@ static bool bp_clip_seg_t(bp_pt p0, bp_pt p1, double xmin, double ymin,
     return t0 <= t1;
 }
 
+typedef struct bp_dash_job {
+    const bp_path *path;
+    bp_mat ctm;
+    const double *pat;
+    int pat_len;
+    double period;
+    int init_d_idx;
+    double init_d_left;
+    bool init_d_on;
+    double cxmin, cymin, cxmax, cymax;
+    int si0, si1;
+    bp_seg *segs;
+    int len;
+    int err;
+} bp_dash_job;
+
+static void bp_dash_expand_range(bp_dash_job *j) {
+    const bp_path *path = j->path;
+    const bp_mat ctm = j->ctm;
+    const double *pat = j->pat;
+    const int pat_len = j->pat_len;
+    const double period = j->period;
+    const double cxmin = j->cxmin, cymin = j->cymin, cxmax = j->cxmax, cymax = j->cymax;
+    int est = 64;
+    if (j->si1 > j->si0) {
+        const bp_subpath *first_sub = &path->subs[j->si0];
+        const bp_subpath *last_sub = &path->subs[j->si1 - 1];
+        int pt_span = (last_sub->start + BP_SUB_COUNT(last_sub)) - first_sub->start;
+        if (pt_span > 0) est = pt_span * 2 + 64;
+    }
+    int cap = est;
+    int len = 0;
+    bp_seg *segs = (bp_seg *)malloc((size_t)cap * sizeof(bp_seg));
+    if (!segs) { j->err = 1; return; }
+
+    for (int si = j->si0; si < j->si1; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        int cnt = BP_SUB_COUNT(sub);
+        bool closed = BP_SUB_CLOSED(sub);
+        if (cnt < 2) continue;
+
+        int d_idx = j->init_d_idx;
+        double d_left = j->init_d_left;
+        bool d_on = j->init_d_on;
+
+        int n_edges = closed ? cnt : (cnt - 1);
+        const bp_pt *pts = path->pts + sub->start;
+        for (int ei = 0; ei < n_edges; ei++) {
+            bp_pt u0 = pts[ei];
+            bp_pt u1 = pts[(ei + 1 == cnt) ? 0 : (ei + 1)];
+            double dx = u1.x - u0.x;
+            double dy = u1.y - u0.y;
+            double seg_len = (dy == 0.0) ? fabs(dx) : ((dx == 0.0) ? fabs(dy) : sqrt(dx * dx + dy * dy));
+            if (seg_len < 1e-12) continue;
+
+            bp_pt dp0, dp1;
+            bp_mat_apply(ctm, u0.x, u0.y, &dp0.x, &dp0.y);
+            bp_mat_apply(ctm, u1.x, u1.y, &dp1.x, &dp1.y);
+
+            double tc0 = 0.0, tc1 = 1.0;
+            if (!bp_clip_seg_t(dp0, dp1, cxmin, cymin, cxmax, cymax, &tc0, &tc1)) {
+                bp_dash_advance(pat, pat_len, period, seg_len, &d_idx, &d_left, &d_on);
+                continue;
+            }
+
+            double pos_start = tc0 * seg_len;
+            double loc_end = (tc1 - tc0) * seg_len;
+            if (pos_start > 1e-12) {
+                bp_dash_advance(pat, pat_len, period, pos_start, &d_idx, &d_left, &d_on);
+            }
+            double ddx_full = dp1.x - dp0.x;
+            double ddy_full = dp1.y - dp0.y;
+            double dsx = dp0.x + ddx_full * tc0;
+            double dsy = dp0.y + ddy_full * tc0;
+            double ddx = ddx_full * (tc1 - tc0);
+            double ddy = ddy_full * (tc1 - tc0);
+            double inv_loc_end = (loc_end > 1e-12) ? (1.0 / loc_end) : 0.0;
+            double loc = 0.0;
+            int dash_iters = 0;
+            while (loc < loc_end - 1e-12 && ++dash_iters <= 2000000) {
+                if (d_on && d_left <= 1e-12) {
+                    /* Zero-length ON dash (ISO 32000-1 8.4.3.6): emit a degenerate
+                     * segment (p, p) so round caps paint a dot of diameter line_width. */
+                    double lt0 = loc * inv_loc_end;
+                    if (len == cap) {
+                        cap *= 2;
+                        bp_seg *ns = (bp_seg *)realloc(segs, (size_t)cap * sizeof(bp_seg));
+                        if (!ns) { free(segs); j->err = 1; return; }
+                        segs = ns;
+                    }
+                    bp_pt p = { dsx + ddx * lt0, dsy + ddy * lt0 };
+                    segs[len].p0 = p;
+                    segs[len].p1 = p;
+                    len++;
+                    int zguard = 0;
+                    do {
+                        if (++d_idx == pat_len) d_idx = 0;
+                        d_left = pat[d_idx];
+                        d_on = ((d_idx & 1) == 0);
+                    } while (d_left <= 1e-12 && ++zguard < pat_len);
+                    continue;
+                }
+                double rem_loc = loc_end - loc;
+                double step = d_left < rem_loc ? d_left : rem_loc;
+                if (d_on && step > 1e-12) {
+                    double lt0 = loc * inv_loc_end;
+                    double lt1 = (loc + step) * inv_loc_end;
+                    if (len == cap) {
+                        cap *= 2;
+                        bp_seg *ns = (bp_seg *)realloc(segs, (size_t)cap * sizeof(bp_seg));
+                        if (!ns) { free(segs); j->err = 1; return; }
+                        segs = ns;
+                    }
+                    segs[len].p0.x = dsx + ddx * lt0;
+                    segs[len].p0.y = dsy + ddy * lt0;
+                    segs[len].p1.x = dsx + ddx * lt1;
+                    segs[len].p1.y = dsy + ddy * lt1;
+                    len++;
+                }
+                double next_loc = loc + step;
+                if (next_loc <= loc) break;
+                loc = next_loc;
+                d_left -= step;
+                if (d_left <= 1e-12) {
+                    int zguard = 0;
+                    do {
+                        if (++d_idx == pat_len) d_idx = 0;
+                        d_left = pat[d_idx];
+                        d_on = ((d_idx & 1) == 0);
+                        if (d_on && d_left <= 1e-12) break;
+                    } while (d_left <= 1e-12 && ++zguard < pat_len);
+                }
+            }
+            double tail_len = (1.0 - tc1) * seg_len;
+            if (tail_len > 1e-12) {
+                bp_dash_advance(pat, pat_len, period, tail_len, &d_idx, &d_left, &d_on);
+            }
+        }
+    }
+    j->segs = segs;
+    j->len = len;
+}
+
+static void *bp_dash_worker(void *arg) {
+    bp_dash_expand_range((bp_dash_job *)arg);
+    return NULL;
+}
+
 static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                                       const double *dash_arr, int dash_len,
                                       double dash_phase, int surf_w, int surf_h,
-                                      double pad, int *out_len) {
+                                      double pad, int num_threads, int *out_len) {
     int pat_len = (dash_len % 2 == 1) ? (dash_len * 2) : dash_len;
     double *pat = (double *)malloc((size_t)pat_len * sizeof(double));
     if (!pat) { *out_len = 0; return NULL; }
@@ -9898,127 +10046,72 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
     double phase = fmod(dash_phase, period);
     if (phase < 0.0) phase += period;
 
-    int cap = path->pt_len * 2 + 64;
-    int len = 0;
-    bp_seg *segs = (bp_seg *)malloc((size_t)cap * sizeof(bp_seg));
-    if (!segs) {
-        free(pat);
-        *out_len = 0;
-        return NULL;
+    int init_d_idx = 0;
+    double rem = phase;
+    int guard = 0;
+    while ((rem > pat[init_d_idx] || (rem == pat[init_d_idx] && pat[init_d_idx] > 0.0)) &&
+           guard++ < pat_len * 2) {
+        rem -= pat[init_d_idx];
+        if (++init_d_idx == pat_len) init_d_idx = 0;
     }
+    double init_d_left = pat[init_d_idx] - rem;
+    bool init_d_on = ((init_d_idx & 1) == 0);
 
     const double cxmin = -pad, cymin = -pad;
     const double cxmax = (double)surf_w + pad, cymax = (double)surf_h + pad;
 
-    for (int si = 0; si < path->sub_len; si++) {
-        const bp_subpath *sub = &path->subs[si];
-        int cnt = BP_SUB_COUNT(sub);
-        bool closed = BP_SUB_CLOSED(sub);
-        if (cnt < 2) continue;
-
-        int d_idx = 0;
-        double rem = phase;
-        int guard = 0;
-        while ((rem > pat[d_idx] || (rem == pat[d_idx] && pat[d_idx] > 0.0)) &&
-               guard++ < pat_len * 2) {
-            rem -= pat[d_idx];
-            d_idx = (d_idx + 1) % pat_len;
-        }
-        double d_left = pat[d_idx] - rem;
-        bool d_on = ((d_idx & 1) == 0);
-
-        int n_edges = closed ? cnt : (cnt - 1);
-        for (int ei = 0; ei < n_edges; ei++) {
-            bp_pt u0 = path->pts[sub->start + ei];
-            bp_pt u1 = path->pts[sub->start + ((ei + 1 == cnt) ? 0 : (ei + 1))];
-            double dx = u1.x - u0.x;
-            double dy = u1.y - u0.y;
-            double seg_len = hypot(dx, dy);
-            if (seg_len < 1e-12) continue;
-
-            bp_pt dp0, dp1;
-            bp_mat_apply(ctm, u0.x, u0.y, &dp0.x, &dp0.y);
-            bp_mat_apply(ctm, u1.x, u1.y, &dp1.x, &dp1.y);
-
-            double tc0 = 0.0, tc1 = 1.0;
-            if (!bp_clip_seg_t(dp0, dp1, cxmin, cymin, cxmax, cymax, &tc0, &tc1)) {
-                bp_dash_advance(pat, pat_len, period, seg_len, &d_idx, &d_left, &d_on);
-                continue;
-            }
-
-            double pos_start = tc0 * seg_len;
-            double loc_end = (tc1 - tc0) * seg_len;
-            if (pos_start > 1e-12) {
-                bp_dash_advance(pat, pat_len, period, pos_start, &d_idx, &d_left, &d_on);
-            }
-            bp_pt u_start = {u0.x + dx * tc0, u0.y + dy * tc0};
-            double u_dx = dx * (tc1 - tc0);
-            double u_dy = dy * (tc1 - tc0);
-            double loc = 0.0;
-            int dash_iters = 0;
-            while (loc < loc_end - 1e-12 && ++dash_iters <= 2000000) {
-                if (d_on && d_left <= 1e-12) {
-                    /* Zero-length ON dash (ISO 32000-1 8.4.3.6): emit a degenerate
-                     * segment (p, p) so round caps paint a dot of diameter line_width. */
-                    double lt0 = (loc_end > 1e-12) ? (loc / loc_end) : 0.0;
-                    bp_pt s0 = {u_start.x + u_dx * lt0, u_start.y + u_dy * lt0};
-                    if (len == cap) {
-                        cap *= 2;
-                        bp_seg *ns = (bp_seg *)realloc(segs, (size_t)cap * sizeof(bp_seg));
-                        if (!ns) { free(segs); free(pat); *out_len = 0; return NULL; }
-                        segs = ns;
-                    }
-                    bp_mat_apply(ctm, s0.x, s0.y, &segs[len].p0.x, &segs[len].p0.y);
-                    segs[len].p1 = segs[len].p0;
-                    len++;
-                    int zguard = 0;
-                    do {
-                        d_idx = (d_idx + 1) % pat_len;
-                        d_left = pat[d_idx];
-                        d_on = ((d_idx & 1) == 0);
-                    } while (d_left <= 1e-12 && ++zguard < pat_len);
-                    continue;
-                }
-                double rem_loc = loc_end - loc;
-                double step = d_left < rem_loc ? d_left : rem_loc;
-                if (d_on && step > 1e-12) {
-                    double lt0 = (loc_end > 1e-12) ? (loc / loc_end) : 0.0;
-                    double lt1 = (loc_end > 1e-12) ? ((loc + step) / loc_end) : 1.0;
-                    bp_pt s0 = {u_start.x + u_dx * lt0, u_start.y + u_dy * lt0};
-                    bp_pt s1 = {u_start.x + u_dx * lt1, u_start.y + u_dy * lt1};
-                    if (len == cap) {
-                        cap *= 2;
-                        bp_seg *ns = (bp_seg *)realloc(segs, (size_t)cap * sizeof(bp_seg));
-                        if (!ns) { free(segs); free(pat); *out_len = 0; return NULL; }
-                        segs = ns;
-                    }
-                    bp_mat_apply(ctm, s0.x, s0.y, &segs[len].p0.x, &segs[len].p0.y);
-                    bp_mat_apply(ctm, s1.x, s1.y, &segs[len].p1.x, &segs[len].p1.y);
-                    len++;
-                }
-                double next_loc = loc + step;
-                if (next_loc <= loc) break;
-                loc = next_loc;
-                d_left -= step;
-                if (d_left <= 1e-12) {
-                    int zguard = 0;
-                    do {
-                        d_idx = (d_idx + 1) % pat_len;
-                        d_left = pat[d_idx];
-                        d_on = ((d_idx & 1) == 0);
-                        if (d_on && d_left <= 1e-12) break;
-                    } while (d_left <= 1e-12 && ++zguard < pat_len);
-                }
-            }
-            double tail_len = (1.0 - tc1) * seg_len;
-            if (tail_len > 1e-12) {
-                bp_dash_advance(pat, pat_len, period, tail_len, &d_idx, &d_left, &d_on);
-            }
-        }
+    int nt = (num_threads >= 2 && path->sub_len >= 4096) ? num_threads : 1;
+    if (nt > 16) nt = 16;
+    if (nt == 1) {
+        bp_dash_job job = {
+            path, ctm, pat, pat_len, period, init_d_idx, init_d_left, init_d_on,
+            cxmin, cymin, cxmax, cymax, 0, path->sub_len, NULL, 0, 0
+        };
+        bp_dash_expand_range(&job);
+        free(pat);
+        if (job.err) { *out_len = 0; return NULL; }
+        *out_len = job.len;
+        return job.segs;
     }
 
+    bp_dash_job jobs[16];
+    for (int t = 0; t < nt; t++) {
+        int s0 = (int)(((int64_t)path->sub_len * t) / nt);
+        int s1 = (int)(((int64_t)path->sub_len * (t + 1)) / nt);
+        jobs[t] = (bp_dash_job){
+            path, ctm, pat, pat_len, period, init_d_idx, init_d_left, init_d_on,
+            cxmin, cymin, cxmax, cymax, s0, s1, NULL, 0, 0
+        };
+    }
+    bp_pool_run_range(nt, bp_dash_worker, jobs, sizeof(jobs[0]));
     free(pat);
-    *out_len = len;
+
+    int total = 0;
+    bool any_err = false;
+    for (int t = 0; t < nt; t++) {
+        if (jobs[t].err) any_err = true;
+        total += jobs[t].len;
+    }
+    if (any_err || total == 0) {
+        for (int t = 0; t < nt; t++) free(jobs[t].segs);
+        *out_len = 0;
+        return NULL;
+    }
+    bp_seg *segs = (bp_seg *)malloc((size_t)total * sizeof(bp_seg));
+    if (!segs) {
+        for (int t = 0; t < nt; t++) free(jobs[t].segs);
+        *out_len = 0;
+        return NULL;
+    }
+    int off = 0;
+    for (int t = 0; t < nt; t++) {
+        if (jobs[t].len > 0) {
+            memcpy(segs + off, jobs[t].segs, (size_t)jobs[t].len * sizeof(bp_seg));
+            off += jobs[t].len;
+        }
+        free(jobs[t].segs);
+    }
+    *out_len = total;
     return segs;
 }
 
@@ -11143,7 +11236,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
         dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase,
-                                           surf->w, surf->h, half_w + 4.0, &num_dash_segs);
+                                           surf->w, surf->h, half_w + 4.0, num_threads, &num_dash_segs);
         if (!dash_segs || num_dash_segs == 0) {
             free(dash_segs);
             return;
