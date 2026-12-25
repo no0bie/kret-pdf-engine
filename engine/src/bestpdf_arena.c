@@ -85,7 +85,15 @@ static int write_ppm_rgb_from_rgba(const char *path, const uint8_t *rgba, int w,
         size_t npx = (size_t)w * (size_t)rows;
         const uint8_t *s = rgba + (size_t)y * (size_t)w * 4u;
         uint8_t *d = rgb;
-        for (size_t i = 0; i < npx; i++) {
+        size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        for (; i + 16u <= npx; i += 16u, s += 64u, d += 48u) {
+            uint8x16x4_t px = vld4q_u8(s);
+            uint8x16x3_t out = { { px.val[0], px.val[1], px.val[2] } };
+            vst3q_u8(d, out);
+        }
+#endif
+        for (; i < npx; i++) {
             d[0] = s[0];
             d[1] = s[1];
             d[2] = s[2];
