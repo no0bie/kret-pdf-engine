@@ -360,60 +360,42 @@ static bool ps_try_parse_number(const char *tok, size_t len, double *out) {
     }
     if (!((c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '+' || c0 == '.')) return false;
 
-    char buf[128];
-    memcpy(buf, tok, len);
-    buf[len] = '\0';
-
-    /* Check radix integer base#digits only if '#' is present */
-    bool has_hash = false;
-    for (size_t k = 0; k < len; k++) {
-        if (tok[k] == '#') { has_hash = true; break; }
-    }
-    if (has_hash) {
-        const char *hash = (const char *)memchr(buf, '#', len);
-        if (hash && hash > buf && hash[1] != '\0') {
-            int base = 0;
-            for (const char *p = buf; p < hash; p++) {
-                if (*p < '0' || *p > '9') return false;
-                base = base * 10 + (*p - '0');
-                if (base > 36) return false;
-            }
-            if (base < 2) return false;
-            uint64_t val = 0;
-            for (const char *p = hash + 1; *p; p++) {
-                int d = -1;
-                if (*p >= '0' && *p <= '9') d = *p - '0';
-                else if (*p >= 'a' && *p <= 'z') d = 10 + (*p - 'a');
-                else if (*p >= 'A' && *p <= 'Z') d = 10 + (*p - 'A');
-                if (d < 0 || d >= base) return false;
-                val = val * (uint64_t)base + (uint64_t)d;
-            }
-            *out = (double)val;
-            return true;
-        }
-        return false;
-    }
-
-    const char *p = buf;
+    const char *p = tok;
+    const char *end_tok = tok + len;
     bool neg = false;
     if (*p == '-') { neg = true; p++; }
     else if (*p == '+') { p++; }
     uint64_t mant = 0;
     int idig = 0;
-    while (*p >= '0' && *p <= '9') {
+    while (p < end_tok && *p >= '0' && *p <= '9') {
         if (idig < 18) mant = mant * 10u + (uint64_t)(unsigned)(*p - '0');
         idig++;
         p++;
     }
-    if (*p == '\0' && idig > 0 && idig <= 15) {
+    if (p == end_tok && idig > 0 && idig <= 15) {
         *out = neg ? -(double)mant : (double)mant;
+        return true;
+    }
+    if (p < end_tok && *p == '#' && !neg && idig > 0 && tok[0] != '+') {
+        if (mant < 2 || mant > 36 || p + 1 >= end_tok) return false;
+        uint64_t base = mant;
+        uint64_t val = 0;
+        for (p++; p < end_tok; p++) {
+            int d = -1;
+            if (*p >= '0' && *p <= '9') d = *p - '0';
+            else if (*p >= 'a' && *p <= 'z') d = 10 + (*p - 'a');
+            else if (*p >= 'A' && *p <= 'Z') d = 10 + (*p - 'A');
+            if (d < 0 || (uint64_t)d >= base) return false;
+            val = val * base + (uint64_t)d;
+        }
+        *out = (double)val;
         return true;
     }
     bool has_digit = (idig > 0);
     int fdig = 0;
-    if (*p == '.') {
+    if (p < end_tok && *p == '.') {
         p++;
-        while (*p >= '0' && *p <= '9') {
+        while (p < end_tok && *p >= '0' && *p <= '9') {
             has_digit = true;
             if (idig + fdig < 15) mant = mant * 10u + (uint64_t)(unsigned)(*p - '0');
             fdig++;
@@ -421,7 +403,7 @@ static bool ps_try_parse_number(const char *tok, size_t len, double *out) {
         }
     }
     if (!has_digit) return false;
-    if (*p == '\0' && idig + fdig <= 15 && fdig <= 10) {
+    if (p == end_tok && idig + fdig <= 15 && fdig <= 10) {
         static const double k_pow10[11] = {
             1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10
         };
@@ -429,15 +411,18 @@ static bool ps_try_parse_number(const char *tok, size_t len, double *out) {
         *out = neg ? -v : v;
         return true;
     }
-    if (*p == 'e' || *p == 'E') {
+    if (p < end_tok && (*p == 'e' || *p == 'E')) {
         p++;
-        if (*p == '+' || *p == '-') p++;
+        if (p < end_tok && (*p == '+' || *p == '-')) p++;
         bool exp_digit = false;
-        while (*p >= '0' && *p <= '9') { exp_digit = true; p++; }
+        while (p < end_tok && *p >= '0' && *p <= '9') { exp_digit = true; p++; }
         if (!exp_digit) return false;
     }
-    if (*p != '\0') return false;
+    if (p != end_tok) return false;
 
+    char buf[128];
+    memcpy(buf, tok, len);
+    buf[len] = '\0';
     char *end = NULL;
     *out = strtod(buf, &end);
     return end == buf + len;
@@ -2302,13 +2287,13 @@ static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *
             int clen = p - pos;
             const ps_ast_node *bdy = items[p].u.proc.items;
             int blen = items[p].u.proc.len;
-            uint64_t ch = ast_slice_hash(cnd, clen) ^ (ast_slice_hash(bdy, blen) * 0xbf58476d1ce4e5b9ULL);
+            uint64_t ch = ast_slice_hash(cnd, clen) ^ (((uint64_t)(uintptr_t)bdy >> 3) * 0xbf58476d1ce4e5b9ULL);
             if (ch == 0) ch = 1;
             int sq = (int)(ch & 255u);
             bool cached = false;
             if (scache[sq].hash == ch && scache[sq].cond &&
-                ast_slice_eq(scache[sq].cond, scache[sq].clen, cnd, clen) &&
-                ast_slice_eq(scache[sq].body, scache[sq].blen, bdy, blen)) {
+                scache[sq].body == bdy && scache[sq].blen == blen &&
+                ast_slice_eq(scache[sq].cond, scache[sq].clen, cnd, clen)) {
                 s = scache[sq].sum;
                 cached = true;
             }
