@@ -1086,6 +1086,16 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
 #if defined(__ARM_NEON) || defined(__aarch64__)
         {
             size_t i = 0;
+            for (; i + 32 <= row_bytes; i += 32) {
+                uint8x16_t v0 = vld1q_u8(src + i);
+                uint8x16_t v1 = vld1q_u8(src + i + 16u);
+                vst1q_u8(dst + i, v0);
+                vst1q_u8(dst + i + 16u, v1);
+                vst1q_u16(acc + i,       vaddw_u8(vld1q_u16(acc + i),       vget_low_u8(v0)));
+                vst1q_u16(acc + i + 8u,  vaddw_u8(vld1q_u16(acc + i + 8u),  vget_high_u8(v0)));
+                vst1q_u16(acc + i + 16u, vaddw_u8(vld1q_u16(acc + i + 16u), vget_low_u8(v1)));
+                vst1q_u16(acc + i + 24u, vaddw_u8(vld1q_u16(acc + i + 24u), vget_high_u8(v1)));
+            }
             for (; i + 16 <= row_bytes; i += 16) {
                 uint8x16_t v = vld1q_u8(src + i);
                 vst1q_u8(dst + i, v);
@@ -1165,6 +1175,16 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
             } else {
                 size_t i = 0;
 #if defined(__ARM_NEON) || defined(__aarch64__)
+                for (; i + 32 <= row_bytes; i += 32) {
+                    uint8x16_t v0 = vaddq_u8(vld1q_u8(src + i), vld1q_u8(prev + i));
+                    uint8x16_t v1 = vaddq_u8(vld1q_u8(src + i + 16u), vld1q_u8(prev + i + 16u));
+                    vst1q_u8(dst + i, v0);
+                    vst1q_u8(dst + i + 16u, v1);
+                    vst1q_u16(acc + i,       vaddw_u8(vld1q_u16(acc + i),       vget_low_u8(v0)));
+                    vst1q_u16(acc + i + 8u,  vaddw_u8(vld1q_u16(acc + i + 8u),  vget_high_u8(v0)));
+                    vst1q_u16(acc + i + 16u, vaddw_u8(vld1q_u16(acc + i + 16u), vget_low_u8(v1)));
+                    vst1q_u16(acc + i + 24u, vaddw_u8(vld1q_u16(acc + i + 24u), vget_high_u8(v1)));
+                }
                 for (; i + 16 <= row_bytes; i += 16) {
                     uint8x16_t v = vaddq_u8(vld1q_u8(src + i), vld1q_u8(prev + i));
                     vst1q_u8(dst + i, v);
@@ -1196,33 +1216,25 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                     acc[0] = (uint16_t)(acc[0] + dst[0]);
                     acc[1] = (uint16_t)(acc[1] + dst[1]);
                     acc[2] = (uint16_t)(acc[2] + dst[2]);
-                    while (i + 16 <= row_bytes) {
-                        size_t strip_start = i;
-                        size_t strip_lim = strip_start + 3072u;
-                        if (strip_lim > row_bytes - 16u) strip_lim = row_bytes - 16u;
-                        for (; i <= strip_lim; i += 12) {
-                            uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
-                            uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
-                            uint8x8_t b0 = vget_low_u8(pb),  b1 = vext_u8(b0, b0, 4);
-                            uint8x8_t b2 = vget_high_u8(pb), b3 = vext_u8(b2, b2, 4);
-                            uint8x8_t s0 = vget_low_u8(ps),  s1 = vext_u8(s0, s0, 4);
-                            uint8x8_t s2 = vget_high_u8(ps), s3 = vext_u8(s2, s2, 4);
-                            uint8x8_t a0 = vadd_u8(s0, vhadd_u8(av, b0));
-                            uint8x8_t a1 = vadd_u8(s1, vhadd_u8(a0, b1));
-                            uint8x8_t a2 = vadd_u8(s2, vhadd_u8(a1, b2));
-                            uint8x8_t a3 = vadd_u8(s3, vhadd_u8(a2, b3));
-                            av = a3;
-                            uint8x8_t a01 = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(a0), vreinterpret_u32_u8(a1)));
-                            uint8x8_t a23 = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(a2), vreinterpret_u32_u8(a3)));
-                            vst1q_u8(dst + i, vqtbl1q_u8(vcombine_u8(a01, a23), pack12));
-                        }
-                        size_t j = strip_start;
-                        for (; j + 16 <= i; j += 16) {
-                            uint8x16_t v = vld1q_u8(dst + j);
-                            vst1q_u16(acc + j,      vaddw_u8(vld1q_u16(acc + j),      vget_low_u8(v)));
-                            vst1q_u16(acc + j + 8u, vaddw_u8(vld1q_u16(acc + j + 8u), vget_high_u8(v)));
-                        }
-                        for (; j < i; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
+                        uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
+                        uint8x8_t b0 = vget_low_u8(pb),  b1 = vext_u8(b0, b0, 4);
+                        uint8x8_t b2 = vget_high_u8(pb), b3 = vext_u8(b2, b2, 4);
+                        uint8x8_t s0 = vget_low_u8(ps),  s1 = vext_u8(s0, s0, 4);
+                        uint8x8_t s2 = vget_high_u8(ps), s3 = vext_u8(s2, s2, 4);
+                        uint8x8_t a0 = vadd_u8(s0, vhadd_u8(av, b0));
+                        uint8x8_t a1 = vadd_u8(s1, vhadd_u8(a0, b1));
+                        uint8x8_t a2 = vadd_u8(s2, vhadd_u8(a1, b2));
+                        uint8x8_t a3 = vadd_u8(s3, vhadd_u8(a2, b3));
+                        av = a3;
+                        uint8x8_t a01 = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(a0), vreinterpret_u32_u8(a1)));
+                        uint8x8_t a23 = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(a2), vreinterpret_u32_u8(a3)));
+                        uint8x16_t out12 = vqtbl1q_u8(vcombine_u8(a01, a23), pack12);
+                        vst1q_u8(dst + i, out12);
+                        vst1q_u16(acc + i, vaddw_u8(vld1q_u16(acc + i), vget_low_u8(out12)));
+                        uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(out12)));
+                        vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
                     }
                     for (; i < row_bytes; i++) {
                         uint8_t v = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
@@ -1268,60 +1280,52 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                     acc[0] = (uint16_t)(acc[0] + dst[0]);
                     acc[1] = (uint16_t)(acc[1] + dst[1]);
                     acc[2] = (uint16_t)(acc[2] + dst[2]);
-                    while (i + 16 <= row_bytes) {
-                        size_t strip_start = i;
-                        size_t strip_lim = strip_start + 3072u;
-                        if (strip_lim > row_bytes - 16u) strip_lim = row_bytes - 16u;
-                        for (; i <= strip_lim; i += 12) {
-                            uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
-                            uint8x16_t pc = vqtbl1q_u8(vld1q_u8(prev + i - 3), sh0);
-                            uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
-                            int16x8_t bv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pb)));
-                            int16x8_t cv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pc)));
-                            int16x8_t sv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(ps)));
-                            int16x8_t e01 = vsubq_s16(cv01, bv01);
-                            int16x8_t l01 = vaddq_s16(cv01, vaddq_s16(e01, e01));
-                            int16x8_t ge01 = vreinterpretq_s16_u16(vcgeq_s16(bv01, cv01));
-                            int16x8_t mid01 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv01, cv01), e01), ge01), 1);
-                            int16x8_t dlo01 = vminq_s16(bv01, l01), dhi01 = vmaxq_s16(bv01, l01);
-                            int16x8_t clo01 = vandq_s16(vaddq_s16(vminq_s16(bv01, cv01), sv01), mask255q);
-                            int16x8_t chi01 = vandq_s16(vaddq_s16(vmaxq_s16(bv01, cv01), sv01), mask255q);
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
+                        uint8x16_t pc = vqtbl1q_u8(vld1q_u8(prev + i - 3), sh0);
+                        uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
+                        int16x8_t bv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pb)));
+                        int16x8_t cv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pc)));
+                        int16x8_t sv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(ps)));
+                        int16x8_t e01 = vsubq_s16(cv01, bv01);
+                        int16x8_t l01 = vaddq_s16(cv01, vaddq_s16(e01, e01));
+                        int16x8_t ge01 = vreinterpretq_s16_u16(vcgeq_s16(bv01, cv01));
+                        int16x8_t mid01 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv01, cv01), e01), ge01), 1);
+                        int16x8_t dlo01 = vminq_s16(bv01, l01), dhi01 = vmaxq_s16(bv01, l01);
+                        int16x8_t clo01 = vandq_s16(vaddq_s16(vminq_s16(bv01, cv01), sv01), mask255q);
+                        int16x8_t chi01 = vandq_s16(vaddq_s16(vmaxq_s16(bv01, cv01), sv01), mask255q);
 
-                            int16x8_t bv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pb)));
-                            int16x8_t cv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pc)));
-                            int16x8_t sv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(ps)));
-                            int16x8_t e23 = vsubq_s16(cv23, bv23);
-                            int16x8_t l23 = vaddq_s16(cv23, vaddq_s16(e23, e23));
-                            int16x8_t ge23 = vreinterpretq_s16_u16(vcgeq_s16(bv23, cv23));
-                            int16x8_t mid23 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv23, cv23), e23), ge23), 1);
-                            int16x8_t dlo23 = vminq_s16(bv23, l23), dhi23 = vmaxq_s16(bv23, l23);
-                            int16x8_t clo23 = vandq_s16(vaddq_s16(vminq_s16(bv23, cv23), sv23), mask255q);
-                            int16x8_t chi23 = vandq_s16(vaddq_s16(vmaxq_s16(bv23, cv23), sv23), mask255q);
+                        int16x8_t bv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pb)));
+                        int16x8_t cv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pc)));
+                        int16x8_t sv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(ps)));
+                        int16x8_t e23 = vsubq_s16(cv23, bv23);
+                        int16x8_t l23 = vaddq_s16(cv23, vaddq_s16(e23, e23));
+                        int16x8_t ge23 = vreinterpretq_s16_u16(vcgeq_s16(bv23, cv23));
+                        int16x8_t mid23 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv23, cv23), e23), ge23), 1);
+                        int16x8_t dlo23 = vminq_s16(bv23, l23), dhi23 = vmaxq_s16(bv23, l23);
+                        int16x8_t clo23 = vandq_s16(vaddq_s16(vminq_s16(bv23, cv23), sv23), mask255q);
+                        int16x8_t chi23 = vandq_s16(vaddq_s16(vmaxq_s16(bv23, cv23), sv23), mask255q);
 
-                            #define BP_PSTEP4V(SV, DLO, DHI, MID, CLO, CHI, OUT) do { \
-                                uint16x4_t in_r = vand_u16(vcgt_s16(av, (DLO)), vclt_s16(av, (DHI))); \
-                                int16x4_t bc_s = vbsl_s16(vcle_s16(av, (MID)), (CLO), (CHI)); \
-                                int16x4_t a_s = vand_s16(vadd_s16(av, (SV)), mask255); \
-                                av = vbsl_s16(in_r, bc_s, a_s); \
-                                (OUT) = av; \
-                            } while (0)
-                            int16x4_t a0, a1, a2, a3;
-                            BP_PSTEP4V(vget_low_s16(sv01),  vget_low_s16(dlo01),  vget_low_s16(dhi01),  vget_low_s16(mid01),  vget_low_s16(clo01),  vget_low_s16(chi01),  a0);
-                            BP_PSTEP4V(vget_high_s16(sv01), vget_high_s16(dlo01), vget_high_s16(dhi01), vget_high_s16(mid01), vget_high_s16(clo01), vget_high_s16(chi01), a1);
-                            BP_PSTEP4V(vget_low_s16(sv23),  vget_low_s16(dlo23),  vget_low_s16(dhi23),  vget_low_s16(mid23),  vget_low_s16(clo23),  vget_low_s16(chi23),  a2);
-                            BP_PSTEP4V(vget_high_s16(sv23), vget_high_s16(dlo23), vget_high_s16(dhi23), vget_high_s16(mid23), vget_high_s16(clo23), vget_high_s16(chi23), a3);
-                            #undef BP_PSTEP4V
-                            uint8x16_t out_rgba = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a0, a1))),
-                                                              vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a2, a3))));
-                            vst1q_u8(dst + i, vqtbl1q_u8(out_rgba, pack12));
-                        }
-                        size_t j = strip_start;
-                        for (; j + 16 <= i; j += 16) {
-                            uint8x16_t v = vld1q_u8(dst + j);
-                            vst1q_u16(acc + j,      vaddw_u8(vld1q_u16(acc + j),      vget_low_u8(v)));
-                            vst1q_u16(acc + j + 8u, vaddw_u8(vld1q_u16(acc + j + 8u), vget_high_u8(v)));
-                        }
-                        for (; j < i; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
+                        #define BP_PSTEP4V(SV, DLO, DHI, MID, CLO, CHI, OUT) do { \
+                            uint16x4_t in_r = vand_u16(vcgt_s16(av, (DLO)), vclt_s16(av, (DHI))); \
+                            int16x4_t bc_s = vbsl_s16(vcle_s16(av, (MID)), (CLO), (CHI)); \
+                            int16x4_t a_s = vand_s16(vadd_s16(av, (SV)), mask255); \
+                            av = vbsl_s16(in_r, bc_s, a_s); \
+                            (OUT) = av; \
+                        } while (0)
+                        int16x4_t a0, a1, a2, a3;
+                        BP_PSTEP4V(vget_low_s16(sv01),  vget_low_s16(dlo01),  vget_low_s16(dhi01),  vget_low_s16(mid01),  vget_low_s16(clo01),  vget_low_s16(chi01),  a0);
+                        BP_PSTEP4V(vget_high_s16(sv01), vget_high_s16(dlo01), vget_high_s16(dhi01), vget_high_s16(mid01), vget_high_s16(clo01), vget_high_s16(chi01), a1);
+                        BP_PSTEP4V(vget_low_s16(sv23),  vget_low_s16(dlo23),  vget_low_s16(dhi23),  vget_low_s16(mid23),  vget_low_s16(clo23),  vget_low_s16(chi23),  a2);
+                        BP_PSTEP4V(vget_high_s16(sv23), vget_high_s16(dlo23), vget_high_s16(dhi23), vget_high_s16(mid23), vget_high_s16(clo23), vget_high_s16(chi23), a3);
+                        #undef BP_PSTEP4V
+                        uint8x16_t out_rgba = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a0, a1))),
+                                                          vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a2, a3))));
+                        uint8x16_t out12 = vqtbl1q_u8(out_rgba, pack12);
+                        vst1q_u8(dst + i, out12);
+                        vst1q_u16(acc + i, vaddw_u8(vld1q_u16(acc + i), vget_low_u8(out12)));
+                        uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(out12)));
+                        vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
                     }
                     for (; i < row_bytes; i++) {
                         uint8_t v = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
