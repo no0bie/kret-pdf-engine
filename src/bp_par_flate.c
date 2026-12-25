@@ -1174,11 +1174,18 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
                         bb >>= len;
                         cnt -= len;
                         *out_p++ = (uint8_t)(e >> 8);
-                        bb |= pf_load_le64(in_p) << cnt;
-                        in_p += (63u - cnt) >> 3;
-                        cnt |= 56u;
                         e = ltab[bb & PF_LIT_MASK];
-                        continue;
+                        if ((int32_t)e < 0) {
+                            len = (uint8_t)e;
+                            bb >>= len;
+                            cnt -= len;
+                            *out_p++ = (uint8_t)(e >> 8);
+                            bb |= pf_load_le64(in_p) << cnt;
+                            in_p += (63u - cnt) >> 3;
+                            cnt |= 56u;
+                            e = ltab[bb & PF_LIT_MASK];
+                            continue;
+                        }
                     }
                 }
             }
@@ -1821,11 +1828,20 @@ static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp
                         uint16_t p3 = (uint16_t)(e >> 8);
                         memcpy(out_p, &p3, 2u);
                         out_p += (e >> 24) & 3u;
-                        bb |= pf_load_le64(in_p) << cnt;
-                        in_p += (63u - cnt) >> 3;
-                        cnt |= 56u;
                         e = ltab[bb & PF_LIT_MASK];
-                        continue;
+                        if ((int32_t)e < 0) {
+                            len = (uint8_t)e;
+                            bb >>= len;
+                            cnt -= len;
+                            uint16_t p4 = (uint16_t)(e >> 8);
+                            memcpy(out_p, &p4, 2u);
+                            out_p += (e >> 24) & 3u;
+                            bb |= pf_load_le64(in_p) << cnt;
+                            in_p += (63u - cnt) >> 3;
+                            cnt |= 56u;
+                            e = ltab[bb & PF_LIT_MASK];
+                            continue;
+                        }
                     }
                 }
             }
@@ -1991,11 +2007,18 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
                         bb >>= len;
                         cnt -= len;
                         *out_p++ = (uint8_t)(e >> 8);
-                        bb |= pf_load_le64(in_p) << cnt;
-                        in_p += (63u - cnt) >> 3;
-                        cnt |= 56u;
                         e = ltab[bb & PF_LIT_MASK];
-                        continue;
+                        if ((int32_t)e < 0) {
+                            len = (uint8_t)e;
+                            bb >>= len;
+                            cnt -= len;
+                            *out_p++ = (uint8_t)(e >> 8);
+                            bb |= pf_load_le64(in_p) << cnt;
+                            in_p += (63u - cnt) >> 3;
+                            cnt |= 56u;
+                            e = ltab[bb & PF_LIT_MASK];
+                            continue;
+                        }
                     }
                 }
             }
