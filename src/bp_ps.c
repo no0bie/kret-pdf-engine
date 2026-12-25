@@ -4441,23 +4441,18 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             uint64x2_t r1 = vcltq_f64(vaddq_f64(yy1, xx1), v_rad);
             uint64x2_t r2 = vcltq_f64(vaddq_f64(yy2, xx2), v_rad);
             uint64x2_t r3 = vcltq_f64(vaddq_f64(yy3, xx3), v_rad);
-            uint32x4_t m01 = vandq_u32(vcombine_u32(vmovn_u64(r0), vmovn_u64(r1)), act01);
-            uint32x4_t m23 = vandq_u32(vcombine_u32(vmovn_u64(r2), vmovn_u64(r3)), act23);
+            uint32x4_t m01 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(r0), vreinterpretq_u32_u64(r1)), act01);
+            uint32x4_t m23 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(r2), vreinterpretq_u32_u64(r3)), act23);
 
             float64x2_t t0 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y0, x0)));
             float64x2_t t1 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y1, x1)));
             float64x2_t t2 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y2, x2)));
             float64x2_t t3 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y3, x3)));
 
-            uint64x2_t md0 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(m01))));
-            uint64x2_t md1 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(m01))));
-            uint64x2_t md2 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(m23))));
-            uint64x2_t md3 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(m23))));
-
-            x0 = vbslq_f64(md0, vaddq_f64(cx0, t0), x0); y0 = vbslq_f64(md0, vaddq_f64(cy0, vsubq_f64(yy0, xx0)), y0);
-            x1 = vbslq_f64(md1, vaddq_f64(cx1, t1), x1); y1 = vbslq_f64(md1, vaddq_f64(cy1, vsubq_f64(yy1, xx1)), y1);
-            x2 = vbslq_f64(md2, vaddq_f64(cx2, t2), x2); y2 = vbslq_f64(md2, vaddq_f64(cy2, vsubq_f64(yy2, xx2)), y2);
-            x3 = vbslq_f64(md3, vaddq_f64(cx3, t3), x3); y3 = vbslq_f64(md3, vaddq_f64(cy3, vsubq_f64(yy3, xx3)), y3);
+            x0 = vbslq_f64(r0, vaddq_f64(cx0, t0), x0); y0 = vbslq_f64(r0, vaddq_f64(cy0, vsubq_f64(yy0, xx0)), y0);
+            x1 = vbslq_f64(r1, vaddq_f64(cx1, t1), x1); y1 = vbslq_f64(r1, vaddq_f64(cy1, vsubq_f64(yy1, xx1)), y1);
+            x2 = vbslq_f64(r2, vaddq_f64(cx2, t2), x2); y2 = vbslq_f64(r2, vaddq_f64(cy2, vsubq_f64(yy2, xx2)), y2);
+            x3 = vbslq_f64(r3, vaddq_f64(cx3, t3), x3); y3 = vbslq_f64(r3, vaddq_f64(cy3, vsubq_f64(yy3, xx3)), y3);
 
             /* 2x float32x4_t sine fast-reject (all 8 lanes) */
             float32x4_t fx01 = vcombine_f32(vcvt_f32_f64(x0), vcvt_f32_f64(x1));
@@ -4493,8 +4488,8 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                                       vceqq_u64(vreinterpretq_u64_f64(y2), vreinterpretq_u64_f64(sy2)));
             uint64x2_t e3 = vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x3), vreinterpretq_u64_f64(sx3)),
                                       vceqq_u64(vreinterpretq_u64_f64(y3), vreinterpretq_u64_f64(sy3)));
-            uint32x4_t eq01 = vandq_u32(vcombine_u32(vmovn_u64(e0), vmovn_u64(e1)), act01);
-            uint32x4_t eq23 = vandq_u32(vcombine_u32(vmovn_u64(e2), vmovn_u64(e3)), act23);
+            uint32x4_t eq01 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(e0), vreinterpretq_u32_u64(e1)), act01);
+            uint32x4_t eq23 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(e2), vreinterpretq_u32_u64(e3)), act23);
             uint32x4_t done01 = vandq_u32(vceqzq_u32(left01), act01);
             uint32x4_t done23 = vandq_u32(vceqzq_u32(left23), act23);
             uint32x4_t snap01 = vandq_u32(vceqzq_u32(brem01), act01);
@@ -4600,6 +4595,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                             pid8[l] = -1;
                             act8[l] = 0u;
                             lactive8 &= ~(1u << l);
+                            lx8[l] = 1e10; ly8[l] = 1e10;
                             lleft8[l] = 0u; lbrem8[l] = 8u; ladv_off8[l] = 0u; lcadd8[l] = 0u;
                         }
                     }
