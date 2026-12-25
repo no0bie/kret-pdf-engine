@@ -5679,45 +5679,69 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
     NX = esc_round2(_t + CX); \
     NY = esc_round2(CY + _d); \
 } while (0)
-        /* phase A: iterations 0..7 (no Brent checks yet) */
-        for (;;) {
-            if (it >= 8) break;
-            esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
-            esc2d s0 = xx0 + yy0;
-            esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
-            esc2d s1 = xx1 + yy1;
-            esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
-            esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
-            esc2d nx0, ny0, nx1, ny1;
-            ESC_STEP2(x0, y0, xx0, yy0, cx0, cy0, nx0, ny0);
-            ESC_STEP2(x1, y1, xx1, yy1, cx1, cy1, nx1, ny1);
-            esc2i ev = fail0 | fail1;
-            if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
-                st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
-                st.nx0 = nx0; st.ny0 = ny0; st.nx1 = nx1; st.ny1 = ny1;
-                st.snx0 = snx0; st.sny0 = sny0; st.snx1 = snx1; st.sny1 = sny1;
-                st.active = active; st.it = it; st.lam = lam; st.power = power; st.rep = rep;
-                esc4_cold(&st, fail0, fail1, vzero, vzero);
-                if (st.done) goto out4;
-                x0 = st.nx0; y0 = st.ny0; x1 = st.nx1; y1 = st.ny1;
-                snx0 = st.snx0; sny0 = st.sny0; snx1 = st.snx1; sny1 = st.sny1;
-                active = st.active; it = st.it; lam = st.lam; power = st.power;
-                am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
-                am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
-                continue;
-            }
-            x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
-            lam++;
-            if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
-            it++;
-            if (__builtin_expect(it >= rep, 0)) {
-                double tx[4], ty[4];
-                *(esc2d *)&tx[0] = x0; *(esc2d *)&tx[2] = x1;
-                *(esc2d *)&ty[0] = y0; *(esc2d *)&ty[2] = y1;
-                for (int l = 0; l < 4; l++) {
-                    if (active & (1u << l)) { st.ox[l] = tx[l]; st.oy[l] = ty[l]; st.oc[l] = st.cntin[l] + (double)rep; }
+        /* phase A: iterations 0..7 (no Brent checks yet; rep >= 64 here so it < rep always) */
+        if (x_mode == 1 && !use_abs) {
+            for (; it < 8; ) {
+                esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
+                esc2d s0 = xx0 + yy0;
+                esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
+                esc2d s1 = xx1 + yy1;
+                esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
+                esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
+                esc2d nx0 = esc_round2(esc_abs2(esc_mul2(esc_mul2(x0, y0), vm2)) + cx0);
+                esc2d ny0 = esc_round2(cy0 + esc_round2(yy0 - xx0));
+                esc2d nx1 = esc_round2(esc_abs2(esc_mul2(esc_mul2(x1, y1), vm2)) + cx1);
+                esc2d ny1 = esc_round2(cy1 + esc_round2(yy1 - xx1));
+                esc2i ev = fail0 | fail1;
+                if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
+                    st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
+                    st.nx0 = nx0; st.ny0 = ny0; st.nx1 = nx1; st.ny1 = ny1;
+                    st.snx0 = snx0; st.sny0 = sny0; st.snx1 = snx1; st.sny1 = sny1;
+                    st.active = active; st.it = it; st.lam = lam; st.power = power; st.rep = rep;
+                    esc4_cold(&st, fail0, fail1, vzero, vzero);
+                    if (st.done) goto out4;
+                    x0 = st.nx0; y0 = st.ny0; x1 = st.nx1; y1 = st.ny1;
+                    snx0 = st.snx0; sny0 = st.sny0; snx1 = st.snx1; sny1 = st.sny1;
+                    active = st.active; it = st.it; lam = st.lam; power = st.power;
+                    am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                    am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                    continue;
                 }
-                goto out4;
+                x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+                lam++;
+                if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
+                it++;
+            }
+        } else {
+            for (; it < 8; ) {
+                esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
+                esc2d s0 = xx0 + yy0;
+                esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
+                esc2d s1 = xx1 + yy1;
+                esc2i fail0 = am0 & ~((esc2i)(s0 < vbound));
+                esc2i fail1 = am1 & ~((esc2i)(s1 < vbound));
+                esc2d nx0, ny0, nx1, ny1;
+                ESC_STEP2(x0, y0, xx0, yy0, cx0, cy0, nx0, ny0);
+                ESC_STEP2(x1, y1, xx1, yy1, cx1, cy1, nx1, ny1);
+                esc2i ev = fail0 | fail1;
+                if (__builtin_expect((ev[0] | ev[1]) != 0, 0)) {
+                    st.x0 = x0; st.y0 = y0; st.x1 = x1; st.y1 = y1;
+                    st.nx0 = nx0; st.ny0 = ny0; st.nx1 = nx1; st.ny1 = ny1;
+                    st.snx0 = snx0; st.sny0 = sny0; st.snx1 = snx1; st.sny1 = sny1;
+                    st.active = active; st.it = it; st.lam = lam; st.power = power; st.rep = rep;
+                    esc4_cold(&st, fail0, fail1, vzero, vzero);
+                    if (st.done) goto out4;
+                    x0 = st.nx0; y0 = st.ny0; x1 = st.nx1; y1 = st.ny1;
+                    snx0 = st.snx0; sny0 = st.sny0; snx1 = st.snx1; sny1 = st.sny1;
+                    active = st.active; it = st.it; lam = st.lam; power = st.power;
+                    am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                    am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                    continue;
+                }
+                x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+                lam++;
+                if (lam == power) { snx0 = x0; sny0 = y0; snx1 = x1; sny1 = y1; power <<= 1; lam = 0; }
+                it++;
             }
         }
         /* Between Phase A (16 iters) and Phase B: try Newton fixed-point contraction
