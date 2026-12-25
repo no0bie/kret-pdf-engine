@@ -692,6 +692,19 @@ static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
 #if defined(__ARM_NEON) || defined(__aarch64__)
                 if (row_bytes >= 16 && (dst >= src || dst + 16 <= src)) {
                     const uint8x16_t vzero = vdupq_n_u8(0);
+#if defined(__aarch64__)
+                    static const uint8_t s_b9[16] = {9,10,11, 9,10,11, 9,10,11, 9,10,11, 15,15,15,15};
+                    const uint8x16_t vb9 = vld1q_u8(s_b9);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t s = vld1q_u8(src + i);
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 13));
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 10));
+                        uint8x16_t v = vaddq_u8(s, carry);
+                        carry = vaddq_u8(carry, vqtbl1q_u8(s, vb9));
+                        vst1q_u8(dst + i, v);
+                    }
+#else
                     static const uint8_t s_m3[16] = {0xFF,0xFF,0xFF,0,0,0,0,0,0,0,0,0,0,0,0,0};
                     const uint8x16_t vm3 = vld1q_u8(s_m3);
                     uint8x16_t carry = vzero;
@@ -702,6 +715,7 @@ static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
                         vst1q_u8(dst + i, v);
                         carry = vandq_u8(vextq_u8(v, vzero, 9), vm3);
                     }
+#endif
                 }
 #endif
                 uint8_t r = (i >= 3) ? dst[i - 3] : 0;
@@ -852,6 +866,19 @@ static void bp_unfilter_png_row_disjoint(uint8_t ftype, const uint8_t * restrict
 #if defined(__ARM_NEON) || defined(__aarch64__)
                 if (row_bytes >= 16) {
                     const uint8x16_t vzero = vdupq_n_u8(0);
+#if defined(__aarch64__)
+                    static const uint8_t s_b9[16] = {9,10,11, 9,10,11, 9,10,11, 9,10,11, 15,15,15,15};
+                    const uint8x16_t vb9 = vld1q_u8(s_b9);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t s = vld1q_u8(src + i);
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 13));
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 10));
+                        uint8x16_t v = vaddq_u8(s, carry);
+                        carry = vaddq_u8(carry, vqtbl1q_u8(s, vb9));
+                        vst1q_u8(dst + i, v);
+                    }
+#else
                     static const uint8_t s_m3[16] = {0xFF,0xFF,0xFF,0,0,0,0,0,0,0,0,0,0,0,0,0};
                     const uint8x16_t vm3 = vld1q_u8(s_m3);
                     uint8x16_t carry = vzero;
@@ -862,6 +889,7 @@ static void bp_unfilter_png_row_disjoint(uint8_t ftype, const uint8_t * restrict
                         vst1q_u8(dst + i, v);
                         carry = vandq_u8(vextq_u8(v, vzero, 9), vm3);
                     }
+#endif
                 }
 #endif
                 uint8_t r = (i >= 3) ? dst[i - 3] : 0;
@@ -1078,6 +1106,22 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
 #if defined(__ARM_NEON) || defined(__aarch64__)
                 if (row_bytes >= 16) {
                     const uint8x16_t vzero = vdupq_n_u8(0);
+#if defined(__aarch64__)
+                    static const uint8_t s_b9[16] = {9,10,11, 9,10,11, 9,10,11, 9,10,11, 15,15,15,15};
+                    const uint8x16_t vb9 = vld1q_u8(s_b9);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t s = vld1q_u8(src + i);
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 13));
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 10));
+                        uint8x16_t v = vaddq_u8(s, carry);
+                        carry = vaddq_u8(carry, vqtbl1q_u8(s, vb9));
+                        vst1q_u8(dst + i, v);
+                        vst1q_u16(acc + i, vaddw_u8(vld1q_u16(acc + i), vget_low_u8(v)));
+                        uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(v)));
+                        vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
+                    }
+#else
                     static const uint8_t s_m3[16] = {0xFF,0xFF,0xFF,0,0,0,0,0,0,0,0,0,0,0,0,0};
                     const uint8x16_t vm3 = vld1q_u8(s_m3);
                     uint8x16_t carry = vzero;
@@ -1091,6 +1135,7 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                         uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(v)));
                         vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
                     }
+#endif
                 }
 #endif
                 uint8_t r = (i >= 3) ? dst[i - 3] : 0;
