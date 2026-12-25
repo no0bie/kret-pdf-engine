@@ -4407,6 +4407,9 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
 
     const uint64x2_t v_uone = vdupq_n_u64(1);
     const uint64x2_t v_uzero = vdupq_n_u64(0);
+    const uint64x2_t v_b32  = vdupq_n_u64(32);
+    const uint64x2_t v_b128 = vdupq_n_u64(128);
+    const uint64x2_t v_b512 = vdupq_n_u64(512);
 
     while (lactive != 0) {
         if (q_head >= q_len && (lactive & (lactive - 1)) == 0) {
@@ -4504,9 +4507,11 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
         uint64x2_t snap0 = vandq_u64(vceqq_u64(brem0, v_uzero), act0);
         uint64x2_t snap1 = vandq_u64(vceqq_u64(brem1, v_uzero), act1);
 
+        uint64x2_t nwt_snap0 = vandq_u64(snap0, vorrq_u64(vceqq_u64(bpow0, v_b32), vorrq_u64(vceqq_u64(bpow0, v_b128), vceqq_u64(bpow0, v_b512))));
+        uint64x2_t nwt_snap1 = vandq_u64(snap1, vorrq_u64(vceqq_u64(bpow1, v_b32), vorrq_u64(vceqq_u64(bpow1, v_b128), vceqq_u64(bpow1, v_b512))));
         uint64x2_t rare = vorrq_u64(
             vorrq_u64(vorrq_u64(c0, c1), vorrq_u64(stopped0, stopped1)),
-            vorrq_u64(vorrq_u64(eq0, eq1), vorrq_u64(done0, done1)));
+            vorrq_u64(vorrq_u64(eq0, eq1), vorrq_u64(vorrq_u64(done0, done1), vorrq_u64(nwt_snap0, nwt_snap1))));
 
         if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(rare)) != 0, 0)) {
             uint64_t cm[4], sm[4], eqm[4], dm[4], snm[4];
@@ -4564,7 +4569,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                     lbpow[l] <<= 1;
                     lbrem[l] = lbpow[l];
                     ladv[l] = 0;
-                    if ((lbpow[l] == 256 || lbpow[l] == 1024) && lleft[l] >= 128 &&
+                    if ((lbpow[l] == 64 || lbpow[l] == 256 || lbpow[l] == 1024) && lleft[l] >= 128 &&
                         thr > 0.0 && fabs(sc) <= 1e7) {
                         double ax, ay, R, l_lip;
                         if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, lx[l], ly[l], lcx[l], lcy[l],
