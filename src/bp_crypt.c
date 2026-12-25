@@ -13,6 +13,8 @@
  */
 #include "bp_internal.h"
 
+#ifdef BP_HAVE_OPENSSL
+
 #include <stdarg.h>
 
 #include <openssl/crypto.h>
@@ -1025,3 +1027,61 @@ void bp_crypt_clear(bp_doc *doc) {
         doc->trailer_id0_len = 0;
     }
 }
+
+#else
+
+bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
+                         char *err_buf, size_t err_cap) {
+    (void)doc;
+    (void)arena;
+    (void)password;
+    if (err_buf && err_cap > 0)
+        snprintf(err_buf, err_cap, "Encrypted PDFs require OpenSSL 3.0 support");
+    return false;
+}
+
+void bp_crypt_clear(bp_doc *doc) {
+    if (!doc) return;
+    memset(doc->encrypt_key, 0, sizeof(doc->encrypt_key));
+    doc->encrypt_key_len = 0;
+    doc->encrypt_stm_alg = BP_CRYPT_ALG_NONE;
+    doc->encrypt_str_alg = BP_CRYPT_ALG_NONE;
+    doc->encrypt_metadata = true;
+    doc->encrypt_permissions = 0;
+    doc->encrypt_owner = false;
+    doc->encrypted = false;
+    doc->encrypt_obj_num = 0;
+    if (doc->trailer_id0) {
+        free(doc->trailer_id0);
+        doc->trailer_id0 = NULL;
+        doc->trailer_id0_len = 0;
+    }
+}
+
+bool bp_crypt_decrypt_strings(bp_doc *doc, bp_arena *arena, bp_val *val,
+                              int obj_num, int gen_num) {
+    (void)doc;
+    (void)arena;
+    (void)val;
+    (void)obj_num;
+    (void)gen_num;
+    return false;
+}
+
+bool bp_crypt_decrypt_stream_data(bp_doc *doc, bp_arena *arena, const bp_val *stm_val,
+                                  uint8_t **data_io, size_t *len_io) {
+    (void)doc;
+    (void)arena;
+    (void)stm_val;
+    (void)data_io;
+    (void)len_io;
+    return false;
+}
+
+bool bp_crypt_stream_exempt(const bp_doc *doc, const bp_val *dict) {
+    (void)doc;
+    (void)dict;
+    return false;
+}
+
+#endif

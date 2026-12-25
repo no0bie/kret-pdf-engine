@@ -6,7 +6,6 @@ option(KRET_PDF_INSTALL "Enable install rules" ON)
 
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
-find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 
 add_library(kret_pdf_engine
     src/bp_font.c
@@ -36,7 +35,6 @@ add_library(kret_pdf_engine
     src/bp_render.c
     src/bp_save.c
     src/bp_form.c
-    src/bp_sig.c
     src/bp_stream.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)
@@ -92,7 +90,17 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     endif()
 endif()
 
-target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB Threads::Threads OpenSSL::Crypto)
+target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB Threads::Threads)
+
+option(KRET_PDF_OPENSSL "Use OpenSSL 3.0 for PDF digital signature signing and verification when available" ON)
+if(KRET_PDF_OPENSSL)
+    find_package(OpenSSL 3.0 QUIET COMPONENTS Crypto)
+    if(OpenSSL_FOUND)
+        target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_OPENSSL)
+        target_sources(kret_pdf_engine PRIVATE src/bp_sig.c)
+        target_link_libraries(kret_pdf_engine PRIVATE OpenSSL::Crypto)
+    endif()
+endif()
 option(KRET_PDF_FREETYPE "Use FreeType for embedded PDF font outlines when available" ON)
 if(KRET_PDF_FREETYPE)
     find_package(Freetype QUIET)

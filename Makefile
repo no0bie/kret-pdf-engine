@@ -32,6 +32,7 @@ endif
 ifeq ($(strip $(CRYPTO_LIBS)),)
   CRYPTO_LIBS := -lcrypto
 endif
+CRYPTO_CFLAGS += -DBP_HAVE_OPENSSL
 SYS_LIBS := -lz -lm -lpthread $(CRYPTO_LIBS)
 ifeq ($(UNAME_S),Darwin)
   PLATFORM_DEFS := -D_DARWIN_C_SOURCE
