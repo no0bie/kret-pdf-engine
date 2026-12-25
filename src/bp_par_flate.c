@@ -208,13 +208,21 @@ static int pf_cl_huff_build(pf_cl_huff *h, const uint8_t *lens, int num_syms) {
         code = (code + bl_count[b - 1]) << 1;
         nc[b] = code;
     }
-    memset(h->table, 0, sizeof(h->table));
     for (int sym = 0; sym < num_syms; sym++) {
         int len = lens[sym];
         if (len == 0) continue;
         uint32_t c = nc[len]++;
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_bitreverse32)
+        uint32_t rev = __builtin_bitreverse32(c) >> (32 - len);
+#else
         uint32_t rev = 0;
         for (int k = 0; k < len; k++) rev = (rev << 1) | ((c >> k) & 1u);
+#endif
+#else
+        uint32_t rev = 0;
+        for (int k = 0; k < len; k++) rev = (rev << 1) | ((c >> k) & 1u);
+#endif
         uint16_t entry = (uint16_t)(((uint32_t)sym << 4) | (uint32_t)len);
         uint32_t step = 1u << len;
         for (uint32_t idx = rev; idx < 128u; idx += step) {
