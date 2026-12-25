@@ -5512,10 +5512,12 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
                         uint64x2_t upd1 = vandq_u64(need1, dok1);
                         float64x2_t sdet0 = vbslq_f64(dok0, det0, v_one);
                         float64x2_t sdet1 = vbslq_f64(dok1, det1, v_one);
-                        float64x2_t stepx0 = vdivq_f64(vsubq_f64(vmulq_f64(e0, r00), vmulq_f64(b0, r01)), sdet0);
-                        float64x2_t stepy0 = vdivq_f64(vsubq_f64(vmulq_f64(a0, r01), vmulq_f64(gc0, r00)), sdet0);
-                        float64x2_t stepx1 = vdivq_f64(vsubq_f64(vmulq_f64(e1, r10), vmulq_f64(b1, r11)), sdet1);
-                        float64x2_t stepy1 = vdivq_f64(vsubq_f64(vmulq_f64(a1, r11), vmulq_f64(gc1, r10)), sdet1);
+                        float64x2_t inv_det0 = vdivq_f64(v_one, sdet0);
+                        float64x2_t inv_det1 = vdivq_f64(v_one, sdet1);
+                        float64x2_t stepx0 = vmulq_f64(vsubq_f64(vmulq_f64(e0, r00), vmulq_f64(b0, r01)), inv_det0);
+                        float64x2_t stepy0 = vmulq_f64(vsubq_f64(vmulq_f64(a0, r01), vmulq_f64(gc0, r00)), inv_det0);
+                        float64x2_t stepx1 = vmulq_f64(vsubq_f64(vmulq_f64(e1, r10), vmulq_f64(b1, r11)), inv_det1);
+                        float64x2_t stepy1 = vmulq_f64(vsubq_f64(vmulq_f64(a1, r11), vmulq_f64(gc1, r10)), inv_det1);
                         nx0 = vbslq_f64(upd0, vaddq_f64(nx0, stepx0), nx0);
                         ny0 = vbslq_f64(upd0, vaddq_f64(ny0, stepy0), ny0);
                         nx1 = vbslq_f64(upd1, vaddq_f64(nx1, stepx1), nx1);

@@ -6651,6 +6651,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     rbatch.surf_h = surf->h;
     double stag_x[16], stag_y[16];
     int stag_n = 0;
+    bp_mat flat_ctm = {0};
+    double cached_flat = -1.0;
     bool stag_closed = false;
     int pending_clip = 0;
     bp_oc_state oc;
@@ -6977,6 +6979,71 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
                 BP_FLUSH_STAG();
                 bp_path_line(&path, x, y);
+            }
+            break;
+        case BP_OP1('c'):
+            if (n_ops >= 6) {
+                if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
+                BP_FLUSH_STAG();
+                if (cached_flat < 0.0 ||
+                    gs->ctm.a != flat_ctm.a || gs->ctm.b != flat_ctm.b ||
+                    gs->ctm.c != flat_ctm.c || gs->ctm.d != flat_ctm.d) {
+                    flat_ctm = gs->ctm;
+                    double sc = bp_mat_scale(gs->ctm);
+                    cached_flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
+                    if (cached_flat < 1e-6) cached_flat = 1e-6;
+                    if (cached_flat > 100.0) cached_flat = 100.0;
+                }
+                bp_path_cubic(&path,
+                              (ops[n_ops - 6].kind == TOK_NUM) ? ops[n_ops - 6].u.num : 0.0,
+                              (ops[n_ops - 5].kind == TOK_NUM) ? ops[n_ops - 5].u.num : 0.0,
+                              (ops[n_ops - 4].kind == TOK_NUM) ? ops[n_ops - 4].u.num : 0.0,
+                              (ops[n_ops - 3].kind == TOK_NUM) ? ops[n_ops - 3].u.num : 0.0,
+                              (ops[n_ops - 2].kind == TOK_NUM) ? ops[n_ops - 2].u.num : 0.0,
+                              (ops[n_ops - 1].kind == TOK_NUM) ? ops[n_ops - 1].u.num : 0.0,
+                              cached_flat);
+            }
+            break;
+        case BP_OP1('v'):
+            if (n_ops >= 4) {
+                if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
+                BP_FLUSH_STAG();
+                if (cached_flat < 0.0 ||
+                    gs->ctm.a != flat_ctm.a || gs->ctm.b != flat_ctm.b ||
+                    gs->ctm.c != flat_ctm.c || gs->ctm.d != flat_ctm.d) {
+                    flat_ctm = gs->ctm;
+                    double sc = bp_mat_scale(gs->ctm);
+                    cached_flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
+                    if (cached_flat < 1e-6) cached_flat = 1e-6;
+                    if (cached_flat > 100.0) cached_flat = 100.0;
+                }
+                bp_path_cubic(&path, path.cur_x, path.cur_y,
+                              (ops[n_ops - 4].kind == TOK_NUM) ? ops[n_ops - 4].u.num : 0.0,
+                              (ops[n_ops - 3].kind == TOK_NUM) ? ops[n_ops - 3].u.num : 0.0,
+                              (ops[n_ops - 2].kind == TOK_NUM) ? ops[n_ops - 2].u.num : 0.0,
+                              (ops[n_ops - 1].kind == TOK_NUM) ? ops[n_ops - 1].u.num : 0.0,
+                              cached_flat);
+            }
+            break;
+        case BP_OP1('y'):
+            if (n_ops >= 4) {
+                if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
+                BP_FLUSH_STAG();
+                if (cached_flat < 0.0 ||
+                    gs->ctm.a != flat_ctm.a || gs->ctm.b != flat_ctm.b ||
+                    gs->ctm.c != flat_ctm.c || gs->ctm.d != flat_ctm.d) {
+                    flat_ctm = gs->ctm;
+                    double sc = bp_mat_scale(gs->ctm);
+                    cached_flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
+                    if (cached_flat < 1e-6) cached_flat = 1e-6;
+                    if (cached_flat > 100.0) cached_flat = 100.0;
+                }
+                double x3 = (ops[n_ops - 2].kind == TOK_NUM) ? ops[n_ops - 2].u.num : 0.0;
+                double y3 = (ops[n_ops - 1].kind == TOK_NUM) ? ops[n_ops - 1].u.num : 0.0;
+                bp_path_cubic(&path,
+                              (ops[n_ops - 4].kind == TOK_NUM) ? ops[n_ops - 4].u.num : 0.0,
+                              (ops[n_ops - 3].kind == TOK_NUM) ? ops[n_ops - 3].u.num : 0.0,
+                              x3, y3, x3, y3, cached_flat);
             }
             break;
         case BP_OP2('r', 'e'):
