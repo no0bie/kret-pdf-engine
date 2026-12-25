@@ -1036,7 +1036,44 @@ static void *comp_surf_worker(void *arg) {
             for (int y = t->y0; y < t->y1; y++) {
                 const uint8_t * restrict sp = sbase + (size_t)y * (size_t)sw * 4u;
                 uint8_t * restrict dp = dbase + ((size_t)(dy0 + y) * (size_t)dw + (size_t)dx0) * 4u;
-                for (int x = 0; x < w; x++, sp += 4, dp += 4) {
+                int x = 0;
+#if defined(__aarch64__)
+                const uint32x4_t v_amask = vdupq_n_u32(0xFF000000u);
+                for (; x + 4 <= w; x += 4, sp += 16, dp += 16) {
+                    uint32x4_t vs = vld1q_u32((const uint32_t *)(const void *)sp);
+                    uint32x4_t va = vandq_u32(vs, v_amask);
+                    if (vmaxvq_u32(va) == 0u) continue;
+                    if (vminvq_u32(va) == 0xFF000000u) {
+                        vst1q_u32((uint32_t *)(void *)dp, vs);
+                        continue;
+                    }
+                    for (int k = 0; k < 4; k++) {
+                        const uint8_t *up = sp + k * 4;
+                        uint8_t *q = dp + k * 4;
+                        uint8_t a = up[3];
+                        if (a == 0u) continue;
+                        if (a == 255u) { memcpy(q, up, 4u); continue; }
+                        if (q[3] == 255u) {
+                            uint32_t inv = 255u - a;
+                            uint32_t r = (uint32_t)up[0] + ((uint32_t)q[0] * inv + 127u) / 255u;
+                            uint32_t g = (uint32_t)up[1] + ((uint32_t)q[1] * inv + 127u) / 255u;
+                            uint32_t b = (uint32_t)up[2] + ((uint32_t)q[2] * inv + 127u) / 255u;
+                            q[0] = r > 255u ? 255u : (uint8_t)r;
+                            q[1] = g > 255u ? 255u : (uint8_t)g;
+                            q[2] = b > 255u ? 255u : (uint8_t)b;
+                        } else {
+                            float sa = (float)a * inv255;
+                            float inv_sa = 1.0f / sa;
+                            composite_straight_px_u8(q,
+                                (float)up[0] * inv255 * inv_sa,
+                                (float)up[1] * inv255 * inv_sa,
+                                (float)up[2] * inv255 * inv_sa,
+                                sa, BP_BM_NORMAL);
+                        }
+                    }
+                }
+#endif
+                for (; x < w; x++, sp += 4, dp += 4) {
                     uint8_t a = sp[3];
                     if (a == 0u) continue;
                     if (a == 255u) { memcpy(dp, sp, 4u); continue; }

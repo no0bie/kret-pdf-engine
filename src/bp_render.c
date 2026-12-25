@@ -1119,6 +1119,26 @@ static void bp_premul_rgba8_inplace(uint8_t *px, size_t npx) {
             }
         }
     }
+#elif defined(__aarch64__)
+    const uint32x4_t amask = vdupq_n_u32(0xFF000000u);
+    const uint32x4_t vzero = vdupq_n_u32(0u);
+    for (; i + 4u <= npx; i += 4u) {
+        uint32x4_t v = vld1q_u32((const uint32_t *)(const void *)(px + i * 4u));
+        uint32x4_t va = vandq_u32(v, amask);
+        if (vminvq_u32(va) == 0xFF000000u) continue;
+        if (vmaxvq_u32(va) == 0u) {
+            vst1q_u32((uint32_t *)(void *)(px + i * 4u), vzero);
+            continue;
+        }
+        for (size_t k = i; k < i + 4u; k++) {
+            uint32_t a = px[k * 4u + 3u];
+            if (a < 255u) {
+                px[k * 4u + 0u] = (uint8_t)((px[k * 4u + 0u] * a + 127u) / 255u);
+                px[k * 4u + 1u] = (uint8_t)((px[k * 4u + 1u] * a + 127u) / 255u);
+                px[k * 4u + 2u] = (uint8_t)((px[k * 4u + 2u] * a + 127u) / 255u);
+            }
+        }
+    }
 #endif
     for (; i < npx; i++) {
         uint32_t a = px[i * 4u + 3u];
