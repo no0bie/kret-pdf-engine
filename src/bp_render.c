@@ -9210,17 +9210,35 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     uint8_t fill_op = 0;
                     bool ok_inline = false;
                     while (tp < fast_end) {
-                        double seg[6];
-                        int sn = 0;
-                        while (sn < 6 && bp_pbin_fast_dec(&tp, fast_end, &seg[sn])) sn++;
+                        if (*tp == ' ' || *tp == '\n') tp++;
                         while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
                         if (tp >= fast_end) break;
                         uint8_t opch = *tp;
-                        if (!(bp_cc[tp[1]] & BP_CC_STOP)) break;
-                        if (sn == 2 && opch == 'l') {
+                        if (opch == 'h' && (bp_cc[tp[1]] & BP_CC_STOP)) {
+                            closed = true; tp++; ok_inline = (nv >= 3); break;
+                        }
+                        if ((opch == 'f' || opch == 'F') && (bp_cc[tp[1]] & BP_CC_STOP)) {
+                            fill_op = opch; tp++; ok_inline = (nv >= 3); break;
+                        }
+                        double seg[6];
+                        if (!bp_pbin_fast_dec(&tp, fast_end, &seg[0])) break;
+                        if (!bp_pbin_fast_dec(&tp, fast_end, &seg[1])) break;
+                        if (tp < fast_end && (*tp == ' ' || *tp == '\n')) tp++;
+                        while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                        if (tp >= fast_end) break;
+                        opch = *tp;
+                        if (opch == 'l' && (bp_cc[tp[1]] & BP_CC_STOP)) {
                             if (nv >= 32) break;
                             vx[nv] = seg[0]; vy[nv] = seg[1]; nv++; tp++;
-                        } else if (sn == 4 && opch == 'v' && seg[0] == seg[2] && seg[1] == seg[3]) {
+                            continue;
+                        }
+                        int sn = 2;
+                        while (sn < 6 && bp_pbin_fast_dec(&tp, fast_end, &seg[sn])) sn++;
+                        while (tp < fast_end && (bp_cc[*tp] & BP_CC_WS)) tp++;
+                        if (tp >= fast_end) break;
+                        opch = *tp;
+                        if (!(bp_cc[tp[1]] & BP_CC_STOP)) break;
+                        if (sn == 4 && opch == 'v' && seg[0] == seg[2] && seg[1] == seg[3]) {
                             if (nv >= 32) break;
                             vx[nv] = seg[2]; vy[nv] = seg[3]; nv++; tp++;
                         } else if (sn == 4 && opch == 'y' && seg[0] == vx[nv - 1] && seg[1] == vy[nv - 1]) {
@@ -9231,10 +9249,6 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                    seg[2] == seg[4] && seg[3] == seg[5]) {
                             if (nv >= 32) break;
                             vx[nv] = seg[4]; vy[nv] = seg[5]; nv++; tp++;
-                        } else if (sn == 0 && opch == 'h') {
-                            closed = true; tp++; ok_inline = (nv >= 3); break;
-                        } else if (sn == 0 && (opch == 'f' || opch == 'F')) {
-                            fill_op = opch; tp++; ok_inline = (nv >= 3); break;
                         } else {
                             break;
                         }
@@ -9303,6 +9317,66 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                     rf->n_args = 4;
                                     rf->kind = BP_PBIN_RECT_FILL;
                                     p = tp;
+                                    /* Greedy-slurp consecutive 4-vertex AA squares:
+                                     * x0 y0 m x1 y1 l x2 y2 l x3 y3 l [h] f/F */
+                                    uint16_t rf_cnt = 1;
+                                    double *np = s->nums + s->nums_len;
+                                    double *np_end = s->nums + s->nums_cap;
+                                    while (p < fast_end && rf_cnt < 65535u) {
+                                        const uint8_t *rp = p;
+                                        double qx0, qy0, qx1, qy1, qx2, qy2, qx3, qy3;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &qx0)) break;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &qy0)) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        if (rp + 1 >= fast_end || rp[0] != 'm' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                        rp++;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &qx1)) break;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &qy1)) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        if (rp + 1 >= fast_end || rp[0] != 'l' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                        rp++;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &qx2)) break;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &qy2)) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        if (rp + 1 >= fast_end || rp[0] != 'l' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                        rp++;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &qx3)) break;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &qy3)) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        if (rp + 1 >= fast_end || rp[0] != 'l' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                        rp++;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        if (rp + 1 < fast_end && rp[0] == 'h' && (bp_cc[rp[1]] & BP_CC_STOP)) {
+                                            rp++;
+                                            if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                            while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        }
+                                        if (rp + 1 >= fast_end || (rp[0] != 'f' && rp[0] != 'F') || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                        rp++;
+                                        if (!((qx0 == qx1 && qy1 == qy2 && qx2 == qx3 && qy3 == qy0) ||
+                                              (qy0 == qy1 && qx1 == qx2 && qy2 == qy3 && qx3 == qx0))) break;
+                                        if (np + 4u > np_end) {
+                                            s->nums_len = (size_t)(np - s->nums);
+                                            if (!bp_pbin_ensure_num(s, 4096u)) return -1;
+                                            np = s->nums + s->nums_len;
+                                            np_end = s->nums + s->nums_cap;
+                                        }
+                                        double rx0 = qx0 < qx2 ? qx0 : qx2;
+                                        double rx1 = qx0 > qx2 ? qx0 : qx2;
+                                        double ry0 = qy0 < qy2 ? qy0 : qy2;
+                                        double ry1 = qy0 > qy2 ? qy0 : qy2;
+                                        np[0] = rx0; np[1] = ry0; np[2] = rx1 - rx0; np[3] = ry1 - ry0;
+                                        np += 4;
+                                        rf_cnt++;
+                                        p = rp;
+                                    }
+                                    s->nums_len = (size_t)(np - s->nums);
+                                    rf->str_len = rf_cnt;
                                     goto cmd_emitted;
                                 }
                             }
@@ -9581,26 +9655,37 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                 s->nums[s->nums_len++] = rw;
                                 s->nums[s->nums_len++] = rh;
                                 p = rp;
-                                while (p < fast_end && rf->str_len < 65535u) {
+                                uint16_t rf_cnt = 2;
+                                size_t nlen = s->nums_len;
+                                double *np = s->nums + nlen;
+                                double *np_end = s->nums + s->nums_cap;
+                                while (p < fast_end && rf_cnt < 65535u) {
                                     rp = p;
                                     if (!bp_pbin_fast_dec(&rp, fast_end, &rx)) break;
                                     if (!bp_pbin_fast_dec(&rp, fast_end, &ry)) break;
                                     if (!bp_pbin_fast_dec(&rp, fast_end, &rw)) break;
                                     if (!bp_pbin_fast_dec(&rp, fast_end, &rh)) break;
+                                    if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                     while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                     if (rp + 2 >= fast_end || rp[0] != 'r' || rp[1] != 'e' || !(bp_cc[rp[2]] & BP_CC_STOP)) break;
                                     rp += 2;
+                                    if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                     while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                     if (rp + 1 >= fast_end || (rp[0] != 'f' && rp[0] != 'F') || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                     rp++;
-                                    if (!bp_pbin_ensure_num(s, 4u)) return -1;
-                                    s->nums[s->nums_len++] = rx;
-                                    s->nums[s->nums_len++] = ry;
-                                    s->nums[s->nums_len++] = rw;
-                                    s->nums[s->nums_len++] = rh;
-                                    rf->str_len++;
+                                    if (np + 4u > np_end) {
+                                        s->nums_len = (size_t)(np - s->nums);
+                                        if (!bp_pbin_ensure_num(s, 4096u)) return -1;
+                                        np = s->nums + s->nums_len;
+                                        np_end = s->nums + s->nums_cap;
+                                    }
+                                    np[0] = rx; np[1] = ry; np[2] = rw; np[3] = rh;
+                                    np += 4;
+                                    rf_cnt++;
                                     p = rp;
                                 }
+                                s->nums_len = (size_t)(np - s->nums);
+                                rf->str_len = rf_cnt;
                                 goto cmd_emitted;
                             }
                         }
@@ -9954,11 +10039,15 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                     dc->n_args = 2;
                                     dc->kind = BP_PBIN_DOT_STROKE;
                                     s->nums_len -= 2u;
-                                    while (p < fast_end && dc->str_len < 65535u) {
+                                    uint16_t d_cnt = 1;
+                                    double *np = s->nums + s->nums_len;
+                                    double *np_end = s->nums + s->nums_cap;
+                                    while (p < fast_end && d_cnt < 65535u) {
                                         const uint8_t *rp = p;
                                         double x1, y1, x2, y2;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &x1)) break;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &y1)) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'm' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                         rp++;
@@ -9966,18 +10055,27 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                         if (x2 != x1) break;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &y2)) break;
                                         if (y2 != y1) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'l' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                         rp++;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'S' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                         rp++;
-                                        if (!bp_pbin_ensure_num(s, 2u)) return -1;
-                                        s->nums[s->nums_len++] = x1;
-                                        s->nums[s->nums_len++] = y1;
-                                        dc->str_len++;
+                                        if (np + 2u > np_end) {
+                                            s->nums_len = (size_t)(np - s->nums);
+                                            if (!bp_pbin_ensure_num(s, 4096u)) return -1;
+                                            np = s->nums + s->nums_len;
+                                            np_end = s->nums + s->nums_cap;
+                                        }
+                                        np[0] = x1; np[1] = y1;
+                                        np += 2;
+                                        d_cnt++;
                                         p = rp;
                                     }
+                                    s->nums_len = (size_t)(np - s->nums);
+                                    dc->str_len = d_cnt;
                                     goto cmd_emitted;
                                 } else {
                                     stg_n -= 2;
@@ -9990,30 +10088,41 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                     sc->str_len = 1;
                                     sc->n_args = 4;
                                     sc->kind = BP_PBIN_SEG_STROKE;
-                                    while (p < fast_end && sc->str_len < 65535u) {
+                                    uint16_t s_cnt = 1;
+                                    double *np = s->nums + s->nums_len;
+                                    double *np_end = s->nums + s->nums_cap;
+                                    while (p < fast_end && s_cnt < 65535u) {
                                         const uint8_t *rp = p;
                                         double x1, y1, x2, y2;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &x1)) break;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &y1)) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'm' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                         rp++;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &x2)) break;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &y2)) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'l' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                         rp++;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'S' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                         rp++;
-                                        if (!bp_pbin_ensure_num(s, 4u)) return -1;
-                                        s->nums[s->nums_len++] = x1;
-                                        s->nums[s->nums_len++] = y1;
-                                        s->nums[s->nums_len++] = x2;
-                                        s->nums[s->nums_len++] = y2;
-                                        sc->str_len++;
+                                        if (np + 4u > np_end) {
+                                            s->nums_len = (size_t)(np - s->nums);
+                                            if (!bp_pbin_ensure_num(s, 4096u)) return -1;
+                                            np = s->nums + s->nums_len;
+                                            np_end = s->nums + s->nums_cap;
+                                        }
+                                        np[0] = x1; np[1] = y1; np[2] = x2; np[3] = y2;
+                                        np += 4;
+                                        s_cnt++;
                                         p = rp;
                                     }
+                                    s->nums_len = (size_t)(np - s->nums);
+                                    sc->str_len = s_cnt;
                                     goto cmd_emitted;
                                 }
                             }
