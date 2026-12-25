@@ -1144,19 +1144,32 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                 {
                     uint32_t a32 = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16);
                     uint8x8_t av = vreinterpret_u8_u32(vdup_n_u32(a32));
-                    const uint32x2_t z32 = vdup_n_u32(0);
+                    static const uint8_t s_avg_sh0[16] = {0,1,2,15, 3,4,5,15, 6,7,8,15, 9,10,11,15};
+                    static const uint8_t s_avg_pack12[16] = {0,1,2, 4,5,6, 8,9,10, 12,13,14, 15,15,15,15};
+                    const uint8x16_t sh0 = vld1q_u8(s_avg_sh0);
+                    const uint8x16_t pack12 = vld1q_u8(s_avg_pack12);
                     acc[0] = (uint16_t)(acc[0] + dst[0]);
                     acc[1] = (uint16_t)(acc[1] + dst[1]);
                     acc[2] = (uint16_t)(acc[2] + dst[2]);
-                    while (i + 4 <= row_bytes) {
+                    while (i + 16 <= row_bytes) {
                         size_t strip_start = i;
                         size_t strip_lim = strip_start + 3072u;
-                        if (strip_lim > row_bytes - 3u) strip_lim = row_bytes - 3u;
-                        for (; i + 4 <= strip_lim + 3u; i += 3) {
-                            uint8x8_t bv = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(prev + i), z32, 0));
-                            uint8x8_t sv = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(src + i), z32, 0));
-                            av = vadd_u8(sv, vhadd_u8(av, bv));
-                            vst1_lane_u32((uint32_t *)(dst + i), vreinterpret_u32_u8(av), 0);
+                        if (strip_lim > row_bytes - 16u) strip_lim = row_bytes - 16u;
+                        for (; i <= strip_lim; i += 12) {
+                            uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
+                            uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
+                            uint8x8_t b0 = vget_low_u8(pb),  b1 = vext_u8(b0, b0, 4);
+                            uint8x8_t b2 = vget_high_u8(pb), b3 = vext_u8(b2, b2, 4);
+                            uint8x8_t s0 = vget_low_u8(ps),  s1 = vext_u8(s0, s0, 4);
+                            uint8x8_t s2 = vget_high_u8(ps), s3 = vext_u8(s2, s2, 4);
+                            uint8x8_t a0 = vadd_u8(s0, vhadd_u8(av, b0));
+                            uint8x8_t a1 = vadd_u8(s1, vhadd_u8(a0, b1));
+                            uint8x8_t a2 = vadd_u8(s2, vhadd_u8(a1, b2));
+                            uint8x8_t a3 = vadd_u8(s3, vhadd_u8(a2, b3));
+                            av = a3;
+                            uint8x8_t a01 = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(a0), vreinterpret_u32_u8(a1)));
+                            uint8x8_t a23 = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(a2), vreinterpret_u32_u8(a3)));
+                            vst1q_u8(dst + i, vqtbl1q_u8(vcombine_u8(a01, a23), pack12));
                         }
                         size_t j = strip_start;
                         for (; j + 16 <= i; j += 16) {
