@@ -4439,8 +4439,8 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             uint64x2_t r1 = vcltq_f64(vaddq_f64(yy1, xx1), v_rad);
             uint64x2_t r2 = vcltq_f64(vaddq_f64(yy2, xx2), v_rad);
             uint64x2_t r3 = vcltq_f64(vaddq_f64(yy3, xx3), v_rad);
-            uint32x4_t m01 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(r0), vreinterpretq_u32_u64(r1)), act01);
-            uint32x4_t m23 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(r2), vreinterpretq_u32_u64(r3)), act23);
+            uint32x4_t r01 = vuzp1q_u32(vreinterpretq_u32_u64(r0), vreinterpretq_u32_u64(r1));
+            uint32x4_t r23 = vuzp1q_u32(vreinterpretq_u32_u64(r2), vreinterpretq_u32_u64(r3));
 
             float64x2_t t0 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y0, x0)));
             float64x2_t t1 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y1, x1)));
@@ -4463,10 +4463,10 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             float32x4_t fp23 = vsubq_f32(fu23, vrndnq_f32(fu23)), fq23 = vsubq_f32(fv23, vrndnq_f32(fv23));
             float32x4_t fa01 = vsubq_f32(vabsq_f32(fp01), vf_q25), fb01 = vsubq_f32(vabsq_f32(fq01), vf_q25);
             float32x4_t fa23 = vsubq_f32(vabsq_f32(fp23), vf_q25), fb23 = vsubq_f32(vabsq_f32(fq23), vf_q25);
-            uint32x4_t c01 = vandq_u32(vandq_u32(vcgtq_f32(vmulq_f32(fp01, fq01), vf_zero),
-                                                 vcleq_f32(vfmaq_f32(vmulq_f32(fa01, fa01), fb01, fb01), vf_zhi)), act01);
-            uint32x4_t c23 = vandq_u32(vandq_u32(vcgtq_f32(vmulq_f32(fp23, fq23), vf_zero),
-                                                 vcleq_f32(vfmaq_f32(vmulq_f32(fa23, fa23), fb23, fb23), vf_zhi)), act23);
+            uint32x4_t c01_raw = vandq_u32(vcgtq_f32(vmulq_f32(fp01, fq01), vf_zero),
+                                           vcleq_f32(vfmaq_f32(vmulq_f32(fa01, fa01), fb01, fb01), vf_zhi));
+            uint32x4_t c23_raw = vandq_u32(vcgtq_f32(vmulq_f32(fp23, fq23), vf_zero),
+                                           vcleq_f32(vfmaq_f32(vmulq_f32(fa23, fa23), fb23, fb23), vf_zhi));
 
             /* Compact uint32x4_t counters for all 8 lanes (act is ~0u == -1 when active) */
             left01 = vaddq_u32(left01, act01);
@@ -4474,8 +4474,6 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             brem01 = vaddq_u32(brem01, act01);
             brem23 = vaddq_u32(brem23, act23);
 
-            uint32x4_t stopped01 = vbicq_u32(act01, m01);
-            uint32x4_t stopped23 = vbicq_u32(act23, m23);
             uint64x2_t e0 = vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x0), vreinterpretq_u64_f64(sx0)),
                                       vceqq_u64(vreinterpretq_u64_f64(y0), vreinterpretq_u64_f64(sy0)));
             uint64x2_t e1 = vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x1), vreinterpretq_u64_f64(sx1)),
@@ -4484,25 +4482,25 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                                       vceqq_u64(vreinterpretq_u64_f64(y2), vreinterpretq_u64_f64(sy2)));
             uint64x2_t e3 = vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x3), vreinterpretq_u64_f64(sx3)),
                                       vceqq_u64(vreinterpretq_u64_f64(y3), vreinterpretq_u64_f64(sy3)));
-            uint32x4_t eq01 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(e0), vreinterpretq_u32_u64(e1)), act01);
-            uint32x4_t eq23 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(e2), vreinterpretq_u32_u64(e3)), act23);
-            uint32x4_t done01 = vandq_u32(vceqzq_u32(left01), act01);
-            uint32x4_t done23 = vandq_u32(vceqzq_u32(left23), act23);
+            uint32x4_t eq01_raw = vuzp1q_u32(vreinterpretq_u32_u64(e0), vreinterpretq_u32_u64(e1));
+            uint32x4_t eq23_raw = vuzp1q_u32(vreinterpretq_u32_u64(e2), vreinterpretq_u32_u64(e3));
+            uint32x4_t done01_raw = vceqzq_u32(left01);
+            uint32x4_t done23_raw = vceqzq_u32(left23);
             uint32x4_t snap01 = vandq_u32(vceqzq_u32(brem01), act01);
             uint32x4_t snap23 = vandq_u32(vceqzq_u32(brem23), act23);
 
-            uint32x4_t rare = vorrq_u32(
-                vorrq_u32(vorrq_u32(c01, c23), vorrq_u32(stopped01, stopped23)),
-                vorrq_u32(vorrq_u32(eq01, eq23), vorrq_u32(done01, done23)));
+            uint32x4_t rare01 = vandq_u32(act01, vornq_u32(vorrq_u32(c01_raw, vorrq_u32(eq01_raw, done01_raw)), r01));
+            uint32x4_t rare23 = vandq_u32(act23, vornq_u32(vorrq_u32(c23_raw, vorrq_u32(eq23_raw, done23_raw)), r23));
+            uint32x4_t rare = vorrq_u32(rare01, rare23);
 
             if (__builtin_expect(vmaxvq_u32(rare) != 0u, 0)) {
             do_rare:;
                 uint32_t cm[8], sm[8], eqm[8], dm[8], snm[8];
-                vst1q_u32(cm, c01); vst1q_u32(cm + 4, c23);
-                vst1q_u32(sm, stopped01); vst1q_u32(sm + 4, stopped23);
-                vst1q_u32(eqm, eq01); vst1q_u32(eqm + 4, eq23);
-                vst1q_u32(dm, done01); vst1q_u32(dm + 4, done23);
-                vst1q_u32(snm, snap01); vst1q_u32(snm + 4, snap23);
+                vst1q_u32(cm, vandq_u32(c01_raw, act01));       vst1q_u32(cm + 4, vandq_u32(c23_raw, act23));
+                vst1q_u32(sm, vbicq_u32(act01, r01));           vst1q_u32(sm + 4, vbicq_u32(act23, r23));
+                vst1q_u32(eqm, vandq_u32(eq01_raw, act01));     vst1q_u32(eqm + 4, vandq_u32(eq23_raw, act23));
+                vst1q_u32(dm, vandq_u32(done01_raw, act01));    vst1q_u32(dm + 4, vandq_u32(done23_raw, act23));
+                vst1q_u32(snm, snap01);                         vst1q_u32(snm + 4, snap23);
                 vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
                 vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
                 vst1q_f64(lsx8 + 0, sx0); vst1q_f64(lsx8 + 2, sx1); vst1q_f64(lsx8 + 4, sx2); vst1q_f64(lsx8 + 6, sx3);
