@@ -10045,16 +10045,46 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                     while (p < fast_end && d_cnt < 65535u) {
                                         const uint8_t *rp = p;
                                         double x1, y1, x2, y2;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        const uint8_t *x1_s = rp;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &x1)) break;
+                                        size_t x1_len = (size_t)(rp - x1_s);
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        const uint8_t *y1_s = rp;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &y1)) break;
+                                        size_t y1_len = (size_t)(rp - y1_s);
                                         if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'm' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                         rp++;
-                                        if (!bp_pbin_fast_dec(&rp, fast_end, &x2)) break;
-                                        if (x2 != x1) break;
-                                        if (!bp_pbin_fast_dec(&rp, fast_end, &y2)) break;
-                                        if (y2 != y1) break;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                                        if (rp + x1_len < fast_end && x1_len > 0u && x1_len <= 8u &&
+                                            (bp_cc[rp[x1_len]] & BP_CC_STOP)) {
+                                            uint64_t _a, _b;
+                                            memcpy(&_a, x1_s, 8); memcpy(&_b, rp, 8);
+                                            uint64_t _m = (~0ULL) >> ((8u - x1_len) << 3);
+                                            if (((_a ^ _b) & _m) == 0ULL) { rp += x1_len; goto dot_x2_ok; }
+                                        }
+#endif
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &x2) || x2 != x1) break;
+                                    dot_x2_ok:
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                                        if (rp + y1_len < fast_end && y1_len > 0u && y1_len <= 8u &&
+                                            (bp_cc[rp[y1_len]] & BP_CC_STOP)) {
+                                            uint64_t _a, _b;
+                                            memcpy(&_a, y1_s, 8); memcpy(&_b, rp, 8);
+                                            uint64_t _m = (~0ULL) >> ((8u - y1_len) << 3);
+                                            if (((_a ^ _b) & _m) == 0ULL) { rp += y1_len; goto dot_y2_ok; }
+                                        }
+#endif
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &y2) || y2 != y1) break;
+                                    dot_y2_ok:
                                         if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'l' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
@@ -10094,14 +10124,46 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                     while (p < fast_end && s_cnt < 65535u) {
                                         const uint8_t *rp = p;
                                         double x1, y1, x2, y2;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        const uint8_t *x1_s = rp;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &x1)) break;
+                                        size_t x1_len = (size_t)(rp - x1_s);
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        const uint8_t *y1_s = rp;
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &y1)) break;
+                                        size_t y1_len = (size_t)(rp - y1_s);
                                         if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'm' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
                                         rp++;
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                                        if (rp + x1_len < fast_end && x1_len > 0u && x1_len <= 8u &&
+                                            (bp_cc[rp[x1_len]] & BP_CC_STOP)) {
+                                            uint64_t _a, _b;
+                                            memcpy(&_a, x1_s, 8); memcpy(&_b, rp, 8);
+                                            uint64_t _m = (~0ULL) >> ((8u - x1_len) << 3);
+                                            if (((_a ^ _b) & _m) == 0ULL) { x2 = x1; rp += x1_len; goto seg_x2_ok; }
+                                        }
+#endif
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &x2)) break;
+                                    seg_x2_ok:
+                                        if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                                        if (rp + y1_len < fast_end && y1_len > 0u && y1_len <= 8u &&
+                                            (bp_cc[rp[y1_len]] & BP_CC_STOP)) {
+                                            uint64_t _a, _b;
+                                            memcpy(&_a, y1_s, 8); memcpy(&_b, rp, 8);
+                                            uint64_t _m = (~0ULL) >> ((8u - y1_len) << 3);
+                                            if (((_a ^ _b) & _m) == 0ULL) { y2 = y1; rp += y1_len; goto seg_y2_ok; }
+                                        }
+#endif
                                         if (!bp_pbin_fast_dec(&rp, fast_end, &y2)) break;
+                                    seg_y2_ok:
                                         if (rp < fast_end && (*rp == ' ' || *rp == '\n')) rp++;
                                         while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
                                         if (rp + 1 >= fast_end || rp[0] != 'l' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
@@ -11254,13 +11316,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                             if ((unsigned)ix < (unsigned)sw_i && (unsigned)iy < (unsigned)sh_i) {
                                 int idx = iy * sw_i + ix;
                                 if (rgba32[idx] == px32) continue;
-                                float ccov = 1.0f;
+                                float sa = fa * (float)(area > 1.0 ? 1.0 : area);
                                 if (cmask) {
                                     uint8_t mv = cmask[idx];
                                     if (!mv) continue;
-                                    ccov = (float)mv * (1.0f / 255.0f);
+                                    if (mv != 255u) sa *= (float)mv * (1.0f / 255.0f);
                                 }
-                                float sa = fa * ccov * (float)(area > 1.0 ? 1.0 : area);
                                 uint8_t *d = rgba8 + (size_t)idx * 4u;
                                 float inv = 1.0f - sa;
                                 float cr = fr255 * sa + (float)d[0] * inv + 0.5f;
