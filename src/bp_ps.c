@@ -10243,14 +10243,16 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
             break;
         }
 
-        uint32_t min_lb = vminvq_u32(vminq_u32(vminq_u32(left01, left23), vminq_u32(brem01, brem23)));
-        if (min_lb > 32u) {
+        uint32_t min_left = vminvq_u32(vminq_u32(left01, left23));
+        uint32_t min_brem = vminvq_u32(vminq_u32(brem01, brem23));
+        uint32_t min_lb = min_left < min_brem ? min_left : min_brem;
+        if (min_left > 32u && min_lb >= 32u) {
             /* Save (x, y) to stack so rewind state costs 0 NEON registers inside the loop */
             vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
             vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
             uint32_t done_steps = 0u;
             if (x_mode == 2) {
-                uint32_t max_ch = (min_lb - 1u) >> 5;
+                uint32_t max_ch = (min_left - 1u < min_brem ? min_left - 1u : min_brem) >> 5;
                 if (max_ch > 32u) max_ch = 32u;
                 done_steps = esc_step_many_x2_a64(lx8, ly8, lcx8, lcy8, m2_s, rad_s, max_ch);
                 if (done_steps > 0u) {
@@ -10293,21 +10295,65 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                                           vcleq_f64(vabsq_f64(vsubq_f64(y3, sy3)), v_eps));
                 uint32x4_t eq01 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(e0), vreinterpretq_u32_u64(e1)), act01);
                 uint32x4_t eq23 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(e2), vreinterpretq_u32_u64(e3)), act23);
-                if (__builtin_expect(vmaxvq_u32(vorrq_u32(eq01, eq23)) == 0u, 1)) {
+                uint32x4_t sn01 = vandq_u32(vceqzq_u32(brem01), act01);
+                uint32x4_t sn23 = vandq_u32(vceqzq_u32(brem23), act23);
+                if (__builtin_expect(vmaxvq_u32(vorrq_u32(vorrq_u32(eq01, eq23), vorrq_u32(sn01, sn23))) == 0u, 1)) {
                     continue;
                 }
-                /* At least one active lane hit Brent cycle on step 32: handle retirement/refill */
-                uint32_t eqm[8];
+                /* Handle Brent cycle retirement and/or snapshot at chunk boundary */
+                uint32_t eqm[8], snm[8];
                 vst1q_u32(eqm, eq01); vst1q_u32(eqm + 4, eq23);
+                vst1q_u32(snm, sn01); vst1q_u32(snm + 4, sn23);
                 vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
                 vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
                 vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
                 vst1q_u32(lbrem8, brem01); vst1q_u32(lbrem8 + 4, brem23);
-                bool any_ret = false;
+                bool any_upd = false;
                 for (int l = 0; l < 8; l++) {
+                    bool finished = false;
                     if (eqm[l] && lleft8[l] <= rep_u32 - 16u) {
                         rcnt[pid8[l]] = cnt_init + (double)rep_u32;
-                        any_ret = true;
+                        finished = true;
+                    } else if (snm[l]) {
+                        lsx8[l] = lx8[l];
+                        lsy8[l] = ly8[l];
+                        lbpow8[l] <<= 1;
+                        lbrem8[l] = lbpow8[l];
+                        any_upd = true;
+                        if ((lbpow8[l] == 32u || lbpow8[l] == 64u || lbpow8[l] == 256u) && lleft8[l] >= 64u &&
+                            esc_newton_fixed_point(x_mode, false, m2_s, rad_s, lx8[l], ly8[l], lcx8[l], lcy8[l])) {
+                            rcnt[pid8[l]] = cnt_init + (double)rep_u32;
+                            finished = true;
+                        } else if (lbpow8[l] == 64u && lleft8[l] >= 128u && tile_bw > 0.0 &&
+                                   lcx8[l] > -2.5 && lcx8[l] < 2.5 && lcy8[l] > -2.5 && lcy8[l] < 2.5) {
+                            double u = lcx8[l], v = lcy8[l];
+                            int64_t bx = (int64_t)floor(u / tile_bw);
+                            int64_t by = (int64_t)floor(v / tile_bw);
+                            uint32_t tslot = (uint32_t)((uint64_t)bx + (uint64_t)by * 7u) & 63u;
+                            esc_tile_entry *te = &G->tiles[tslot];
+                            bool proved = false;
+                            if (G->ri == ri && te->res != 0 && te->bx == bx && te->by == by &&
+                                u >= te->u0 && u <= te->u1 && v >= te->v0 && v <= te->v1) {
+                                proved = (te->res == 1);
+                            } else {
+                                double tu0 = (double)bx * tile_bw, tu1 = tu0 + tile_bw;
+                                double tv0 = (double)by * tile_bw, tv1 = tv0 + tile_bw;
+                                proved = esc_region_prove(ri, x_mode, false, m2_s, rad_s,
+                                                          x_init, y_init, tu0, tu1, tv0, tv1, 1500);
+                                te = &G->tiles[tslot];
+                                te->bx = bx; te->by = by;
+                                te->u0 = tu0; te->u1 = tu1;
+                                te->v0 = tv0; te->v1 = tv1;
+                                te->res = proved ? 1 : -1;
+                            }
+                            if (proved) {
+                                rcnt[pid8[l]] = cnt_init + (double)rep_u32;
+                                finished = true;
+                            }
+                        }
+                    }
+                    if (finished) {
+                        any_upd = true;
                         int nid = -1, nqi = -1;
                         while (next_px < q_len) {
                             int qi = next_px++;
@@ -10353,7 +10399,7 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                         }
                     }
                 }
-                if (any_ret) {
+                if (any_upd) {
                     x0 = vld1q_f64(lx8 + 0); x1 = vld1q_f64(lx8 + 2); x2 = vld1q_f64(lx8 + 4); x3 = vld1q_f64(lx8 + 6);
                     y0 = vld1q_f64(ly8 + 0); y1 = vld1q_f64(ly8 + 2); y2 = vld1q_f64(ly8 + 4); y3 = vld1q_f64(ly8 + 6);
                     sx0 = vld1q_f64(lsx8 + 0); sx1 = vld1q_f64(lsx8 + 2); sx2 = vld1q_f64(lsx8 + 4); sx3 = vld1q_f64(lsx8 + 6);
