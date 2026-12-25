@@ -1605,11 +1605,19 @@ static PF_NOINLINE int pf_u8_fast_block_2x(
                         p0 = (uint16_t)(e0 >> 8); p1 = (uint16_t)(e1 >> 8);
                         bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
                         bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
-                        bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
-                        bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
                         e0 = ltab0[bb0 & PF_LIT_MASK];
                         e1 = ltab1[bb1 & PF_LIT_MASK];
-                        continue;
+                        if (((int32_t)e0 < 0) & ((int32_t)e1 < 0)) {
+                            l0 = (uint8_t)e0; l1 = (uint8_t)e1;
+                            p0 = (uint16_t)(e0 >> 8); p1 = (uint16_t)(e1 >> 8);
+                            bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
+                            bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
+                            bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+                            bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+                            e0 = ltab0[bb0 & PF_LIT_MASK];
+                            e1 = ltab1[bb1 & PF_LIT_MASK];
+                            continue;
+                        }
                     }
                 }
             }
