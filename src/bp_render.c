@@ -8650,6 +8650,17 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
                     continue;
                 }
                 bp_pbin_aa_finish(ctx);
+            } else {
+                bool raw_safe = (rop == BP_OP1('m') || rop == BP_OP1('l') || rop == BP_OP1('c') ||
+                                 rop == BP_OP1('v') || rop == BP_OP1('y') || rop == BP_OP1('h') ||
+                                 rop == BP_OP1('W') || rop == BP_OP2('W', '*') || rop == BP_OP2('r', 'e') ||
+                                 rop == BP_OP2('r', 'g') || rop == BP_OP1('g') || rop == BP_OP2('c', 's') ||
+                                 rop == BP_OP2('r', 'i') || rop == BP_OP2('s', 'c') || rop == BP_OP3('s', 'c', 'n') ||
+                                 rop == BP_OP1('q') || rop == BP_OP2('c', 'm') ||
+                                 rop == BP_OP3('B', 'M', 'C') || rop == BP_OP3('B', 'D', 'C') || rop == BP_OP3('E', 'M', 'C') ||
+                                 (rop == BP_OP1('Q') && ctx->gs_top > 0 &&
+                                  ctx->gs_stack[ctx->gs_top - 1].clip_mask == rgs->clip_mask));
+                if (!raw_safe) bp_pbin_aa_finish(ctx);
             }
         }
         bp_pbin_exec_one_op(ctx, tok.op_code, ops, n_ops, &p, end);
