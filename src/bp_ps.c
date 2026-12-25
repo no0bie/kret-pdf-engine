@@ -522,7 +522,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
     int procs_since_if = 0;
     int prev_procs_since_if = 0;
     bool prev_if_had_rep = false;
-    ps_proc_intern intern_tab[64];
+    ps_proc_intern intern_tab[256];
     if (depth == 0) memset(intern_tab, 0, sizeof(intern_tab));
 
     while (*pos < len) {
@@ -575,7 +575,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
                 size_t blen = body_end - body_start;
                 if (blen <= 4096u) {
                     bh = ps_fnv1a(src + body_start, blen);
-                    ps_proc_intern *e = &intern_tab[bh & 63u];
+                    ps_proc_intern *e = &intern_tab[bh & 255u];
                     if (e->hash == bh && e->len == blen &&
                         memcmp(src + body_start, src + e->off, blen) == 0) {
                         sub = e->node;
@@ -590,7 +590,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
                     return false;
                 }
                 if (depth == 0 && bh != 0) {
-                    ps_proc_intern *e = &intern_tab[bh & 63u];
+                    ps_proc_intern *e = &intern_tab[bh & 255u];
                     e->hash = bh;
                     e->off = body_start;
                     e->len = body_end - body_start;
@@ -2261,7 +2261,7 @@ static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *
     /* Long alternating runs repeat the same few blocks thousands of times;
      * remembering the summaries of the last few distinct source slices skips
      * re-running the symbolic DAG pass on every copy. */
-    struct { uint64_t hash; const ps_ast_node *cond; int clen; const ps_ast_node *body; int blen; if_summary sum; } scache[256];
+    struct { uint64_t hash; const ps_ast_node *cond; int clen; const ps_ast_node *body; int blen; uint8_t eq_flags; if_summary sum; } scache[256];
     memset(scache, 0, sizeof(scache));
     /* Check eligibility before scanning a long alternating run. Otherwise
      * rejected pairs would rescan the entire suffix at each conditional. */
@@ -2282,7 +2282,6 @@ static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *
                     add_cnt = 1u + (re & ~PS_REP_PAIR_BIT);
                 }
             }
-            if_summary s;
             const ps_ast_node *cnd = items + pos;
             int clen = p - pos;
             const ps_ast_node *bdy = items[p].u.proc.items;
@@ -2290,24 +2289,45 @@ static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *
             uint64_t ch = ast_slice_hash(cnd, clen) ^ (((uint64_t)(uintptr_t)bdy >> 3) * 0xbf58476d1ce4e5b9ULL);
             if (ch == 0) ch = 1;
             int sq = (int)(ch & 255u);
-            bool cached = false;
             if (scache[sq].hash == ch && scache[sq].cond &&
                 scache[sq].body == bdy && scache[sq].blen == blen &&
                 ast_slice_eq(scache[sq].cond, scache[sq].clen, cnd, clen)) {
-                s = scache[sq].sum;
-                cached = true;
-            }
-            if (!cached) {
+                if (!count && !j) {
+                    first = scache[sq].sum;
+                    scache[sq].eq_flags |= 1u;
+                } else if (j == 0) {
+                    if (!(scache[sq].eq_flags & 1u)) {
+                        if (!summaries_equal(&scache[sq].sum, &first)) goto done;
+                        scache[sq].eq_flags |= 1u;
+                    }
+                } else {
+                    if (!(scache[sq].eq_flags & 2u)) {
+                        if (!summaries_equal(&scache[sq].sum, second)) goto done;
+                        scache[sq].eq_flags |= 2u;
+                    }
+                }
+            } else {
+                if_summary s;
                 if (!try_summarize_if(dag, cnd, clen, bdy, blen, &s)) goto done;
+                uint8_t eqf = 0u;
+                if (!count && !j) {
+                    first = s;
+                    eqf = 1u;
+                } else if (j == 0) {
+                    if (!summaries_equal(&s, &first)) goto done;
+                    eqf = 1u;
+                } else {
+                    if (!summaries_equal(&s, second)) goto done;
+                    eqf = 2u;
+                }
                 scache[sq].hash = ch;
                 scache[sq].cond = cnd;
                 scache[sq].clen = clen;
                 scache[sq].body = bdy;
                 scache[sq].blen = blen;
+                scache[sq].eq_flags = eqf;
                 scache[sq].sum = s;
             }
-            if (!count && !j) first = s;
-            else if (!summaries_equal(&s, j ? second : &first)) goto done;
             pos = p + 2;
         }
         end = pos;
@@ -2538,6 +2558,16 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
                   items[pm + 1].kind == PS_AST_OP && items[pm + 1].u.op == PS_OP_IF) ||
                 (items[pm + 1].rep_extra & PS_REP_PAIR_BIT)) {
                 break;
+            }
+            /* Do not steal the first half of a parse-folded pair (A B with PS_REP_PAIR_BIT). */
+            if (items[pm + 1].rep_extra == 0) {
+                int pn = pm + 2;
+                while (pn < len && is_straight_line_item(&items[pn])) pn++;
+                if (pn + 1 < len && items[pn].kind == PS_AST_PROC &&
+                    items[pn + 1].kind == PS_AST_OP && items[pn + 1].u.op == PS_OP_IF &&
+                    (items[pn + 1].rep_extra & PS_REP_PAIR_BIT)) {
+                    break;
+                }
             }
             const ps_ast_node *c_items = items + end_pos;
             int c_len = pm - end_pos;
@@ -2902,6 +2932,256 @@ static void bc_optimize(bp_ps_prog *p) {
     free(old_to_new);
 }
 
+/* Fast line-dedup + semantic run-folding parser for large Type 4 PostScript streams
+ * with low unique-line cardinality (e.g. thousands of repeated/mutated { ... } if lines).
+ * Parses and symbolically summarizes each unique line once, then folds consecutive
+ * semantically equivalent single-if or pair-if lines using rep_extra / PS_REP_PAIR_BIT. */
+static bool ps_try_parse_line_folded(const uint8_t *src, size_t len, ps_ast_node *root,
+                                     ps_ast_arena *arena, ps_ast_scratch *scr) {
+    enum { LF_MAX_UNIQ = 128, LF_HT_SIZE = 256 };
+    size_t start = 0;
+    ps_skip_ws_comments(src, len, &start);
+    if (start >= len || src[start] != '{') return false;
+    start++;
+
+    size_t end = len;
+    while (end > start && (src[end - 1] == ' ' || src[end - 1] == '\t' ||
+                           src[end - 1] == '\r' || src[end - 1] == '\n' ||
+                           src[end - 1] == '\f' || src[end - 1] == '\0')) {
+        end--;
+    }
+    if (end <= start || src[end - 1] != '}') return false;
+    end--;
+
+    if (!memchr(src + start, '\n', end - start)) return false;
+
+    typedef struct {
+        uint64_t hash;
+        size_t off, len;
+        ps_ast_node proc;
+        uint8_t kind; /* 0 = generic, 1 = single if, 2 = pair of ifs */
+        int cls;
+        if_summary s1, s2;
+    } lf_uniq;
+
+    lf_uniq *uniqs = (lf_uniq *)calloc(LF_MAX_UNIQ, sizeof(lf_uniq));
+    if (!uniqs) return false;
+    int16_t ht[LF_HT_SIZE];
+    for (int i = 0; i < LF_HT_SIZE; i++) ht[i] = -1;
+    int n_uniq = 0;
+
+    size_t seq_cap = 4096u, seq_len = 0;
+    uint8_t *seq = (uint8_t *)malloc(seq_cap);
+    if (!seq) { free(uniqs); return false; }
+
+    size_t p = start;
+    bool ok = true;
+    while (p < end) {
+        const uint8_t *nl = (const uint8_t *)memchr(src + p, '\n', end - p);
+        size_t l1 = nl ? (size_t)(nl - src) : end;
+        size_t l0 = p;
+        p = nl ? (l1 + 1u) : end;
+        while (l0 < l1 && (src[l0] == ' ' || src[l0] == '\t' || src[l0] == '\r' || src[l0] == '\f')) l0++;
+        while (l1 > l0 && (src[l1 - 1] == ' ' || src[l1 - 1] == '\t' || src[l1 - 1] == '\r' || src[l1 - 1] == '\f')) l1--;
+        if (l0 == l1) continue;
+        size_t llen = l1 - l0;
+        if (llen > 4096u || memchr(src + l0, '%', llen)) { ok = false; break; }
+
+        uint64_t h = ps_fnv1a(src + l0, llen);
+        int slot = (int)(h & (LF_HT_SIZE - 1));
+        int uid = -1;
+        while (ht[slot] >= 0) {
+            int idx = ht[slot];
+            if (uniqs[idx].hash == h && uniqs[idx].len == llen &&
+                memcmp(src + uniqs[idx].off, src + l0, llen) == 0) {
+                uid = idx;
+                break;
+            }
+            slot = (slot + 1) & (LF_HT_SIZE - 1);
+        }
+        if (uid < 0) {
+            if (n_uniq >= LF_MAX_UNIQ) { ok = false; break; }
+            uid = n_uniq++;
+            uniqs[uid].hash = h;
+            uniqs[uid].off = l0;
+            uniqs[uid].len = llen;
+            ht[slot] = (int16_t)uid;
+        }
+        if (seq_len >= seq_cap) {
+            seq_cap *= 2u;
+            uint8_t *ns = (uint8_t *)realloc(seq, seq_cap);
+            if (!ns) { ok = false; break; }
+            seq = ns;
+        }
+        seq[seq_len++] = (uint8_t)uid;
+    }
+
+    if (!ok || seq_len < 16u || n_uniq == 0) {
+        free(seq);
+        free(uniqs);
+        return false;
+    }
+
+    /* Parse each unique line once into AST (bodies allocated in caller's arena). */
+    uint8_t lbuf[4100];
+    for (int u = 0; u < n_uniq; u++) {
+        size_t llen = uniqs[u].len;
+        memcpy(lbuf, src + uniqs[u].off, llen);
+        lbuf[llen] = '}';
+        size_t pos = 0;
+        ps_ast_scratch uscr = {0};
+        bool pok = ps_parse_proc(lbuf, llen + 1u, &pos, &uniqs[u].proc, arena, &uscr, 0);
+        free(uscr.items);
+        if (!pok || pos != llen + 1u) {
+            ok = false;
+            break;
+        }
+    }
+
+    if (!ok) {
+        for (int u = 0; u < n_uniq; u++) free(uniqs[u].proc.u.proc.items);
+        free(seq);
+        free(uniqs);
+        ps_ast_arena_free(arena);
+        memset(arena, 0, sizeof(*arena));
+        return false;
+    }
+
+    /* Check signed-zero observer across all unique lines for sound DAG equivalence. */
+    bool allow_neg_dist = true;
+    for (int u = 0; u < n_uniq; u++) {
+        if (ast_has_signed_zero_observer(uniqs[u].proc.u.proc.items, uniqs[u].proc.u.proc.len)) {
+            allow_neg_dist = false;
+            break;
+        }
+    }
+
+    sym_dag dag;
+    dag_init(&dag);
+    dag.allow_neg_add_dist = allow_neg_dist;
+
+    for (int u = 0; u < n_uniq; u++) {
+        const ps_ast_node *it = uniqs[u].proc.u.proc.items;
+        int n = uniqs[u].proc.u.proc.len;
+        uniqs[u].kind = 0;
+        uniqs[u].cls = -1;
+        if (n < 2) continue;
+        int p0 = 0;
+        while (p0 < n && is_straight_line_item(&it[p0])) p0++;
+        if (p0 + 1 < n && it[p0].kind == PS_AST_PROC &&
+            it[p0 + 1].kind == PS_AST_OP && it[p0 + 1].u.op == PS_OP_IF &&
+            it[p0 + 1].rep_extra == 0) {
+            if (p0 + 2 == n) {
+                if (try_summarize_if(&dag, it, p0, it[p0].u.proc.items, it[p0].u.proc.len, &uniqs[u].s1)) {
+                    uniqs[u].kind = 1;
+                }
+            } else {
+                int p1 = p0 + 2;
+                while (p1 < n && is_straight_line_item(&it[p1])) p1++;
+                if (p1 + 2 == n && it[p1].kind == PS_AST_PROC &&
+                    it[p1 + 1].kind == PS_AST_OP && it[p1 + 1].u.op == PS_OP_IF &&
+                    it[p1 + 1].rep_extra == 0) {
+                    if (try_summarize_if(&dag, it, p0, it[p0].u.proc.items, it[p0].u.proc.len, &uniqs[u].s1) &&
+                        try_summarize_if(&dag, it + p0 + 2, p1 - (p0 + 2), it[p1].u.proc.items, it[p1].u.proc.len, &uniqs[u].s2)) {
+                        uniqs[u].kind = 2;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Group unique lines with identical if_summary (or pair of summaries) into classes. */
+    for (int u = 0; u < n_uniq; u++) {
+        if (uniqs[u].kind == 0) continue;
+        uniqs[u].cls = u;
+        for (int v = 0; v < u; v++) {
+            if (uniqs[v].kind != uniqs[u].kind) continue;
+            if (summaries_equal(&uniqs[u].s1, &uniqs[v].s1) &&
+                (uniqs[u].kind == 1 || summaries_equal(&uniqs[u].s2, &uniqs[v].s2))) {
+                uniqs[u].cls = uniqs[v].cls;
+                break;
+            }
+        }
+    }
+    dag_free(&dag);
+
+    /* Emit folded AST into scr. Track whether the previous emitted item was a
+     * PS_OP_IF; if not (e.g. straight-line setup like "0 0 0" precedes a folded
+     * run), emit the first line of the run unfolded so compile_proc_items can
+     * split the preceding setup tokens from the loop condition. */
+    scr->len = 0;
+    bool prev_ended_if = false;
+    size_t i = 0;
+    while (i < seq_len) {
+        int u = seq[i];
+        uint8_t k = uniqs[u].kind;
+        if (k == 1 || k == 2) {
+            int cls = uniqs[u].cls;
+            size_t j = i + 1u;
+            while (j < seq_len && uniqs[seq[j]].kind == k && uniqs[seq[j]].cls == cls &&
+                   (j - i) < 0x7FFFFFFEu) {
+                j++;
+            }
+            size_t run = j - i;
+            if (!prev_ended_if && ((k == 1 && run >= 3u) || (k == 2 && run >= 5u))) {
+                const ps_ast_node *it = uniqs[u].proc.u.proc.items;
+                int n = uniqs[u].proc.u.proc.len;
+                for (int t = 0; t < n; t++) {
+                    if (!ps_scr_push(scr, it[t])) { ok = false; break; }
+                }
+                if (!ok) break;
+                i++;
+                run--;
+                prev_ended_if = true;
+            }
+            if (prev_ended_if && ((k == 1 && run >= 2u) || (k == 2 && run >= 4u))) {
+                const ps_ast_node *it = uniqs[u].proc.u.proc.items;
+                int n = uniqs[u].proc.u.proc.len;
+                for (int t = 0; t < n; t++) {
+                    if (!ps_scr_push(scr, it[t])) { ok = false; break; }
+                }
+                if (!ok) break;
+                scr->items[scr->len - 1].rep_extra =
+                    (k == 1) ? (uint32_t)(run - 1u) : (PS_REP_PAIR_BIT | (uint32_t)(run - 1u));
+                prev_ended_if = true;
+                i = j;
+                continue;
+            }
+        }
+        const ps_ast_node *it = uniqs[u].proc.u.proc.items;
+        int n = uniqs[u].proc.u.proc.len;
+        for (int t = 0; t < n; t++) {
+            if (!ps_scr_push(scr, it[t])) { ok = false; break; }
+        }
+        if (!ok) break;
+        prev_ended_if = (k == 1 || k == 2);
+        i++;
+    }
+
+    for (int u = 0; u < n_uniq; u++) free(uniqs[u].proc.u.proc.items);
+    free(seq);
+    free(uniqs);
+
+    if (!ok) {
+        scr->len = 0;
+        ps_ast_arena_free(arena);
+        memset(arena, 0, sizeof(*arena));
+        return false;
+    }
+
+    memset(root, 0, sizeof(*root));
+    root->kind = PS_AST_PROC;
+    if (scr->len > 0) {
+        ps_ast_node *shrunk = (ps_ast_node *)realloc(scr->items, (size_t)scr->len * sizeof(ps_ast_node));
+        root->u.proc.items = shrunk ? shrunk : scr->items;
+        root->u.proc.len = scr->len;
+        scr->items = NULL;
+        scr->len = 0;
+        scr->cap = 0;
+    }
+    return true;
+}
+
 #include "bp_int_run.h"
 static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     /* Fast direct byte-level parser for long integer-recurrence Type 4 streams
@@ -2948,7 +3228,8 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     ps_ast_node root;
     ps_ast_arena arena = {0};
     ps_ast_scratch scr = {0};
-    if (!ps_parse_program(src, len, &root, &arena, &scr)) {
+    bool parsed = (len >= 16384u && ps_try_parse_line_folded(src, len, &root, &arena, &scr));
+    if (!parsed && !ps_parse_program(src, len, &root, &arena, &scr)) {
         free(scr.items);
         ps_ast_arena_free(&arena);
         return NULL;
@@ -7135,14 +7416,79 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
 }
 #endif /* BP_PS_HAVE_JIT */
 
+/* Vectorized 4-lane sin/cos in degrees using exact quadrant reduction (90 deg is exact
+ * in IEEE-754) + degree-13/14 Taylor on [-pi/4, pi/4] (< 2e-14 max error). */
+static inline v4d ps_trig_deg4(v4d deg, bool is_cos) {
+#if defined(__aarch64__)
+    double da[4];
+    memcpy(da, &deg, sizeof(da));
+    if (fabs(da[0]) < 1e9 && fabs(da[1]) < 1e9 && fabs(da[2]) < 1e9 && fabs(da[3]) < 1e9) {
+        const float64x2_t vinv90 = vdupq_n_f64(1.0 / 90.0);
+        const float64x2_t v90    = vdupq_n_f64(90.0);
+        const float64x2_t vd2r   = vdupq_n_f64(BP_PS_DEG_TO_RAD);
+        const float64x2_t v1     = vdupq_n_f64(1.0);
+        const float64x2_t s1 = vdupq_n_f64(-1.0 / 6.0);
+        const float64x2_t s2 = vdupq_n_f64( 1.0 / 120.0);
+        const float64x2_t s3 = vdupq_n_f64(-1.0 / 5040.0);
+        const float64x2_t s4 = vdupq_n_f64( 1.0 / 362880.0);
+        const float64x2_t s5 = vdupq_n_f64(-1.0 / 39916800.0);
+        const float64x2_t s6 = vdupq_n_f64( 1.0 / 6227020800.0);
+        const float64x2_t c1 = vdupq_n_f64(-0.5);
+        const float64x2_t c2 = vdupq_n_f64( 1.0 / 24.0);
+        const float64x2_t c3 = vdupq_n_f64(-1.0 / 720.0);
+        const float64x2_t c4 = vdupq_n_f64( 1.0 / 40320.0);
+        const float64x2_t c5 = vdupq_n_f64(-1.0 / 3628800.0);
+        const float64x2_t c6 = vdupq_n_f64( 1.0 / 479001600.0);
+        const float64x2_t c7 = vdupq_n_f64(-1.0 / 87178291200.0);
+        const int64x2_t vaddq = vdupq_n_s64(is_cos ? 1 : 0);
+        const uint64x2_t vmask1 = vdupq_n_u64(1ULL);
+        const uint64x2_t vmask2 = vdupq_n_u64(2ULL);
+        double out[4];
+        for (int p = 0; p < 4; p += 2) {
+            float64x2_t d = vld1q_f64(da + p);
+            float64x2_t q = vrndnq_f64(vmulq_f64(d, vinv90));
+            float64x2_t r = vmulq_f64(vfmsq_f64(d, q, v90), vd2r);
+            float64x2_t u = vmulq_f64(r, r);
+            float64x2_t sr = vfmaq_f64(s5, u, s6);
+            sr = vfmaq_f64(s4, u, sr);
+            sr = vfmaq_f64(s3, u, sr);
+            sr = vfmaq_f64(s2, u, sr);
+            sr = vfmaq_f64(s1, u, sr);
+            sr = vmulq_f64(r, vfmaq_f64(v1, u, sr));
+            float64x2_t cr = vfmaq_f64(c6, u, c7);
+            cr = vfmaq_f64(c5, u, cr);
+            cr = vfmaq_f64(c4, u, cr);
+            cr = vfmaq_f64(c3, u, cr);
+            cr = vfmaq_f64(c2, u, cr);
+            cr = vfmaq_f64(c1, u, cr);
+            cr = vfmaq_f64(v1, u, cr);
+            int64x2_t qi = vaddq_s64(vcvtq_s64_f64(q), vaddq);
+            uint64x2_t qu = vreinterpretq_u64_s64(qi);
+            uint64x2_t odd = vtstq_u64(qu, vmask1);
+            float64x2_t res = vbslq_f64(odd, cr, sr);
+            uint64x2_t neg = vshlq_n_u64(vandq_u64(qu, vmask2), 62);
+            res = vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(res), neg));
+            vst1q_f64(out + p, res);
+        }
+        v4d vout;
+        memcpy(&vout, out, sizeof(vout));
+        return vout;
+    }
+#endif
+    v4d vout;
+    for (int l = 0; l < 4; l++)
+        vout[l] = is_cos ? cos(deg[l] * BP_PS_DEG_TO_RAD) : sin(deg[l] * BP_PS_DEG_TO_RAD);
+    return vout;
+}
+
 __attribute__((noinline))
 static void exec_ir4_slow_val(ir_op op, const v4d *ap, const v4d *bp, v4d *out) {
     const v4d a = *ap;
     const v4d b = *bp;
     v4d d = {0, 0, 0, 0};
     switch (op) {
-        case IR_SIN:      for (int l = 0; l < 4; l++) d[l] = sin(a[l] * BP_PS_DEG_TO_RAD); break;
-        case IR_COS:      for (int l = 0; l < 4; l++) d[l] = cos(a[l] * BP_PS_DEG_TO_RAD); break;
+        case IR_SIN:      d = ps_trig_deg4(a, false); break;
+        case IR_COS:      d = ps_trig_deg4(a, true); break;
         case IR_EXP:      for (int l = 0; l < 4; l++) d[l] = pow(a[l], b[l]); break;
         case IR_LN:       for (int l = 0; l < 4; l++) d[l] = (a[l] > 0.0) ? log(a[l]) : 0.0; break;
         case IR_LOG:      for (int l = 0; l < 4; l++) d[l] = (a[l] > 0.0) ? log10(a[l]) : 0.0; break;
@@ -7635,7 +7981,7 @@ static void ps_prog_exec4_range(const bp_ps_prog *prog, int start_pc, int stop_p
                         if (sp >= 1) { for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = ceil(stack4[sp - 1][l]); is_bool4[sp - 1][l] = 0; } }
                         break;
                     case PS_OP_COS:
-                        if (sp >= 1) { for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = cos(stack4[sp - 1][l] * BP_PS_DEG_TO_RAD); is_bool4[sp - 1][l] = 0; } }
+                        if (sp >= 1) { stack4[sp - 1] = ps_trig_deg4(stack4[sp - 1], true); is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0; }
                         break;
                     case PS_OP_CVI:
                         if (sp >= 1) { for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = (double)(int64_t)stack4[sp - 1][l]; is_bool4[sp - 1][l] = 0; } }
@@ -7705,7 +8051,7 @@ static void ps_prog_exec4_range(const bp_ps_prog *prog, int start_pc, int stop_p
                         if (sp >= 1) { for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = ps_round_val(stack4[sp - 1][l]); is_bool4[sp - 1][l] = 0; } }
                         break;
                     case PS_OP_SIN:
-                        if (sp >= 1) { for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = sin(stack4[sp - 1][l] * BP_PS_DEG_TO_RAD); is_bool4[sp - 1][l] = 0; } }
+                        if (sp >= 1) { stack4[sp - 1] = ps_trig_deg4(stack4[sp - 1], false); is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0; }
                         break;
                     case PS_OP_SQRT:
                         if (sp >= 1) { for (int l = 0; l < 4; l++) { double a = stack4[sp - 1][l]; stack4[sp - 1][l] = (a >= 0.0) ? sqrt(a) : 0.0; is_bool4[sp - 1][l] = 0; } }
