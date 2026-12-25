@@ -62,6 +62,9 @@ static inline void evento_error(const char *paso, int n, const char *msg) {
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 static int write_ppm_rgb_from_rgba(const char *path, const uint8_t *rgba, int w, int h) {
     FILE *f = fopen(path, "wb");
