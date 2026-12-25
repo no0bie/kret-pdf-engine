@@ -4158,8 +4158,8 @@ static int bp_sh5_pf_on_wave(uint64_t total_out_so_far, void *vctx) {
         }
         if (pc->full_len + wave_len <= 256u * 1024u * 1024u) {
             if (pc->full_len + wave_len > pc->full_cap) {
-                size_t ncap = pc->full_cap ? pc->full_cap * 2u : (16u * 1024u * 1024u);
-                while (ncap < pc->full_len + wave_len) ncap *= 2u;
+                size_t ncap = pc->full_cap ? (pc->full_cap + (pc->full_cap >> 1)) : (16u * 1024u * 1024u);
+                while (ncap < pc->full_len + wave_len) ncap += (ncap >> 1);
                 if (ncap > 256u * 1024u * 1024u) ncap = 256u * 1024u * 1024u;
                 uint8_t *nb = (uint8_t *)realloc(pc->full_buf, ncap);
                 if (nb) { pc->full_buf = nb; pc->full_cap = ncap; }
@@ -4452,7 +4452,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                                       (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 512u * 1024u * 1024u) &&
                                       resolved->u.stream.data_len <= 192u * 1024u * 1024u);
                     if (pc.reverse_occ) {
-                        size_t est = resolved->u.stream.data_len + (resolved->u.stream.data_len >> 1);
+                        size_t est = resolved->u.stream.data_len + (resolved->u.stream.data_len >> 2);
                         if (est < 16u * 1024u * 1024u) est = 16u * 1024u * 1024u;
                         if (est > 256u * 1024u * 1024u) est = 256u * 1024u * 1024u;
                         pc.full_buf = (uint8_t *)malloc(est);
@@ -4473,7 +4473,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     pfo.num_threads = pf_nt;
                     pfo.work_steal = true;
                     pfo.pass_chunk_idx = true;
-                    pfo.chunk_comp_bytes = (doc->mem_budget_bytes >= 512u * 1024u * 1024u) ? (512u * 1024u) : (256u * 1024u);
+                    pfo.chunk_comp_bytes = 256u * 1024u;
                     pfo.on_chunk = bp_sh5_pf_on_chunk;
                     pfo.on_wave = bp_sh5_pf_on_wave;
                     pfo.ctx = &pc;
