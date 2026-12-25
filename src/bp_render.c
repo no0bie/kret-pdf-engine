@@ -9398,6 +9398,34 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             goto cmd_emitted;
                         }
                         if (closed && prev_no_open && nv >= 4 && nv <= 8) {
+                            /* Fast exact check for 5-vertex subdivided AA rectangles
+                             * (one edge split in two: e.g. abismo's millions of m l l l l h). */
+                            if (nv == 5 &&
+                                ((vy[0] == vy[1] && vy[1] == vy[2] && vx[2] == vx[3] && vy[3] == vy[4] && vx[4] == vx[0] &&
+                                  ((vx[0] <= vx[1] && vx[1] <= vx[2]) || (vx[2] <= vx[1] && vx[1] <= vx[0]))) ||
+                                 (vx[0] == vx[1] && vx[1] == vx[2] && vy[2] == vy[3] && vx[3] == vx[4] && vy[4] == vy[0] &&
+                                  ((vy[0] <= vy[1] && vy[1] <= vy[2]) || (vy[2] <= vy[1] && vy[1] <= vy[0]))))) {
+                                if (stg_n >= BP_PBIN_STAGE_CAP && bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                                if (!bp_pbin_ensure_num(s, 4)) return -1;
+                                uint32_t aoff_r = (uint32_t)s->nums_len;
+                                double ux0 = vx[0] < vx[3] ? vx[0] : vx[3];
+                                double ux1 = vx[0] > vx[3] ? vx[0] : vx[3];
+                                double uy0 = vy[0] < vy[3] ? vy[0] : vy[3];
+                                double uy1 = vy[0] > vy[3] ? vy[0] : vy[3];
+                                s->nums[s->nums_len++] = ux0;
+                                s->nums[s->nums_len++] = uy0;
+                                s->nums[s->nums_len++] = ux1 - ux0;
+                                s->nums[s->nums_len++] = uy1 - uy0;
+                                bp_pbin_cmd *cmd = &stg[stg_n++];
+                                cmd->op_code = BP_OP2('r', 'e');
+                                cmd->arg_off = aoff_r;
+                                cmd->str_off = 0;
+                                cmd->str_len = 0;
+                                cmd->n_args = 4;
+                                cmd->kind = BP_PBIN_NUMS;
+                                p = tp;
+                                goto cmd_emitted;
+                            }
                             double rx[8], ry[8];
                             int rn = 0;
                             bool all_aa = true;
