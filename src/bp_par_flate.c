@@ -4283,6 +4283,8 @@ static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *to
     size_t z_stride = 3u * 1024u * 1024u;
     if (opts->pass_chunk_idx) {
         z_stride = opts->chunk_comp_bytes ? opts->chunk_comp_bytes : (512u * 1024u);
+    } else if (comp_len >= 256u * 1024u * 1024u) {
+        z_stride = 4u * 1024u * 1024u;
     } else if (comp_len < 64u * 1024u * 1024u) {
         z_stride = 1024u * 1024u;
     }
@@ -4303,7 +4305,7 @@ static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *to
     R->nthreads = nthreads;
     R->n_zones = n_zones;
     R->z_stride = z_stride;
-    R->ring_slots = (opts->num_threads <= 12) ? 20 : PF_RING_SLOTS;
+    R->ring_slots = (opts->num_threads <= 8) ? 16 : ((opts->num_threads <= 12) ? 20 : PF_RING_SLOTS);
     R->on_chunk = opts->on_chunk;
     R->user_ctx = opts->ctx;
     if (opts->stream_slice_align > 0 && opts->stream_slice_align <= 524288u) {
