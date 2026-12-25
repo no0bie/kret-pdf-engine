@@ -13,8 +13,10 @@ typedef struct { int ok, nseg; psf_seg seg[PSF_MAXSEG]; } psf_plan;
 
 #if defined(__aarch64__) && (defined(__clang__) || defined(__GNUC__)) && BP_PS_HAVE_JIT_A64
 
+#if defined(__clang__)
 #pragma clang fp contract(off)
 #pragma clang fp reassociate(off)
+#endif
 
 static inline uint64_t psf_bits(double v) {
     uint64_t u;
@@ -74,6 +76,9 @@ static void psf_build(bp_ps_prog *prog, psf_plan *pl) {
             bc_op k = prog->code[i].kind;
             if (k == BC_JZ || k == BC_JMP) {
                 int t = prog->code[i].u.target;
+                if (t <= i || t < start || t > end) return;
+            } else if (k >= BC_JZ_LT_K && k <= BC_JZ_GE_K) {
+                int t = prog->code[i].aux;
                 if (t <= i || t < start || t > end) return;
             }
         }
@@ -599,7 +604,7 @@ static inline void psf_p_step(psf_p_slot *s, psf_p_run *r, int64_t tnext, int fa
     }
 }
 
-static void psf_p_refresh(psf_p_slot *s, int64_t tick) {
+static __attribute__((unused)) void psf_p_refresh(psf_p_slot *s, int64_t tick) {
     if (s->nact == 0) return;
     double xv[2], yv[2], sx[2], sy[2];
     uint64_t adv[2];
@@ -913,6 +918,8 @@ static bool psf_eval_type4_batch(const bp_ps_func *fn, psf_plan *pl, int count,
 }
 #endif
 
+#if defined(__aarch64__) && defined(__clang__) && BP_PS_HAVE_JIT_A64
 #pragma clang fp contract(fast)
 #pragma clang fp reassociate(on)
+#endif
 #endif /* BP_PS_FAST_H */

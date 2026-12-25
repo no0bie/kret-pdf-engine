@@ -27,7 +27,10 @@
  *   - UTF-8 is validated; invalid bytes become U+FFFD.
  *   - Full Unicode case folding plus canonical decomposition with combining
  *     diacritical marks removed (accent-insensitive), stroked and ligature
- *     letters folded (o-slash, l-stroke, d-stroke, ae, oe, ...).
+ *     letters folded (o-slash, l-stroke, d-stroke, ae, oe, ...).  Spacing
+ *     clones of combining accents (diaeresis, acute, circumflex, tilde, ...)
+ *     emitted by TeX/Type1 fonts beside the base letter are removed too, so
+ *     "M¨uller" and "Müller" normalize alike.
  *   - Fullwidth ASCII, curly apostrophes and dash variants are folded.
  *   - All Unicode whitespace collapses to one space; zero-width and soft
  *     hyphen characters are ignored.
@@ -1139,6 +1142,9 @@ static const unsigned char bp_fold_pool[9124] =
 
 
 static uint32_t bp_fold_emit(uint32_t cp, uint32_t out[8]) {
+    /* NFKC-style compatibility: a trademark sign is the letters "TM" in
+     * running text ("Compaq TM 286" indexes as "compaq tm 286"). */
+    if (cp == 0x2122u) { out[0] = 't'; out[1] = 'm'; return 2; }
     if (cp < 0x80) {
         if (cp >= 'A' && cp <= 'Z') cp += 32;
         out[0] = cp;
@@ -1195,6 +1201,37 @@ static int bp_is_diacritic_cp(uint32_t c) {
            (c >= 0xFE20u && c <= 0xFE2Fu);
 }
 
+/* Spacing clones of combining diacritics: code points whose NFKD is a space
+ * followed only by combining marks, plus the modifier-letter clones that
+ * TeX/Type1 fonts use for circumflex, caron and macron.  Fonts that emit the
+ * accent as a separate glyph next to its base letter ("Sch¨olkopf",
+ * "P´etur", "l’hˆopital") must fold to the same letters as precomposed
+ * accented text, so these are dropped exactly like the combining marks in
+ * bp_is_diacritic_cp(). */
+static const uint32_t bp_spacing_diacritics[] = {
+    0x00A8u, 0x00AFu, 0x00B4u, 0x00B8u, 0x02C6u, 0x02C7u, 0x02C9u,
+    0x02D8u, 0x02D9u, 0x02DAu, 0x02DBu, 0x02DCu, 0x02DDu, 0x037Au,
+    0x0384u, 0x0385u, 0x1FBDu, 0x1FBFu, 0x1FC0u, 0x1FC1u, 0x1FCDu,
+    0x1FCEu, 0x1FCFu, 0x1FDDu, 0x1FDEu, 0x1FDFu, 0x1FEDu, 0x1FEEu,
+    0x1FFDu, 0x1FFEu, 0x2017u, 0x203Eu, 0x309Bu, 0x309Cu, 0xFC5Eu,
+    0xFC5Fu, 0xFC60u, 0xFC61u, 0xFC62u, 0xFC63u, 0xFE49u, 0xFE4Au,
+    0xFE4Bu, 0xFE4Cu, 0xFE70u, 0xFE72u, 0xFE74u, 0xFE76u, 0xFE78u,
+    0xFE7Au, 0xFE7Cu, 0xFE7Eu, 0xFFE3u,
+};
+
+static int bp_is_spacing_diacritic_cp(uint32_t c) {
+    size_t lo = 0, hi = sizeof(bp_spacing_diacritics) / sizeof(bp_spacing_diacritics[0]);
+    if (c < bp_spacing_diacritics[0] || c > bp_spacing_diacritics[hi - 1]) return 0;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        uint32_t t = bp_spacing_diacritics[mid];
+        if (t < c) lo = mid + 1;
+        else if (t > c) hi = mid;
+        else return 1;
+    }
+    return 0;
+}
+
 static int bp_is_space_cp(uint32_t c) {
     if (c == 0x20u || (c >= 0x09u && c <= 0x0Du) || c == 0x85u || c == 0xA0u) return 1;
     if (c == 0x1680u || (c >= 0x2000u && c <= 0x200Au)) return 1;
@@ -1230,6 +1267,53 @@ static int bp_is_letter_cp(uint32_t c) {
         return 1;
     }
     return 0;
+}
+
+/* Line-like spacing marks (macron, overline, low lines) drawn over a symbol
+ * are mathematical bars, not spelling accents: a bar after a letter
+ * ("d¯", "∂µ¯") is notation and stays in the indexed text. */
+static int bp_is_spacing_bar_cp(uint32_t c) {
+    return c == 0x00AFu || c == 0x2017u || c == 0x203Eu || c == 0xFFE3u ||
+           (c >= 0xFE49u && c <= 0xFE4Cu);
+}
+
+/* Letter test for the base of a spacing accent.  Unlike bp_is_letter_cp()
+ * (hyphenation), this excludes digits, punctuation and symbol blocks: an
+ * accent after "(", "=", "/", a digit, an operator or a space belongs to the
+ * notation around it, not to a letter. */
+static int bp_is_accent_base_cp(uint32_t c) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return 1;
+    if (c < 0x00C0u || (c >= 0xD800u && c <= 0xDFFFu) || c == 0xFFFDu) return 0;
+    if (c == 0x00D7u || c == 0x00F7u) return 0;
+    if (bp_is_space_cp(c) || bp_is_diacritic_cp(c) || bp_is_spacing_diacritic_cp(c)) return 0;
+    if (c >= 0x0600u && c <= 0x0605u) return 0;            /* Arabic punctuation */
+    if (c == 0x060Cu || c == 0x061Bu || c == 0x061Fu) return 0;
+    if (c >= 0x0660u && c <= 0x0669u) return 0;            /* Arabic-Indic digits */
+    if (c == 0x06D4u || (c >= 0x0964u && c <= 0x0965u)) return 0;
+    if (c >= 0x2000u && c <= 0x206Fu) return 0;            /* general punctuation */
+    if (c >= 0x20A0u && c <= 0x20CFu) return 0;            /* currency symbols */
+    if (c >= 0x2190u && c <= 0x2BFFu) return 0;            /* arrows, math, symbols */
+    if (c >= 0x3000u && c <= 0x303Fu) return 0;            /* CJK punctuation */
+    if (c >= 0xFE30u && c <= 0xFE6Fu) return 0;            /* CJK compatibility forms */
+    if (c >= 0xFF00u && c <= 0xFF0Fu) return 0;            /* fullwidth punctuation */
+    if ((c >= 0xFF1Au && c <= 0xFF20u) || (c >= 0xFF3Bu && c <= 0xFF40u) ||
+        (c >= 0xFF5Bu && c <= 0xFF65u)) return 0;
+    return 1;
+}
+
+/* True when a spacing diacritic is the orthographic accent of the letter
+ * directly before it rather than a symbol in its own right.  The accent must
+ * touch a letter on the left (no gap) and either close the word/span or be
+ * followed by another letter: "M¨uller", "l’hˆopital", "van Merri¨" +
+ * "enboer".  Standalone marks ("´", "ˆ", "˜"), marks after a digit or a
+ * delimiter ("45˚", "˚C/˚F", "Cal ´ Meas", "f˜(s)", "fˆ(x)", "xˆ∗", "xˆ y")
+ * and bars ("d¯") are notation and are kept. */
+static int bp_spacing_diacritic_folds(uint32_t cp, uint32_t prev_cp, int have_prev,
+                                      uint32_t next_cp, int have_next) {
+    if (bp_is_spacing_bar_cp(cp)) return 0;
+    if (!have_prev || !bp_is_accent_base_cp(prev_cp)) return 0;
+    if (!have_next) return 1;
+    return bp_is_accent_base_cp(next_cp);
 }
 
 /* Decode one code point; invalid sequences consume one byte and yield U+FFFD. */
@@ -1292,6 +1376,8 @@ typedef struct LayCtx {
     int *out;
     int out_n;
     int out_cap;
+    int probe_only;   /* stop at the first accepted top-level gutter */
+    int found_split;  /* set when the probe found one */
 } LayCtx;
 
 static double bp_lg_sane(double v) {
@@ -1896,9 +1982,44 @@ static void bp_lg_order_units(LayCtx *ctx, const int *uids, int n, int depth) {
         else if (u->x0 < gx0 - BP_LG_GAP_EPS && u->x1 > gx1 + BP_LG_GAP_EPS) cross[nc++] = uids[i];
         else { nl = -1; break; }
     }
-    if (nl < 0 || nl + nr + nc != n || nl < 2 || nr < 2) {
+    /* A gutter only separates two text columns when both sides carry a
+     * real share of the region.  Two stray units beside a full page body
+     * (2 against 60) are margin or footer fragments, not a column; ordering
+     * them column by column would lift them out of their place, so such a
+     * run is left to the line sorter. */
+    int small_side = nl < nr ? nl : nr;
+    /* A unit crossing the candidate gutter is a horizontal bar (heading,
+     * rule, table block) only when it occupies its own visual line.  When
+     * left or right units sit on the same line as a crossing unit, the three
+     * are word-box fragments of one text line (for example a long TJ span
+     * split around shorter pieces), not columns around a bar; treating the
+     * valley as a gutter would emit the line's fragments column by column
+     * and break words such as "suscept" + "ible". */
+    int line_fragments = 0;
+    if (nl >= 0 && nl + nr + nc == n && nc > 0) {
+        for (int c = 0; c < nc && !line_fragments; c++) {
+            const Unit *cu = &units[cross[c]];
+            for (int q = 0; q < nl; q++) {
+                const Unit *lu = &units[left[q]];
+                if (bp_same_line_stats(cu->yc, cu->h, cu->y0, cu->y1,
+                                       lu->yc, lu->h, lu->y0, lu->y1)) { line_fragments = 1; break; }
+            }
+            for (int q = 0; q < nr && !line_fragments; q++) {
+                const Unit *ru = &units[right[q]];
+                if (bp_same_line_stats(cu->yc, cu->h, cu->y0, cu->y1,
+                                       ru->yc, ru->h, ru->y0, ru->y1)) { line_fragments = 1; break; }
+            }
+        }
+    }
+    if (nl < 0 || nl + nr + nc != n || line_fragments || small_side < 2 ||
+        (small_side == 2 && (double)small_side < 0.08 * (double)n)) {
         free(left); free(right); free(cross);
         bp_lg_line_sort(ctx, uids, n);
+        return;
+    }
+    if (ctx->probe_only) {
+        ctx->found_split = 1;
+        free(left); free(right); free(cross);
         return;
     }
 
@@ -1962,8 +2083,11 @@ static void bp_lg_order_units(LayCtx *ctx, const int *uids, int n, int depth) {
     free(left); free(right); free(cross);
 }
 
-void bp_layout_order(bp_text_span *spans, int count) {
-    if (!spans || count <= 1) return;
+/* mode 0: full reading order.  mode 1: report whether a confident top-level
+ * gutter exists (returns 1) without reordering.  mode 2: line sort only,
+ * ignoring column gutters and table blocks. */
+static int bp_lg_run(bp_text_span *spans, int count, int mode) {
+    if (!spans || count <= 1) return 0;
 
     LSpan *lsp = (LSpan *)malloc((size_t)count * sizeof(LSpan));
     int *in_block = (int *)calloc((size_t)count, sizeof(int));
@@ -1975,7 +2099,7 @@ void bp_layout_order(bp_text_span *spans, int count) {
     int nblocks = 0;
     if (!lsp || !in_block || !units || !all || !out || !tmp) {
         free(lsp); free(in_block); free(units); free(all); free(out); free(tmp);
-        return;
+        return 0;
     }
     for (int i = 0; i < count; i++) {
         bp_lg_span_rect(&spans[i], &lsp[i].x0, &lsp[i].y0, &lsp[i].x1, &lsp[i].y1, &lsp[i].h);
@@ -1983,7 +2107,8 @@ void bp_layout_order(bp_text_span *spans, int count) {
         lsp[i].idx = i;
     }
 
-    if (bp_lg_detect_tables(spans, lsp, count, &blocks, &nblocks, in_block) != 0) {
+    if (mode != 2 &&
+        bp_lg_detect_tables(spans, lsp, count, &blocks, &nblocks, in_block) != 0) {
         blocks = NULL;
         nblocks = 0;
     }
@@ -2026,9 +2151,12 @@ void bp_layout_order(bp_text_span *spans, int count) {
     ctx.blocks = blocks;
     ctx.units = units;
     ctx.out = out;
-    ctx.out_cap = count;
-    bp_lg_order_units(&ctx, all, nu, 0);
-    if (ctx.out_n == count) {
+    ctx.out_cap = mode == 1 ? 0 : count;
+    ctx.probe_only = mode == 1;
+    if (mode == 2) bp_lg_line_sort(&ctx, all, nu);
+    else bp_lg_order_units(&ctx, all, nu, 0);
+    int found = ctx.found_split;
+    if (mode != 1 && ctx.out_n == count) {
         for (int k = 0; k < count; k++) tmp[k] = spans[out[k]];
         memcpy(spans, tmp, (size_t)count * sizeof(bp_text_span));
     }
@@ -2037,6 +2165,404 @@ void bp_layout_order(bp_text_span *spans, int count) {
         free(blocks);
     }
     free(lsp); free(in_block); free(units); free(all); free(out); free(tmp);
+    return found;
+}
+
+void bp_layout_order(bp_text_span *spans, int count) {
+    (void)bp_lg_run(spans, count, 0);
+}
+
+/* True when the page splits at a top-level gutter into two substantial
+ * columns, i.e. the case bp_layout_order() is built for. */
+int bp_layout_has_columns(const bp_text_span *spans, int count) {
+    return bp_lg_run((bp_text_span *)spans, count, 1);
+}
+
+/* A span carries substantial text when it has at least one letter or digit;
+ * symbols and punctuation (rules, math operators, box drawing) do not count.
+ * A non-ASCII letter counts once per code point, not once per UTF-8 byte. */
+static int bp_lg_word_weight(const char *s) {
+    if (!s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    size_t len = strlen(s), pos = 0;
+    int n = 0;
+    while (pos < len) {
+        uint32_t c = bp_utf8_next(p, len, &pos);
+        if ((c >= '0' && c <= '9') || bp_is_accent_base_cp(c)) n++;
+    }
+    return n;
+}
+
+/* Geometry of one span inside the sideways-page ordering. */
+typedef struct SideItem {
+    int idx;
+    double x0, y0, x1, y1, xc, yc, w, h;
+    int wgt;
+    int sideways;   /* a real rotated word run, not a single upright glyph */
+    int label;      /* a horizontal word run (upright on the page) */
+} SideItem;
+
+#define BP_LG_SIDEWAYS_MIN_WORD 2
+#define BP_LG_SIDEWAYS_ASPECT 1.2
+#define BP_LG_LABEL_ASPECT 1.5
+
+static void bp_lg_side_item(const bp_text_span *sp, int idx, SideItem *it) {
+    memset(it, 0, sizeof(*it));
+    it->idx = idx;
+    bp_lg_span_rect(sp, &it->x0, &it->y0, &it->x1, &it->y1, &it->h);
+    it->w = it->x1 - it->x0;
+    it->xc = 0.5 * (it->x0 + it->x1);
+    it->yc = 0.5 * (it->y0 + it->y1);
+    it->wgt = bp_lg_word_weight(sp->text);
+    /* One upright glyph can be tall and narrow ("I", "l", "1", a hex digit
+     * in a boxed table cell); it is not evidence of rotated text.  Only a
+     * run of at least two letters/digits that is clearly tall and narrow is. */
+    it->sideways = it->w > 0.0 && it->wgt >= BP_LG_SIDEWAYS_MIN_WORD &&
+                   it->h > BP_LG_SIDEWAYS_ASPECT * it->w && it->h > 0.004;
+    it->label = it->wgt >= BP_LG_SIDEWAYS_MIN_WORD &&
+                it->w > BP_LG_LABEL_ASPECT * it->h && it->w > 0.004;
+}
+
+/* Reading-order keys of a rotated page.  90 degrees (text runs bottom to top,
+ * lines progress left to right): x ascending, then y descending.  270 degrees
+ * (text runs top to bottom, lines progress right to left): x descending, then
+ * y ascending. */
+static int bp_lg_key90_less(const SideItem *a, const SideItem *b) {
+    if (a->xc != b->xc) return a->xc < b->xc;
+    if (a->yc != b->yc) return a->yc > b->yc;
+    return 0;
+}
+
+static int bp_lg_key270_less(const SideItem *a, const SideItem *b) {
+    if (a->xc != b->xc) return a->xc > b->xc;
+    if (a->yc != b->yc) return a->yc < b->yc;
+    return 0;
+}
+
+/* Pairwise agreement between the stream order and the two rotated-frame
+ * orders.  A stream that already reads in 270-degree order is recognised and
+ * sorted in that frame; otherwise 90 degrees (the common quarter turn) is
+ * assumed.  Geometry does the sorting either way. */
+static int bp_lg_sideways_is_270(const SideItem *items, int count) {
+    long pairs = 0, c90 = 0, c270 = 0;
+    for (int i = 0; i < count; i++) {
+        if (!items[i].sideways) continue;
+        for (int j = i + 1; j < count; j++) {
+            if (!items[j].sideways) continue;
+            const SideItem *a = &items[i], *b = &items[j];
+            if (a->xc == b->xc && a->yc == b->yc) continue;
+            pairs++;
+            if (bp_lg_key90_less(a, b)) c90++;
+            if (bp_lg_key270_less(a, b)) c270++;
+        }
+    }
+    if (pairs > 0 && c270 * 5 > c90 * 10 && c270 * 20 >= pairs * 17) return 1;
+    return 0;
+}
+
+static int bp_lg_side_before_normal(const SideItem *a, const SideItem *b) {
+    double tol = 0.5 * bp_lg_dmin(a->h, b->h);
+    if (a->yc < b->yc - tol) return 1;
+    if (b->yc < a->yc - tol) return 0;
+    if (a->x0 != b->x0) return a->x0 < b->x0;
+    return a->idx < b->idx;
+}
+
+static int bp_lg_side_before_x(const SideItem *a, const SideItem *b) {
+    if (a->xc != b->xc) return a->xc < b->xc;
+    if (a->x0 != b->x0) return a->x0 < b->x0;
+    return a->idx < b->idx;
+}
+
+static int bp_lg_side_before_line90(const SideItem *a, const SideItem *b) {
+    if (a->yc != b->yc) return a->yc > b->yc;
+    if (a->x0 != b->x0) return a->x0 < b->x0;
+    return a->idx < b->idx;
+}
+
+static int bp_lg_side_before_line270(const SideItem *a, const SideItem *b) {
+    if (a->yc != b->yc) return a->yc < b->yc;
+    if (a->x0 != b->x0) return a->x0 < b->x0;
+    return a->idx < b->idx;
+}
+
+static void bp_lg_side_sort(SideItem *a, int n, int which) {
+    for (int i = 1; i < n; i++) {
+        SideItem key = a[i];
+        int j = i - 1;
+        while (j >= 0) {
+            int before;
+            if (which == 0) before = bp_lg_side_before_normal(&key, &a[j]);
+            else if (which == 1) before = bp_lg_side_before_x(&key, &a[j]);
+            else if (which == 2) before = bp_lg_side_before_line90(&key, &a[j]);
+            else before = bp_lg_side_before_line270(&key, &a[j]);
+            if (!before) break;
+            a[j + 1] = a[j];
+            j--;
+        }
+        a[j + 1] = key;
+    }
+}
+
+/* One rotated line: consecutive spans whose cross-axis (x) extent overlaps
+ * the first span of the line by at least half the narrower width.  Adjacent
+ * lines of a rotated table have disjoint x bands, so they stay separate. */
+typedef struct SideGroup {
+    int start, n, loose;
+    double key;
+} SideGroup;
+
+/* Order a page whose text is mostly sideways by its rotated-frame geometry.
+ * Upright labels above or below the rotated block keep normal reading order
+ * and wrap the block.  Returns 0 on success, -1 on allocation failure. */
+static int bp_lg_order_sideways(SideItem *items, int count, int is270, int *out) {
+    double sy0 = 1e30, sy1 = -1e30;
+    for (int i = 0; i < count; i++) {
+        if (!items[i].sideways) continue;
+        if (items[i].y0 < sy0) sy0 = items[i].y0;
+        if (items[i].y1 > sy1) sy1 = items[i].y1;
+    }
+    SideItem *top = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    SideItem *bot = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    SideItem *lines = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    SideItem *loose = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    SideGroup *groups = (SideGroup *)malloc((size_t)(count + 1) * sizeof(SideGroup));
+    int *gorder = (int *)malloc((size_t)(count + 1) * sizeof(int));
+    unsigned char *fixed = (unsigned char *)calloc((size_t)count, 1);
+    int rc = -1;
+    if (!top || !bot || !lines || !loose || !groups || !gorder || !fixed) goto done;
+    int nt = 0, nb = 0, nl = 0, nlo = 0, nfixed = 0;
+    for (int i = 0; i < count; i++) {
+        const SideItem *it = &items[i];
+        /* A span whose clamped box has no width or no height (for example a
+         * vertical run entirely off the page) has no position to sort by:
+         * keep it in its stream slot instead of forcing it into a rotated
+         * line, which would reorder it against the visible runs. */
+        if (!it->sideways && !it->label && (it->w <= 0.0 || it->h <= 0.0)) {
+            fixed[i] = 1;
+            nfixed++;
+        }
+        else if (!it->sideways && it->label && it->yc < sy0) top[nt++] = *it;
+        else if (!it->sideways && it->label && it->yc > sy1) bot[nb++] = *it;
+        else if (it->label) loose[nlo++] = *it;
+        else lines[nl++] = *it;
+    }
+    bp_lg_side_sort(top, nt, 0);
+    bp_lg_side_sort(bot, nb, 0);
+    bp_lg_side_sort(lines, nl, 1);
+    int ng = 0;
+    for (int i = 0; i < nl;) {
+        double ax0 = lines[i].x0, ax1 = lines[i].x1;
+        double key = lines[i].xc;
+        int j = i + 1;
+        while (j < nl) {
+            double ov = bp_lg_dmin(ax1, lines[j].x1) - bp_lg_dmax(ax0, lines[j].x0);
+            double wref = bp_lg_dmin(ax1 - ax0, lines[j].w);
+            if (ov < 0.5 * wref) break;
+            j++;
+        }
+        bp_lg_side_sort(lines + i, j - i, is270 ? 3 : 2);
+        groups[ng].start = i;
+        groups[ng].n = j - i;
+        groups[ng].loose = 0;
+        groups[ng].key = key;
+        gorder[ng] = ng;
+        ng++;
+        i = j;
+    }
+    for (int i = 0; i < nlo; i++) {
+        groups[ng].start = i;
+        groups[ng].n = 1;
+        groups[ng].loose = 1;
+        groups[ng].key = loose[i].xc;
+        gorder[ng] = ng;
+        ng++;
+    }
+    /* Group order along the line-progression axis; a loose upright label
+     * takes its place at its own x position inside the rotated block. */
+    for (int i = 1; i < ng; i++) {
+        int g = gorder[i];
+        int j = i - 1;
+        double key = groups[g].key;
+        while (j >= 0) {
+            double other = groups[gorder[j]].key;
+            int before = is270 ? (key > other) : (key < other);
+            if (!before) break;
+            gorder[j + 1] = gorder[j];
+            j--;
+        }
+        gorder[j + 1] = g;
+    }
+    int no = 0;
+    for (int i = 0; i < nt; i++) out[no++] = top[i].idx;
+    for (int i = 0; i < ng; i++) {
+        const SideGroup *gr = &groups[gorder[i]];
+        if (gr->loose) {
+            out[no++] = loose[gr->start].idx;
+        } else {
+            for (int k = 0; k < gr->n; k++) out[no++] = lines[gr->start + k].idx;
+        }
+    }
+    for (int i = 0; i < nb; i++) out[no++] = bot[i].idx;
+    rc = (no == count - nfixed) ? 0 : -1;
+    if (rc == 0 && nfixed > 0) {
+        /* Merge the fixed positions back: each one stays at its own stream
+         * index while the ordered spans fill the remaining slots. */
+        int move = 0;
+        for (int i = 0; i < count; i++) gorder[i] = fixed[i] ? i : out[move++];
+        if (move != no) rc = -1;
+        else memcpy(out, gorder, (size_t)count * sizeof(int));
+    }
+done:
+    free(top); free(bot); free(lines); free(loose); free(groups); free(gorder); free(fixed);
+    return rc;
+}
+
+/* Sort the spans line by line (top to bottom, left to right) without looking
+ * for columns or tables.  Used when the content stream is visibly out of
+ * reading order but the page has no column structure to preserve.  A page
+ * whose text is mostly sideways is ordered in its rotated frame from the span
+ * geometry instead: sorting it by page y would group one table column at a
+ * time and transpose the table.  Individual tall upright glyphs are not
+ * rotated text, and upright labels above/below the block keep normal order. */
+void bp_layout_order_lines(bp_text_span *spans, int count) {
+    if (count < 2 || !spans) return;
+    SideItem *items = (SideItem *)malloc((size_t)count * sizeof(SideItem));
+    int *out = (int *)malloc((size_t)count * sizeof(int));
+    bp_text_span *tmp = NULL;
+    long total = 0, sideways = 0;
+    int is_sideways = 0;
+    if (!items || !out) goto done;
+    for (int i = 0; i < count; i++) {
+        bp_lg_side_item(&spans[i], i, &items[i]);
+        total += items[i].wgt;
+        if (items[i].sideways) sideways += items[i].wgt;
+    }
+    is_sideways = total >= 8 && sideways * 2 > total;
+    if (is_sideways) {
+        int is270 = bp_lg_sideways_is_270(items, count);
+        if (bp_lg_order_sideways(items, count, is270, out) == 0) {
+            tmp = (bp_text_span *)malloc((size_t)count * sizeof(bp_text_span));
+            if (tmp) {
+                for (int i = 0; i < count; i++) tmp[i] = spans[out[i]];
+                memcpy(spans, tmp, (size_t)count * sizeof(bp_text_span));
+            }
+        }
+        goto done;
+    }
+    (void)bp_lg_run(spans, count, 2);
+done:
+    free(items); free(out); free(tmp);
+}
+
+static int bp_merge_has_text(const bp_text_span *s);
+
+/* True when the content stream already reads as side-by-side columns: some
+ * vertical line splits the page into two substantial, vertically overlapping
+ * halves, and the stream walks those halves like a reader would, down one side
+ * and then down the other.  Two shapes qualify:
+ *   - a clean walk: at most a few side changes and no jump back up the page
+ *     inside a side (score = side changes + 2 * upward jumps <= 6);
+ *   - a dominant walk: one unbroken run covers at least 40% of the stream and
+ *     the score stays <= 16, which tolerates full-width headings, equations
+ *     and figures crossing the split on an otherwise two-column page.
+ * Poppler's pdftotext reads two-column pages in this order, so sorting such
+ * spans line by line would interleave the columns and lose it.  Returns 0 when
+ * no split fits, when either side is under 28% of the spans, or when more than
+ * 30% of the spans straddle the split. */
+#define BP_LG_COLMAJOR_CLEAN_SCORE 6
+#define BP_LG_COLMAJOR_RUN_SCORE 16
+#define BP_LG_COLMAJOR_MIN_RUN 0.40
+#define BP_LG_COLMAJOR_MIN_SIDE 0.28
+#define BP_LG_COLMAJOR_MAX_CROSS 0.30
+int bp_layout_stream_is_column_major(const bp_text_span *spans, int count) {
+    if (!spans || count < 6) return 0;
+    double *x0 = (double *)malloc((size_t)count * sizeof(double));
+    double *x1 = (double *)malloc((size_t)count * sizeof(double));
+    double *y0 = (double *)malloc((size_t)count * sizeof(double));
+    double *y1 = (double *)malloc((size_t)count * sizeof(double));
+    double *hs = (double *)malloc((size_t)count * sizeof(double));
+    int *tag = (int *)malloc((size_t)count * sizeof(int));
+    if (!x0 || !x1 || !y0 || !y1 || !hs || !tag) {
+        free(x0); free(x1); free(y0); free(y1); free(hs); free(tag);
+        return 0;
+    }
+    int n = 0;
+    double lo = 0.0, hi = 0.0;
+    for (int i = 0; i < count; i++) {
+        if (!bp_merge_has_text(&spans[i])) continue;
+        double ax0, ay0, ax1, ay1, ah;
+        bp_lg_span_rect(&spans[i], &ax0, &ay0, &ax1, &ay1, &ah);
+        x0[n] = ax0; x1[n] = ax1; y0[n] = ay0; y1[n] = ay1; hs[n] = ah;
+        if (n == 0 || ax0 < lo) lo = ax0;
+        if (n == 0 || ax1 > hi) hi = ax1;
+        n++;
+    }
+    if (n < 6 || !(hi - lo > 0.0)) {
+        free(x0); free(x1); free(y0); free(y1); free(hs); free(tag);
+        return 0;
+    }
+    qsort(hs, (size_t)n, sizeof(double), bp_lg_cmp_dbl_asc);
+    double medh = (n & 1) ? hs[n / 2] : 0.5 * (hs[n / 2 - 1] + hs[n / 2]);
+    if (!(medh > 0.0)) medh = 0.01;
+    int minside = (int)(BP_LG_COLMAJOR_MIN_SIDE * (double)n);
+    if (minside < 3) minside = 3;
+    double maxcross = BP_LG_COLMAJOR_MAX_CROSS * (double)n;
+    double w = hi - lo;
+    int found = 0;
+    for (int c = 2; c < 39 && !found; c++) {
+        double s = lo + w * ((double)c / 40.0);
+        int nl = 0, nr = 0, nc = 0, sw = 0, up = 0;
+        int last = 0, run = 0, longest = 0, seen = 0;
+        double ply = 0.0, pry = 0.0, ly0 = 0.0, ly1 = 0.0, ry0 = 0.0, ry1 = 0.0;
+        int nl_tag = 0, nr_tag = 0;
+        for (int i = 0; i < n; i++) {
+            if (x1[i] <= s + 1e-9) { tag[i] = 1; nl_tag++; }
+            else if (x0[i] >= s - 1e-9) { tag[i] = 2; nr_tag++; }
+            else { tag[i] = 3; nc++; if ((double)nc > maxcross) break; }
+        }
+        if ((double)nc > maxcross || nl_tag < minside || nr_tag < minside) continue;
+        for (int i = 0; i < n; i++) {
+            int t = tag[i];
+            if (t == 3) continue;
+            if (t != last) {
+                if (last != 0) sw++;
+                last = t;
+                run = 0;
+            }
+            run++;
+            seen++;
+            if (run > longest) longest = run;
+            if (t == 1) {
+                if (nl == 0) { ly0 = y0[i]; ly1 = y1[i]; }
+                else {
+                    if (y0[i] < ly0) ly0 = y0[i];
+                    if (y1[i] > ly1) ly1 = y1[i];
+                    if (y0[i] < ply - 0.75 * medh) up++;
+                }
+                ply = y0[i];
+                nl++;
+            } else {
+                if (nr == 0) { ry0 = y0[i]; ry1 = y1[i]; }
+                else {
+                    if (y0[i] < ry0) ry0 = y0[i];
+                    if (y1[i] > ry1) ry1 = y1[i];
+                    if (y0[i] < pry - 0.75 * medh) up++;
+                }
+                pry = y0[i];
+                nr++;
+            }
+        }
+        if (nl < minside || nr < minside || (double)nc > maxcross) continue;
+        if ((ly1 < ry1 ? ly1 : ry1) - (ly0 > ry0 ? ly0 : ry0) < -1e-9) continue;
+        int score = sw + 2 * up;
+        if (score <= BP_LG_COLMAJOR_CLEAN_SCORE ||
+            (score <= BP_LG_COLMAJOR_RUN_SCORE && seen > 0 &&
+             (double)longest >= BP_LG_COLMAJOR_MIN_RUN * (double)seen))
+            found = 1;
+    }
+    free(x0); free(x1); free(y0); free(y1); free(hs); free(tag);
+    return found;
 }
 
 /* ==================== Word Fragment Merge ==================== */
@@ -2189,6 +2715,7 @@ typedef struct Seg {
     int n, cap;
     int span;          /* ordered span index */
     int lead_space, trail_space;
+    int trail_opt;     /* trailing hyphen optional at a line break */
 } Seg;
 
 typedef struct NChar {
@@ -2200,6 +2727,10 @@ typedef struct NChar {
 
 #define BP_NC_OPT 1u
 
+typedef struct SRect {
+    double x0, y0, x1, y1, h;
+} SRect;
+
 typedef struct PageIdx {
     const bp_text_span *spans;
     Seg *segs;
@@ -2207,21 +2738,18 @@ typedef struct PageIdx {
     uint8_t *btype;    /* btype[k] = boundary before segment k (k >= 1) */
     NChar *base;
     int nbase;
-    int32_t *viewA;    /* base indices, optional hyphens removed */
-    int32_t *viewB;    /* base indices, optional hyphens literal */
+    uint32_t *cps;     /* contiguous base[i].cp, scanned by the matcher */
+    SRect *rects;      /* one computed span rectangle per segment */
+    NormCh *segpool;   /* one allocation backing every segs[k].ch */
+    int32_t *viewA;    /* base indices, optional hyphens removed; NULL = identity */
     int vlenA, vlenB;
+    int base_ready;    /* base[] is filled only once a page produces a hit */
 } PageIdx;
 
 static int bp_norm_push(Seg *seg, uint32_t cp, int bs, int be, uint8_t opt) {
-    if (seg->n >= seg->cap) {
-        int nc = seg->cap ? seg->cap * 2 : 16;
-        if (nc <= seg->cap) return -1;
-        if ((size_t)nc > (size_t)INT32_MAX / sizeof(NormCh)) return -1;
-        NormCh *nch = (NormCh *)realloc(seg->ch, (size_t)nc * sizeof(NormCh));
-        if (!nch) return -1;
-        seg->ch = nch;
-        seg->cap = nc;
-    }
+    /* Capacity is sized by the caller's exact upper bound; the backing
+     * character pool is one allocation shared by every segment of the page. */
+    if (seg->n >= seg->cap) return -1;
     NormCh *c = &seg->ch[seg->n++];
     c->cp = cp;
     c->bstart = bs;
@@ -2230,18 +2758,73 @@ static int bp_norm_push(Seg *seg, uint32_t cp, int bs, int be, uint8_t opt) {
     return 0;
 }
 
+static int bp_bytes_ascii(const unsigned char *s, size_t len) {
+    size_t i = 0;
+    while (i + 8 <= len) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        if (w & 0x8080808080808080ULL) return 0;
+        i += 8;
+    }
+    for (; i < len; i++) if (s[i] & 0x80) return 0;
+    return 1;
+}
+
 /* Normalize one span into folded code points with original byte origins.
  * Whitespace runs collapse to one internal space (leading/trailing runs are
  * recorded as flags instead), and a hyphen followed by a single line break
  * inside the same span becomes an optional hyphen with the break removed. */
-static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg) {
+static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg, size_t len, int asc) {
     seg->span = span_idx;
     if (!sp || !sp->text) return 0;
     const unsigned char *s = (const unsigned char *)sp->text;
-    size_t len = strlen(sp->text);
     size_t pos = 0;
     int have_pending = 0, pending_breaks = 0;
     int pend_b0 = 0, pend_b1 = 0;
+    if (asc) {
+        /* ASCII fast path: identical folding, punctuation mapping and
+         * whitespace rules, without the UTF-8 / table lookups per byte.  The
+         * pool capacity is a proven upper bound, so writes need no checks. */
+        NormCh *outch = seg->ch;
+        int n = seg->n;
+        while (pos < len) {
+            unsigned char b = s[pos];
+            if (b == ' ' || (b >= 0x09 && b <= 0x0D)) {
+                if (!have_pending) { pend_b0 = (int)pos; pending_breaks = 0; }
+                pend_b1 = (int)pos + 1;
+                if (b >= 0x0A && b <= 0x0D) pending_breaks++;
+                have_pending = 1;
+                pos++;
+                continue;
+            }
+            uint32_t cp = (b >= 'A' && b <= 'Z') ? (uint32_t)(b + 32) : (uint32_t)b;
+            if (have_pending) {
+                if (n == 0) {
+                    seg->lead_space = 1;
+                } else if (pending_breaks == 1 && outch[n - 1].cp == '-' && !outch[n - 1].opt) {
+                    outch[n - 1].opt = 1;
+                } else {
+                    NormCh *sc = &outch[n++];
+                    sc->cp = ' ';
+                    sc->bstart = pend_b0;
+                    sc->bend = pend_b1;
+                    sc->opt = 0;
+                }
+                have_pending = 0;
+            }
+            NormCh *c = &outch[n++];
+            c->cp = cp;
+            c->bstart = (int)pos;
+            c->bend = (int)pos + 1;
+            c->opt = 0;
+            pos++;
+        }
+        seg->n = n;
+        if (have_pending && n > 0) seg->trail_space = 1;
+        return 0;
+    }
+    uint32_t prev_cp = 0;
+    int have_prev = 0;
     while (pos < len) {
         size_t b0 = pos;
         uint32_t cp = bp_utf8_next(s, len, &pos);
@@ -2251,14 +2834,31 @@ static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg) {
             pend_b1 = b1;
             if (bp_is_linebreak_cp(cp)) pending_breaks++;
             have_pending = 1;
+            prev_cp = ' ';
+            have_prev = 1;
             continue;
         }
         if (bp_is_ignorable_cp(cp)) continue;
         cp = bp_map_punct_cp(cp);
         if (bp_is_diacritic_cp(cp)) continue;
         uint32_t out[8];
-        int cnt = (int)bp_fold_emit(cp, out);
-        if (cnt <= 0) continue;
+        int cnt;
+        if (bp_is_spacing_diacritic_cp(cp)) {
+            /* The symbol's own glyph decides whether it is an accent on the
+             * letter before it or notation in its own right. */
+            int have_next = pos < len;
+            uint32_t next_cp = 0;
+            if (have_next) { size_t npos = pos; next_cp = bp_utf8_next(s, len, &npos); }
+            if (!have_pending &&
+                bp_spacing_diacritic_folds(cp, prev_cp, have_prev, next_cp, have_next)) {
+                continue;
+            }
+            out[0] = cp;
+            cnt = 1;
+        } else {
+            cnt = (int)bp_fold_emit(cp, out);
+            if (cnt <= 0) continue;
+        }
         if (have_pending) {
             if (seg->n == 0) {
                 seg->lead_space = 1;
@@ -2272,6 +2872,8 @@ static int bp_norm_seg(const bp_text_span *sp, int span_idx, Seg *seg) {
         for (int i = 0; i < cnt; i++) {
             if (bp_norm_push(seg, out[i], (int)b0, b1, 0) != 0) return -1;
         }
+        prev_cp = cp;
+        have_prev = 1;
     }
     if (have_pending && seg->n > 0) seg->trail_space = 1;
     return 0;
@@ -2287,15 +2889,30 @@ static int bp_norm_query(const char *query, uint32_t **out_q, int *out_n) {
     uint32_t *q = NULL;
     int n = 0, cap = 0;
     int have_pending = 0;
+    uint32_t prev_cp = 0;
+    int have_prev = 0;
     while (pos < len) {
         uint32_t cp = bp_utf8_next(s, len, &pos);
-        if (bp_is_space_cp(cp)) { have_pending = 1; continue; }
+        if (bp_is_space_cp(cp)) { have_pending = 1; prev_cp = ' '; have_prev = 1; continue; }
         if (bp_is_ignorable_cp(cp)) continue;
         cp = bp_map_punct_cp(cp);
         if (bp_is_diacritic_cp(cp)) continue;
         uint32_t out[8];
-        int cnt = (int)bp_fold_emit(cp, out);
-        if (cnt <= 0) continue;
+        int cnt;
+        if (bp_is_spacing_diacritic_cp(cp)) {
+            int have_next = pos < len;
+            uint32_t next_cp = 0;
+            if (have_next) { size_t npos = pos; next_cp = bp_utf8_next(s, len, &npos); }
+            if (!have_pending &&
+                bp_spacing_diacritic_folds(cp, prev_cp, have_prev, next_cp, have_next)) {
+                continue;
+            }
+            out[0] = cp;
+            cnt = 1;
+        } else {
+            cnt = (int)bp_fold_emit(cp, out);
+            if (cnt <= 0) continue;
+        }
         if (have_pending) {
             if (n > 0) {
                 if (n >= cap) {
@@ -2319,6 +2936,8 @@ static int bp_norm_query(const char *query, uint32_t **out_q, int *out_n) {
             }
             q[n++] = out[i];
         }
+        prev_cp = cp;
+        have_prev = 1;
     }
     *out_q = q;
     *out_n = n;
@@ -2340,76 +2959,621 @@ static int *bp_kmp_prefix(const uint32_t *q, int n) {
 }
 
 static void bp_pageidx_free(PageIdx *pi) {
-    if (pi->segs) {
-        for (int k = 0; k < pi->nseg; k++) free(pi->segs[k].ch);
-        free(pi->segs);
-    }
+    free(pi->segs);
+    free(pi->segpool);
     free(pi->btype);
     free(pi->base);
+    free(pi->cps);
+    free(pi->rects);
     free(pi->viewA);
-    free(pi->viewB);
     memset(pi, 0, sizeof(*pi));
 }
 
-static int bp_base_push(NChar **base, int *n, int *cap, NChar v) {
-    if (*n >= *cap) {
-        int nc = *cap ? *cap * 2 : 64;
-        if (nc <= *cap) return -1;
-        if ((size_t)nc > (size_t)INT32_MAX / sizeof(NChar)) return -1;
-        NChar *nb = (NChar *)realloc(*base, (size_t)nc * sizeof(NChar));
-        if (!nb) return -1;
-        *base = nb;
-        *cap = nc;
+/* ---- Dehyphenation adjacency across interleaved span orders ----
+ *
+ * bp_layout_order() can interleave the lines of side-by-side columns or a
+ * caption with body text when a page has no clean constant-coverage gutter
+ * (figures, tables, indented blocks).  A word hyphenated at a line break then
+ * lands next to a span from the other column, and the optional-hyphen rule in
+ * bp_pageidx_build(), which works on adjacent segments, never sees the
+ * continuation.  Before normalising a page, pair every line-final hyphen with
+ * the span that actually continues it: the first span of the nearest visual
+ * line below, aligned with the left edge of the hyphen's own horizontal run
+ * on its line.  The continuation (and a standalone trailing "-" span) is
+ * moved next to the hyphenated span in the segment order only; span
+ * coordinates and text are untouched, so hit boxes are the union of exactly
+ * the same spans as any other match.  Nothing is paired unless the next
+ * visual line begins with a letter at that column edge, so ordinary
+ * reading-order matches are not affected. */
+#define BP_DH_GAP_FACTOR 1.2
+#define BP_DH_COL_TOL 1.0
+#define BP_DH_LINE_GAP 0.35
+
+typedef struct DhSpan {
+    double x0, y0, x1, y1, h, yc;
+    int text;        /* carries a visible (non-space) character */
+    int ends_hyph;   /* last visible code point folds to '-' */
+    int only_hyph;   /* visible text is exactly one '-' */
+    int starts_letter;
+    int lower_start; /* first visible character is a lowercase letter */
+    int text_len;    /* byte length of the original span text */
+} DhSpan;
+
+static int bp_dh_scan_text(const char *t, int *only_hyph, int *ends_hyph, int *starts_letter) {
+    *only_hyph = 0; *ends_hyph = 0; *starts_letter = 0;
+    if (!t) return 0;
+    const unsigned char *s = (const unsigned char *)t;
+    size_t len = strlen(t), pos = 0;
+    int count = 0;
+    uint32_t first = 0, last = 0;
+    if (bp_bytes_ascii(s, len)) {
+        for (size_t i = 0; i < len; i++) {
+            unsigned char b = s[i];
+            if (b == ' ' || (b >= 0x09 && b <= 0x0D)) continue;
+            if (!count) first = b;
+            last = b;
+            count++;
+        }
+        if (!count) return 0;
+        *only_hyph = (count == 1 && last == '-');
+        *ends_hyph = (last == '-');
+        *starts_letter = (first >= 'a' && first <= 'z');
+        return 1;
     }
-    (*base)[(*n)++] = v;
+    while (pos < len) {
+        uint32_t cp = bp_utf8_next(s, len, &pos);
+        if (bp_is_space_cp(cp) || bp_is_ignorable_cp(cp)) continue;
+        cp = bp_map_punct_cp(cp);
+        if (!count) first = cp;
+        last = cp;
+        count++;
+    }
+    if (!count) return 0;
+    *only_hyph = (count == 1 && last == '-');
+    *ends_hyph = (last == '-');
+    *starts_letter = bp_is_letter_cp(first);
+    return 1;
+}
+
+/* Lowercase test for the first visible character, using the search fold: a
+ * lowercase letter is unchanged by bp_fold_emit, an uppercase one maps to a
+ * different code point.  New continuation rules only accept lowercase
+ * starts, which keeps them out of table rows such as "T-" + "Access". */
+static int bp_dh_starts_lower(const char *t) {
+    if (!t) return 0;
+    const unsigned char *s = (const unsigned char *)t;
+    size_t len = strlen(t), pos = 0;
+    if (bp_bytes_ascii(s, len)) {
+        for (size_t i = 0; i < len; i++) {
+            unsigned char b = s[i];
+            if (b == ' ' || (b >= 0x09 && b <= 0x0D)) continue;
+            return b >= 'a' && b <= 'z';
+        }
+        return 0;
+    }
+    while (pos < len) {
+        uint32_t cp = bp_utf8_next(s, len, &pos);
+        if (bp_is_space_cp(cp) || bp_is_ignorable_cp(cp)) continue;
+        cp = bp_map_punct_cp(cp);
+        uint32_t out[8];
+        uint32_t n = bp_fold_emit(cp, out);
+        return n == 1 && out[0] == cp && bp_is_letter_cp(cp);
+    }
     return 0;
 }
 
-/* Build the normalized base stream and the two optional-hyphen views for one
- * page's already ordered spans.  Returns 0 or -1 on allocation failure. */
-static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count, int want_literal) {
+static void bp_dh_load(const bp_text_span *s, DhSpan *d) {
+    memset(d, 0, sizeof(*d));
+    if (!s || !s->text) return;
+    bp_lg_span_rect(s, &d->x0, &d->y0, &d->x1, &d->y1, &d->h);
+    d->yc = 0.5 * (d->y0 + d->y1);
+    d->text_len = (int)strlen(s->text);
+    d->lower_start = bp_dh_starts_lower(s->text);
+    d->text = bp_dh_scan_text(s->text, &d->only_hyph, &d->ends_hyph, &d->starts_letter);
+}
+
+static int bp_dh_same_line(const DhSpan *a, const DhSpan *b) {
+    return bp_same_line_stats(a->yc, a->h, a->y0, a->y1, b->yc, b->h, b->y0, b->y1);
+}
+
+static double bp_dh_gap_thr(const DhSpan *a, const DhSpan *b) {
+    double h = bp_lg_dmin(a->h, b->h);
+    return BP_DH_GAP_FACTOR * (h > 0.0 ? h : 0.0);
+}
+
+/* True when span i is followed on its visual line by another visible span j
+ * within touching/word-space distance, so i is not the last piece of its
+ * line.  Spans in a side-by-side column are farther away than the gap
+ * threshold and do not count. */
+static int bp_dh_has_right_neighbour(const DhSpan *d, int n, int i) {
+    for (int j = 0; j < n; j++) {
+        if (j == i || !d[j].text) continue;
+        if (!bp_dh_same_line(&d[i], &d[j])) continue;
+        if (d[j].x1 <= d[i].x1 + BP_LG_GAP_EPS) continue;
+        if (d[j].x0 < d[i].x0 - BP_LG_GAP_EPS) continue;
+        if (d[j].x0 - d[i].x1 <= bp_dh_gap_thr(&d[i], &d[j]) + BP_LG_GAP_EPS) return 1;
+    }
+    return 0;
+}
+
+/* Left edge of the horizontal run on i's visual line that contains i: walk
+ * left over same-line spans whose gap to the run is no wider than a word
+ * space, never crossing a column gutter. */
+static double bp_dh_run_left(const DhSpan *d, int n, int i) {
+    double left = d[i].x0;
+    for (int step = 0; step < n; step++) {
+        int best = -1;
+        double best_x1 = -1e300;
+        for (int j = 0; j < n; j++) {
+            if (j == i || !d[j].text) continue;
+            if (!bp_dh_same_line(&d[i], &d[j])) continue;
+            if (d[j].x0 >= left - BP_LG_GAP_EPS) continue;
+            if (left - d[j].x1 > bp_dh_gap_thr(&d[i], &d[j]) + BP_LG_GAP_EPS) continue;
+            if (d[j].x1 > best_x1) { best_x1 = d[j].x1; best = j; }
+        }
+        if (best < 0) break;
+        if (d[best].x0 < left) left = d[best].x0;
+    }
+    return left;
+}
+
+/* True when no visible text span shares j's visual line further left. */
+static int bp_dh_line_first_text(const DhSpan *d, int n, int j) {
+    for (int i = 0; i < n; i++) {
+        if (i == j || !d[i].text) continue;
+        if (!bp_dh_same_line(&d[j], &d[i])) continue;
+        if (d[i].x0 < d[j].x0 - BP_LG_GAP_EPS) return 0;
+    }
+    return 1;
+}
+
+/* Horizontal extent (x0 minimum, x1 maximum) of all visible spans sharing
+ * idx's visual line. */
+static void bp_dh_line_extent(const DhSpan *d, int n, int idx, double *minx, double *maxx) {
+    double mn = d[idx].x0, mx = d[idx].x1;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].text) continue;
+        if (i != idx && !bp_dh_same_line(&d[idx], &d[i])) continue;
+        if (d[i].x0 < mn) mn = d[i].x0;
+        if (d[i].x1 > mx) mx = d[i].x1;
+    }
+    *minx = mn;
+    *maxx = mx;
+}
+
+/* True when another visual line starts (line-first text) within tol of x. */
+static int bp_dh_other_line_first_near(const DhSpan *d, int n, int k, double tol) {
+    for (int i = 0; i < n; i++) {
+        if (i == k || !d[i].text) continue;
+        if (bp_dh_same_line(&d[k], &d[i])) continue;
+        if (fabs(d[i].x0 - d[k].x0) <= tol + BP_LG_GAP_EPS && bp_dh_line_first_text(d, n, i)) return 1;
+    }
+    return 0;
+}
+
+/* First span of the nearest visual line below k that begins with a letter and
+ * is its geometric continuation; -1 when there is none.
+ *
+ * The original alignment test (A) pairs a continuation that starts at the
+ * left edge of the hyphenated line's horizontal run.  Four conservative
+ * cases cover layouts where that one edge is not the visible one:
+ *   B1 carrier line has other text to its left (run_left differs from the
+ *      carrier's own x0) and the next line starts directly under the carrier;
+ *   B2 a full-width line with a first-line indent, whose continuation
+ *      outdents by up to two line heights (old books);
+ *   C a first line indented right of the line's left edge, continuation
+ *      starting at a different indent between the two;
+ *   D a right-edge carrier followed by a line entirely far to its left,
+ *      aligned with the carrier line's left margin.
+ * New rules require a lowercase continuation of at least two bytes, a
+ * line-first span, and never cross a recurring column edge, so table rows,
+ * footers and multi-column gutters stay unpaired. */
+static int bp_dh_continuation(const DhSpan *d, int n, int k, double left) {
+    double best_gap = 1e300;
+    for (int j = 0; j < n; j++) {
+        if (j == k || !d[j].text) continue;
+        if (d[j].yc <= d[k].yc || bp_dh_same_line(&d[k], &d[j])) continue;
+        double gap = d[j].y0 - d[k].y1;
+        if (gap < 0.0) gap = 0.0;
+        if (gap < best_gap) best_gap = gap;
+    }
+    if (best_gap > 1e299) return -1;
+    double hk = d[k].h > 0.0 ? d[k].h : 0.0;
+    double cx = d[k].x0;
+    double line_left = d[k].x0, line_right = d[k].x1;
+    bp_dh_line_extent(d, n, k, &line_left, &line_right);
+    (void)line_right;
+    double line_left_strict = line_left;
+    int have_strict = 0;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].text) continue;
+        if (i == k || (bp_dh_same_line(&d[k], &d[i]) && fabs(d[i].yc - d[k].yc) <= 0.15 * hk)) {
+            if (!have_strict || d[i].x0 < line_left_strict) { line_left_strict = d[i].x0; have_strict = 1; }
+        }
+    }
+    if (!have_strict) line_left_strict = line_left;
+    int run_is_only = (left <= line_left + BP_LG_GAP_EPS);
+    int rec_edge = bp_dh_other_line_first_near(d, n, k, hk);
+    int wide = (d[k].x1 >= 0.88) || (d[k].x0 <= 0.12 && d[k].x1 - d[k].x0 >= 0.35);
+    int best = -1;
+    double best_score = 1e300;
+    for (int j = 0; j < n; j++) {
+        if (j == k || !d[j].text || !d[j].starts_letter) continue;
+        if (d[j].yc <= d[k].yc || bp_dh_same_line(&d[k], &d[j])) continue;
+        double gap = d[j].y0 - d[k].y1;
+        if (gap < 0.0) gap = 0.0;
+        if (gap > best_gap + BP_DH_LINE_GAP * hk + BP_LG_GAP_EPS) continue;
+        double x = d[j].x0;
+        if (x > cx + 0.1 * hk + BP_LG_GAP_EPS) continue;
+        int newok = d[j].text_len >= 2 && d[j].lower_start;
+        int first = bp_dh_line_first_text(d, n, j);
+        double jx0 = x, jx1 = d[j].x1;
+        bp_dh_line_extent(d, n, j, &jx0, &jx1);
+        (void)jx0;
+        double score = 1e300;
+        /* A: original alignment to the run's left edge.  Only a run that
+         * starts at the visual line's left margin may round 0.1 h to the
+         * right; a right-margin or column run must not pair straight down. */
+        double dx = fabs(x - left);
+        double right_tol = run_is_only ? 0.1 * hk : 0.0;
+        if (dx <= BP_DH_COL_TOL * hk + BP_LG_GAP_EPS &&
+            x <= cx + right_tol + BP_LG_GAP_EPS) score = dx;
+        /* B1: small right rounding offset, carrier line polluted on its left */
+        double ddx = x - cx;
+        if (newok && first && left < cx - BP_LG_GAP_EPS &&
+            ddx >= -BP_LG_GAP_EPS && ddx <= 0.1 * hk + BP_LG_GAP_EPS) {
+            double sc = 0.85 * hk + ddx;
+            if (sc < score) score = sc;
+        }
+        /* B2: full-width line, continuation outdented (first-line indent) */
+        if (newok && first && run_is_only && wide &&
+            x < cx - BP_LG_GAP_EPS && cx - x <= 2.0 * hk + BP_LG_GAP_EPS) {
+            double sc = 0.90 * hk + (cx - x);
+            if (sc < score) score = sc;
+        }
+        /* C: first line indented right; continuation at a different indent */
+        if (newok && run_is_only && first &&
+            x >= left - 2.0 * hk - BP_LG_GAP_EPS && x <= cx - BP_LG_GAP_EPS &&
+            (x - left) > 2.0 * hk + BP_LG_GAP_EPS) {
+            double sc = 1.0 * hk + (x - left);
+            if (sc < score) score = sc;
+        }
+        /* D: right-edge carrier, next line entirely far left, at line margin */
+        if (newok && first && !rec_edge && d[k].x1 >= 0.65 &&
+            jx1 <= cx - 8.0 * hk && fabs(x - line_left_strict) <= 1.0 * hk + BP_LG_GAP_EPS) {
+            double sc = 0.95 * hk + fabs(x - line_left_strict);
+            if (sc < score) score = sc;
+        }
+        if (score < best_score - BP_LG_GAP_EPS) { best_score = score; best = j; }
+    }
+    return best;
+}
+
+typedef struct DhJoin {
+    int text_span;   /* span carrying the hyphenated word (and any trailing '-') */
+    int hyph_span;   /* standalone "-" span to move after text_span, or -1 */
+    int cont_span;   /* continuation span to move after both, or -1 */
+} DhJoin;
+
+/* Fill ord[] (a permutation of 0..n-1) with the spans in the caller's order
+ * except that every line-final hyphen is immediately followed by a standalone
+ * trailing "-" span (if that is how the hyphen is drawn) and by its geometric
+ * continuation span.  Returns 0, or -1 on allocation failure. */
+static int bp_dh_order(const bp_text_span *spans, int n, int *ord) {
+    for (int i = 0; i < n; i++) ord[i] = i;
+    if (n <= 1) return 0;
+    DhSpan *d = (DhSpan *)malloc((size_t)n * sizeof(DhSpan));
+    if (!d) return -1;
+    for (int i = 0; i < n; i++) bp_dh_load(&spans[i], &d[i]);
+
+    /* Most pages have no hyphen-bearing span at all.  They need neither the
+     * join array nor the all-pairs scan below: the identity order is already
+     * the result.  Large tables (thousands of spans) otherwise make every
+     * search pay for an O(n^2) scan that can never add a join. */
+    int n_only = 0, have_ends = 0;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].text) continue;
+        if (d[i].only_hyph) n_only++;
+        else if (d[i].ends_hyph) have_ends = 1;
+    }
+    if (n_only == 0 && !have_ends) { free(d); return 0; }
+
+    /* Index the standalone "-" spans once instead of rescanning every span
+     * for each word.  Their right-neighbour test is independent of the word
+     * being paired, so evaluate it once as well.  Both preserve the original
+     * ascending-index visit order and return exactly the same joins. */
+    int *only = NULL, *only_right = NULL;
+    if (n_only > 0) {
+        only = (int *)malloc((size_t)n_only * sizeof(int));
+        only_right = (int *)malloc((size_t)n_only * sizeof(int));
+        if (!only || !only_right) { free(d); free(only); free(only_right); return -1; }
+        int k = 0;
+        for (int i = 0; i < n; i++) if (d[i].text && d[i].only_hyph) only[k++] = i;
+        for (k = 0; k < n_only; k++) only_right[k] = bp_dh_has_right_neighbour(d, n, only[k]);
+    }
+    DhJoin *joins = (DhJoin *)malloc((size_t)n * sizeof(DhJoin));
+    if (!joins) { free(d); free(only); free(only_right); return -1; }
+    int nj = 0;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].text || d[i].only_hyph) continue;
+        int carrier = -1, text_span = i, hyph_span = -1;
+        if (d[i].ends_hyph) {
+            if (bp_dh_has_right_neighbour(d, n, i)) continue;
+            carrier = i;
+        } else {
+            /* A hyphen drawn as its own span right after the word (e.g.
+             * "Schmitt" + "-" at the line end).  It must be the last piece on
+             * the line and touch the word it ends. */
+            for (int k = 0; k < n_only; k++) {
+                int j = only[k];
+                if (!bp_dh_same_line(&d[i], &d[j])) continue;
+                if (d[j].x1 <= d[i].x1 + BP_LG_GAP_EPS) continue;
+                if (d[j].x0 - d[i].x1 > bp_dh_gap_thr(&d[i], &d[j]) + BP_LG_GAP_EPS) continue;
+                if (only_right[k]) continue;
+                carrier = j; hyph_span = j;
+                break;
+            }
+            if (carrier < 0) continue;
+        }
+        double left = bp_dh_run_left(d, n, text_span);
+        int c = bp_dh_continuation(d, n, carrier, left);
+        if (c < 0 || c == text_span || c == hyph_span) continue;
+        joins[nj].text_span = text_span;
+        joins[nj].hyph_span = hyph_span;
+        joins[nj].cont_span = c;
+        nj++;
+    }
+    free(d);
+    free(only);
+    free(only_right);
+    for (int k = 0; k < nj; k++) {
+        int seq[2], ns = 0;
+        if (joins[k].hyph_span >= 0) seq[ns++] = joins[k].hyph_span;
+        seq[ns++] = joins[k].cont_span;
+        int after = joins[k].text_span;
+        for (int q = 0; q < ns; q++) {
+            int elem = seq[q], pe = -1, pa = -1;
+            for (int i = 0; i < n; i++) {
+                if (ord[i] == elem) pe = i;
+                if (ord[i] == after) pa = i;
+            }
+            if (pe < 0 || pa < 0 || pe == pa + 1) { if (pe >= 0) after = elem; continue; }
+            int val = ord[pe];
+            if (pe > pa) {
+                for (int i = pe; i > pa + 1; i--) ord[i] = ord[i - 1];
+                ord[pa + 1] = val;
+            } else {
+                for (int i = pe; i < pa; i++) ord[i] = ord[i + 1];
+                ord[pa] = val;
+            }
+            after = elem;
+        }
+    }
+    free(joins);
+    return 0;
+}
+
+/* Put one page's spans into the dehyphenation segment order in place.  The
+ * order depends only on the page, so the search loop applies it once before
+ * offering the page to the cache; cached hits then skip the scan entirely.
+ * Returns 0 (including when no joins exist) or -1 on allocation failure. */
+static int bp_dehyphenate_spans(bp_text_span *spans, int count) {
+    if (!spans || count <= 1) return 0;
+    int *ord = (int *)malloc((size_t)count * sizeof(int));
+    if (!ord) return -1;
+    if (bp_dh_order(spans, count, ord) != 0) { free(ord); return -1; }
+    int changed = 0;
+    for (int i = 0; i < count; i++) if (ord[i] != i) { changed = 1; break; }
+    if (!changed) { free(ord); return 0; }
+    bp_text_span *tmp = (bp_text_span *)malloc((size_t)count * sizeof(bp_text_span));
+    if (!tmp) { free(ord); return -1; }
+    for (int i = 0; i < count; i++) tmp[i] = spans[ord[i]];
+    memcpy(spans, tmp, (size_t)count * sizeof(bp_text_span));
+    free(tmp);
+    free(ord);
+    return 0;
+}
+
+/* An accent drawn as its own glyph can land as a separate span right after
+ * the word fragment that already carries the same accent, with the rest of
+ * the word opening the next span: "economique europ´" + "´" + "een]".  That
+ * standalone glyph is the accent of the following letter, not notation; the
+ * page index drops it so the word still reads as one. */
+static int bp_text_only_spacing_diacritics(const char *s) {
+    if (!s || !*s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p == ' ' || (*p >= 0x09 && *p <= 0x0D)) p++;
+    if (*p == 0 || *p < 0x80) return 0; /* ASCII is never a spacing diacritic */
+    size_t len = strlen(s), pos = 0;
+    int n = 0;
+    while (pos < len) {
+        uint32_t c = bp_utf8_next(p, len, &pos);
+        if (bp_is_space_cp(c) || bp_is_ignorable_cp(c)) continue;
+        if (!bp_is_spacing_diacritic_cp(bp_map_punct_cp(c))) return 0;
+        n++;
+    }
+    return n > 0;
+}
+
+static int bp_text_ends_spacing_diacritic(const char *s) {
+    if (!s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    size_t len = strlen(s), pos = 0;
+    /* Most spans end in ASCII: trim ASCII blanks and reject O(1) before the
+     * full decode.  No ASCII code point is ignorable or a spacing diacritic. */
+    size_t tail = len;
+    while (tail > 0 && (p[tail - 1] == ' ' || (p[tail - 1] >= 0x09 && p[tail - 1] <= 0x0D))) tail--;
+    if (tail == 0 || p[tail - 1] < 0x80) return 0;
+    uint32_t last = 0;
+    int have = 0;
+    while (pos < len) {
+        uint32_t c = bp_utf8_next(p, len, &pos);
+        if (bp_is_space_cp(c) || bp_is_ignorable_cp(c)) continue;
+        last = bp_map_punct_cp(c);
+        have = 1;
+    }
+    return have && bp_is_spacing_diacritic_cp(last);
+}
+
+static int bp_text_starts_accent_base(const char *s) {
+    if (!s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p == ' ' || (*p >= 0x09 && *p <= 0x0D)) p++;
+    if (*p == 0) return 0;
+    if (*p < 0x80) return (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z');
+    size_t len = strlen(s), pos = 0;
+    while (pos < len) {
+        uint32_t c = bp_utf8_next(p, len, &pos);
+        if (bp_is_space_cp(c) || bp_is_ignorable_cp(c)) continue;
+        c = bp_map_punct_cp(c);
+        if (bp_is_diacritic_cp(c)) continue;
+        return bp_is_accent_base_cp(c);
+    }
+    return 0;
+}
+
+/* Materialize the NChar base stream (coordinates, segment and optional-hyphen
+ * flags for hit construction) on the first hit of a page.  Pages without a
+ * match never need it, so the common no-hit page skips this pass entirely. */
+static void bp_pageidx_fill_base(PageIdx *pi) {
+    if (pi->base_ready) return;
+    int nb = 0;
+    for (int k = 0; k < pi->nseg; k++) {
+        if (k > 0 && pi->btype[k] == BP_B_SPACE) {
+            NChar *v = &pi->base[nb++];
+            v->cp = ' ';
+            v->seg = -1;
+            v->bstart = 0;
+            v->bend = 0;
+            v->flags = 0;
+        }
+        Seg *sg = &pi->segs[k];
+        int opt_trail = sg->trail_opt;
+        int lastj = sg->n - 1;
+        for (int j = 0; j < sg->n; j++) {
+            NormCh *c = &sg->ch[j];
+            NChar *v = &pi->base[nb++];
+            v->cp = c->cp;
+            v->seg = k;
+            v->bstart = c->bstart;
+            v->bend = c->bend;
+            v->flags = (uint8_t)((c->opt || (j == lastj && opt_trail)) ? BP_NC_OPT : 0);
+        }
+    }
+    pi->base_ready = 1;
+}
+
+/* Build the normalized character stream and the two optional-hyphen views for
+ * one page's already ordered spans.  want_dehyphen is 0 when the caller
+ * already applied bp_dehyphenate_spans() to the spans (fresh pages and cache
+ * hits).  Returns 0 or -1 on allocation failure. */
+static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count,
+                            int want_literal, int want_dehyphen) {
     memset(pi, 0, sizeof(*pi));
     pi->spans = spans;
-    pi->segs = (Seg *)calloc((size_t)(count > 0 ? count : 1), sizeof(Seg));
+    pi->segs = (Seg *)malloc((size_t)(count > 0 ? count : 1) * sizeof(Seg));
     if (!pi->segs) return -1;
-    int m = 0;
-    for (int i = 0; i < count; i++) {
+    int *ord = NULL;
+    if (want_dehyphen && count > 1) {
+        ord = (int *)malloc((size_t)count * sizeof(int));
+        if (!ord) return -1;
+        if (bp_dh_order(spans, count, ord) != 0) { free(ord); return -1; }
+    }
+    /* One character pool for all segments: each span gets a capacity that is
+     * a proven upper bound of its normalized length (one char per ASCII byte,
+     * at most eight per byte when UTF-8 folding expands).  The first pass
+     * caches length and ASCII class in the segment array so the sizing and
+     * normalising passes never re-scan the text with strlen/ASCII checks. */
+    size_t poolcap = 0;
+    for (int oi = 0; oi < count; oi++) {
+        int i = ord ? ord[oi] : oi;
         if (!spans[i].text) continue;
-        if (bp_norm_seg(&spans[i], i, &pi->segs[m]) != 0) {
-            free(pi->segs[m].ch);
-            pi->segs[m].ch = NULL;
+        size_t len = strlen(spans[i].text);
+        int asc = bp_bytes_ascii((const unsigned char *)spans[i].text, len);
+        if (!asc && len > (SIZE_MAX - 8) / 8) { free(ord); return -1; }
+        size_t bound = (asc ? len : len * 8) + 1;
+        if (bound > (size_t)INT32_MAX) { free(ord); return -1; }
+        /* Stage the bound and ASCII flag in slots not yet compacted.  The
+         * compacted write index m never passes the read index oi. */
+        pi->segs[oi].cap = (int)bound;
+        pi->segs[oi].n = asc;
+        poolcap += bound;
+    }
+    if (poolcap == 0) { free(ord); return 0; }
+    pi->segpool = (NormCh *)malloc(poolcap * sizeof(NormCh));
+    if (!pi->segpool) { free(ord); return -1; }
+    size_t pool_used = 0;
+    int m = 0;
+    for (int oi = 0; oi < count; oi++) {
+        int i = ord ? ord[oi] : oi;
+        if (!spans[i].text) continue;
+        int asc = pi->segs[oi].n;
+        size_t bound = (size_t)pi->segs[oi].cap;
+        size_t len = asc ? bound - 1u : (bound - 1u) / 8u;
+        Seg *sg = &pi->segs[m];
+        sg->ch = pi->segpool + pool_used;
+        sg->cap = (int)bound;
+        sg->n = 0;
+        sg->span = i;
+        sg->lead_space = 0;
+        sg->trail_space = 0;
+        sg->trail_opt = 0;
+        pool_used += bound;
+        if (oi > 0 && oi + 1 < count) {
+            int prev_i = ord ? ord[oi - 1] : oi - 1;
+            int next_i = ord ? ord[oi + 1] : oi + 1;
+            /* Check the cheap O(1) neighbours first; a full decode of the
+             * current span is needed only for a standalone accent glyph. */
+            if (bp_text_ends_spacing_diacritic(spans[prev_i].text) &&
+                bp_text_starts_accent_base(spans[next_i].text) &&
+                bp_text_only_spacing_diacritics(spans[i].text)) {
+                memset(sg, 0, sizeof(Seg));
+                continue;
+            }
+        }
+        if (bp_norm_seg(&spans[i], i, sg, len, asc) != 0) {
+            free(ord);
             pi->nseg = m;
             return -1;
         }
-        if (pi->segs[m].n > 0) {
+        if (sg->n > 0) {
             m++;
             pi->nseg = m;
         } else {
-            free(pi->segs[m].ch);
-            memset(&pi->segs[m], 0, sizeof(Seg));
+            memset(sg, 0, sizeof(Seg));
         }
     }
+    free(ord);
     pi->nseg = m;
     if (m == 0) return 0;
 
     pi->btype = (uint8_t *)calloc((size_t)m, sizeof(uint8_t));
-    int *trail_opt = (int *)calloc((size_t)m, sizeof(int));
-    if (!pi->btype || !trail_opt) { free(trail_opt); return -1; }
+    pi->rects = (SRect *)malloc((size_t)m * sizeof(SRect));
+    if (!pi->btype || !pi->rects) return -1;
+    for (int k = 0; k < m; k++) {
+        bp_lg_span_rect(&spans[pi->segs[k].span], &pi->rects[k].x0, &pi->rects[k].y0,
+                        &pi->rects[k].x1, &pi->rects[k].y1, &pi->rects[k].h);
+    }
 
     for (int k = 1; k < m; k++) {
         Seg *prev = &pi->segs[k - 1], *cur = &pi->segs[k];
         pi->btype[k] = BP_B_SPACE;
-        trail_opt[k - 1] = 0;
+        prev->trail_opt = 0;
         if (prev->n <= 0 || cur->n <= 0) continue;
         uint32_t last = prev->ch[prev->n - 1].cp;
         uint32_t first = cur->ch[0].cp;
-        double px0, py0, px1, py1, ph, cx0, cy0, cx1, cy1, chh;
-        bp_lg_span_rect(&spans[prev->span], &px0, &py0, &px1, &py1, &ph);
-        bp_lg_span_rect(&spans[cur->span], &cx0, &cy0, &cx1, &cy1, &chh);
+        double py0 = pi->rects[k - 1].y0, py1 = pi->rects[k - 1].y1,
+               px1 = pi->rects[k - 1].x1, ph = pi->rects[k - 1].h;
+        double cx0 = pi->rects[k].x0, cy0 = pi->rects[k].y0,
+               cy1 = pi->rects[k].y1, chh = pi->rects[k].h;
         double pyc = 0.5 * (py0 + py1), cyc = 0.5 * (cy0 + cy1);
         int same = bp_same_line_stats(pyc, ph, py0, py1, cyc, chh, cy0, cy1);
-        if (!same && last == '-' && !prev->trail_space && !cur->lead_space && bp_is_letter_cp(first)) {
-            trail_opt[k - 1] = 1;
+        /* A hyphen at a line break is word hyphenation even when extraction
+         * left spaces beside it: a trailing space after the hyphen or a
+         * leading space on the next line are layout artifacts, not a word
+         * gap ("inter- \n ference.", "Troubleshooting \n" headings). */
+        if (!same && last == '-' && bp_is_letter_cp(first)) {
+            prev->trail_opt = 1;
             pi->btype[k] = BP_B_OPTHYPH;
         } else if (prev->trail_space || cur->lead_space) {
             pi->btype[k] = BP_B_SPACE;
@@ -2423,54 +3587,60 @@ static int bp_pageidx_build(PageIdx *pi, const bp_text_span *spans, int count, i
         }
     }
 
-    int base_cap = 0;
+    size_t total_chars = (size_t)(m > 0 ? m - 1 : 0);
+    for (int k = 0; k < m; k++) total_chars += (size_t)pi->segs[k].n;
+    if (total_chars > (size_t)INT32_MAX / sizeof(NChar)) return -1;
+    pi->base = (NChar *)malloc((total_chars ? total_chars : 1) * sizeof(NChar));
+    if (!pi->base) return -1;
+    pi->cps = (uint32_t *)malloc((total_chars ? total_chars : 1) * sizeof(uint32_t));
+    if (!pi->cps) return -1;
+    int nb = 0, has_opt = 0, nA = 0;
     for (int k = 0; k < m; k++) {
         if (k > 0 && pi->btype[k] == BP_B_SPACE) {
-            NChar v;
-            memset(&v, 0, sizeof(v));
-            v.cp = ' ';
-            v.seg = -1;
-            if (bp_base_push(&pi->base, &pi->nbase, &base_cap, v) != 0) { free(trail_opt); return -1; }
+            pi->cps[nb++] = ' ';
+            nA++;
         }
         Seg *sg = &pi->segs[k];
+        int opt_trail = sg->trail_opt;
+        int lastj = sg->n - 1;
         for (int j = 0; j < sg->n; j++) {
             NormCh *c = &sg->ch[j];
-            NChar v;
-            memset(&v, 0, sizeof(v));
-            v.cp = c->cp;
-            v.seg = k;
-            v.bstart = c->bstart;
-            v.bend = c->bend;
-            if (c->opt || (j == sg->n - 1 && trail_opt[k])) v.flags |= BP_NC_OPT;
-            if (bp_base_push(&pi->base, &pi->nbase, &base_cap, v) != 0) { free(trail_opt); return -1; }
+            int is_opt = c->opt || (j == lastj && opt_trail);
+            pi->cps[nb++] = c->cp;
+            if (is_opt) has_opt = 1;
+            else nA++;
         }
     }
-    free(trail_opt);
+    pi->nbase = nb;
     if (pi->nbase <= 0) return 0;
-
-    int has_opt = 0, nA = 0;
-    for (int i = 0; i < pi->nbase; i++) {
-        if (pi->base[i].flags & BP_NC_OPT) has_opt = 1;
-        else nA++;
-    }
-    pi->viewA = (int32_t *)malloc((size_t)(nA > 0 ? nA : 1) * sizeof(int32_t));
-    if (!pi->viewA) return -1;
-    int a = 0;
-    for (int i = 0; i < pi->nbase; i++)
-        if (!(pi->base[i].flags & BP_NC_OPT)) pi->viewA[a++] = i;
-    pi->vlenA = a;
-    if (has_opt && want_literal) {
-        pi->viewB = (int32_t *)malloc((size_t)pi->nbase * sizeof(int32_t));
-        if (!pi->viewB) return -1;
-        for (int i = 0; i < pi->nbase; i++) pi->viewB[i] = i;
-        pi->vlenB = pi->nbase;
+    if (!has_opt) {
+        /* No optional hyphens: the matcher reads cps[] directly, no view. */
+        pi->vlenA = pi->nbase;
+    } else {
+        pi->viewA = (int32_t *)malloc((size_t)(nA > 0 ? nA : 1) * sizeof(int32_t));
+        if (!pi->viewA) return -1;
+        int a = 0, bi = 0;
+        for (int k = 0; k < m; k++) {
+            if (k > 0 && pi->btype[k] == BP_B_SPACE) pi->viewA[a++] = bi++;
+            Seg *sg = &pi->segs[k];
+            int opt_trail = sg->trail_opt;
+            int lastj = sg->n - 1;
+            for (int j = 0; j < sg->n; j++) {
+                NormCh *c = &sg->ch[j];
+                if (!(c->opt || (j == lastj && opt_trail))) pi->viewA[a++] = bi;
+                bi++;
+            }
+        }
+        pi->vlenA = a;
+        /* Literal view is the identity over base; represented by NULL view. */
+        if (want_literal) pi->vlenB = pi->nbase;
     }
     return 0;
 }
 
 typedef struct Matcher {
-    const NChar *base;
-    const int32_t *view;
+    const uint32_t *cps;
+    const int32_t *view;   /* NULL means identity over cps[] */
     int vlen;
     const uint32_t *q;
     const int *pi;
@@ -2478,9 +3648,9 @@ typedef struct Matcher {
     int pos, k;
 } Matcher;
 
-static void bp_matcher_init(Matcher *m, const NChar *base, const int32_t *view, int vlen,
+static void bp_matcher_init(Matcher *m, const uint32_t *cps, const int32_t *view, int vlen,
                             const uint32_t *q, const int *pi, int qlen) {
-    m->base = base;
+    m->cps = cps;
     m->view = view;
     m->vlen = vlen;
     m->q = q;
@@ -2492,21 +3662,43 @@ static void bp_matcher_init(Matcher *m, const NChar *base, const int32_t *view, 
 
 /* KMP over view positions; reports overlapping matches as base [bs, be). */
 static int bp_matcher_next(Matcher *m, int *bs, int *be) {
-    if (!m->view || m->qlen <= 0) return 0;
-    while (m->pos < m->vlen) {
-        uint32_t c = m->base[m->view[m->pos]].cp;
-        m->pos++;
-        while (m->k > 0 && m->q[m->k] != c) m->k = m->pi[m->k - 1];
-        if (m->q[m->k] == c) m->k++;
-        if (m->k == m->qlen) {
-            int end_view = m->pos;
-            int start_view = end_view - m->qlen;
-            *bs = m->view[start_view];
-            *be = m->view[end_view - 1] + 1;
-            m->k = m->pi[m->k - 1];
-            return 1;
+    if (!m->cps || m->vlen <= 0 || m->qlen <= 0) return 0;
+    const uint32_t *cps = m->cps;
+    const int32_t *view = m->view;
+    const uint32_t *q = m->q;
+    const int *pi = m->pi;
+    int qlen = m->qlen, k = m->k, pos = m->pos, vlen = m->vlen;
+    if (!view) {
+        while (pos < vlen) {
+            uint32_t c = cps[pos++];
+            while (k > 0 && q[k] != c) k = pi[k - 1];
+            if (q[k] == c) k++;
+            if (k == qlen) {
+                *bs = pos - qlen;
+                *be = pos;
+                m->k = pi[k - 1];
+                m->pos = pos;
+                return 1;
+            }
+        }
+    } else {
+        while (pos < vlen) {
+            uint32_t c = cps[view[pos++]];
+            while (k > 0 && q[k] != c) k = pi[k - 1];
+            if (q[k] == c) k++;
+            if (k == qlen) {
+                int end_view = pos;
+                int start_view = end_view - qlen;
+                *bs = view[start_view];
+                *be = view[end_view - 1] + 1;
+                m->k = pi[k - 1];
+                m->pos = pos;
+                return 1;
+            }
         }
     }
+    m->pos = pos;
+    m->k = k;
     return 0;
 }
 
@@ -2520,9 +3712,8 @@ typedef struct SnipOut {
     int last_space;
 } SnipOut;
 
-static void bp_snip_feed(SnipOut *o, const char *s, size_t start, size_t end) {
+static void bp_snip_feed(SnipOut *o, const char *s, size_t len, size_t start, size_t end) {
     if (!s) return;
-    size_t len = strlen(s);
     if (start > len) start = len;
     if (end > len) end = len;
     if (start >= end) return;
@@ -2579,10 +3770,10 @@ static void bp_fill_snippet(const PageIdx *pi, int bs, int be, char out[256]) {
         if (fb > l0) fb = l0;
         size_t ps = fb > 40 ? fb - 40 : 0;
         while (ps < fb && ((unsigned char)t0[ps] & 0xC0) == 0x80) ps++;
-        bp_snip_feed(&o, t0, ps, fb);
+        bp_snip_feed(&o, t0, l0, ps, fb);
     }
     for (int k = sfirst; k <= slast; k++) {
-        if (k > sfirst && pi->btype[k] == BP_B_SPACE) bp_snip_feed(&o, " ", 0, 1);
+        if (k > sfirst && pi->btype[k] == BP_B_SPACE) bp_snip_feed(&o, " ", 1, 0, 1);
         const char *t = pi->spans[pi->segs[k].span].text;
         if (!t) continue;
         size_t lt = strlen(t);
@@ -2590,7 +3781,7 @@ static void bp_fill_snippet(const PageIdx *pi, int bs, int be, char out[256]) {
         size_t en = (k == slast) ? (size_t)base[last].bend : lt;
         if (st > lt) st = lt;
         if (en > lt) en = lt;
-        if (st < en) bp_snip_feed(&o, t, st, en);
+        if (st < en) bp_snip_feed(&o, t, lt, st, en);
     }
     const char *t1 = pi->spans[pi->segs[slast].span].text;
     if (t1) {
@@ -2599,7 +3790,7 @@ static void bp_fill_snippet(const PageIdx *pi, int bs, int be, char out[256]) {
         if (lb > l1) lb = l1;
         size_t se = lb + 40;
         if (se > l1) se = l1;
-        bp_snip_feed(&o, t1, lb, se);
+        bp_snip_feed(&o, t1, l1, lb, se);
     }
     while (o.len > 0 && out[o.len - 1] == ' ') o.len--;
     out[o.len] = 0;
@@ -2610,12 +3801,14 @@ static void bp_fill_hit(const PageIdx *pi, int bs, int be, int page_idx, bp_sear
     h->page_idx = page_idx;
     double bx0 = 0.0, by0 = 0.0, bx1 = 0.0, by1 = 0.0;
     int have = 0;
+    int prev_seg = -2;
     for (int i = bs; i < be; i++) {
         int seg = pi->base[i].seg;
         if (seg < 0) continue; /* synthetic boundary space */
-        const bp_text_span *sp = &pi->spans[pi->segs[seg].span];
-        double x0, y0, x1, y1, hgt;
-        bp_lg_span_rect(sp, &x0, &y0, &x1, &y1, &hgt);
+        if (seg == prev_seg) continue; /* same span, same rectangle */
+        prev_seg = seg;
+        const SRect *r = &pi->rects[seg];
+        double x0 = r->x0, y0 = r->y0, x1 = r->x1, y1 = r->y1;
         if (!have) {
             bx0 = x0; by0 = y0; bx1 = x1; by1 = y1;
             have = 1;
@@ -2656,10 +3849,10 @@ static int bp_search_ordered(const bp_text_span *spans, int count,
                              const uint32_t *q, int qlen, int q_has_dash,
                              const int *pi_kmp, int page_idx, int max_hits,
                              bp_search_hit **hits, int *hit_len, int *hit_cap,
-                             int *hit_limit) {
+                             int *hit_limit, int want_dehyphen) {
     if (count <= 0 || !spans || qlen <= 0) return 0;
     PageIdx pi;
-    if (bp_pageidx_build(&pi, spans, count, q_has_dash) != 0) {
+    if (bp_pageidx_build(&pi, spans, count, q_has_dash, want_dehyphen) != 0) {
         bp_pageidx_free(&pi);
         return -1;
     }
@@ -2668,13 +3861,13 @@ static int bp_search_ordered(const bp_text_span *spans, int count,
         return 0;
     }
     Matcher ma, mb;
-    bp_matcher_init(&ma, pi.base, pi.viewA, pi.vlenA, q, pi_kmp, qlen);
+    bp_matcher_init(&ma, pi.cps, pi.viewA, pi.vlenA, q, pi_kmp, qlen);
     int abs_ = 0, abe_ = 0, bbs_ = 0, bbe_ = 0;
     int haveA = bp_matcher_next(&ma, &abs_, &abe_);
-    int useB = (pi.viewB && pi.vlenB > 0);
+    int useB = (pi.vlenB > 0);
     int haveB = 0;
     if (useB) {
-        bp_matcher_init(&mb, pi.base, pi.viewB, pi.vlenB, q, pi_kmp, qlen);
+        bp_matcher_init(&mb, pi.cps, NULL, pi.vlenB, q, pi_kmp, qlen);
         haveB = bp_matcher_next(&mb, &bbs_, &bbe_);
     }
     int last_end = 0;
@@ -2700,6 +3893,7 @@ static int bp_search_ordered(const bp_text_span *spans, int count,
         if (advB) haveB = bp_matcher_next(&mb, &bbs_, &bbe_);
         if (bs < last_end) continue; /* overlapping occurrence */
         last_end = be;
+        bp_pageidx_fill_base(&pi);
         bp_search_hit h;
         bp_fill_hit(&pi, bs, be, page_idx, &h);
         if (bp_hit_push(hits, hit_len, hit_cap, &h) != 0) { err = -1; break; }
@@ -2737,7 +3931,7 @@ int bp_layout_search_spans(const bp_text_span *spans, int count, const char *que
     bp_search_hit *hits = NULL;
     int hit_len = 0, hit_cap = 0, hit_limit = 0;
     int rc = bp_search_ordered(copy, count, q, qlen, q_has_dash, pi_kmp, 0, max_hits,
-                               &hits, &hit_len, &hit_cap, &hit_limit);
+                               &hits, &hit_len, &hit_cap, &hit_limit, 1);
     free(copy);
     free(pi_kmp);
     free(q);
@@ -3345,6 +4539,7 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
     if (!doc || !query || !*query || !out_hits || !out_count || max_hits <= 0 || max_pages < 0 ||
         !(time_budget_seconds == time_budget_seconds) || time_budget_seconds < 0.0)
         return -1;
+    if (!bp_doc_may_extract(doc)) return -1;
 
     int total = doc->page_count;
     if (total < 0) total = 0;
@@ -3442,6 +4637,7 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
                 nspans = 0;
             }
         }
+        int want_dehyphen = 0;
         if (!cached) {
             bp_extract_report xr;
             memset(&xr, 0, sizeof(xr));
@@ -3461,12 +4657,21 @@ int bp_layout_search_ex(bp_doc *doc, const char *query, bp_search_hit **out_hits
                 continue;
             }
             if (nspans > 0) bp_layout_order(spans, nspans);
-            /* The cache keeps its own compact copy; the caller still owns
-             * these extracted spans and matches them directly. */
-            held = bp_sc_offer(sc, p, spans, nspans);
+            /* Dehyphenation is page-static: apply it once, before the page is
+             * packed.  Both this match and every later cache hit then index
+             * the spans without rescanning them.  If the one-time application
+             * cannot allocate, leave the page uncached and let the matcher do
+             * it as before. */
+            if (bp_dehyphenate_spans(spans, nspans) != 0) {
+                want_dehyphen = 1;
+            } else {
+                /* The cache keeps its own compact copy; the caller still owns
+                 * these extracted spans and matches them directly. */
+                held = bp_sc_offer(sc, p, spans, nspans);
+            }
         }
         int src = bp_search_ordered(spans, nspans, q, qlen, q_has_dash, pi_kmp, p, max_hits,
-                                    &hits, &hit_len, &hit_cap, &hit_limit);
+                                    &hits, &hit_len, &hit_cap, &hit_limit, want_dehyphen);
         if (held) bp_sc_release(sc, held);
         if (cached) {
             if (packed) free(spans); /* direct hits point into the retained blob */

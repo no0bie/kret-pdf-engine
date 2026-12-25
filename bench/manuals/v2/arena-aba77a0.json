@@ -1,0 +1,2529 @@
+{
+ "schema": "bestpdf.arena-aba77a0/v1",
+ "generated_at": "2026-12-21T09:26:18Z",
+ "anonymized": true,
+ "anonymized_scope": "No absolute paths, usernames, hostnames, kernel strings or scratch identifiers. CPU model, logical CPU count, memory GiB, compiler and Python versions are retained as reproducibility metadata.",
+ "omitted": [
+  "absolute filesystem paths",
+  "user and home-directory names",
+  "hostname and kernel release strings",
+  "scratch directory identifiers",
+  "raw measurement logs"
+ ],
+ "arena": {
+  "repo": "https://github.com/devruso-php-caca/pdf-arena",
+  "commit": "a667c1006ad224b25ea861259175b6e4922a9024",
+  "commit_subject": "Mediciones de goPDF 0.1.2 (PR #33): el mismo dibujo, interactividad 0,75",
+  "seed": 836952754,
+  "harness_sources_sha256": {
+   "arena.py": "ae3498ae8f943243687324a758bc7b7805d4a616fd6d5e2ce1797b8c5a21b6c1",
+   "interactividad.py": "ec7357de2b7e2015a56c866d08ec6d694713d83023fc640e995254ceb9709b4e",
+   "estabilidad.py": "e050baf471a20ec993f0527849edf01675a012625aa40bad9af0c5b63347512f",
+   "conformidad.py": "e39ef34e454748497e580e1dec7f47e783260dba50813aa5bccec35aadebf447",
+   "kret_pdf_engine.c": "345197253d9527ba14a5338dfdf9c107bc1fa984a0396270f589704c790081ac",
+   "CMakeLists.txt": "5efb306d4d4aec4ccb4ae14b74a7dec257a47868f468400e1649d37728ad6bee",
+   "hostil.py": "b222a15a6f3656c72aba44b47bca6d171acce502f904e83af1dddfeb55664034",
+   "conforme.py": "2c8d8ab4142987eb6693abdfe45f619ad2633d6468c1dddfe5265393baec785a",
+   "datos.js": "daa6cd07612960d7bd4d4de8ea502ad4d8fe33527d944564f6439e2619cd8ce2",
+   "interactividad.js": "70c5bed7fce713a7090612b9c72d18378baa85e21ba899e8ba226d96faabe51a",
+   "estabilidad.js": "722594f68e665f69f061129ebd04d28ccd11bd28142108fff2d8ccaa0bc7573b",
+   "conformidad.js": "73e9c920f8258cc54fdfd58a3ba4ee1af309376465ca98d42bad9e5f67ea1843",
+   "visor.js": "512517fde34849d672724132659b6f8927a52e3e7238c5a50bd5f078f0ecc1b3"
+  },
+  "adapter_modified": false,
+  "corpora": {
+   "monsters": "official generar.py todos, seed 836952754, 13 PDFs (reused read-only; seed headers re-checked 836952754 on all 13)",
+   "hostil": "official hostil.py todos, default seed 20261220, 24 structural + 150 fuzz PDFs generated in scratch",
+   "conforme": "official conforme.py todos, 33 fixture PDFs generated in scratch"
+  }
+ },
+ "candidate": {
+  "kind": "git-archive",
+  "requested": "aba77a0",
+  "resolved_commit": "aba77a04db70c73257a61433e47c31fd628377c4",
+  "subject": "Speed up clip AA row updates, number parsing and stroke fill",
+  "commit_date": "2026-12-21T10:11:50+01:00",
+  "archive_sha256": "8a75927ca9a27a55e4acfbe2737a35b10311dfefe69dd05f1d19b0a1b50fab82",
+  "archive_file_count": 175,
+  "snapshot_digest_sha256": "6f43acfc42c9d217a06021f3298e8b2c5ea03c1f02da573011ccc7045f6666ba",
+  "snapshot_digest_method": "sha256 over sorted lines '<file sha256>  ./relative/path' of all archive files",
+  "engine_version_string": "0.1.0 (aba77a0)"
+ },
+ "build": {
+  "role": "official-comparable stock Arena build",
+  "via": "unmodified medir/adaptadores/kret-pdf-engine CMakeLists (FetchContent local source, no network)",
+  "build_type": "Release",
+  "compiler": "GCC 16.2.1",
+  "optional_libs": {
+   "freetype": false,
+   "openjpeg": false,
+   "jbig2dec": false,
+   "lcms2": false
+  },
+  "binary_sha256": "6473d8fa4513b90f89b68f02db8a316bcf0e2b29d55dd9409a9df4aafee93c57",
+  "linked_libs": [
+   "libm.so.6",
+   "libz.so.1",
+   "libc.so.6"
+  ],
+  "asan_ubsan_binary_sha256": "b33e0cb63ccf052fc6a56cf1d71803616e1d41234983a5c68deca4ac52be2d1e",
+  "asan_ubsan_flags": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+  "supplementary_full_optional_libs_build": null
+ },
+ "environment": {
+  "system": "Linux",
+  "machine": "x86_64",
+  "cpu_model": "AMD Ryzen 9 5950X 16-Core Processor",
+  "logical_cpus": 32,
+  "memory_gib": 125,
+  "python": "3.14.10",
+  "official_limits": {
+   "performance_timeout_s": 300,
+   "memory_cap_gib": 24,
+   "interactivity_timeout_s": 120,
+   "stability_timeout_s": 45,
+   "stability_fuzz_cases": 150
+  }
+ },
+ "formulas": {
+  "rendimiento": "R/15: R = sessions with official arena.py class ok, over the 15 official sessions (12 monsters at 1000 px: 12 portada + infinito aleatoria 982335 + infinito honda 999999 + babel zoom p2); one process per session; 300 s timeout and 24 GiB memory cap.",
+  "interactividad": "I = mean(nota_scroll, nota_salto, nota_zoom, nota_gigante); nota(ms, good, bad) = 1 if ms <= good, 0 if ms >= bad, else (ln(bad)-ln(ms))/(ln(bad)-ln(good)); budgets good/bad in ms: scroll 2/50, salto 10/300, zoom 15/500, gigante 300/15000. scroll = median of pages 2..12 of a 12-page pergamino run at 1000 px, salto = first cold page of that run, zoom = pergamino p1 at 4000 px, gigante = abismo p1 at 1000 px. 3 independent official runs; axis value = median of the 3 official run scores.",
+  "fidelidad": "F = mean over the 8 reference sessions with dif != null of max(0, 1 - dif/16); dif = round(mean(abs(render - reference)), 3) over all RGB channel samples 0..255; reference sessions = babel:portada, babel:zoom, oraculo:portada, firmamento:portada, enigma:portada, guiones:portada, ovillo:portada, cebolla:portada. Sessions without a reference (dif null) are excluded, not scored as zero.",
+  "estabilidad": "E/24: official visor.js estEfectivo per structural case over normal and ASan/UBSan cells: worst state by aguanta(0) < memoria(1) < cuelgue(2) < cierre(3); if any sanitizer report exists, effective state at least cierre; stable iff effective state aguanta and no sanitizer report. Fuzz (150 cases normal + 150 ASan) is reported but not part of the axis numerator.",
+  "conformidad": "C/33: count of official conformidad tests with clase == bien (measured centre RGB close to target with dif <= 16, official conformidad.py); failures class mal, sin_salida, cierre, cuelgue or memoria do not count.",
+  "media": "mean of the five axis fractions R/15, I, F, E/24, C/33; all five are measured for this candidate (no axis omitted or weighted differently)."
+ },
+ "performance": {
+  "cases_ok": 15,
+  "cases_total": 15,
+  "axis_fraction": 1.0,
+  "sum_real_s": 12.883,
+  "sum_page_s": 12.775,
+  "sum_cpu_s": 165.388,
+  "max_rss_mb": 196.1,
+  "sessions": [
+   {
+    "id": "fractal:portada",
+    "pdf": "fractal",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 8.7e-05,
+    "page_s": 0.024982,
+    "real_s": 0.028,
+    "cpu_s": 0.123,
+    "rss_mb": 36.2,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "543c95bf843c7880f9c5fcd6b3eb0d5efec40633da0797aaf0a244ca9d69e6af",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "gigapixel:portada",
+    "pdf": "gigapixel",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 0.000101,
+    "page_s": 1.382958,
+    "real_s": 1.386,
+    "cpu_s": 14.414,
+    "rss_mb": 126.3,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "86c0f56b50e71b580fd63084cefab6dedef1d55e382194846e5bdd07b7d9a33f",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "abismo:portada",
+    "pdf": "abismo",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9.7e-05,
+    "page_s": 0.357312,
+    "real_s": 0.363,
+    "cpu_s": 2.65,
+    "rss_mb": 196.1,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "32f1b0cdabdf1319e634bd2aa999c51caf0987aae645d1821fe6f83bcc461ed6",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "malla:portada",
+    "pdf": "malla",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9.7e-05,
+    "page_s": 0.149991,
+    "real_s": 0.155,
+    "cpu_s": 1.528,
+    "rss_mb": 73.3,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "ded05e8c0df65344f39cf44d8e107567791831f94e025ddfa13635ba944444cb",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "infinito:portada",
+    "pdf": "infinito",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 0.021439,
+    "page_s": 0.019748,
+    "real_s": 0.044,
+    "cpu_s": 0.247,
+    "rss_mb": 80.0,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "987e92105970afa2ebd57bc7972480841ca371bec84865ca75cbccff7d793b90",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "babel:portada",
+    "pdf": "babel",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9.9e-05,
+    "page_s": 0.006238,
+    "real_s": 0.009,
+    "cpu_s": 0.01,
+    "rss_mb": 42.2,
+    "limit_s": 300.0,
+    "dif": 0.0,
+    "exact_pixel_fraction": 1.0,
+    "ppm_sha256": "d38aa3fb7d5c9057a83826320c482ccebe2c52675bf95d5af434da9d97db0fd2",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "oraculo:portada",
+    "pdf": "oraculo",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 8.9e-05,
+    "page_s": 0.023681,
+    "real_s": 0.026,
+    "cpu_s": 0.241,
+    "rss_mb": 42.2,
+    "limit_s": 300.0,
+    "dif": 0.037,
+    "exact_pixel_fraction": 0.999393,
+    "ppm_sha256": "9b18720cab2597bf7657321bd6f8ebf88514a99dd9cfbe958d7d492c80bf705c",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "firmamento:portada",
+    "pdf": "firmamento",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 8.4e-05,
+    "page_s": 0.07877,
+    "real_s": 0.081,
+    "cpu_s": 1.016,
+    "rss_mb": 42.2,
+    "limit_s": 300.0,
+    "dif": 0.012,
+    "exact_pixel_fraction": 0.999402,
+    "ppm_sha256": "43a06d527a20dff9bfd3f1d2e82a858597a46c4e92eadf1f0975426cc8537800",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "enigma:portada",
+    "pdf": "enigma",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9e-05,
+    "page_s": 8.901205,
+    "real_s": 8.903,
+    "cpu_s": 140.723,
+    "rss_mb": 65.5,
+    "limit_s": 300.0,
+    "dif": 0.0,
+    "exact_pixel_fraction": 0.999752,
+    "ppm_sha256": "edb2a2f420947e892875e925a3bfcd645cd2146712725a1630869b12059e390d",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "guiones:portada",
+    "pdf": "guiones",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9.3e-05,
+    "page_s": 0.005955,
+    "real_s": 0.008,
+    "cpu_s": 0.027,
+    "rss_mb": 42.2,
+    "limit_s": 300.0,
+    "dif": 0.0,
+    "exact_pixel_fraction": 0.999936,
+    "ppm_sha256": "1523843938bde5dd270cef67e93e54f097b67d61162b11f9bad31c51b155d934",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "ovillo:portada",
+    "pdf": "ovillo",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 9.3e-05,
+    "page_s": 0.088608,
+    "real_s": 0.091,
+    "cpu_s": 0.801,
+    "rss_mb": 130.7,
+    "limit_s": 300.0,
+    "dif": 0.606,
+    "exact_pixel_fraction": 0.600295,
+    "ppm_sha256": "c52b4ebf16ddf52326aa278d6d8f8b1e11eab123b772d1cfd849d835c0569be9",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "cebolla:portada",
+    "pdf": "cebolla",
+    "session": "portada",
+    "page": 1,
+    "state": "ok",
+    "open_s": 0.000101,
+    "page_s": 1.587222,
+    "real_s": 1.59,
+    "cpu_s": 1.797,
+    "rss_mb": 58.1,
+    "limit_s": 300.0,
+    "dif": 0.53,
+    "exact_pixel_fraction": 0.585222,
+    "ppm_sha256": "4d7b57ce873f1805727ea891cda00a81aac81e4260d81ea8d02c7ea1a3e9e59a",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "infinito:aleatoria",
+    "pdf": "infinito",
+    "session": "aleatoria",
+    "page": 982335,
+    "state": "ok",
+    "open_s": 0.021132,
+    "page_s": 0.069127,
+    "real_s": 0.093,
+    "cpu_s": 0.864,
+    "rss_mb": 80.1,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "7a1a29fe8d6c6cd45d8c7d468504f3dd946055422cf9a4e52e4267cc82cbc320",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "infinito:honda",
+    "pdf": "infinito",
+    "session": "honda",
+    "page": 999999,
+    "state": "ok",
+    "open_s": 0.021674,
+    "page_s": 0.064263,
+    "real_s": 0.089,
+    "cpu_s": 0.825,
+    "rss_mb": 80.8,
+    "limit_s": 300.0,
+    "dif": null,
+    "exact_pixel_fraction": null,
+    "ppm_sha256": "589f33b3059911f57634805a457e57722e37a933f4c30db24071901258399223",
+    "engine": "0.1.0 (aba77a0)"
+   },
+   {
+    "id": "babel:zoom",
+    "pdf": "babel",
+    "session": "zoom",
+    "page": 2,
+    "state": "ok",
+    "open_s": 0.0001,
+    "page_s": 0.01484,
+    "real_s": 0.017,
+    "cpu_s": 0.122,
+    "rss_mb": 42.2,
+    "limit_s": 300.0,
+    "dif": 0.0,
+    "exact_pixel_fraction": 1.0,
+    "ppm_sha256": "e448da6f9e2b22409b71021d5e1e8ab2dde56fcd1f321016522dffc139bc47aa",
+    "engine": "0.1.0 (aba77a0)"
+   }
+  ]
+ },
+ "fidelity": {
+  "reference_sessions_attempted": 8,
+  "reference_sessions_total": 8,
+  "FID_D": 16,
+  "sum_closeness": 7.9259375,
+  "axis_fraction": 0.9907421875,
+  "axis_percent": 99.074219,
+  "dif_matches_published_kret_sessions": 6,
+  "dif_differing_from_published_kret": [
+   {
+    "id": "ovillo:portada",
+    "local_dif": 0.606,
+    "published_kret_dif": 6.399,
+    "delta": -5.793
+   },
+   {
+    "id": "cebolla:portada",
+    "local_dif": 0.53,
+    "published_kret_dif": 1.162,
+    "delta": -0.632
+   }
+  ],
+  "ppm_byte_identical_to_readonly_a6ccc51_outputs": {
+   "count": 12,
+   "of": 15,
+   "sessions": [
+    "fractal:portada",
+    "gigapixel:portada",
+    "abismo:portada",
+    "malla:portada",
+    "infinito:portada",
+    "babel:portada",
+    "oraculo:portada",
+    "enigma:portada",
+    "guiones:portada",
+    "infinito:aleatoria",
+    "infinito:honda",
+    "babel:zoom"
+   ]
+  },
+  "ppm_differing_from_readonly_a6ccc51_outputs": [
+   "firmamento:portada",
+   "ovillo:portada",
+   "cebolla:portada"
+  ],
+  "readonly_a6ccc51_difs_for_reference_sessions": {
+   "babel:portada": 0.0,
+   "babel:zoom": 0.0,
+   "oraculo:portada": 0.037,
+   "firmamento:portada": 1.515,
+   "enigma:portada": 0.0,
+   "guiones:portada": 0.0,
+   "ovillo:portada": 6.399,
+   "cebolla:portada": 1.162
+  },
+  "sessions": [
+   {
+    "id": "babel:portada",
+    "dif": 0.0,
+    "score": 1.0,
+    "exact_pixel_fraction": 1.0,
+    "reported_official_dif": 0.0,
+    "ppm_recomputed_dif": 0.0
+   },
+   {
+    "id": "babel:zoom",
+    "dif": 0.0,
+    "score": 1.0,
+    "exact_pixel_fraction": 1.0,
+    "reported_official_dif": 0.0,
+    "ppm_recomputed_dif": 0.0
+   },
+   {
+    "id": "oraculo:portada",
+    "dif": 0.037,
+    "score": 0.9976875,
+    "exact_pixel_fraction": 0.999393,
+    "reported_official_dif": 0.037,
+    "ppm_recomputed_dif": 0.037
+   },
+   {
+    "id": "firmamento:portada",
+    "dif": 0.012,
+    "score": 0.99925,
+    "exact_pixel_fraction": 0.999402,
+    "reported_official_dif": 0.012,
+    "ppm_recomputed_dif": 0.012
+   },
+   {
+    "id": "enigma:portada",
+    "dif": 0.0,
+    "score": 1.0,
+    "exact_pixel_fraction": 0.999752,
+    "reported_official_dif": 0.0,
+    "ppm_recomputed_dif": 0.0
+   },
+   {
+    "id": "guiones:portada",
+    "dif": 0.0,
+    "score": 1.0,
+    "exact_pixel_fraction": 0.999936,
+    "reported_official_dif": 0.0,
+    "ppm_recomputed_dif": 0.0
+   },
+   {
+    "id": "ovillo:portada",
+    "dif": 0.606,
+    "score": 0.962125,
+    "exact_pixel_fraction": 0.600295,
+    "reported_official_dif": 0.606,
+    "ppm_recomputed_dif": 0.606
+   },
+   {
+    "id": "cebolla:portada",
+    "dif": 0.53,
+    "score": 0.966875,
+    "exact_pixel_fraction": 0.585222,
+    "reported_official_dif": 0.53,
+    "ppm_recomputed_dif": 0.53
+   }
+  ]
+ },
+ "interactivity": {
+  "runs": [
+   {
+    "run": 1,
+    "fecha": "2026-12-21T10:19:56",
+    "inter": 0.967603459886,
+    "inter_pct": 96.760346,
+    "notas": {
+     "scroll": 0.918491958,
+     "salto": 1.0,
+     "zoom": 1.0,
+     "gigante": 0.951921881
+    },
+    "ms": {
+     "scroll": 2.6,
+     "salto": 6.56,
+     "zoom": 14.75,
+     "gigante": 362.08
+    },
+    "estados": [
+     "ok",
+     "ok",
+     "ok"
+    ],
+    "abrir_ms": 0.18,
+    "zoom1000_ms": 6.73
+   },
+   {
+    "run": 2,
+    "fecha": "2026-12-21T10:19:56",
+    "inter": 0.968281068968,
+    "inter_pct": 96.828107,
+    "notas": {
+     "scroll": 0.922097424,
+     "salto": 1.0,
+     "zoom": 1.0,
+     "gigante": 0.951026852
+    },
+    "ms": {
+     "scroll": 2.57,
+     "salto": 7.44,
+     "zoom": 14.33,
+     "gigante": 363.35
+    },
+    "estados": [
+     "ok",
+     "ok",
+     "ok"
+    ],
+    "abrir_ms": 0.2,
+    "zoom1000_ms": 6.6
+   },
+   {
+    "run": 3,
+    "fecha": "2026-12-21T10:19:57",
+    "inter": 0.971086378324,
+    "inter_pct": 97.108638,
+    "notas": {
+     "scroll": 0.943358624,
+     "salto": 1.0,
+     "zoom": 0.992124708,
+     "gigante": 0.948862181
+    },
+    "ms": {
+     "scroll": 2.4,
+     "salto": 6.64,
+     "zoom": 15.42,
+     "gigante": 366.44
+    },
+    "estados": [
+     "ok",
+     "ok",
+     "ok"
+    ],
+    "abrir_ms": 0.22,
+    "zoom1000_ms": 6.73
+   }
+  ],
+  "run_scores": [
+   0.967603459886,
+   0.968281068968,
+   0.971086378324
+  ],
+  "median_run_score": 0.968281068968,
+  "median_run_score_percent": 96.828107,
+  "mean_run_score": 0.968990302392617,
+  "mean_run_score_percent": 96.89903,
+  "score_from_median_latencies": 0.9682810689682,
+  "score_from_median_latencies_percent": 96.828107,
+  "median_latencies_ms": {
+   "scroll": 2.57,
+   "salto": 6.64,
+   "zoom": 14.75,
+   "gigante": 363.35
+  },
+  "median_latency_notas": {
+   "scroll": 0.922097424,
+   "salto": 1.0,
+   "zoom": 1.0,
+   "gigante": 0.951026852
+  },
+  "aggregation": "axis value = median of the 3 independent official run scores (sorted 0.967603459886, 0.968281068968, 0.971086378324 -> 0.968281068968); all 3 runs kept, each scored by official interactividad.py puntuar()",
+  "axis_fraction": 0.968281068968,
+  "axis_percent": 96.828107
+ },
+ "stability": {
+  "cases_total": 24,
+  "cases_stable": 24,
+  "axis_fraction": 1.0,
+  "axis_percent": 100.0,
+  "normal": {
+   "aguanta": 24,
+   "nonpass": [],
+   "sanitizer_reports": 0
+  },
+  "asan": {
+   "aguanta": 24,
+   "nonpass": [],
+   "sanitizer_reports": 0
+  },
+  "fuzz": {
+   "n": 150,
+   "normal": {
+    "n": 150,
+    "aguanta": 150,
+    "cierre": 0,
+    "cuelgue": 0,
+    "memoria": 0,
+    "sanitizer": 0,
+    "worst": []
+   },
+   "asan": {
+    "n": 150,
+    "aguanta": 150,
+    "cierre": 0,
+    "cuelgue": 0,
+    "memoria": 0,
+    "sanitizer": 0,
+    "worst": []
+   },
+   "normal_worst": [],
+   "asan_worst": []
+  },
+  "cases": [
+   {
+    "id": "arbol_ciclo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.001,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.011,
+    "asan_rss_mb": 41.6,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "arbol_hondo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.054,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.251,
+    "asan_rss_mb": 323.9,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "prev_bucle",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.02,
+    "asan_rss_mb": 45.4,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "xrefstm_bucle",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.019,
+    "asan_rss_mb": 45.5,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "indice_desborde",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.004,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.019,
+    "asan_rss_mb": 45.4,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "longitud_enorme",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.019,
+    "asan_rss_mb": 45.7,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "objeto_circular",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.021,
+    "asan_rss_mb": 45.4,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "ancho_gigante",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.075,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.534,
+    "asan_rss_mb": 85.3,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "bomba_flate",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 4.941,
+    "normal_rss_mb": 32.6,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 5.406,
+    "asan_rss_mb": 47.7,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "flate_roto",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 32.8,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.019,
+    "asan_rss_mb": 44.7,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "ps4_pila",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.006,
+    "normal_rss_mb": 32.8,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.057,
+    "asan_rss_mb": 136.4,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "clip_hondo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 2.679,
+    "normal_rss_mb": 71.5,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 4.54,
+    "asan_rss_mb": 437.5,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "contenidos_pegados",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.006,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.025,
+    "asan_rss_mb": 46.4,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "nombre_largo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.004,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.021,
+    "asan_rss_mb": 46.0,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "xobject_recursivo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.075,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.144,
+    "asan_rss_mb": 274.0,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "indice_signo",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.0,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.011,
+    "asan_rss_mb": 39.5,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "cmap_enorme",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.055,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.197,
+    "asan_rss_mb": 61.9,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "funcion_enorme",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.013,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.074,
+    "asan_rss_mb": 157.0,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "ccitt_gigante",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.003,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.026,
+    "asan_rss_mb": 47.7,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "jpeg_sin_huffman",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.006,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.026,
+    "asan_rss_mb": 80.2,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "guion_q",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.006,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.036,
+    "asan_rss_mb": 112.1,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "longitud_propia",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.005,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.026,
+    "asan_rss_mb": 46.8,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "xref_negativa",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.001,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.01,
+    "asan_rss_mb": 39.5,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   },
+   {
+    "id": "type3_anidado",
+    "normal": "aguanta",
+    "normal_senal": null,
+    "normal_real_s": 0.022,
+    "normal_rss_mb": 33.1,
+    "asan": "aguanta",
+    "asan_senal": null,
+    "asan_real_s": 0.049,
+    "asan_rss_mb": 120.8,
+    "sanitizer": false,
+    "effective": "aguanta",
+    "stable": true
+   }
+  ]
+ },
+ "conformance": {
+  "tests_total": 33,
+  "tests_bien": 33,
+  "axis_fraction": 1.0,
+  "axis_percent": 100.0,
+  "threshold_dif": 16,
+  "failing": [],
+  "tests": [
+   {
+    "id": "base_devicergb",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "capa_oculta",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "color_devicen",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "color_indexed",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "color_lab",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "color_separation",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_ascii85",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_asciihex",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_ccitt",
+    "clase": "bien",
+    "dif": 0.3
+   },
+   {
+    "id": "filtro_dct",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_flate_pred",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_lzw",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "filtro_rle",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "form_xobject",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_cff",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_truetype",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_type0",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_type1",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "fuente_type3",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "imagen_inline",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "patron_sombreado",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "patron_teselado",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_axial",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_radial",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type1",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type4",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type5",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type6",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "sombra_type7",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "trans_alpha",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "trans_grupo",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "trans_multiply",
+    "clase": "bien",
+    "dif": 0.0
+   },
+   {
+    "id": "trans_softmask",
+    "clase": "bien",
+    "dif": 0.3
+   }
+  ]
+ },
+ "stock_regression": {
+  "purpose": "Stock regression tests shipped in the clean aba77a0 archive (tests/*.py, tests/*.c) run read-only against a stock Make all-off build of the same archive; tests were not modified.",
+  "build": {
+   "system": "Make",
+   "targets": [
+    "static",
+    "shared"
+   ],
+   "optional_libs": {
+    "freetype": false,
+    "openjpeg": false,
+    "jbig2dec": false,
+    "lcms2": false
+   },
+   "static_archive_sha256": "065eca842e33a7e91101b58e924f1152861caafe0ecf1f2745d9a0a05f4f5d34",
+   "shared_lib_sha256": "5668cf45dc0d9487900dd58a2fe10aa769aa9a729fc259e25d3896ca4b637b6b",
+   "invocation": "tests/*.py run against the shared library (positional lib arg, or KRET_PDF_LIB / --lib / --e2e-lib for argparse scripts); tests/*.c compiled against the static archive with -Iinclude -Isrc -Ithird_party -lz -lm -lpthread; embedded_cff.py run with --e2e-lib LIB --no-bench --quick; manual_real.py run with --corpus-version v2 against the verified 100/100 project manuals corpus (KRET_PDF_CORPUS set for rp2040.py); tests/manual_matrix.py is the multi-configuration build gate, not a unit test, and is excluded as in the previous artifact"
+  },
+  "python_scripts_total": 25,
+  "python_scripts_rc0": 23,
+  "c_tests_total": 11,
+  "c_tests_rc0": 11,
+  "changed_module_tests": {
+   "character_boxes.py": "rc=0, ok   test_negative_font_size_actualtext_geometry_and_size | 23/23 passed",
+   "pbin_font_change.py": "rc=0, ok   F2F2F1F2F2F1F1F2 inks=[3200, 3200, 6400, 3200, 3200, 6400, 6400, 3200] sha=42a0497518 | all PBIN font-change checks passed",
+   "vertical_render.py": "rc=0, ok   L6 partial document: bp_search_text returns -2 with the hits that exist | all 16 checks passed",
+   "font.c": "rc=0, OK: font tests passed (209 checks)",
+   "pagecache.c": "rc=0, benchmark (giant 8192x8192 bypass): 5.1 ns/call vs direct callback 1.6 ns/call; no entry stored | pagecache: PASS",
+   "renderpool.c": "rc=0, renderpool: all 364 checks passed"
+  },
+  "known_all_off_baseline_nonzero": [
+   {
+    "test": "jpx.py",
+    "rc": 1,
+    "note": "JP2 decoder needs OpenJPEG: all-off build returns bp_jpx_available() == 0, identical informational WARN on the bffa5b7 all-off baseline."
+   },
+   {
+    "test": "manual_real.py",
+    "rc": 1,
+    "note": "run with the v2 verified overlay against the 100/100 project manuals corpus: 5/13 passed on the all-off build (historical 0/6, cid_type0c 2/2, type3 2/2, cropbox 1/3), the same 8 failing cases as the bffa5b7 all-off baseline."
+   }
+  ],
+  "operation_counts": {
+   "shared_lib_bytes": 2142840,
+   "static_archive_bytes": 2659654
+  },
+  "python": [
+   {
+    "test": "actualtext.py",
+    "rc": 0,
+    "seconds": 0.114,
+    "tail": [
+     "ok   test_kicad_manual_if_present",
+     "ok   test_attention_pages_if_present",
+     "10/10 passed"
+    ]
+   },
+   {
+    "test": "character_boxes.py",
+    "rc": 0,
+    "seconds": 0.622,
+    "tail": [
+     "ok   test_negative_font_size_vertical_writing_and_rotation",
+     "ok   test_negative_font_size_actualtext_geometry_and_size",
+     "23/23 passed"
+    ]
+   },
+   {
+    "test": "clip_fast_aa.py",
+    "rc": 0,
+    "seconds": 1.326,
+    "tail": [
+     "  ok   parallel Flate clip run matches AA model [threads=4]: max channel diff 1",
+     "  ok   single-threaded render is the binary path (control): max diff 128 vs model, expected > 32",
+     "16 checks passed, 0 failed"
+    ]
+   },
+   {
+    "test": "displaylist.py",
+    "rc": 0,
+    "seconds": 0.694,
+    "tail": [
+     "PASS engine_fixture_page1 hits=16 builds=0 base=1.1us dlist=1.1us",
+     "PASS engine_fixture_page2 hits=0 builds=0 base=0.6us dlist=0.7us",
+     "displaylist: 16/16 groups passed"
+    ]
+   },
+   {
+    "test": "embedded_cff.py",
+    "rc": 0,
+    "seconds": 8.233,
+    "tail": [
+     "    bp_embedded_draw()'s gid; do not route it through CIDToGIDMap.",
+     "  - CIDFontType2: keep the CIDToGIDMap / Identity glyph-index path (TrueType).",
+     "  - --e2e-lib PATH runs the optional public-API check of that wiring."
+    ]
+   },
+   {
+    "test": "fax.py",
+    "rc": 0,
+    "seconds": 0.355,
+    "tail": [
+     "fax: 1135 checks passed"
+    ]
+   },
+   {
+    "test": "icc.py",
+    "rc": 0,
+    "seconds": 0.686,
+    "tail": [
+     "ok: concurrent independent calls",
+     "ok: absent-lcms2 stub",
+     "PASS: 7 ICC colour tests"
+    ]
+   },
+   {
+    "test": "image_masks.py",
+    "rc": 0,
+    "seconds": 1.116,
+    "tail": [
+     "  ok   colorkey_rgb_decode_inverted                   5x1  max|d|=0; gs ok",
+     "  ok   api_open_file_page_info                        6x4  max|d|=0; gs ok",
+     "56 checks passed, 0 failed"
+    ]
+   },
+   {
+    "test": "indexed.py",
+    "rc": 0,
+    "seconds": 0.215,
+    "tail": [
+     "ok   DeviceN 3 colorants to CMYK, Type 4                  engine-vs-expected max=0  Poppler-indexed-vs-raw-CMYK max=1",
+     "ok   2-bit indices, Flate lookup, indirect ColorSpace     engine-vs-expected max=0  Poppler-vs-engine max=0",
+     "all 10 indexed palette checks passed"
+    ]
+   },
+   {
+    "test": "inline.py",
+    "rc": 0,
+    "seconds": 1.35,
+    "tail": [
+     "  ok   truncated_no_ei              8x8  no EI: paints nothing, max|d|=0",
+     "  ok   dict_over_cap                8x8  70 KB dict skipped, stream stays in sync, max|d|=0",
+     "45 checks passed, 0 failed"
+    ]
+   },
+   {
+    "test": "jbig2.py",
+    "rc": 0,
+    "seconds": 0.212,
+    "tail": [
+     "ok: concurrent calls",
+     "ok: absent-jbig2dec stub",
+     "PASS: 9 JBIG2 decoder tests"
+    ]
+   },
+   {
+    "test": "jpx.py",
+    "rc": 1,
+    "seconds": 0.047,
+    "tail": [
+     "0 checks passed, 1 failed",
+     "1 failure(s):",
+     "  OpenJPEG build (<scratch>/src-aba77a0/build/libkret_pdf_engine.so) [bp_jpx_available]: OpenJPEG build must report bp_jpx_available() == 1, got 0"
+    ]
+   },
+   {
+    "test": "layout.py",
+    "rc": 0,
+    "seconds": 0.033,
+    "tail": [
+     "ok   test_stream_is_column_major_dominant_run_bounds",
+     "ok   test_stream_is_column_major_rejects_line_scrambled_stream",
+     "33 passed, 0 failed, 33 total"
+    ]
+   },
+   {
+    "test": "layout_join.py",
+    "rc": 0,
+    "seconds": 0.026,
+    "tail": [
+     "ok   test_noop_arguments",
+     "ok   test_search_neutral_between_unmerged_and_merged",
+     "13/13 passed"
+    ]
+   },
+   {
+    "test": "manual_fonts.py",
+    "rc": 0,
+    "seconds": 0.064,
+    "tail": [
+     "glyph 'é' ink bbox (420,184)-(473,270) expected (419.5,183.6)-(474.3,271.5)",
+     "glyph 'Ω' ink bbox (518,190)-(592,269) expected (518.5,190.3)-(592.8,270.0)",
+     "OK: embedded Type0/Identity-H font renders with correct spacing and UTF-8 extraction"
+    ]
+   },
+   {
+    "test": "manual_fonts_advanced.py",
+    "rc": 0,
+    "seconds": 0.098,
+    "tail": [
+     "custom CMap OK: 4 glyphs from CIDs 101..104, extraction expanded to 'Wiifl'",
+     "fallback Unicode OK: WinAnsi, Differences, Identity-H controls/surrogates, multi-char",
+     "OK: advanced font tests passed"
+    ]
+   },
+   {
+    "test": "manual_real.py",
+    "rc": 1,
+    "seconds": 7.683,
+    "tail": [
+     "summary: historical 0/6, cid_type0c 2/2, type3 2/2, cropbox 1/3; total 5/13 passed",
+     "unencrypted summary (pdfinfo Encrypted: no, reported separately from total): 5/11 passed, 6 failed; unsupported-encrypted 0/2 passed in total gate, 2 failed; unknown 0 case(s); total (all cases, unchanged gate) 5/13 passed",
+     "cases needing fixes: hist_1865_bourne_p15, hist_1898_reid_p30, hist_1901_wiener_p80, hist_1905_railway_p30, hist_1907_military_p60, hist_1908_schon_p60, cropbox_lumix_cautions_p10, cropbox_hioki_options_p10"
+    ]
+   },
+   {
+    "test": "ocg.py",
+    "rc": 0,
+    "seconds": 0.173,
+    "tail": [
+     "ok   parallel_visible_layer                       threads=4",
+     "skip capa_oculta_fixture (not found: <scratch>/src-aba77a0/.tmp/conformidad/evidence/fixtures/capa_oculta.pdf)",
+     "82 passed, 0 failed"
+    ]
+   },
+   {
+    "test": "pbin_font_change.py",
+    "rc": 0,
+    "seconds": 1.402,
+    "tail": [
+     "ok   F1F1F2F1F1F2F2F1 inks=[6400, 6400, 3200, 6400, 6400, 3200, 3200, 6400] sha=3224cd8b80",
+     "ok   F2F2F1F2F2F1F1F2 inks=[3200, 3200, 6400, 3200, 3200, 6400, 6400, 3200] sha=42a0497518",
+     "all PBIN font-change checks passed"
+    ]
+   },
+   {
+    "test": "rp2040.py",
+    "rc": 0,
+    "seconds": 1.949,
+    "tail": [
+     "seed 11: 848x1200 whole_mae=5.45 band_mae=4.83 same_as_seed1=True groom=236",
+     "seed 12: 848x1200 whole_mae=5.45 band_mae=4.83 same_as_seed1=True groom=247",
+     "PASS: 12 heap-groomed layouts all identical to each other and within MAE limits (whole <= 12.0, band <= 7.0) on RP2040 p523; 5 embedded subset fonts, text checks ok"
+    ]
+   },
+   {
+    "test": "stencil.py",
+    "rc": 0,
+    "seconds": 0.791,
+    "tail": [
+     "  ok   multithread_direct_256                     256x256 threads=4  max|d|=0; gs ok",
+     "  ok   multithread_clipped_256                    256x256 threads=4  max|d|=0; gs ok",
+     "33 checks passed, 0 failed"
+    ]
+   },
+   {
+    "test": "text_modes.py",
+    "rc": 0,
+    "seconds": 1.71,
+    "tail": [
+     "ok   parallel replay (Flate >=4 MiB, 4 threads)     identical to serial buffer",
+     "ok   serial reader on padded Flate stream           identical to serial buffer",
+     "all text-mode checks passed"
+    ]
+   },
+   {
+    "test": "thin_fill.py",
+    "rc": 0,
+    "seconds": 0.892,
+    "tail": [
+     "  ok   mixed_wide_and_long_thin [serial]: max channel diff 5",
+     "  ok   mixed_wide_and_long_thin [threads=4]: max channel diff 5",
+     "4 checks passed, 0 failed"
+    ]
+   },
+   {
+    "test": "type3.py",
+    "rc": 0,
+    "seconds": 1.919,
+    "tail": [
+     "  ok  fallback (missing CharProcs): rendered without error (0.000s)",
+     "  ok  fallback (empty CharProcs): rendered without error (0.000s)",
+     "OK: Type 3 CharProcs rendering matches the independent reference on all cases and paths"
+    ]
+   },
+   {
+    "test": "vertical_render.py",
+    "rc": 0,
+    "seconds": 0.633,
+    "tail": [
+     "ok   L5 limits and API contract: search, _ex budgets, explicit partial reports",
+     "ok   L6 partial document: bp_search_text returns -2 with the hits that exist",
+     "all 16 checks passed"
+    ]
+   }
+  ],
+  "c": [
+   {
+    "test": "cidmap.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.007,
+    "tail": [
+     "bp_cidmap tests",
+     "all bp_cidmap tests passed"
+    ]
+   },
+   {
+    "test": "cmap_sequences.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.384,
+    "tail": [
+     "   ligature sequence (3 scalars): sequence 7.21 ns (138.8 M/s), lookup 6.04 ns",
+     "peak RSS: 12728 KiB",
+     "PASSED: 286 checks, 0 failures"
+    ]
+   },
+   {
+    "test": "direct8_images.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.028,
+    "tail": [
+     "direct8_images: all 56 checks passed"
+    ]
+   },
+   {
+    "test": "docfonts.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.049,
+    "tail": [
+     "overhead: hit 21.2 ns/call, raw Flate decode 45160.2 ns/call (2128.8x), uncached acquire 44461.4 ns/call (2095.9x), hit is 0.048% of uncached",
+     "final stats: requests=51107 hits=50233 misses=874 decodes=873 failures=1 insertions=131 evictions=131 bypasses=34 peak=262224 bytes/2 entries",
+     "docfonts: PASS"
+    ]
+   },
+   {
+    "test": "font.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.005,
+    "tail": [
+     "OK: font tests passed (209 checks)"
+    ]
+   },
+   {
+    "test": "interactivity_fill.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.005,
+    "tail": [
+     "interactivity_fill: all 640441 checks passed"
+    ]
+   },
+   {
+    "test": "pagecache.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.238,
+    "tail": [
+     "benchmark (one-off, 50000 distinct keys): first-render admission 27.7 ns/call vs direct callback 1.5 ns/call; entries=0 bytes=0",
+     "benchmark (giant 8192x8192 bypass): 5.1 ns/call vs direct callback 1.6 ns/call; no entry stored",
+     "pagecache: PASS"
+    ]
+   },
+   {
+    "test": "prefetch.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.037,
+    "tail": [
+     "benchmark: idle step 8.5 ns/call over 200000 calls; note+cancel 84.9 ns/iter over 20000 iters; callbacks=0, pagecache slot=untouched",
+     "prefetch: PASS"
+    ]
+   },
+   {
+    "test": "renderpool.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.039,
+    "tail": [
+     "renderpool: all 364 checks passed"
+    ]
+   },
+   {
+    "test": "search_cache.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.551,
+    "tail": [
+     "search_cache: ok pages=24 cold_ms=5.749 warm_ms=1.753 stress_searches=576 trims=858753"
+    ]
+   },
+   {
+    "test": "vertical_widths.c",
+    "rc": 0,
+    "compile_rc": 0,
+    "seconds": 0.001,
+    "tail": [
+     "395 checks passed"
+    ]
+   }
+  ],
+  "regression_detected": false
+ },
+ "score": {
+  "components": {
+   "rendimiento": {
+    "numerator": 15,
+    "denominator": 15,
+    "fraction": 1.0,
+    "percent": 100.0
+   },
+   "interactividad": {
+    "fraction": 0.968281068968,
+    "percent": 96.828107,
+    "runs": 3
+   },
+   "fidelidad": {
+    "numerator": 7.9259375,
+    "denominator": 8,
+    "fraction": 0.9907421875,
+    "percent": 99.074219
+   },
+   "estabilidad": {
+    "numerator": 24,
+    "denominator": 24,
+    "fraction": 1.0,
+    "percent": 100.0
+   },
+   "conformidad": {
+    "numerator": 33,
+    "denominator": 33,
+    "fraction": 1.0,
+    "percent": 100.0
+   }
+  },
+  "media_fraction": 0.991804651294,
+  "media_percent": 99.180465,
+  "rank_if_inserted_public": 1,
+  "published_leader": {
+   "id": "boquitapdf",
+   "media_percent": 95.599792
+  },
+  "delta_vs_leader_points": 3.580673,
+  "published_kret_media_percent": 89.565119,
+  "published_kret_rank": 6,
+  "delta_vs_published_kret_points": 9.615346
+ },
+ "public_score_comparator": {
+  "purpose": "Reproduce the public pdf-arena score at pinned commit a667c10 from its checked-in public datasets with the exact docs/visor.js formulas, then compare clean-archive aba77a0 local measurements against the published kret row and the published board. Insertion into the board is hypothetical, not a published rank.",
+  "source": {
+   "dataset_commit": "a667c1006ad224b25ea861259175b6e4922a9024",
+   "datasets": [
+    "docs/datos.js",
+    "docs/interactividad.js",
+    "docs/estabilidad.js",
+    "docs/conformidad.js"
+   ],
+   "formulas_source": "docs/visor.js (rendBien, estBien/estEfectivo, confBien, fidBien, interBien, seccionResumen media)",
+   "published_round": {
+    "seed": 836952754,
+    "updated": "2026-12-20",
+    "machine": "Apple M1 Pro, 32 GB",
+    "listings": 26,
+    "scored_readers": 25,
+    "excluded_listing": "vibepdf (emoji/sin medir, not scored)"
+   },
+   "validation": "Ported formulas reproduce published kret media 0.895651193182 (6th) and leader boquitapdf 0.955997916667 (1st); all 25 published rows internally consistent."
+  },
+  "formula": "media = mean(rend/15, inter, fid, est/24, conf/33); fid = mean over attempted reference sessions of max(0, 1 - dif/16); inter = published 4-dp mean of the 4 log-latency notes; est = count of cases with estEfectivo stable (worst normal/ASan state with sanitizer forcing cierre); conf = count of class bien.",
+  "kret_published": {
+   "id": "kret-pdf-engine",
+   "name": "kret-pdf-engine 0.1.0 (arena-5f0974a)",
+   "rank": 6,
+   "board_size": 25,
+   "rend": 15,
+   "rend_den": 15,
+   "inter": 0.8218,
+   "fid": 0.940546875,
+   "fid_percent": 94.054687,
+   "est": 23,
+   "est_den": 24,
+   "conf": 25,
+   "conf_den": 33,
+   "media": 0.895651193182,
+   "media_percent": 89.565119
+  },
+  "delta_candidate_minus_published_kret": {
+   "rend": 0,
+   "inter_fraction": 0.146481068968,
+   "inter_points": 14.648107,
+   "fid_fraction": 0.0501953125,
+   "fid_points": 5.019531,
+   "est_fraction": 0.041666666667,
+   "est_cases": 1,
+   "conf_fraction": 0.242424242424,
+   "conf_cases": 8,
+   "media_fraction": 0.096153458112,
+   "media_points": 9.615346
+  },
+  "hypothetical_insertion": {
+   "media_rank": 1,
+   "readers_above_on_media": [],
+   "gap_to_leader_points": 3.580673,
+   "rend_rank_note": "tied top with 15/15; 6 scored readers have 15/15 (+candidate = 7 of 26)",
+   "inter_rank": 1,
+   "readers_above_on_inter": [],
+   "fid_rank_note": "new top at 99.074219%; highest published reader kret-pdf-engine at 94.054687%, none above",
+   "est_rank_note": "tied top with 24/24; 14 scored readers have 24/24 (+candidate = 15 of 26)",
+   "conf_rank": 1,
+   "conf_tied": 16,
+   "readers_above_on_conf": 0
+  },
+  "leaders": {
+   "media": {
+    "id": "boquitapdf",
+    "value": 0.955997916667,
+    "percent": 95.599792
+   },
+   "rendimiento": {
+    "value": 15,
+    "numerator": 15,
+    "denominator": 15,
+    "readers": [
+     "centollo",
+     "gopdf",
+     "kret-pdf-engine",
+     "laminapdf",
+     "pdfinitivo",
+     "teseo"
+    ]
+   },
+   "interactividad": {
+    "id": "galgo",
+    "value": 0.9622
+   },
+   "fidelidad": {
+    "value": 0.940546875,
+    "percent": 94.054687,
+    "readers": [
+     "kret-pdf-engine"
+    ]
+   },
+   "estabilidad": {
+    "value": 24,
+    "numerator": 24,
+    "denominator": 24,
+    "readers": [
+     "asscii",
+     "boquitapdf",
+     "darkline",
+     "galgo",
+     "ghostscript",
+     "gopdf",
+     "mupdf",
+     "pdfium",
+     "pdfkit",
+     "puntillista",
+     "quijote",
+     "sioyek",
+     "sumatrapdf",
+     "tinta"
+    ]
+   },
+   "conformidad": {
+    "value": 33,
+    "numerator": 33,
+    "denominator": 33,
+    "readers": [
+     "boquitapdf",
+     "centollo",
+     "darkline",
+     "ghostscript",
+     "mupdf",
+     "onlyoffice",
+     "pdfinitivo",
+     "pdfium",
+     "pdfkit",
+     "poppler",
+     "puntillista",
+     "sioyek",
+     "sumatrapdf",
+     "teseo",
+     "tinta",
+     "xpdf"
+    ]
+   }
+  },
+  "board": [
+   {
+    "rank": 1,
+    "id": "boquitapdf",
+    "media": 0.955997916667,
+    "media_percent": 95.599792,
+    "rend": 14,
+    "rend_den": 15,
+    "inter": 0.9205,
+    "fid": 0.9261562499999999,
+    "fid_att": 8,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 2,
+    "id": "teseo",
+    "media": 0.947831354167,
+    "media_percent": 94.783135,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.8483,
+    "fid": 0.9325234375,
+    "fid_att": 8,
+    "est": 23,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 3,
+    "id": "pdfinitivo",
+    "media": 0.931853229167,
+    "media_percent": 93.185323,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.8593,
+    "fid": 0.8416328125,
+    "fid_att": 8,
+    "est": 23,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 4,
+    "id": "gopdf",
+    "media": 0.927228456439,
+    "media_percent": 92.722846,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.752,
+    "fid": 0.9144453125,
+    "fid_att": 8,
+    "est": 24,
+    "est_den": 24,
+    "conf": 32,
+    "conf_den": 33
+   },
+   {
+    "rank": 5,
+    "id": "laminapdf",
+    "media": 0.896240331439,
+    "media_percent": 89.624033,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.8377,
+    "fid": 0.7988046875,
+    "fid_att": 8,
+    "est": 21,
+    "est_den": 24,
+    "conf": 32,
+    "conf_den": 33
+   },
+   {
+    "rank": 6,
+    "id": "kret-pdf-engine",
+    "media": 0.895651193182,
+    "media_percent": 89.565119,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.8218,
+    "fid": 0.9405468749999999,
+    "fid_att": 8,
+    "est": 23,
+    "est_den": 24,
+    "conf": 25,
+    "conf_den": 33
+   },
+   {
+    "rank": 7,
+    "id": "centollo",
+    "media": 0.877368020833,
+    "media_percent": 87.736802,
+    "rend": 15,
+    "rend_den": 15,
+    "inter": 0.7104,
+    "fid": 0.7597734375,
+    "fid_att": 8,
+    "est": 22,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 8,
+    "id": "quijote",
+    "media": 0.833747965368,
+    "media_percent": 83.374797,
+    "rend": 12,
+    "rend_den": 15,
+    "inter": 0.7254,
+    "fid": 0.6736428571428572,
+    "fid_att": 7,
+    "est": 24,
+    "est_den": 24,
+    "conf": 32,
+    "conf_den": 33
+   },
+   {
+    "rank": 9,
+    "id": "galgo",
+    "media": 0.825087294372,
+    "media_percent": 82.508729,
+    "rend": 14,
+    "rend_den": 15,
+    "inter": 0.9622,
+    "fid": 0.8056607142857143,
+    "fid_att": 7,
+    "est": 24,
+    "est_den": 24,
+    "conf": 14,
+    "conf_den": 33
+   },
+   {
+    "rank": 10,
+    "id": "anacleto",
+    "media": 0.726549971591,
+    "media_percent": 72.654997,
+    "rend": 13,
+    "rend_den": 15,
+    "inter": 0.6046,
+    "fid": 0.6576953125,
+    "fid_att": 8,
+    "est": 23,
+    "est_den": 24,
+    "conf": 18,
+    "conf_den": 33
+   },
+   {
+    "rank": 11,
+    "id": "darkline",
+    "media": 0.6986875,
+    "media_percent": 69.86875,
+    "rend": 6,
+    "rend_den": 15,
+    "inter": 0.9072,
+    "fid": 0.1862375,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 12,
+    "id": "mupdf",
+    "media": 0.653431666667,
+    "media_percent": 65.343167,
+    "rend": 8,
+    "rend_den": 15,
+    "inter": 0.4526,
+    "fid": 0.281225,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 13,
+    "id": "puntillista",
+    "media": 0.653191666667,
+    "media_percent": 65.319167,
+    "rend": 8,
+    "rend_den": 15,
+    "inter": 0.4514,
+    "fid": 0.281225,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 14,
+    "id": "pdfkit",
+    "media": 0.65143,
+    "media_percent": 65.143,
+    "rend": 5,
+    "rend_den": 15,
+    "inter": 0.6484,
+    "fid": 0.2754166666666667,
+    "fid_att": 3,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 15,
+    "id": "sumatrapdf",
+    "media": 0.627791666667,
+    "media_percent": 62.779167,
+    "rend": 5,
+    "rend_den": 15,
+    "inter": 0.5244,
+    "fid": 0.281225,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 16,
+    "id": "sioyek",
+    "media": 0.608253333333,
+    "media_percent": 60.825333,
+    "rend": 4,
+    "rend_den": 15,
+    "inter": 0.5392,
+    "fid": 0.2354,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 17,
+    "id": "tinta",
+    "media": 0.592278333333,
+    "media_percent": 59.227833,
+    "rend": 4,
+    "rend_den": 15,
+    "inter": 0.5283,
+    "fid": 0.166425,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 18,
+    "id": "ghostscript",
+    "media": 0.5905475,
+    "media_percent": 59.05475,
+    "rend": 6,
+    "rend_den": 15,
+    "inter": 0.3921,
+    "fid": 0.1606375,
+    "fid_att": 5,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 19,
+    "id": "churro",
+    "media": 0.587780378788,
+    "media_percent": 58.778038,
+    "rend": 11,
+    "rend_den": 15,
+    "inter": 0.1712,
+    "fid": 0.7237625,
+    "fid_att": 5,
+    "est": 22,
+    "est_den": 24,
+    "conf": 13,
+    "conf_den": 33
+   },
+   {
+    "rank": 20,
+    "id": "onlyoffice",
+    "media": 0.536848333333,
+    "media_percent": 53.684833,
+    "rend": 1,
+    "rend_den": 15,
+    "inter": 0.6022,
+    "fid": 0.140375,
+    "fid_att": 6,
+    "est": 21,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 21,
+    "id": "pdfium",
+    "media": 0.520266666667,
+    "media_percent": 52.026667,
+    "rend": 2,
+    "rend_den": 15,
+    "inter": 0.468,
+    "fid": 0.0,
+    "fid_att": 3,
+    "est": 24,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 22,
+    "id": "poppler",
+    "media": 0.495206666667,
+    "media_percent": 49.520667,
+    "rend": 3,
+    "rend_den": 15,
+    "inter": 0.3177,
+    "fid": 0.0,
+    "fid_att": 2,
+    "est": 23,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 23,
+    "id": "xpdf",
+    "media": 0.481446666667,
+    "media_percent": 48.144667,
+    "rend": 3,
+    "rend_den": 15,
+    "inter": 0.2489,
+    "fid": 0.0,
+    "fid_att": 3,
+    "est": 23,
+    "est_den": 24,
+    "conf": 33,
+    "conf_den": 33
+   },
+   {
+    "rank": 24,
+    "id": "asscii",
+    "media": 0.466792121212,
+    "media_percent": 46.679212,
+    "rend": 0,
+    "rend_den": 15,
+    "inter": 0.7279,
+    "fid": 0.0,
+    "fid_att": 7,
+    "est": 24,
+    "est_den": 24,
+    "conf": 20,
+    "conf_den": 33
+   },
+   {
+    "rank": 25,
+    "id": "pdfjs",
+    "media": 0.455126060606,
+    "media_percent": 45.512606,
+    "rend": 2,
+    "rend_den": 15,
+    "inter": 0.2976,
+    "fid": 0.0,
+    "fid_att": 2,
+    "est": 21,
+    "est_den": 24,
+    "conf": 32,
+    "conf_den": 33
+   }
+  ],
+  "candidate_aba77a0_local": {
+   "rend": 15,
+   "rend_den": 15,
+   "inter": 0.968281068968,
+   "inter_percent": 96.828107,
+   "fid": 0.9907421875,
+   "fid_percent": 99.074219,
+   "est": 24,
+   "est_den": 24,
+   "conf": 33,
+   "conf_den": 33,
+   "media": 0.991804651294,
+   "media_percent": 99.180465,
+   "hypothetical_rank_if_inserted": 1,
+   "board_size_after_insertion": 26
+  }
+ },
+ "formula_hash_verification": {
+  "candidate_identity": {
+   "requested": "aba77a0",
+   "resolved_commit": "aba77a04db70c73257a61433e47c31fd628377c4",
+   "archive_sha256": "8a75927ca9a27a55e4acfbe2737a35b10311dfefe69dd05f1d19b0a1b50fab82",
+   "archive_sha256_recomputed": "8a75927ca9a27a55e4acfbe2737a35b10311dfefe69dd05f1d19b0a1b50fab82",
+   "archive_sha256_matches": true,
+   "archive_file_count": 175,
+   "snapshot_digest_sha256": "6f43acfc42c9d217a06021f3298e8b2c5ea03c1f02da573011ccc7045f6666ba",
+   "snapshot_digest_recomputed": "6f43acfc42c9d217a06021f3298e8b2c5ea03c1f02da573011ccc7045f6666ba",
+   "snapshot_digest_matches": true,
+   "snapshot_digest_method_reproduced_on_clean_bffa5b7_archive": "dc0f226741552bd4d66eec5b12e486f37feb2fb2d45dc9ea08de26058c28f64d",
+   "snapshot_digest_method_reproduced_matches_bffa5b7_artifact": true,
+   "harness_sources_unchanged_vs_bffa5b7": true,
+   "harness_sources_checked": 13
+  },
+  "build_hashes": {
+   "release_binary_sha256": "6473d8fa4513b90f89b68f02db8a316bcf0e2b29d55dd9409a9df4aafee93c57",
+   "asan_ubsan_binary_sha256": "b33e0cb63ccf052fc6a56cf1d71803616e1d41234983a5c68deca4ac52be2d1e"
+  },
+  "score_formula": {
+   "axis_fractions": {
+    "rendimiento": 1.0,
+    "interactividad": 0.968281068968,
+    "fidelidad": 0.9907421875,
+    "estabilidad": 1.0,
+    "conformidad": 1.0
+   },
+   "media_unrounded_inputs": 0.9918046512936,
+   "media_reported": 0.991804651294,
+   "recomputed_from_reported_components": 0.991804651294,
+   "matches": true
+  },
+  "fidelity_formula_recomputed_from_ppm": {
+   "sessions_checked": 8,
+   "all_match_official_dif_formula": true,
+   "method": "dif = round(mean(abs(render - reference)), 3) over all RGB channel samples 0..255; exact_pixel_fraction = mean(all 3 channels equal)",
+   "dif_by_session": {
+    "babel:portada": {
+     "ppm_recomputed_dif": 0.0,
+     "official_dif": 0.0,
+     "matches": true
+    },
+    "babel:zoom": {
+     "ppm_recomputed_dif": 0.0,
+     "official_dif": 0.0,
+     "matches": true
+    },
+    "oraculo:portada": {
+     "ppm_recomputed_dif": 0.037,
+     "official_dif": 0.037,
+     "matches": true
+    },
+    "firmamento:portada": {
+     "ppm_recomputed_dif": 0.012,
+     "official_dif": 0.012,
+     "matches": true
+    },
+    "enigma:portada": {
+     "ppm_recomputed_dif": 0.0,
+     "official_dif": 0.0,
+     "matches": true
+    },
+    "guiones:portada": {
+     "ppm_recomputed_dif": 0.0,
+     "official_dif": 0.0,
+     "matches": true
+    },
+    "ovillo:portada": {
+     "ppm_recomputed_dif": 0.606,
+     "official_dif": 0.606,
+     "matches": true
+    },
+    "cebolla:portada": {
+     "ppm_recomputed_dif": 0.53,
+     "official_dif": 0.53,
+     "matches": true
+    }
+   }
+  },
+  "ppm_integrity": {
+   "sessions_decoded": 15,
+   "header_p6_maxval255_payload_ok": 15,
+   "shapes": {
+    "fractal:portada": "1000x1000",
+    "gigapixel:portada": "1000x1000",
+    "abismo:portada": "1000x1000",
+    "malla:portada": "1000x1000",
+    "infinito:portada": "773x1000",
+    "babel:portada": "1000x1000",
+    "oraculo:portada": "1000x1000",
+    "firmamento:portada": "1000x1000",
+    "enigma:portada": "1000x1000",
+    "guiones:portada": "1000x1000",
+    "ovillo:portada": "1000x1000",
+    "cebolla:portada": "1000x1000",
+    "infinito:aleatoria": "773x1000",
+    "infinito:honda": "1000x707",
+    "babel:zoom": "1000x1000"
+   },
+   "reference_sessions_compared": 8,
+   "recomputed_dif_matches_official": 8,
+   "official_source": "medir/arena.py web (datos.js) in the eval copy"
+  },
+  "public_formula_port": {
+   "published_rows_checked": 25,
+   "published_rows_internal_consistency": true,
+   "published_kret_media_reproduced": 0.895651193182,
+   "published_kret_media_percent": 89.565119,
+   "published_kret_rank": 6,
+   "published_leader_reproduced": 0.955997916667,
+   "published_leader_percent": 95.599792,
+   "published_leader_id": "boquitapdf",
+   "board_sorted_by_media_desc": true
+  },
+  "determinism_vs_bffa5b7": {
+   "ppm_hashes_identical_to_bffa5b7": 14,
+   "ppm_hashes_total": 15,
+   "differing_sessions": [
+    "ovillo:portada"
+   ],
+   "note": "ovillo:portada is the only session PPM whose bytes differ from bffa5b7: dif 0.606 unchanged and exact_pixel_fraction 0.600295 vs 0.600293 (a 2-pixel anti-aliasing difference out of 1000000 pixels); the official dif rounds identically. The other 14 session PPMs are byte-identical."
+  }
+ },
+ "comparison_vs_bffa5b7": {
+  "earlier_artifact": "arena-bffa5b7",
+  "candidate_order": [
+   "bffa5b7",
+   "aba77a0"
+  ],
+  "commits_between": 9,
+  "engine_diff_vs_bffa5b7": [
+   "include/kret_pdf_engine.h",
+   "src/bp_mesh_pat.c",
+   "src/bp_pagecache.c",
+   "src/bp_ps.c",
+   "src/bp_rast.c",
+   "src/bp_render.c",
+   "src/bp_stream.c"
+  ],
+  "tests_diff_vs_bffa5b7": [
+   "tests/character_boxes.py",
+   "tests/font.c",
+   "tests/pagecache.c",
+   "tests/pbin_font_change.py",
+   "tests/renderpool.c",
+   "tests/vertical_render.py"
+  ],
+  "change_summary": "Nine commits on top of bffa5b7, all on a clean tree: 9a0781a records the prior bffa5b7 reports; 7e123de mirrors character-cell geometry for negative Tfs; 393c226 makes PBIN text-block coalescing an explicit font-repeat check; 07cd394 fixes warning-free non-SIMD builds; 9669ba8 shares bilinear/box-filter helpers; b2a95cf scans thin-fill cross-sections accurately and extracts subpaths in parallel; 911cd2a keeps vertical_render results without Ghostscript; db0ae6d integrates the bounded coverage band and opaque RGB24 page-cache tiles and fixes font-test initializers; aba77a0 itself speeds up clip AA row updates, number parsing and stroke fill (2 files changed, 130 insertions and 26 deletions across src/bp_rast.c and src/bp_render.c). 7 engine files (header + 6 src) and 6 tests differ; adapter, Makefile and CMakeLists are unchanged.",
+  "axes": {
+   "rendimiento": {
+    "bffa5b7": 1.0,
+    "aba77a0": 1.0,
+    "delta_fraction": 0.0,
+    "delta_points": 0.0
+   },
+   "interactividad": {
+    "bffa5b7": 0.964024482754,
+    "aba77a0": 0.968281068968,
+    "delta_fraction": 0.004256586214,
+    "delta_points": 0.425659
+   },
+   "fidelidad": {
+    "bffa5b7": 0.9907421875,
+    "aba77a0": 0.9907421875,
+    "delta_fraction": 0.0,
+    "delta_points": 0.0
+   },
+   "estabilidad": {
+    "bffa5b7": 1.0,
+    "aba77a0": 1.0,
+    "delta_fraction": 0.0,
+    "delta_points": 0.0
+   },
+   "conformidad": {
+    "bffa5b7": 1.0,
+    "aba77a0": 1.0,
+    "delta_fraction": 0.0,
+    "delta_points": 0.0
+   }
+  },
+  "media": {
+   "bffa5b7_fraction": 0.990953334051,
+   "bffa5b7_percent": 99.095333,
+   "aba77a0_fraction": 0.991804651294,
+   "aba77a0_percent": 99.180465,
+   "delta_fraction": 0.000851317243,
+   "delta_points": 0.085132
+  },
+  "fidelity_session_deltas": [
+   {
+    "id": "babel:portada",
+    "bffa5b7_dif": 0.0,
+    "aba77a0_dif": 0.0,
+    "delta_dif": 0.0,
+    "published_kret_dif": 0.0
+   },
+   {
+    "id": "babel:zoom",
+    "bffa5b7_dif": 0.0,
+    "aba77a0_dif": 0.0,
+    "delta_dif": 0.0,
+    "published_kret_dif": 0.0
+   },
+   {
+    "id": "oraculo:portada",
+    "bffa5b7_dif": 0.037,
+    "aba77a0_dif": 0.037,
+    "delta_dif": 0.0,
+    "published_kret_dif": 0.037
+   },
+   {
+    "id": "firmamento:portada",
+    "bffa5b7_dif": 0.012,
+    "aba77a0_dif": 0.012,
+    "delta_dif": 0.0,
+    "published_kret_dif": 0.012
+   },
+   {
+    "id": "enigma:portada",
+    "bffa5b7_dif": 0.0,
+    "aba77a0_dif": 0.0,
+    "delta_dif": 0.0,
+    "published_kret_dif": 0.0
+   },
+   {
+    "id": "guiones:portada",
+    "bffa5b7_dif": 0.0,
+    "aba77a0_dif": 0.0,
+    "delta_dif": 0.0,
+    "published_kret_dif": 0.0
+   },
+   {
+    "id": "ovillo:portada",
+    "bffa5b7_dif": 0.606,
+    "aba77a0_dif": 0.606,
+    "delta_dif": 0.0,
+    "published_kret_dif": 6.399
+   },
+   {
+    "id": "cebolla:portada",
+    "bffa5b7_dif": 0.53,
+    "aba77a0_dif": 0.53,
+    "delta_dif": 0.0,
+    "published_kret_dif": 1.162
+   }
+  ],
+  "performance": {
+   "cases": "15/15 -> 15/15",
+   "sum_real_s": [
+    13.798,
+    12.883
+   ],
+   "sum_cpu_s": [
+    172.774,
+    165.388
+   ],
+   "max_rss_mb": [
+    194.9,
+    196.1
+   ],
+   "sessions_real_s": {
+    "fractal:portada": {
+     "bffa5b7": 0.028,
+     "aba77a0": 0.028
+    },
+    "gigapixel:portada": {
+     "bffa5b7": 1.365,
+     "aba77a0": 1.386
+    },
+    "abismo:portada": {
+     "bffa5b7": 0.379,
+     "aba77a0": 0.363
+    },
+    "malla:portada": {
+     "bffa5b7": 0.15,
+     "aba77a0": 0.155
+    },
+    "infinito:portada": {
+     "bffa5b7": 0.042,
+     "aba77a0": 0.044
+    },
+    "babel:portada": {
+     "bffa5b7": 0.008,
+     "aba77a0": 0.009
+    },
+    "oraculo:portada": {
+     "bffa5b7": 0.026,
+     "aba77a0": 0.026
+    },
+    "firmamento:portada": {
+     "bffa5b7": 0.08,
+     "aba77a0": 0.081
+    },
+    "enigma:portada": {
+     "bffa5b7": 9.34,
+     "aba77a0": 8.903
+    },
+    "guiones:portada": {
+     "bffa5b7": 0.009,
+     "aba77a0": 0.008
+    },
+    "ovillo:portada": {
+     "bffa5b7": 0.159,
+     "aba77a0": 0.091
+    },
+    "cebolla:portada": {
+     "bffa5b7": 2.014,
+     "aba77a0": 1.59
+    },
+    "infinito:aleatoria": {
+     "bffa5b7": 0.094,
+     "aba77a0": 0.093
+    },
+    "infinito:honda": {
+     "bffa5b7": 0.088,
+     "aba77a0": 0.089
+    },
+    "babel:zoom": {
+     "bffa5b7": 0.016,
+     "aba77a0": 0.017
+    }
+   },
+   "ppm_sha256_unchanged_sessions": 14,
+   "ppm_sha256_changed_sessions": [
+    "ovillo:portada"
+   ],
+   "sum_cpu_s_note": "single-run walls, same host; timing is noisy, PPM hashes and difs are the deterministic comparison"
+  },
+  "interactivity": {
+   "bffa5b7_run_scores": [
+    0.964024482754,
+    0.967093426864,
+    0.963575668356
+   ],
+   "aba77a0_run_scores": [
+    0.967603459886,
+    0.968281068968,
+    0.971086378324
+   ],
+   "bffa5b7_median": 0.964024482754,
+   "aba77a0_median": 0.968281068968,
+   "delta_points": 0.425659
+  },
+  "stability": {
+   "bffa5b7": 24,
+   "aba77a0": 24
+  },
+  "conformance": {
+   "bffa5b7": 33,
+   "aba77a0": 33
+  },
+  "stock_regression": {
+   "bffa5b7_python_rc0": "22/24",
+   "aba77a0_python_rc0": "23/25",
+   "bffa5b7_c_rc0": "11/11",
+   "aba77a0_c_rc0": "11/11",
+   "changed_module_test_all_rc0": [
+    "character_boxes.py",
+    "font.c",
+    "pagecache.c",
+    "pbin_font_change.py",
+    "renderpool.c",
+    "vertical_render.py"
+   ],
+   "known_all_off_nonzero_unchanged": [
+    "jpx.py",
+    "manual_real.py"
+   ]
+  },
+  "ppm_cross_check_vs_a6ccc51": {
+   "bffa5b7_identical": "12/15",
+   "aba77a0_identical": "12/15",
+   "aba77a0_differing": [
+    "firmamento:portada",
+    "ovillo:portada",
+    "cebolla:portada"
+   ]
+  }
+ },
+ "limitations": [
+  "Not the same engine build as the published round: published kret is 0.1.0 (arena-5f0974a) built by the official adapter from its tag; candidate is 0.1.0 (aba77a0) built by the same unmodified official adapter CMake path from clean git archive aba77a0 with KRET_PDF_ENGINE_REF=aba77a0 and FetchContent disconnected. Hardware and OS differ too: published Apple M1 Pro / 32 GB (macOS), local Linux x86_64 on AMD Ryzen 9 5950X 16-Core Processor, 125 GiB, 32 logical CPUs. Absolute timings and interactivity are not hardware-normalised; deltas against the published kret row are indicative, not a same-machine A/B.",
+  "Performance is one official run of 15 sessions (12 monsters, 1000 px, one process per session), no repeated timing statistics or confidence intervals; interactivity is 3 independent official runs and the axis value is the median of the 3 official run scores. All measurement runs were executed sequentially, one at a time, with no other measurement job running; the host is a shared desktop (load average about 2.6 on 32 logical CPUs during the run), so single-run wall times carry ordinary ambient noise.",
+  "Interactivity aggregation: 3 official run scores 0.967603459886, 0.968281068968, 0.971086378324; axis = median 0.968281068968 (96.828107%). Sensitivity: mean of run scores 0.968990302393 (96.899030%), score recomputed from per-subtest median latencies 0.968281068968 (96.828107%; median ms scroll 2.57, salto 6.64, zoom 14.75, gigante 363.35). These alternatives change media by at most 0.0142 percentage points.",
+  "Conformance uses the stock official adapter build, whose CMakeLists forces KRET_PDF_FREETYPE, KRET_PDF_OPENJPEG, KRET_PDF_JBIG2DEC and KRET_PDF_LCMS2 OFF so the binary depends only on libm/libz/libc. With that official-comparable build aba77a0 scores 33/33; no supplementary full-optional-libs build was made for this candidate (the earlier bffa5b7 artifact also reports null there).",
+  "Stability: official axis uses 24 structural hostile cases and the official estEfectivo rule across normal and ASan/UBSan binaries (worst of aguanta < memoria < cuelgue < cierre; any sanitizer report forces effective cierre). Normal and ASan builds both ended 24/24 aguanta with zero sanitizer reports, so 24/24. The 150-case fuzz batch is informational only (not part of the axis numerator): normal 150/150 aguanta, ASan 150/150 aguanta, zero sanitizer reports. The official repository does not build kret ASan; the ASan/UBSan binary here is a local build of the same archive via the official adapter CMake with -fsanitize=address,undefined -fno-omit-frame-pointer -g and GCC 16.2.1, so sanitizer findings can differ with compiler/runtime versions.",
+  "Linux portability: official harness files are unmodified from a667c10 (13/13 source hashes identical to the bffa5b7 artifact). The runner only supplies Linux equivalents of pieces the official code implements for macOS: process-group RSS from /proc for the 24 GiB memory cut (official huella_grupo returns 0 on Linux), ru_maxrss KiB-to-bytes conversion (official expects macOS bytes), and a /proc CPU/memory string for maquina(). Official scripts were executed verbatim through runpy with those three runtime substitutions. The eval copy's out/ directory symlinks the read-only generated seed-836952754 PDFs and reference PPMs; the read-only a6ccc51 local outputs were copied first and never modified, and the pinned latest-arena inputs were not modified.",
+  "Stock regression: tests are from the clean archive, unmodified. 23/25 Python scripts and 11/11 C tests return rc=0 against a stock Make all-off (static+shared) build; changed-module tests (character_boxes.py, font.c, pagecache.c, pbin_font_change.py, renderpool.c, vertical_render.py) all pass. The two non-zero scripts (jpx.py needs OpenJPEG in an all-off build; manual_real.py with --corpus-version v2 against the verified 100/100 project manuals corpus passes 5/13 with the same 8 failing cases as the earlier all-off baselines) are the known all-off nonzero set, unchanged from bffa5b7. tests/manual_matrix.py is the repository's own multi-configuration build gate and is excluded from the script count, as in the earlier artifacts.",
+  "Public score comparator is reconstructed from the public docs/*.js datasets checked in at a667c10 (25 scored readers; 26 listings, vibepdf excluded as sin medir/emoji), not from a server API. Interactivity in that dataset is rounded to 4 decimals, has a single run per reader, and is from the published macOS round; the hypothetical insertion of aba77a0 into that board mixes machines and runs and is not a published rank.",
+  "Fidelity: dif values match the published kret row (arena-5f0974a) on 6 of 8 reference sessions; they differ only on ovillo:portada (0.606 vs 6.399) and cebolla:portada (0.53 vs 1.162), the same two as bffa5b7. Rendered PPMs are byte-identical to the read-only a6ccc51 local outputs on 12 of 15 sessions (differing: firmamento, ovillo, cebolla, where a6ccc51 differs from the official references) and to the bffa5b7 artifact on 14 of 15 sessions; the single differing hash is ovillo:portada with an unchanged 0.606 dif and 2-pixel-level exact-fraction difference, not a visible change.",
+  "Where a number might be read two ways: reported media 99.180465% uses the median interactivity run score; published kret media 89.565119% is the official board value. Candidate rank 1 is hypothetical (published board remains 25 scored readers).",
+  "Scratch only: all builds, corpora, logs and helpers lived in the designated chat temp directory (path omitted), which was removed after this JSON was written; none of that path is stored here. Project inputs were read-only except writing this JSON; no commits were made."
+ ],
+ "notes": [
+  "Candidate computed from clean git archive aba77a0 (175 files, archive sha256 8a75927ca9a27a55e4acfbe2737a35b10311dfefe69dd05f1d19b0a1b50fab82, sorted content digest 6f43acfc42c9d217a06021f3298e8b2c5ea03c1f02da573011ccc7045f6666ba). Requested and resolved commit aba77a04db70c73257a61433e47c31fd628377c4 (subject \"Speed up clip AA row updates, number parsing and stroke fill\"; commit date 2026-12-21T10:11:50+01:00). Its parent db0ae6d changes only src/bp_rast.c and src/bp_render.c; versus bffa5b7, 9 commits touch 7 engine files (include/kret_pdf_engine.h + 6 src/*.c) and 6 test files.",
+  "Build: unmodified official adapter CMakeLists, cmake -S medir/adaptadores/kret-pdf-engine -B build -DCMAKE_BUILD_TYPE=Release -DKRET_PDF_ENGINE_FUENTE=<scratch>/src-aba77a0 -DKRET_PDF_ENGINE_REF=aba77a0 -DFETCHCONTENT_FULLY_DISCONNECTED=ON; binary sha256 6473d8fa4513b90f89b68f02db8a316bcf0e2b29d55dd9409a9df4aafee93c57; links only libm/libz/libc (optional libs OFF). ASan/UBSan binary sha256 b33e0cb63ccf052fc6a56cf1d71803616e1d41234983a5c68deca4ac52be2d1e built through the same unmodified adapter with -fsanitize=address,undefined -fno-omit-frame-pointer -g.",
+  "Official limits used: performance 300 s/case and 24 GiB memory cap; interactivity 120 s/process; stability 45 s/case, 24 GiB, 24 structural + 150 fuzz; conformance 33 fixtures. All official limits enforced by the unmodified harness.",
+  "Score summary: R 15/15, I 0.968281068968 (median of 3 runs, 96.828107%), F 0.9907421875 (99.074219%), E 24/24, C 33/33 -> media (mean of five normalised axes) 0.991804651294 = 99.180465%. Published kret (arena-5f0974a) 89.565119%, 6th of 25 scored -> candidate +9.615346 points, would be 1 of 26; +3.580673 points vs latest published leader boquitapdf (95.599792%).",
+  "Comparison with the citable bffa5b7 artifact: media 99.095333% -> 99.180465% (+0.085132 points). R, F, E, C unchanged (F 0.9907421875 with all 8 reference difs identical); 14/15 PPM hashes identical to bffa5b7, only ovillo:portada differs (dif unchanged 0.606); 12/15 identical to a6ccc51, the same 3 differing as before (firmamento, ovillo, cebolla). Interactivity +0.425659 points (median run score 0.964024482754 -> 0.968281068968) and performance sums 13.798 -> 12.883 s real, CPU 172.774 -> 165.388 s, max RSS 194.9 -> 196.1 MB are single-session/single-run wall measurements on the same host.",
+  "Formula/hash verification: archive sha256 recomputed from a fresh git archive and matched; snapshot digest recomputed from the extracted archive and matched; the same snapshot-digest method reproduces bffa5b7's published digest dc0f226741552bd4d66eec5b12e486f37feb2fb2d45dc9ea08de26058c28f64d; 13/13 harness source hashes equal the bffa5b7 artifact; all 15 PPMs decoded as P6 255 with payload W*H*3 and recomputed difs match the official arena.py web output on all 8 reference sessions; public formula port reproduces published kret 89.565119% and leader boquitapdf 95.599792% and is identical to the 25-row board in the bffa5b7 artifact; media recomputed from the five reported axis fractions equals 0.991804651294.",
+  "Stock regression: 23/25 Python test scripts rc=0, 11/11 C tests rc=0 against a stock Make all-off build; changed-module tests character_boxes.py, font.c, pagecache.c, pbin_font_change.py, renderpool.c, vertical_render.py all pass; the only non-zero scripts (jpx.py, manual_real.py) reproduce the known all-off baseline. No regression detected.",
+  "No commits were made; this JSON is written as an untracked report file. All scratch (archives, builds, corpora copies, PPMs, logs, helpers) was removed after the report was written."
+ ]
+}

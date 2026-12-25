@@ -1,0 +1,8 @@
+{
+ "suite": "blind36",
+ "frozen_at": "2026-12-22",
+ "cases": 40,
+ "gold_sha256": "250fbceaf06137f7673784dcb3e0283cb9f19c4399e2a7638533941de82c373b",
+ "corpus_pdf_sha256": "eefff4d412ce2dcd7e659f47238edc9b2fa02e5971f2625af730502033701834",
+ "note": "Final cohort gold validated and frozen before scoring this final disjoint 40-cell version. Independent Poppler pdftotext -layout and -bbox-layout evidence."
+}

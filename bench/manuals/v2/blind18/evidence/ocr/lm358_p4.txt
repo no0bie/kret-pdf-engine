@@ -1,0 +1,46 @@
+LM158, LM158A, LM258, LM258A .
+LM2904, LM2904B, LM2904BA, LM2904V % TEXAS
+LM358, LM358A, LM358B, LM358BA INSTRUMENTS
+SLOS068AB — JUNE 1976 — REVISED OCTOBER 2024 www.ti.com
+5 Specifications
+5.1 Absolute Maximum Ratings
+over operating ambient temperature range (unless otherwise noted)(")
+LM358B, LM358BA,
+LM2904B, LM2904BA - +20 or 40
+_ LM158, LM258, LM358,
+Supply voltage, Vs = ([V+] - [V-]) LM158A, LM258A, LM358A, +16 or 32 v
+LM2904V
+LM2904 | #130r26
+LM358B, LM358BA,
+LM2904B, LM2904BA,LM158, _32 32
+Differential input voltage, Vp @ LM258, LM358, LM158A, \%
+LM258A, LM358A, LM2904V
+LM358B, LM358BA, 03 40
+LM2904B, LM2904BA )
+. . LM158, LM258, LM358,
+Input voltage, V Either input LM158A, LM258A, LM358A, —03 32 v
+LM2904V
+Duration o; output short circuit (one amplifier) to ground at (or below) Ty = 25°C, Unlimited s
+Vg <15 V@)
+Operating ambient temperature, Tp LM3588B, LM358BA °C
+LM2904B, LM2904BA,
+Operating virtual-junction temperature, T, _
+(1) Stresses beyond those listed under Absolute Maximum Ratings may cause permanent damage to the device. These are stress ratings
+only, and do not imply functional operation of the device at these or any other conditions beyond those indicated under Recommended
+Operating Conditions. Exposure to absolute-maximum-rated conditions for extended periods may affect device reliability.
+(2) Differential voltages are at IN+, with respect to IN-.
+(38)  Short circuits from outputs to Vg can cause excessive heating and eventual destruction.
+5.2 ESD Ratings
+] e [
+LM358B, LM358BA, LM2904B, AND LM2904BA
+o Human-body model (HBM), per ANSI/ESDA/JEDEC JS-001(") +2000
+Vesp) Electrostatic discharge - — \
+Charged-device model (CDM), per JEDEC specification JESD22-C101(2) +1500
+LM158, LM258, LM358, LM158, LM258A, LM358A, LM2904, AND LM2904V
+o Human-body model (HBM), per ANSI/ESDA/JEDEC JS-001(1)
+Vesp) Electrostatic discharge V
+Charged-device model (CDM), per JEDEC specification JESD22-C101?2) +1000
+(1) JEDEC document JEP155 states that 500-V HBM allows safe manufacturing with a standard ESD control process.
+(2) JEDEC document JEP157 states that 250-V CDM allows safe manufacturing with a standard ESD control process.
+4 Submit Document Feedback Copyright © 2024 Texas Instruments Incorporated
+Product Folder Links: LM158 LM158A LM258 LM258A LM2904 LM2904B LM2904BA LM2904V LM358 LM358A LM358B LM358BA

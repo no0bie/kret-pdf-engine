@@ -381,6 +381,89 @@ static void test_destination_limits(void) {
     sb_free(&b);
 }
 
+static void test_padded_lookup(void) {
+    section("simple-font padded key fallback, exact width first");
+    sbuf b = {0};
+    sb_puts(&b,
+            "beginbfchar\n"
+            "<41> <0058>\n"          /* exact one-byte key */
+            "<0042> <0059>\n"        /* padded to two bytes only */
+            "<00000043> <005A>\n"    /* padded to four bytes only */
+            "<44> <0056>\n"          /* exact key, earlier ... */
+            "<0044> <0057>\n"        /* ... later padded key must not win */
+            "<0045> <0055>\n"        /* padded key, earlier ... */
+            "<45> <0054>\n"          /* ... later exact key wins */
+            "<0046> <0053>\n"        /* padded key for 0x46 */
+            "<0146> <0052>\n"        /* two-byte code 0x146 is not padding */
+            "<0047> <00660069>\n"    /* padded multi-scalar destination */
+            "<0048> <0041>\n"        /* padded two-byte, earlier ... */
+            "<00000048> <0042>\n"    /* ... padded four-byte, later wins */
+            "<0049> <0043>\n"        /* padded two-byte, earlier ... */
+            "<000049> <0044>\n"      /* ... padded three-byte, later wins */
+            "<4A> <0051>\n"          /* exact key, earlier ... */
+            "<004A> <0052>\n"        /* ... later padded key must not win */
+            "<014B> <0050>\n"        /* two-byte code 0x14B is not padding for 0x4B */
+            "endbfchar\n"
+            "beginbfrange\n"
+            "<0100> <0102> <0061>\n"         /* exact two-byte range */
+            "<00000101> <00000101> <0078>\n" /* exact four-byte override */
+            "endbfrange\n");
+    bp_cmap *m = parse_buf(&b);
+    CHECK(m != NULL);
+    if (m) {
+        uint32_t out[8];
+        /* A padded key is used only when no exact one-byte key exists. */
+        CHECK(bp_cmap_sequence_padded(m, 0x41u, out, 8) == 1 && out[0] == 0x58u);
+        CHECK(bp_cmap_sequence_padded(m, 0x42u, out, 8) == 1 && out[0] == 0x59u);
+        CHECK(bp_cmap_sequence_padded(m, 0x43u, out, 8) == 1 && out[0] == 0x5Au);
+        /* An exact key beats a padded key whatever the statement order. */
+        CHECK(bp_cmap_sequence_padded(m, 0x44u, out, 8) == 1 && out[0] == 0x56u);
+        CHECK(bp_cmap_sequence_padded(m, 0x45u, out, 8) == 1 && out[0] == 0x54u);
+        CHECK(bp_cmap_sequence_padded(m, 0x4Au, out, 8) == 1 && out[0] == 0x51u);
+        /* With no exact key, the later of two padded widths wins. */
+        CHECK(bp_cmap_sequence_padded(m, 0x48u, out, 8) == 1 && out[0] == 0x42u);
+        CHECK(bp_cmap_sequence_padded(m, 0x49u, out, 8) == 1 && out[0] == 0x44u);
+        /* A padded key wins for the simple code, while the code with a nonzero
+         * high byte is a separate mapping and never padding for it. */
+        CHECK(bp_cmap_sequence_padded(m, 0x46u, out, 8) == 1 && out[0] == 0x53u);
+        EXPECT_SEQ(m, 0x146u, 2, 0x52u);
+        CHECK(bp_cmap_sequence_padded(m, 0x4Bu, out, 8) == 0);
+        EXPECT_ABSENT(m, 0x4Bu, 2);
+        EXPECT_SEQ(m, 0x14Bu, 2, 0x50u);
+        CHECK(bp_cmap_sequence_padded(m, 0x146u, out, 8) == 0);
+        /* A padded destination keeps its whole extraction sequence. */
+        out[0] = out[1] = 0xA5A5A5A5u;
+        CHECK(bp_cmap_sequence_padded(m, 0x47u, out, 1) == 1 && out[0] == 0x66u &&
+              out[1] == 0xA5A5A5A5u);
+        CHECK(bp_cmap_sequence_padded(m, 0x47u, out, 8) == 2 && out[0] == 0x66u &&
+              out[1] == 0x69u);
+        /* Codes of other byte widths stay distinct: the four-byte range entry
+         * for 0x00000101 does not replace the two-byte mapping of 0x0101. */
+        EXPECT_SEQ(m, 0x100u, 2, 0x61u);
+        EXPECT_SEQ(m, 0x101u, 2, 0x62u);
+        EXPECT_SEQ(m, 0x102u, 2, 0x63u);
+        EXPECT_SEQ(m, 0x101u, 4, 0x78u);
+        EXPECT_ABSENT(m, 0x101u, 1);
+        CHECK(bp_cmap_sequence_padded(m, 0x100u, out, 8) == 0);
+        CHECK(bp_cmap_sequence_padded(m, 0x101u, out, 8) == 0);
+        CHECK(bp_cmap_sequence_padded(m, 0x102u, out, 8) == 0);
+        /* Unmapped codes and invalid arguments. */
+        CHECK(bp_cmap_sequence_padded(m, 0x50u, out, 8) == 0);
+        CHECK(bp_cmap_sequence_padded(m, 0x41u, NULL, 8) == 0);
+        CHECK(bp_cmap_sequence_padded(m, 0x41u, out, 0) == 0);
+        CHECK(bp_cmap_sequence_padded(NULL, 0x41u, out, 8) == 0);
+        /* The byte-length-exact API keeps its own semantics. */
+        EXPECT_ABSENT(m, 0x42u, 1);
+        EXPECT_ABSENT(m, 0x42u, 3);
+        EXPECT_ABSENT(m, 0x41u, 2);
+        EXPECT_SEQ(m, 0x42u, 2, 0x59u);
+        EXPECT_SEQ(m, 0x43u, 4, 0x5Au);
+        EXPECT_SEQ(m, 0x44u, 1, 0x56u);
+        bp_cmap_free(m);
+    }
+    sb_free(&b);
+}
+
 /* ------------------------------------------------------------ bfrange ----- */
 
 static void test_bfrange(void) {
@@ -1261,6 +1344,7 @@ int main(int argc, char **argv) {
     test_bfrange();
     test_bfrange_arrays();
     test_overrides_and_nbytes();
+    test_padded_lookup();
     test_index_scans();
     test_bounded_work(quick);
     test_prefixes_and_fuzz(quick);

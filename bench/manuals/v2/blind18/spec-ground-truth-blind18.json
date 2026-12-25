@@ -1,0 +1,1139 @@
+{
+ "schema": "bestpdf-spec-ground-truth/v1",
+ "suite": "blind18",
+ "created": "2026-12-21",
+ "corpus": "manuals v2 (bench/manuals/<category>.json + bench/manuals/v2/overlay.json); sha256 per case is the v2 effective manifest pin",
+ "description": "Fresh blinded specification cohort (blind18): 30 cells from five unencrypted v2 documents / 5 pages that appear in neither spec-ground-truth.json (49 cells) nor hold15. Selected and transcribed by the protocol frozen in blind18/protocol.md before any scoring: deterministic document order, first qualifying page, every eligible cell in row-major order up to 12 per document, with real wrong-row and wrong-header controls from the same table for every cell.",
+ "method": "Documents ordered by SHA-256 of relative path among the 42 unencrypted unused electronics/equipment v2 PDFs; first page per document with a >=3-label columns-and-units header and a printed value+unit pair; qualifying pages rendered with pdftoppm at 300 dpi and table crops at 450 dpi, crops opened and read directly, Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses. Every row of every qualifying table (eligible or not) is listed in blind18/evidence/tables-raw.json; controls are real printed cells of the same table/column or same row/column with a different quantity.",
+ "selection": {
+  "protocol_sha256": "86d4a69cfd46f54bbfaf46eb75130533758e7fbd0528f58ea9c6a95414cd12a7",
+  "docs_in_order": [
+   "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "electronics/texas-instruments_lm358_datasheet.pdf",
+   "electronics/analog-devices_max30102_datasheet.pdf",
+   "electronics/espressif_esp32-s3_series_datasheet.pdf"
+  ],
+  "cells_per_doc": {
+   "electronics/espressif_esp32-c3_series_datasheet.pdf": 7,
+   "electronics/stmicroelectronics_vl53l0x_datasheet.pdf": 5,
+   "electronics/texas-instruments_lm358_datasheet.pdf": 2,
+   "electronics/analog-devices_max30102_datasheet.pdf": 8,
+   "electronics/espressif_esp32-s3_series_datasheet.pdf": 8
+  },
+  "excluded_cells": [
+   {
+    "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+    "page": 55,
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "row": "VDDA, VDD3P3, VDD3P3_RTC",
+    "header": "Typ",
+    "value_printed": "3.3",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+    "page": 55,
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "row": "VDDA, VDD3P3, VDD3P3_RTC",
+    "header": "Max",
+    "value_printed": "3.6",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+    "page": 55,
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "row": "VDD3P3_CPU",
+    "header": "Typ",
+    "value_printed": "3.3",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+    "page": 55,
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "row": "VDD3P3_CPU",
+    "header": "Max",
+    "value_printed": "3.6",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+    "page": 55,
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "row": "VDD_SPI (as input)",
+    "header": "Typ",
+    "value_printed": "3.3",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+    "page": 55,
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "row": "VDD_SPI (as input)",
+    "header": "Max",
+    "value_printed": "3.6",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+    "page": 17,
+    "table": "Table 4. I²C interface - timing characteristics (p17)",
+    "row": "CL",
+    "header": "Typical",
+    "value_printed": "125",
+    "unit": "pF",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+    "page": 64,
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "row": "VDDA, VDD3P3",
+    "header": "Typ",
+    "value_printed": "3.3",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+    "page": 64,
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "row": "VDDA, VDD3P3",
+    "header": "Max",
+    "value_printed": "3.6",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+    "page": 64,
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "row": "VDD3P3_RTC",
+    "header": "Typ",
+    "value_printed": "3.3",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+    "page": 64,
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "row": "VDD3P3_RTC",
+    "header": "Max",
+    "value_printed": "3.6",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+    "page": 64,
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "row": "VDD_SPI (as input)",
+    "header": "Typ",
+    "value_printed": "3.3",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+    "page": 64,
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "row": "VDD_SPI (as input)",
+    "header": "Max",
+    "value_printed": "3.6",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+    "page": 64,
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "row": "VDD3P3_CPU",
+    "header": "Typ",
+    "value_printed": "3.3",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   },
+   {
+    "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+    "page": 64,
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "row": "VDD3P3_CPU",
+    "header": "Max",
+    "value_printed": "3.6",
+    "unit": "V",
+    "reason": "row has a real wrong-column partner, but no other row of the same column in this table prints a different quantity (no real wrong-row control)"
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "esp32c3_input_power_pins_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "sha256": "fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205",
+   "page": 55,
+   "row": "Input power pins",
+   "header": "Min",
+   "value": -0.3,
+   "value_printed": "−0.3",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "TSTORE",
+    "header": "Min",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Input power pins",
+    "header": "Max",
+    "value": 3.6,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-1. Absolute Maximum Ratings (p55)",
+    "render": "pdftoppm -f 55 -l 55 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-c3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32c3_p55_t51450.png, esp32c3_p55_t52450.png, esp32c3_p55_t52nums450.png, esp32c3_p55_t52r1..r4450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-1. Absolute Maximum Ratings (p55): row 'Input power pins' prints −0.3 in column Min with unit V."
+   }
+  },
+  {
+   "id": "esp32c3_input_power_pins_max",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "sha256": "fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205",
+   "page": 55,
+   "row": "Input power pins",
+   "header": "Max",
+   "value": 3.6,
+   "value_printed": "3.6",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Ioutput",
+    "header": "Max",
+    "value": 1000.0,
+    "unit": "mA"
+   },
+   "wrong_header": {
+    "row": "Input power pins",
+    "header": "Min",
+    "value": -0.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-1. Absolute Maximum Ratings (p55)",
+    "render": "pdftoppm -f 55 -l 55 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-c3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32c3_p55_t51450.png, esp32c3_p55_t52450.png, esp32c3_p55_t52nums450.png, esp32c3_p55_t52r1..r4450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-1. Absolute Maximum Ratings (p55): row 'Input power pins' prints 3.6 in column Max with unit V."
+   }
+  },
+  {
+   "id": "esp32c3_tstore_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "sha256": "fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205",
+   "page": 55,
+   "row": "TSTORE",
+   "header": "Min",
+   "value": -40.0,
+   "value_printed": "−40",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Input power pins",
+    "header": "Min",
+    "value": -0.3,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "TSTORE",
+    "header": "Max",
+    "value": 150.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "Table 5-1. Absolute Maximum Ratings (p55)",
+    "render": "pdftoppm -f 55 -l 55 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-c3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32c3_p55_t51450.png, esp32c3_p55_t52450.png, esp32c3_p55_t52nums450.png, esp32c3_p55_t52r1..r4450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-1. Absolute Maximum Ratings (p55): row 'TSTORE' prints −40 in column Min with unit °C."
+   }
+  },
+  {
+   "id": "esp32c3_tstore_max",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "sha256": "fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205",
+   "page": 55,
+   "row": "TSTORE",
+   "header": "Max",
+   "value": 150.0,
+   "value_printed": "150",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Ioutput",
+    "header": "Max",
+    "value": 1000.0,
+    "unit": "mA"
+   },
+   "wrong_header": {
+    "row": "TSTORE",
+    "header": "Min",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "Table 5-1. Absolute Maximum Ratings (p55)",
+    "render": "pdftoppm -f 55 -l 55 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-c3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32c3_p55_t51450.png, esp32c3_p55_t52450.png, esp32c3_p55_t52nums450.png, esp32c3_p55_t52r1..r4450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-1. Absolute Maximum Ratings (p55): row 'TSTORE' prints 150 in column Max with unit °C."
+   }
+  },
+  {
+   "id": "esp32c3_vdda_vdd3p3_vdd3p3_rtc_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "sha256": "fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205",
+   "page": 55,
+   "row": "VDDA, VDD3P3, VDD3P3_RTC",
+   "header": "Min",
+   "value": 3.0,
+   "value_printed": "3.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "IVDD",
+    "header": "Min",
+    "value": 0.5,
+    "unit": "A"
+   },
+   "wrong_header": {
+    "row": "VDDA, VDD3P3, VDD3P3_RTC",
+    "header": "Typ",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "render": "pdftoppm -f 55 -l 55 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-c3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32c3_p55_t51450.png, esp32c3_p55_t52450.png, esp32c3_p55_t52nums450.png, esp32c3_p55_t52r1..r4450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-2. Recommended Operating Conditions (p55): row 'VDDA, VDD3P3, VDD3P3_RTC' prints 3.0 in column Min with unit V."
+   }
+  },
+  {
+   "id": "esp32c3_vdd3p3_cpu_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "sha256": "fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205",
+   "page": 55,
+   "row": "VDD3P3_CPU",
+   "header": "Min",
+   "value": 3.0,
+   "value_printed": "3.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "IVDD",
+    "header": "Min",
+    "value": 0.5,
+    "unit": "A"
+   },
+   "wrong_header": {
+    "row": "VDD3P3_CPU",
+    "header": "Typ",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "render": "pdftoppm -f 55 -l 55 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-c3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32c3_p55_t51450.png, esp32c3_p55_t52450.png, esp32c3_p55_t52nums450.png, esp32c3_p55_t52r1..r4450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-2. Recommended Operating Conditions (p55): row 'VDD3P3_CPU' prints 3.0 in column Min with unit V."
+   }
+  },
+  {
+   "id": "esp32c3_vdd_spi_as_input_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "sha256": "fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205",
+   "page": 55,
+   "row": "VDD_SPI (as input)",
+   "header": "Min",
+   "value": 3.0,
+   "value_printed": "3.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "IVDD",
+    "header": "Min",
+    "value": 0.5,
+    "unit": "A"
+   },
+   "wrong_header": {
+    "row": "VDD_SPI (as input)",
+    "header": "Typ",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-2. Recommended Operating Conditions (p55)",
+    "render": "pdftoppm -f 55 -l 55 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-c3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32c3_p55_t51450.png, esp32c3_p55_t52450.png, esp32c3_p55_t52nums450.png, esp32c3_p55_t52r1..r4450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-2. Recommended Operating Conditions (p55): row 'VDD_SPI (as input)' prints 3.0 in column Min with unit V."
+   }
+  },
+  {
+   "id": "vl53l0x_fi2c_minimum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "sha256": "f0ae51414474d311bc24c60cd77bfff968ea5c2b3765b2fb2a390b3078dd49be",
+   "page": 17,
+   "row": "FI2C",
+   "header": "Minimum",
+   "value": 0.0,
+   "value_printed": "0",
+   "unit": "kHz",
+   "unit_printed": "kHz",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "tLOW",
+    "header": "Minimum",
+    "value": 1.6,
+    "unit": "µs"
+   },
+   "wrong_header": {
+    "row": "FI2C",
+    "header": "Maximum",
+    "value": 400.0,
+    "unit": "kHz"
+   },
+   "evidence": {
+    "table": "Table 4. I²C interface - timing characteristics (p17)",
+    "render": "pdftoppm -f 17 -l 17 -r 300 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_vl53l0x_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as vl53l0x_p17_top450.png, vl53l0x_p17_bot450.png, vl53l0x_p17_nums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 4. I²C interface - timing characteristics (p17): row 'FI2C' prints 0 in column Minimum with unit kHz."
+   }
+  },
+  {
+   "id": "vl53l0x_fi2c_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "sha256": "f0ae51414474d311bc24c60cd77bfff968ea5c2b3765b2fb2a390b3078dd49be",
+   "page": 17,
+   "row": "FI2C",
+   "header": "Maximum",
+   "value": 400.0,
+   "value_printed": "400",
+   "unit": "kHz",
+   "unit_printed": "kHz",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "tSP",
+    "header": "Maximum",
+    "value": 50.0,
+    "unit": "ns"
+   },
+   "wrong_header": {
+    "row": "FI2C",
+    "header": "Minimum",
+    "value": 0.0,
+    "unit": "kHz"
+   },
+   "evidence": {
+    "table": "Table 4. I²C interface - timing characteristics (p17)",
+    "render": "pdftoppm -f 17 -l 17 -r 300 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_vl53l0x_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as vl53l0x_p17_top450.png, vl53l0x_p17_bot450.png, vl53l0x_p17_nums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 4. I²C interface - timing characteristics (p17): row 'FI2C' prints 400 in column Maximum with unit kHz."
+   }
+  },
+  {
+   "id": "vl53l0x_thd_dat_minimum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "sha256": "f0ae51414474d311bc24c60cd77bfff968ea5c2b3765b2fb2a390b3078dd49be",
+   "page": 17,
+   "row": "tHD.DAT",
+   "header": "Minimum",
+   "value": 0.0,
+   "value_printed": "0",
+   "unit": "µs",
+   "unit_printed": "µs",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "tSU.DAT",
+    "header": "Minimum",
+    "value": 50.0,
+    "unit": "ns"
+   },
+   "wrong_header": {
+    "row": "tHD.DAT",
+    "header": "Maximum",
+    "value": 0.9,
+    "unit": "µs"
+   },
+   "evidence": {
+    "table": "Table 4. I²C interface - timing characteristics (p17)",
+    "render": "pdftoppm -f 17 -l 17 -r 300 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_vl53l0x_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as vl53l0x_p17_top450.png, vl53l0x_p17_bot450.png, vl53l0x_p17_nums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 4. I²C interface - timing characteristics (p17): row 'tHD.DAT' prints 0 in column Minimum with unit µs."
+   }
+  },
+  {
+   "id": "vl53l0x_thd_dat_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "sha256": "f0ae51414474d311bc24c60cd77bfff968ea5c2b3765b2fb2a390b3078dd49be",
+   "page": 17,
+   "row": "tHD.DAT",
+   "header": "Maximum",
+   "value": 0.9,
+   "value_printed": "0.9",
+   "unit": "µs",
+   "unit_printed": "µs",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "tR",
+    "header": "Maximum",
+    "value": 120.0,
+    "unit": "ns"
+   },
+   "wrong_header": {
+    "row": "tHD.DAT",
+    "header": "Minimum",
+    "value": 0.0,
+    "unit": "µs"
+   },
+   "evidence": {
+    "table": "Table 4. I²C interface - timing characteristics (p17)",
+    "render": "pdftoppm -f 17 -l 17 -r 300 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_vl53l0x_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as vl53l0x_p17_top450.png, vl53l0x_p17_bot450.png, vl53l0x_p17_nums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 4. I²C interface - timing characteristics (p17): row 'tHD.DAT' prints 0.9 in column Maximum with unit µs."
+   }
+  },
+  {
+   "id": "vl53l0x_cl_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "sha256": "f0ae51414474d311bc24c60cd77bfff968ea5c2b3765b2fb2a390b3078dd49be",
+   "page": 17,
+   "row": "CL",
+   "header": "Maximum",
+   "value": 400.0,
+   "value_printed": "400",
+   "unit": "pF",
+   "unit_printed": "pF",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Cin",
+    "header": "Maximum",
+    "value": 4.0,
+    "unit": "pF"
+   },
+   "wrong_header": {
+    "row": "CL",
+    "header": "Typical",
+    "value": 125.0,
+    "unit": "pF"
+   },
+   "evidence": {
+    "table": "Table 4. I²C interface - timing characteristics (p17)",
+    "render": "pdftoppm -f 17 -l 17 -r 300 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_vl53l0x_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as vl53l0x_p17_top450.png, vl53l0x_p17_bot450.png, vl53l0x_p17_nums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 4. I²C interface - timing characteristics (p17): row 'CL' prints 400 in column Maximum with unit pF."
+   }
+  },
+  {
+   "id": "lm358_storage_temperature_tstg_min",
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "sha256": "6f3118606d0a0da321221384c1882bf01979fd3da40045f760728b65cdfa842a",
+   "page": 4,
+   "row": "Storage temperature, Tstg",
+   "header": "MIN",
+   "value": -65.0,
+   "value_printed": "−65",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Operating ambient temperature, TA",
+    "header": "MIN",
+    "value": -55.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Storage temperature, Tstg",
+    "header": "MAX",
+    "value": 150.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "5.1 Absolute Maximum Ratings (p4)",
+    "render": "pdftoppm -f 4 -l 4 -r 300 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_lm358_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as lm358_p4_title450.png, lm358_p4_rows450.png, lm358_p4_esd450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "5.1 Absolute Maximum Ratings (p4): row 'Storage temperature, Tstg' prints −65 in column MIN with unit °C."
+   }
+  },
+  {
+   "id": "lm358_storage_temperature_tstg_max",
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "sha256": "6f3118606d0a0da321221384c1882bf01979fd3da40045f760728b65cdfa842a",
+   "page": 4,
+   "row": "Storage temperature, Tstg",
+   "header": "MAX",
+   "value": 150.0,
+   "value_printed": "150",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Operating ambient temperature, TA",
+    "header": "MAX",
+    "value": 125.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Storage temperature, Tstg",
+    "header": "MIN",
+    "value": -65.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "5.1 Absolute Maximum Ratings (p4)",
+    "render": "pdftoppm -f 4 -l 4 -r 300 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_lm358_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as lm358_p4_title450.png, lm358_p4_rows450.png, lm358_p4_esd450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "5.1 Absolute Maximum Ratings (p4): row 'Storage temperature, Tstg' prints 150 in column MAX with unit °C."
+   }
+  },
+  {
+   "id": "max30102_power_supply_voltage_min",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "MIN",
+   "value": 1.7,
+   "value_printed": "1.7",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "LED Supply Voltage VLED+ to PGND",
+    "header": "MIN",
+    "value": 3.1,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Power-Supply Voltage",
+    "header": "TYP",
+    "value": 1.8,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+    "render": "pdftoppm -f 2 -l 2 -r 300 -png -singlefile bench/manuals/corpus/electronics/analog-devices_max30102_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as max30102_p2_ec450.png, max30102_p2_ecnums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS: row 'Power-Supply Voltage' prints 1.7 in column MIN with unit V."
+   }
+  },
+  {
+   "id": "max30102_power_supply_voltage_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "TYP",
+   "value": 1.8,
+   "value_printed": "1.8",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "LED Supply Voltage VLED+ to PGND",
+    "header": "TYP",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Power-Supply Voltage",
+    "header": "MAX",
+    "value": 2.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+    "render": "pdftoppm -f 2 -l 2 -r 300 -png -singlefile bench/manuals/corpus/electronics/analog-devices_max30102_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as max30102_p2_ec450.png, max30102_p2_ecnums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS: row 'Power-Supply Voltage' prints 1.8 in column TYP with unit V."
+   }
+  },
+  {
+   "id": "max30102_power_supply_voltage_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "MAX",
+   "value": 2.0,
+   "value_printed": "2.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "LED Supply Voltage VLED+ to PGND",
+    "header": "MAX",
+    "value": 5.0,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Power-Supply Voltage",
+    "header": "TYP",
+    "value": 1.8,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+    "render": "pdftoppm -f 2 -l 2 -r 300 -png -singlefile bench/manuals/corpus/electronics/analog-devices_max30102_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as max30102_p2_ec450.png, max30102_p2_ecnums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS: row 'Power-Supply Voltage' prints 2.0 in column MAX with unit V."
+   }
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_min",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "MIN",
+   "value": 3.1,
+   "value_printed": "3.1",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Power-Supply Voltage",
+    "header": "MIN",
+    "value": 1.7,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "LED Supply Voltage VLED+ to PGND",
+    "header": "TYP",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+    "render": "pdftoppm -f 2 -l 2 -r 300 -png -singlefile bench/manuals/corpus/electronics/analog-devices_max30102_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as max30102_p2_ec450.png, max30102_p2_ecnums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS: row 'LED Supply Voltage VLED+ to PGND' prints 3.1 in column MIN with unit V."
+   }
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "TYP",
+   "value": 3.3,
+   "value_printed": "3.3",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Supply Current",
+    "header": "TYP",
+    "value": 600.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "LED Supply Voltage VLED+ to PGND",
+    "header": "MAX",
+    "value": 5.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+    "render": "pdftoppm -f 2 -l 2 -r 300 -png -singlefile bench/manuals/corpus/electronics/analog-devices_max30102_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as max30102_p2_ec450.png, max30102_p2_ecnums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS: row 'LED Supply Voltage VLED+ to PGND' prints 3.3 in column TYP with unit V."
+   }
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "MAX",
+   "value": 5.0,
+   "value_printed": "5.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Supply Current",
+    "header": "MAX",
+    "value": 1200.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "LED Supply Voltage VLED+ to PGND",
+    "header": "TYP",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+    "render": "pdftoppm -f 2 -l 2 -r 300 -png -singlefile bench/manuals/corpus/electronics/analog-devices_max30102_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as max30102_p2_ec450.png, max30102_p2_ecnums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS: row 'LED Supply Voltage VLED+ to PGND' prints 5.0 in column MAX with unit V."
+   }
+  },
+  {
+   "id": "max30102_supply_current_in_shutdown_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+   "page": 2,
+   "row": "Supply Current in Shutdown",
+   "header": "TYP",
+   "value": 0.7,
+   "value_printed": "0.7",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Supply Current",
+    "header": "TYP",
+    "value": 600.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "Supply Current in Shutdown",
+    "header": "MAX",
+    "value": 10.0,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+    "render": "pdftoppm -f 2 -l 2 -r 300 -png -singlefile bench/manuals/corpus/electronics/analog-devices_max30102_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as max30102_p2_ec450.png, max30102_p2_ecnums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS: row 'Supply Current in Shutdown' prints 0.7 in column TYP with unit µA."
+   }
+  },
+  {
+   "id": "max30102_supply_current_in_shutdown_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+   "page": 2,
+   "row": "Supply Current in Shutdown",
+   "header": "MAX",
+   "value": 10.0,
+   "value_printed": "10",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Supply Current",
+    "header": "MAX",
+    "value": 1200.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "Supply Current in Shutdown",
+    "header": "TYP",
+    "value": 0.7,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+    "render": "pdftoppm -f 2 -l 2 -r 300 -png -singlefile bench/manuals/corpus/electronics/analog-devices_max30102_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as max30102_p2_ec450.png, max30102_p2_ecnums450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS: row 'Supply Current in Shutdown' prints 10 in column MAX with unit µA."
+   }
+  },
+  {
+   "id": "esp32s3_input_power_pins_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+   "page": 64,
+   "row": "Input power pins",
+   "header": "Min",
+   "value": -0.3,
+   "value_printed": "−0.3",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "TSTORE",
+    "header": "Min",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Input power pins",
+    "header": "Max",
+    "value": 3.6,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-1. Absolute Maximum Ratings (p64)",
+    "render": "pdftoppm -f 64 -l 64 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-s3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32s3_p64_t51450.png, esp32s3_p64_t52450.png, esp32s3_p64_t52r1..r5450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-1. Absolute Maximum Ratings (p64): row 'Input power pins' prints −0.3 in column Min with unit V."
+   }
+  },
+  {
+   "id": "esp32s3_input_power_pins_max",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+   "page": 64,
+   "row": "Input power pins",
+   "header": "Max",
+   "value": 3.6,
+   "value_printed": "3.6",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Ioutput",
+    "header": "Max",
+    "value": 1500.0,
+    "unit": "mA"
+   },
+   "wrong_header": {
+    "row": "Input power pins",
+    "header": "Min",
+    "value": -0.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-1. Absolute Maximum Ratings (p64)",
+    "render": "pdftoppm -f 64 -l 64 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-s3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32s3_p64_t51450.png, esp32s3_p64_t52450.png, esp32s3_p64_t52r1..r5450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-1. Absolute Maximum Ratings (p64): row 'Input power pins' prints 3.6 in column Max with unit V."
+   }
+  },
+  {
+   "id": "esp32s3_tstore_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+   "page": 64,
+   "row": "TSTORE",
+   "header": "Min",
+   "value": -40.0,
+   "value_printed": "−40",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Input power pins",
+    "header": "Min",
+    "value": -0.3,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "TSTORE",
+    "header": "Max",
+    "value": 150.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "Table 5-1. Absolute Maximum Ratings (p64)",
+    "render": "pdftoppm -f 64 -l 64 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-s3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32s3_p64_t51450.png, esp32s3_p64_t52450.png, esp32s3_p64_t52r1..r5450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-1. Absolute Maximum Ratings (p64): row 'TSTORE' prints −40 in column Min with unit °C."
+   }
+  },
+  {
+   "id": "esp32s3_tstore_max",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+   "page": 64,
+   "row": "TSTORE",
+   "header": "Max",
+   "value": 150.0,
+   "value_printed": "150",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Ioutput",
+    "header": "Max",
+    "value": 1500.0,
+    "unit": "mA"
+   },
+   "wrong_header": {
+    "row": "TSTORE",
+    "header": "Min",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "Table 5-1. Absolute Maximum Ratings (p64)",
+    "render": "pdftoppm -f 64 -l 64 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-s3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32s3_p64_t51450.png, esp32s3_p64_t52450.png, esp32s3_p64_t52r1..r5450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-1. Absolute Maximum Ratings (p64): row 'TSTORE' prints 150 in column Max with unit °C."
+   }
+  },
+  {
+   "id": "esp32s3_vdda_vdd3p3_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+   "page": 64,
+   "row": "VDDA, VDD3P3",
+   "header": "Min",
+   "value": 3.0,
+   "value_printed": "3.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "VDD_SPI (as input)",
+    "header": "Min",
+    "value": 1.8,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "VDDA, VDD3P3",
+    "header": "Typ",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "render": "pdftoppm -f 64 -l 64 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-s3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32s3_p64_t51450.png, esp32s3_p64_t52450.png, esp32s3_p64_t52r1..r5450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-2. Recommended Operating Conditions (p64): row 'VDDA, VDD3P3' prints 3.0 in column Min with unit V."
+   }
+  },
+  {
+   "id": "esp32s3_vdd3p3_rtc_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+   "page": 64,
+   "row": "VDD3P3_RTC",
+   "header": "Min",
+   "value": 3.0,
+   "value_printed": "3.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "VDD_SPI (as input)",
+    "header": "Min",
+    "value": 1.8,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "VDD3P3_RTC",
+    "header": "Typ",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "render": "pdftoppm -f 64 -l 64 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-s3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32s3_p64_t51450.png, esp32s3_p64_t52450.png, esp32s3_p64_t52r1..r5450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-2. Recommended Operating Conditions (p64): row 'VDD3P3_RTC' prints 3.0 in column Min with unit V."
+   }
+  },
+  {
+   "id": "esp32s3_vdd_spi_as_input_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+   "page": 64,
+   "row": "VDD_SPI (as input)",
+   "header": "Min",
+   "value": 1.8,
+   "value_printed": "1.8",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "VDD3P3_CPU",
+    "header": "Min",
+    "value": 3.0,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "VDD_SPI (as input)",
+    "header": "Typ",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "render": "pdftoppm -f 64 -l 64 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-s3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32s3_p64_t51450.png, esp32s3_p64_t52450.png, esp32s3_p64_t52r1..r5450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-2. Recommended Operating Conditions (p64): row 'VDD_SPI (as input)' prints 1.8 in column Min with unit V."
+   }
+  },
+  {
+   "id": "esp32s3_vdd3p3_cpu_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+   "page": 64,
+   "row": "VDD3P3_CPU",
+   "header": "Min",
+   "value": 3.0,
+   "value_printed": "3.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "IVDD",
+    "header": "Min",
+    "value": 0.5,
+    "unit": "A"
+   },
+   "wrong_header": {
+    "row": "VDD3P3_CPU",
+    "header": "Typ",
+    "value": 3.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 5-2. Recommended Operating Conditions (p64)",
+    "render": "pdftoppm -f 64 -l 64 -r 300 -png -singlefile bench/manuals/corpus/electronics/espressif_esp32-s3_series_datasheet.pdf <out>.png; 450 dpi crops saved in the blind18 session evidence/render/ as esp32s3_p64_t51450.png, esp32s3_p64_t52450.png, esp32s3_p64_t52r1..r5450.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 300 dpi and table crops at 450 dpi; the crop images were opened and read directly (image viewing), with Tesseract OCR text/TSV and pdftotext -bbox word boxes as second witnesses; row label, column header, printed value and unit symbol transcribed from the rendered page, not from engine output",
+    "note": "Table 5-2. Recommended Operating Conditions (p64): row 'VDD3P3_CPU' prints 3.0 in column Min with unit V."
+   }
+  }
+ ]
+}

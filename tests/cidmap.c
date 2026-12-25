@@ -714,6 +714,77 @@ static void test_predefined_system(void) {
     }
 }
 
+/* Standard CID-collection Unicode maps, selected by /CIDSystemInfo, are an
+ * independent mapping, not a table of hand-picked glyphs. Adobe-GB1 uses the
+ * embedded Adobe-GB1-UCS2 resource (CMapVersion 9.000): these CIDs are read
+ * straight from that standard CMap and cover its ASCII run, symbols, CJK
+ * ideographs, supplementary scalars, variation sequences, the last CID and
+ * the unknown CID just past it. No system CMap is involved: the GB1 test
+ * passes with every system CMap directory hidden. Identity has no map, bad or
+ * inexact names never match, the system loader refuses GB1 (so a system copy
+ * cannot shadow the embedded resource), and an unknown collection returns
+ * NULL so the caller emits U+FFFD. */
+static void test_collection_unicode(void) {
+    CHECK(bp_cidmap_is_gb1("Adobe", 5, "GB1", 3));
+    CHECK(!bp_cidmap_is_gb1("Adobe", 5, "GB1x", 4));
+    CHECK(!bp_cidmap_is_gb1("Adobe", 5, "gb1", 3));
+    CHECK(!bp_cidmap_is_gb1("Adobe", 6, "GB1", 3));
+    CHECK(!bp_cidmap_is_gb1("XAdobe", 6, "GB1", 3));
+    CHECK(!bp_cidmap_is_gb1("Adobe", 5, "Identity", 8));
+    CHECK(!bp_cidmap_is_gb1("", 0, "GB1", 3));
+    CHECK(!bp_cidmap_is_gb1("Adobe", 5, "", 0));
+    CHECK(!bp_cidmap_is_gb1("Adobe", 5, "GB1/../x", 8));
+    CHECK(!bp_cidmap_is_gb1(NULL, 5, "GB1", 3));
+
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "Identity", 8) == NULL);
+    CHECK(bp_cidmap_collection_unicode("", 0, "GB1", 3) == NULL);
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "", 0) == NULL);
+    CHECK(bp_cidmap_collection_unicode("../etc", 6, "GB1", 3) == NULL);
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "GB1/../x", 8) == NULL);
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "NoSuchCollection", 16) == NULL);
+    CHECK(bp_cidmap_collection_unicode("Adobe", 5, "GB1", 3) == NULL);
+
+    static const struct { unsigned cid; uint32_t a, b; size_t n; } gb1[] = {
+        {0x0000, 0xFFFD, 0, 1}, /* the resource maps CID 0 to U+FFFD */
+        {0x0001, 0x0020, 0, 1}, /* start of the <0001><005F> -> U+0020 run */
+        {0x005F, 0x007E, 0, 1}, /* end of that run */
+        {0x0063, 0x00B7, 0, 1}, /* MIDDLE DOT, from a single CID */
+        {0x0064, 0x02C9, 0, 1}, /* MODIFIER LETTER MACRON */
+        {0x0069, 0x2014, 0, 1}, /* EM DASH */
+        {0x07FF, 0x9B42, 0, 1}, /* CJK ideograph */
+        {0x1000, 0x708E, 0, 1}, /* CJK ideograph, inside a long run */
+        {0x26B6, 0x2013, 0, 1}, /* EN DASH (the blind18 datasheet cells) */
+        {0x2C4E, 0x57B7, 0, 1}, /* end of a bfrange */
+        {0x2C4F, 0x57B9, 0, 1}, /* following single mapping */
+        {0x560F, 0x90CE, 0xFE00, 2}, /* ideograph + variation selector */
+        {0x5610, 0x55C0, 0xFE00, 2},
+        {0x5616, 0x793C, 0xFE00, 2},
+        {0x5618, 0x8612, 0xFE00, 2},
+        {0x5620, 0x20087, 0, 1}, /* supplementary scalar from a surrogate pair */
+        {0x565F, 0x241FE, 0, 1}, /* last supplementary mapping */
+        {0x764B, 0xA4C6, 0, 1}, /* last CID in the resource */
+    };
+    for (size_t i = 0; i < sizeof gb1 / sizeof gb1[0]; i++) {
+        uint32_t out[4] = {0xDEADBEEF, 0xDEADBEEF, 0xDEADBEEF, 0xDEADBEEF};
+        size_t n = bp_cidmap_gb1_unicode(gb1[i].cid, out, 4);
+        CHECK(n == gb1[i].n);
+        CHECK(out[0] == gb1[i].a);
+        if (n == 2) CHECK(out[1] == gb1[i].b);
+        else CHECK(out[1] == 0xDEADBEEF);
+    }
+    uint32_t out[4] = {0xDEADBEEF, 0xDEADBEEF, 0, 0};
+    CHECK(bp_cidmap_gb1_unicode(0x560F, out, 1) == 1); /* prefix when cap is short */
+    CHECK(out[0] == 0x90CE && out[1] == 0xDEADBEEF);
+    CHECK(bp_cidmap_gb1_unicode(0x26B6, out, 0) == 0);
+    CHECK(bp_cidmap_gb1_unicode(0x26B6, NULL, 4) == 0);
+    /* Outside the resource: unknown, never silently mapped to the CID value. */
+    out[0] = 0xDEADBEEF;
+    CHECK(bp_cidmap_gb1_unicode(0x764C, out, 4) == 0);
+    CHECK(bp_cidmap_gb1_unicode(0xFFFF, out, 4) == 0);
+    CHECK(bp_cidmap_gb1_unicode(0x10000, out, 4) == 0);
+    CHECK(out[0] == 0xDEADBEEF);
+}
+
 int main(void) {
     printf("bp_cidmap tests\n");
     test_api_edges();
@@ -727,6 +798,7 @@ int main(void) {
     test_usecmap_stream();
     test_size_bounds();
     test_predefined_system();
+    test_collection_unicode();
     printf("all bp_cidmap tests passed\n");
     return 0;
 }

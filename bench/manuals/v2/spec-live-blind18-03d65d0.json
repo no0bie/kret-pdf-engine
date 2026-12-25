@@ -1,0 +1,6554 @@
+{
+ "schema": "bestpdf-spec-benchmark/v1",
+ "created": "2026-12-21T23:13:55Z",
+ "ground_truth_schema": "bestpdf-spec-ground-truth/v1",
+ "metrics": {
+  "cases": 30,
+  "documents": 5,
+  "pages": 5,
+  "row_located": 30,
+  "header_located": 30,
+  "value_correct": 30,
+  "unit_correct": 30,
+  "value_unit_correct": 30,
+  "association_correct": 30,
+  "value_accuracy": 1.0,
+  "unit_accuracy": 1.0,
+  "value_unit_accuracy": 1.0,
+  "association_accuracy": 1.0,
+  "wrong_row_controls": 30,
+  "wrong_row_rejected": 30,
+  "wrong_row_false_accepts": 0,
+  "wrong_row_probe_recovered": 24,
+  "wrong_header_controls": 30,
+  "wrong_header_rejected": 30,
+  "wrong_header_false_accepts": 0,
+  "wrong_header_probe_recovered": 30,
+  "controls_ok": true
+ },
+ "by_doc": {
+  "electronics/espressif_esp32-c3_series_datasheet.pdf": {
+   "cases": 7,
+   "association_correct": 7,
+   "value_unit_correct": 7,
+   "wrong_row_controls": 7,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 7,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    55
+   ]
+  },
+  "electronics/stmicroelectronics_vl53l0x_datasheet.pdf": {
+   "cases": 5,
+   "association_correct": 5,
+   "value_unit_correct": 5,
+   "wrong_row_controls": 5,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 5,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    17
+   ]
+  },
+  "electronics/texas-instruments_lm358_datasheet.pdf": {
+   "cases": 2,
+   "association_correct": 2,
+   "value_unit_correct": 2,
+   "wrong_row_controls": 2,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 2,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    4
+   ]
+  },
+  "electronics/analog-devices_max30102_datasheet.pdf": {
+   "cases": 8,
+   "association_correct": 8,
+   "value_unit_correct": 8,
+   "wrong_row_controls": 8,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 8,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    2
+   ]
+  },
+  "electronics/espressif_esp32-s3_series_datasheet.pdf": {
+   "cases": 8,
+   "association_correct": 8,
+   "value_unit_correct": 8,
+   "wrong_row_controls": 8,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 8,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    64
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "esp32c3_input_power_pins_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "Input power pins",
+   "header": "Min",
+   "expected": {
+    "value": -0.3,
+    "unit": "V",
+    "value_printed": "−0.3",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "–0.3",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -0.3,
+      "V"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.2914,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.611588,
+       0.266652,
+       0.638867,
+       0.279077
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.611588,
+         0.266652,
+         0.638867,
+         0.279077
+        ]
+       }
+      ],
+      "y": 0.2729
+     },
+     "row": {
+      "text": "Input power pins",
+      "box": [
+       0.214213,
+       0.285586,
+       0.337491,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.214213,
+         0.285586,
+         0.251736,
+         0.298011
+        ]
+       },
+       {
+        "text": "power",
+        "box": [
+         0.256304,
+         0.285586,
+         0.302245,
+         0.298011
+        ]
+       },
+       {
+        "text": "pins",
+        "box": [
+         0.306814,
+         0.285586,
+         0.337491,
+         0.298011
+        ]
+       }
+      ],
+      "y": 0.2914,
+      "lines": [
+       {
+        "text": "Input power pins",
+        "box": [
+         0.214213,
+         0.285586,
+         0.337491,
+         0.298011
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.214213,
+           0.285586,
+           0.251736,
+           0.298011
+          ]
+         },
+         {
+          "text": "power",
+          "box": [
+           0.256304,
+           0.285586,
+           0.302245,
+           0.298011
+          ]
+         },
+         {
+          "text": "pins",
+          "box": [
+           0.306814,
+           0.285586,
+           0.337491,
+           0.298011
+          ]
+         }
+        ],
+        "y": 0.2914
+       }
+      ]
+     },
+     "cell": {
+      "text": "–0.3",
+      "box": [
+       0.616695,
+       0.285586,
+       0.649053,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "–0.3",
+        "box": [
+         0.616695,
+         0.285586,
+         0.649053,
+         0.298011
+        ]
+       }
+      ],
+      "y": 0.2914
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.757067,
+       0.285586,
+       0.766875,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.757067,
+         0.285586,
+         0.766875,
+         0.298011
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2918
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "TSTORE",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "–40"
+    },
+    "wrong_header": {
+     "row": "Input power pins",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.6,
+       "V"
+      ]
+     ],
+     "cell": "3.6"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_input_power_pins_max",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "Input power pins",
+   "header": "Max",
+   "expected": {
+    "value": 3.6,
+    "unit": "V",
+    "value_printed": "3.6",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "3.6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.6,
+      "V"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.2914,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.678252,
+       0.266652,
+       0.708946,
+       0.279077
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.678252,
+         0.266652,
+         0.708946,
+         0.279077
+        ]
+       }
+      ],
+      "y": 0.2729
+     },
+     "row": {
+      "text": "Input power pins",
+      "box": [
+       0.214213,
+       0.285586,
+       0.337491,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.214213,
+         0.285586,
+         0.251736,
+         0.298011
+        ]
+       },
+       {
+        "text": "power",
+        "box": [
+         0.256304,
+         0.285586,
+         0.302245,
+         0.298011
+        ]
+       },
+       {
+        "text": "pins",
+        "box": [
+         0.306814,
+         0.285586,
+         0.337491,
+         0.298011
+        ]
+       }
+      ],
+      "y": 0.2914,
+      "lines": [
+       {
+        "text": "Input power pins",
+        "box": [
+         0.214213,
+         0.285586,
+         0.337491,
+         0.298011
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.214213,
+           0.285586,
+           0.251736,
+           0.298011
+          ]
+         },
+         {
+          "text": "power",
+          "box": [
+           0.256304,
+           0.285586,
+           0.302245,
+           0.298011
+          ]
+         },
+         {
+          "text": "pins",
+          "box": [
+           0.306814,
+           0.285586,
+           0.337491,
+           0.298011
+          ]
+         }
+        ],
+        "y": 0.2914
+       }
+      ]
+     },
+     "cell": {
+      "text": "3.6",
+      "box": [
+       0.69423,
+       0.285586,
+       0.717409,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "3.6",
+        "box": [
+         0.69423,
+         0.285586,
+         0.717409,
+         0.298011
+        ]
+       }
+      ],
+      "y": 0.2914
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.757067,
+       0.285586,
+       0.766875,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.757067,
+         0.285586,
+         0.766875,
+         0.298011
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2918
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ioutput",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1000.0,
+       "mA"
+      ]
+     ],
+     "cell": "1000"
+    },
+    "wrong_header": {
+     "row": "Input power pins",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -0.3,
+       "V"
+      ]
+     ],
+     "cell": "–0.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_tstore_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "TSTORE",
+   "header": "Min",
+   "expected": {
+    "value": -40.0,
+    "unit": "°C",
+    "value_printed": "−40",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "–40",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -40.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.3298,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.611588,
+       0.266652,
+       0.638867,
+       0.279077
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.611588,
+         0.266652,
+         0.638867,
+         0.279077
+        ]
+       }
+      ],
+      "y": 0.2729
+     },
+     "row": {
+      "text": "TSTORE",
+      "box": [
+       0.214213,
+       0.323454,
+       0.272864,
+       0.336944
+      ],
+      "words": [
+       {
+        "text": "TSTORE",
+        "box": [
+         0.214213,
+         0.323454,
+         0.272864,
+         0.336944
+        ]
+       }
+      ],
+      "y": 0.3298,
+      "lines": [
+       {
+        "text": "TSTORE",
+        "box": [
+         0.214213,
+         0.323454,
+         0.272864,
+         0.336944
+        ],
+        "words": [
+         {
+          "text": "TSTORE",
+          "box": [
+           0.214213,
+           0.323454,
+           0.272864,
+           0.336944
+          ]
+         }
+        ],
+        "y": 0.3298
+       }
+      ]
+     },
+     "cell": {
+      "text": "–40",
+      "box": [
+       0.621464,
+       0.323454,
+       0.649038,
+       0.335879
+      ],
+      "words": [
+       {
+        "text": "–40",
+        "box": [
+         0.621464,
+         0.323454,
+         0.649038,
+         0.335879
+        ]
+       }
+      ],
+      "y": 0.3298
+     },
+     "unit": {
+      "text": "°C",
+      "box": [
+       0.752916,
+       0.323454,
+       0.771025,
+       0.335879
+      ],
+      "words": [
+       {
+        "text": "°C",
+        "box": [
+         0.752916,
+         0.323454,
+         0.771025,
+         0.335879
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.3297
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input power pins",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -0.3,
+       "V"
+      ]
+     ],
+     "cell": "–0.3"
+    },
+    "wrong_header": {
+     "row": "TSTORE",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "150"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_tstore_max",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "TSTORE",
+   "header": "Max",
+   "expected": {
+    "value": 150.0,
+    "unit": "°C",
+    "value_printed": "150",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "150",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      150.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.3298,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.678252,
+       0.266652,
+       0.708946,
+       0.279077
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.678252,
+         0.266652,
+         0.708946,
+         0.279077
+        ]
+       }
+      ],
+      "y": 0.2729
+     },
+     "row": {
+      "text": "TSTORE",
+      "box": [
+       0.214213,
+       0.323454,
+       0.272864,
+       0.336944
+      ],
+      "words": [
+       {
+        "text": "TSTORE",
+        "box": [
+         0.214213,
+         0.323454,
+         0.272864,
+         0.336944
+        ]
+       }
+      ],
+      "y": 0.3298,
+      "lines": [
+       {
+        "text": "TSTORE",
+        "box": [
+         0.214213,
+         0.323454,
+         0.272864,
+         0.336944
+        ],
+        "words": [
+         {
+          "text": "TSTORE",
+          "box": [
+           0.214213,
+           0.323454,
+           0.272864,
+           0.336944
+          ]
+         }
+        ],
+        "y": 0.3298
+       }
+      ]
+     },
+     "cell": {
+      "text": "150",
+      "box": [
+       0.691701,
+       0.323454,
+       0.717408,
+       0.335879
+      ],
+      "words": [
+       {
+        "text": "150",
+        "box": [
+         0.691701,
+         0.323454,
+         0.717408,
+         0.335879
+        ]
+       }
+      ],
+      "y": 0.3298
+     },
+     "unit": {
+      "text": "°C",
+      "box": [
+       0.752916,
+       0.323454,
+       0.771025,
+       0.335879
+      ],
+      "words": [
+       {
+        "text": "°C",
+        "box": [
+         0.752916,
+         0.323454,
+         0.771025,
+         0.335879
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.3297
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ioutput",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1000.0,
+       "mA"
+      ]
+     ],
+     "cell": "1000"
+    },
+    "wrong_header": {
+     "row": "TSTORE",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "–40"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_vdda_vdd3p3_vdd3p3_rtc_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "VDDA, VDD3P3, VDD3P3_RTC",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.5668,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.637083,
+       0.541625,
+       0.664363,
+       0.55405
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.637083,
+         0.541625,
+         0.664363,
+         0.55405
+        ]
+       }
+      ],
+      "y": 0.5472
+     },
+     "row": {
+      "text": "VDDA, VDD3P3, VDD3P3_RTC",
+      "box": [
+       0.153677,
+       0.560559,
+       0.376718,
+       0.572984
+      ],
+      "words": [
+       {
+        "text": "VDDA,",
+        "box": [
+         0.153677,
+         0.560559,
+         0.200019,
+         0.572984
+        ]
+       },
+       {
+        "text": "VDD3P3,",
+        "box": [
+         0.204605,
+         0.560559,
+         0.270796,
+         0.572984
+        ]
+       },
+       {
+        "text": "VDD3P3_RTC",
+        "box": [
+         0.275365,
+         0.560559,
+         0.376718,
+         0.572984
+        ]
+       }
+      ],
+      "y": 0.5668,
+      "lines": [
+       {
+        "text": "VDDA, VDD3P3, VDD3P3_RTC",
+        "box": [
+         0.153677,
+         0.560559,
+         0.376718,
+         0.572984
+        ],
+        "words": [
+         {
+          "text": "VDDA,",
+          "box": [
+           0.153677,
+           0.560559,
+           0.200019,
+           0.572984
+          ]
+         },
+         {
+          "text": "VDD3P3,",
+          "box": [
+           0.204605,
+           0.560559,
+           0.270796,
+           0.572984
+          ]
+         },
+         {
+          "text": "VDD3P3_RTC",
+          "box": [
+           0.275365,
+           0.560559,
+           0.376718,
+           0.572984
+          ]
+         }
+        ],
+        "y": 0.5668
+       }
+      ]
+     },
+     "cell": {
+      "text": "voltage 3.0",
+      "box": [
+       0.557033,
+       0.560559,
+       0.669772,
+       0.572984
+      ],
+      "words": [
+       {
+        "text": "voltage",
+        "box": [
+         0.557033,
+         0.560559,
+         0.610939,
+         0.572984
+        ]
+       },
+       {
+        "text": "3.0",
+        "box": [
+         0.646024,
+         0.560559,
+         0.669772,
+         0.572984
+        ]
+       }
+      ],
+      "y": 0.5668
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.822364,
+       0.560559,
+       0.832172,
+       0.572984
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.822364,
+         0.560559,
+         0.832172,
+         0.572984
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5668
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "IVDD",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.5,
+       "A"
+      ]
+     ],
+     "cell": "current 0.5"
+    },
+    "wrong_header": {
+     "row": "VDDA, VDD3P3, VDD3P3_RTC",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_vdd3p3_cpu_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "VDD3P3_CPU",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.5848,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.637083,
+       0.541625,
+       0.664363,
+       0.55405
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.637083,
+         0.541625,
+         0.664363,
+         0.55405
+        ]
+       }
+      ],
+      "y": 0.5472
+     },
+     "row": {
+      "text": "VDD3P3_CPU",
+      "box": [
+       0.153677,
+       0.579494,
+       0.256871,
+       0.591919
+      ],
+      "words": [
+       {
+        "text": "VDD3P3_CPU",
+        "box": [
+         0.153677,
+         0.579494,
+         0.256871,
+         0.591919
+        ]
+       }
+      ],
+      "y": 0.5848,
+      "lines": [
+       {
+        "text": "VDD3P3_CPU",
+        "box": [
+         0.153677,
+         0.579494,
+         0.256871,
+         0.591919
+        ],
+        "words": [
+         {
+          "text": "VDD3P3_CPU",
+          "box": [
+           0.153677,
+           0.579494,
+           0.256871,
+           0.591919
+          ]
+         }
+        ],
+        "y": 0.5848
+       }
+      ]
+     },
+     "cell": {
+      "text": "voltage 3.0",
+      "box": [
+       0.557033,
+       0.579494,
+       0.669772,
+       0.591919
+      ],
+      "words": [
+       {
+        "text": "voltage",
+        "box": [
+         0.557033,
+         0.579494,
+         0.610939,
+         0.591919
+        ]
+       },
+       {
+        "text": "3.0",
+        "box": [
+         0.646024,
+         0.579494,
+         0.669772,
+         0.591919
+        ]
+       }
+      ],
+      "y": 0.5848
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.822364,
+       0.579494,
+       0.832172,
+       0.591919
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.822364,
+         0.579494,
+         0.832172,
+         0.591919
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5857
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "IVDD",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.5,
+       "A"
+      ]
+     ],
+     "cell": "current 0.5"
+    },
+    "wrong_header": {
+     "row": "VDD3P3_CPU",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_vdd_spi_as_input_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "VDD_SPI (as input)",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.6046,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.637083,
+       0.541625,
+       0.664363,
+       0.55405
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.637083,
+         0.541625,
+         0.664363,
+         0.55405
+        ]
+       }
+      ],
+      "y": 0.5472
+     },
+     "row": {
+      "text": "VDD_SPI (as input)",
+      "box": [
+       0.153677,
+       0.598427,
+       0.293691,
+       0.610852
+      ],
+      "words": [
+       {
+        "text": "VDD_SPI",
+        "box": [
+         0.153677,
+         0.598427,
+         0.219266,
+         0.610852
+        ]
+       },
+       {
+        "text": "(as",
+        "box": [
+         0.223835,
+         0.598427,
+         0.246261,
+         0.610852
+        ]
+       },
+       {
+        "text": "input)",
+        "box": [
+         0.25083,
+         0.598427,
+         0.293691,
+         0.610852
+        ]
+       }
+      ],
+      "y": 0.6046,
+      "lines": [
+       {
+        "text": "VDD_SPI (as input)",
+        "box": [
+         0.153677,
+         0.598427,
+         0.293691,
+         0.610852
+        ],
+        "words": [
+         {
+          "text": "VDD_SPI",
+          "box": [
+           0.153677,
+           0.598427,
+           0.219266,
+           0.610852
+          ]
+         },
+         {
+          "text": "(as",
+          "box": [
+           0.223835,
+           0.598427,
+           0.246261,
+           0.610852
+          ]
+         },
+         {
+          "text": "input)",
+          "box": [
+           0.25083,
+           0.598427,
+           0.293691,
+           0.610852
+          ]
+         }
+        ],
+        "y": 0.6046
+       }
+      ]
+     },
+     "cell": {
+      "text": "3.0",
+      "box": [
+       0.646024,
+       0.598427,
+       0.669772,
+       0.610852
+      ],
+      "words": [
+       {
+        "text": "3.0",
+        "box": [
+         0.646024,
+         0.598427,
+         0.669772,
+         0.610852
+        ]
+       }
+      ],
+      "y": 0.6046
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.822364,
+       0.598427,
+       0.832172,
+       0.610852
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.822364,
+         0.598427,
+         0.832172,
+         0.610852
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.6046
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "IVDD",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.5,
+       "A"
+      ]
+     ],
+     "cell": "current 0.5"
+    },
+    "wrong_header": {
+     "row": "VDD_SPI (as input)",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_fi2c_minimum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "FI2C",
+   "header": "Minimum",
+   "expected": {
+    "value": 0.0,
+    "unit": "kHz",
+    "value_printed": "0",
+    "unit_printed": "kHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "kHz",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.0,
+      "kHz"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.4631,
+    "evidence": {
+     "header": {
+      "text": "Minimum",
+      "box": [
+       0.518125,
+       0.435113,
+       0.577109,
+       0.44509
+      ],
+      "words": [
+       {
+        "text": "Minimum",
+        "box": [
+         0.518125,
+         0.435113,
+         0.577109,
+         0.44509
+        ]
+       }
+      ],
+      "y": 0.4401
+     },
+     "row": {
+      "text": "FI2C",
+      "box": [
+       0.208621,
+       0.45939,
+       0.233562,
+       0.470888
+      ],
+      "words": [
+       {
+        "text": "FI2C",
+        "box": [
+         0.208621,
+         0.45939,
+         0.233562,
+         0.470888
+        ]
+       }
+      ],
+      "y": 0.4631,
+      "lines": [
+       {
+        "text": "FI2C",
+        "box": [
+         0.208621,
+         0.45939,
+         0.233562,
+         0.470888
+        ],
+        "words": [
+         {
+          "text": "FI2C",
+          "box": [
+           0.208621,
+           0.45939,
+           0.233562,
+           0.470888
+          ]
+         }
+        ],
+        "y": 0.4631
+       }
+      ]
+     },
+     "cell": {
+      "text": "0",
+      "box": [
+       0.543888,
+       0.460139,
+       0.55136,
+       0.470116
+      ],
+      "words": [
+       {
+        "text": "0",
+        "box": [
+         0.543888,
+         0.460139,
+         0.55136,
+         0.470116
+        ]
+       }
+      ],
+      "y": 0.4631
+     },
+     "unit": {
+      "text": "kHz",
+      "box": [
+       0.862583,
+       0.460139,
+       0.885725,
+       0.470116
+      ],
+      "words": [
+       {
+        "text": "kHz",
+        "box": [
+         0.862583,
+         0.460139,
+         0.885725,
+         0.470116
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.4651
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "tLOW",
+     "header": "Minimum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.6,
+       "µs"
+      ]
+     ],
+     "cell": "1.6"
+    },
+    "wrong_header": {
+     "row": "FI2C",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       400.0,
+       "kHz"
+      ],
+      [
+       1.0,
+       "kHz"
+      ]
+     ],
+     "cell": "400 (1)"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_fi2c_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "FI2C",
+   "header": "Maximum",
+   "expected": {
+    "value": 400.0,
+    "unit": "kHz",
+    "value_printed": "400",
+    "unit_printed": "kHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "400 (1)",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "kHz",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      400.0,
+      "kHz"
+     ],
+     [
+      1.0,
+      "kHz"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.4631,
+    "evidence": {
+     "header": {
+      "text": "Maximum",
+      "box": [
+       0.73432,
+       0.435113,
+       0.796301,
+       0.44509
+      ],
+      "words": [
+       {
+        "text": "Maximum",
+        "box": [
+         0.73432,
+         0.435113,
+         0.796301,
+         0.44509
+        ]
+       }
+      ],
+      "y": 0.4401
+     },
+     "row": {
+      "text": "FI2C",
+      "box": [
+       0.208621,
+       0.45939,
+       0.233562,
+       0.470888
+      ],
+      "words": [
+       {
+        "text": "FI2C",
+        "box": [
+         0.208621,
+         0.45939,
+         0.233562,
+         0.470888
+        ]
+       }
+      ],
+      "y": 0.4631,
+      "lines": [
+       {
+        "text": "FI2C",
+        "box": [
+         0.208621,
+         0.45939,
+         0.233562,
+         0.470888
+        ],
+        "words": [
+         {
+          "text": "FI2C",
+          "box": [
+           0.208621,
+           0.45939,
+           0.233562,
+           0.470888
+          ]
+         }
+        ],
+        "y": 0.4631
+       }
+      ]
+     },
+     "cell": {
+      "text": "400 (1)",
+      "box": [
+       0.746482,
+       0.459855,
+       0.784131,
+       0.470577
+      ],
+      "words": [
+       {
+        "text": "400",
+        "box": [
+         0.746482,
+         0.460599,
+         0.768899,
+         0.470577
+        ]
+       },
+       {
+        "text": "(1)",
+        "box": [
+         0.772635,
+         0.459855,
+         0.784131,
+         0.466839
+        ]
+       }
+      ],
+      "y": 0.4631
+     },
+     "unit": {
+      "text": "kHz",
+      "box": [
+       0.862583,
+       0.460139,
+       0.885725,
+       0.470116
+      ],
+      "words": [
+       {
+        "text": "kHz",
+        "box": [
+         0.862583,
+         0.460139,
+         0.885725,
+         0.470116
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.4651
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "tSP",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       50.0,
+       "ns"
+      ]
+     ],
+     "cell": "50"
+    },
+    "wrong_header": {
+     "row": "FI2C",
+     "header": "Minimum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "kHz"
+      ]
+     ],
+     "cell": "0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_thd_dat_minimum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "tHD.DAT",
+   "header": "Minimum",
+   "expected": {
+    "value": 0.0,
+    "unit": "µs",
+    "value_printed": "0",
+    "unit_printed": "µs",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μs",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.0,
+      "µs"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.6323,
+    "evidence": {
+     "header": {
+      "text": "Minimum",
+      "box": [
+       0.518125,
+       0.435113,
+       0.577109,
+       0.44509
+      ],
+      "words": [
+       {
+        "text": "Minimum",
+        "box": [
+         0.518125,
+         0.435113,
+         0.577109,
+         0.44509
+        ]
+       }
+      ],
+      "y": 0.4401
+     },
+     "row": {
+      "text": "tHD.DAT",
+      "box": [
+       0.199617,
+       0.626584,
+       0.242563,
+       0.638082
+      ],
+      "words": [
+       {
+        "text": "tHD.DAT",
+        "box": [
+         0.199617,
+         0.626584,
+         0.242563,
+         0.638082
+        ]
+       }
+      ],
+      "y": 0.6323,
+      "lines": [
+       {
+        "text": "tHD.DAT",
+        "box": [
+         0.199617,
+         0.626584,
+         0.242563,
+         0.638082
+        ],
+        "words": [
+         {
+          "text": "tHD.DAT",
+          "box": [
+           0.199617,
+           0.626584,
+           0.242563,
+           0.638082
+          ]
+         }
+        ],
+        "y": 0.6323
+       }
+      ]
+     },
+     "cell": {
+      "text": "0",
+      "box": [
+       0.543888,
+       0.627333,
+       0.55136,
+       0.637311
+      ],
+      "words": [
+       {
+        "text": "0",
+        "box": [
+         0.543888,
+         0.627333,
+         0.55136,
+         0.637311
+        ]
+       }
+      ],
+      "y": 0.6323
+     },
+     "unit": {
+      "text": "μs",
+      "box": [
+       0.866924,
+       0.606986,
+       0.881384,
+       0.616963
+      ],
+      "words": [
+       {
+        "text": "μs",
+        "box": [
+         0.866924,
+         0.606986,
+         0.881384,
+         0.616963
+        ]
+       }
+      ],
+      "source": "merged_unit_cell",
+      "y": 0.612
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "tSU.DAT",
+     "header": "Minimum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       50.0,
+       "ns"
+      ]
+     ],
+     "cell": "50"
+    },
+    "wrong_header": {
+     "row": "tHD.DAT",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.9,
+       "µs"
+      ]
+     ],
+     "cell": "0.9"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_thd_dat_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "tHD.DAT",
+   "header": "Maximum",
+   "expected": {
+    "value": 0.9,
+    "unit": "µs",
+    "value_printed": "0.9",
+    "unit_printed": "µs",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.9",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μs",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.9,
+      "µs"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.6323,
+    "evidence": {
+     "header": {
+      "text": "Maximum",
+      "box": [
+       0.73432,
+       0.435113,
+       0.796301,
+       0.44509
+      ],
+      "words": [
+       {
+        "text": "Maximum",
+        "box": [
+         0.73432,
+         0.435113,
+         0.796301,
+         0.44509
+        ]
+       }
+      ],
+      "y": 0.4401
+     },
+     "row": {
+      "text": "tHD.DAT",
+      "box": [
+       0.199617,
+       0.626584,
+       0.242563,
+       0.638082
+      ],
+      "words": [
+       {
+        "text": "tHD.DAT",
+        "box": [
+         0.199617,
+         0.626584,
+         0.242563,
+         0.638082
+        ]
+       }
+      ],
+      "y": 0.6323,
+      "lines": [
+       {
+        "text": "tHD.DAT",
+        "box": [
+         0.199617,
+         0.626584,
+         0.242563,
+         0.638082
+        ],
+        "words": [
+         {
+          "text": "tHD.DAT",
+          "box": [
+           0.199617,
+           0.626584,
+           0.242563,
+           0.638082
+          ]
+         }
+        ],
+        "y": 0.6323
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.9",
+      "box": [
+       0.75597,
+       0.627333,
+       0.774651,
+       0.637311
+      ],
+      "words": [
+       {
+        "text": "0.9",
+        "box": [
+         0.75597,
+         0.627333,
+         0.774651,
+         0.637311
+        ]
+       }
+      ],
+      "y": 0.6323
+     },
+     "unit": {
+      "text": "μs",
+      "box": [
+       0.866924,
+       0.606986,
+       0.881384,
+       0.616963
+      ],
+      "words": [
+       {
+        "text": "μs",
+        "box": [
+         0.866924,
+         0.606986,
+         0.881384,
+         0.616963
+        ]
+       }
+      ],
+      "source": "merged_unit_cell",
+      "y": 0.612
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "tR",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       120.0,
+       "ns"
+      ]
+     ],
+     "cell": "120"
+    },
+    "wrong_header": {
+     "row": "tHD.DAT",
+     "header": "Minimum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "µs"
+      ]
+     ],
+     "cell": "0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_cl_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "CL",
+   "header": "Maximum",
+   "expected": {
+    "value": 400.0,
+    "unit": "pF",
+    "value_printed": "400",
+    "unit_printed": "pF",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "400",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "pF",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      400.0,
+      "pF"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.7718,
+    "evidence": {
+     "header": {
+      "text": "Maximum",
+      "box": [
+       0.73432,
+       0.435113,
+       0.796301,
+       0.44509
+      ],
+      "words": [
+       {
+        "text": "Maximum",
+        "box": [
+         0.73432,
+         0.435113,
+         0.796301,
+         0.44509
+        ]
+       }
+      ],
+      "y": 0.4401
+     },
+     "row": {
+      "text": "CL",
+      "box": [
+       0.213245,
+       0.76602,
+       0.228925,
+       0.777518
+      ],
+      "words": [
+       {
+        "text": "CL",
+        "box": [
+         0.213245,
+         0.76602,
+         0.228925,
+         0.777518
+        ]
+       }
+      ],
+      "y": 0.7718,
+      "lines": [
+       {
+        "text": "CL",
+        "box": [
+         0.213245,
+         0.76602,
+         0.228925,
+         0.777518
+        ],
+        "words": [
+         {
+          "text": "CL",
+          "box": [
+           0.213245,
+           0.76602,
+           0.228925,
+           0.777518
+          ]
+         }
+        ],
+        "y": 0.7718
+       }
+      ]
+     },
+     "cell": {
+      "text": "400",
+      "box": [
+       0.754089,
+       0.766769,
+       0.776505,
+       0.776747
+      ],
+      "words": [
+       {
+        "text": "400",
+        "box": [
+         0.754089,
+         0.766769,
+         0.776505,
+         0.776747
+        ]
+       }
+      ],
+      "y": 0.7718
+     },
+     "unit": {
+      "text": "pF",
+      "box": [
+       0.866306,
+       0.74792,
+       0.881989,
+       0.757897
+      ],
+      "words": [
+       {
+        "text": "pF",
+        "box": [
+         0.866306,
+         0.74792,
+         0.881989,
+         0.757897
+        ]
+       }
+      ],
+      "source": "merged_unit_cell",
+      "y": 0.7529
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Cin",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       4.0,
+       "pF"
+      ]
+     ],
+     "cell": "4"
+    },
+    "wrong_header": {
+     "row": "CL",
+     "header": "Typical",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       125.0,
+       "pF"
+      ]
+     ],
+     "cell": "125"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lm358_storage_temperature_tstg_min",
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "page": 4,
+   "row": "Storage temperature, Tstg",
+   "header": "MIN",
+   "expected": {
+    "value": -65.0,
+    "unit": "°C",
+    "value_printed": "−65",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "Storage temperature, Tstg –65",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -65.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1632,
+    "row_y": 0.5785,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.699373,
+       0.157898,
+       0.723333,
+       0.168504
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.699373,
+         0.157898,
+         0.723333,
+         0.168504
+        ]
+       }
+      ],
+      "y": 0.1632
+     },
+     "row": {
+      "text": "Storage temperature, Tstg",
+      "box": [
+       0.09619,
+       0.573049,
+       0.244415,
+       0.58517
+      ],
+      "words": [
+       {
+        "text": "Storage",
+        "box": [
+         0.09619,
+         0.573049,
+         0.141967,
+         0.583655
+        ]
+       },
+       {
+        "text": "temperature,",
+        "box": [
+         0.145601,
+         0.573049,
+         0.219706,
+         0.583655
+        ]
+       },
+       {
+        "text": "Tstg",
+        "box": [
+         0.22334,
+         0.573049,
+         0.244415,
+         0.58517
+        ]
+       }
+      ],
+      "y": 0.5785,
+      "lines": [
+       {
+        "text": "Storage temperature, Tstg",
+        "box": [
+         0.09619,
+         0.573049,
+         0.244415,
+         0.58517
+        ],
+        "words": [
+         {
+          "text": "Storage",
+          "box": [
+           0.09619,
+           0.573049,
+           0.141967,
+           0.583655
+          ]
+         },
+         {
+          "text": "temperature,",
+          "box": [
+           0.145601,
+           0.573049,
+           0.219706,
+           0.583655
+          ]
+         },
+         {
+          "text": "Tstg",
+          "box": [
+           0.22334,
+           0.573049,
+           0.244415,
+           0.58517
+          ]
+         }
+        ],
+        "y": 0.5785
+       }
+      ]
+     },
+     "cell": {
+      "text": "Storage temperature, Tstg –65",
+      "box": [
+       0.09619,
+       0.573049,
+       0.722261,
+       0.58517
+      ],
+      "words": [
+       {
+        "text": "Storage",
+        "box": [
+         0.09619,
+         0.573049,
+         0.141967,
+         0.583655
+        ]
+       },
+       {
+        "text": "temperature,",
+        "box": [
+         0.145601,
+         0.573049,
+         0.219706,
+         0.583655
+        ]
+       },
+       {
+        "text": "Tstg",
+        "box": [
+         0.22334,
+         0.573049,
+         0.244415,
+         0.58517
+        ]
+       },
+       {
+        "text": "–65",
+        "box": [
+         0.700458,
+         0.573049,
+         0.722261,
+         0.583655
+        ]
+       }
+      ],
+      "y": 0.5785
+     },
+     "unit": {
+      "text": "°C",
+      "box": [
+       0.872016,
+       0.573049,
+       0.886683,
+       0.583655
+      ],
+      "words": [
+       {
+        "text": "°C",
+        "box": [
+         0.872016,
+         0.573049,
+         0.886683,
+         0.583655
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5784
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating ambient temperature, TA",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Storage temperature, Tstg",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "150"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lm358_storage_temperature_tstg_max",
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "page": 4,
+   "row": "Storage temperature, Tstg",
+   "header": "MAX",
+   "expected": {
+    "value": 150.0,
+    "unit": "°C",
+    "value_printed": "150",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "150",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      150.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1632,
+    "row_y": 0.5785,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.791078,
+       0.157898,
+       0.820124,
+       0.168504
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.791078,
+         0.157898,
+         0.820124,
+         0.168504
+        ]
+       }
+      ],
+      "y": 0.1632
+     },
+     "row": {
+      "text": "Storage temperature, Tstg",
+      "box": [
+       0.09619,
+       0.573049,
+       0.244415,
+       0.58517
+      ],
+      "words": [
+       {
+        "text": "Storage",
+        "box": [
+         0.09619,
+         0.573049,
+         0.141967,
+         0.583655
+        ]
+       },
+       {
+        "text": "temperature,",
+        "box": [
+         0.145601,
+         0.573049,
+         0.219706,
+         0.583655
+        ]
+       },
+       {
+        "text": "Tstg",
+        "box": [
+         0.22334,
+         0.573049,
+         0.244415,
+         0.58517
+        ]
+       }
+      ],
+      "y": 0.5785,
+      "lines": [
+       {
+        "text": "Storage temperature, Tstg",
+        "box": [
+         0.09619,
+         0.573049,
+         0.244415,
+         0.58517
+        ],
+        "words": [
+         {
+          "text": "Storage",
+          "box": [
+           0.09619,
+           0.573049,
+           0.141967,
+           0.583655
+          ]
+         },
+         {
+          "text": "temperature,",
+          "box": [
+           0.145601,
+           0.573049,
+           0.219706,
+           0.583655
+          ]
+         },
+         {
+          "text": "Tstg",
+          "box": [
+           0.22334,
+           0.573049,
+           0.244415,
+           0.58517
+          ]
+         }
+        ],
+        "y": 0.5785
+       }
+      ]
+     },
+     "cell": {
+      "text": "150",
+      "box": [
+       0.794699,
+       0.573049,
+       0.816503,
+       0.583655
+      ],
+      "words": [
+       {
+        "text": "150",
+        "box": [
+         0.794699,
+         0.573049,
+         0.816503,
+         0.583655
+        ]
+       }
+      ],
+      "y": 0.5785
+     },
+     "unit": {
+      "text": "°C",
+      "box": [
+       0.872016,
+       0.573049,
+       0.886683,
+       0.583655
+      ],
+      "words": [
+       {
+        "text": "°C",
+        "box": [
+         0.872016,
+         0.573049,
+         0.886683,
+         0.583655
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5784
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating ambient temperature, TA",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Storage temperature, Tstg",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -65.0,
+       "°C"
+      ]
+     ],
+     "cell": "Storage temperature, Tstg –65"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_power_supply_voltage_min",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "MIN",
+   "expected": {
+    "value": 1.7,
+    "unit": "V",
+    "value_printed": "1.7",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "1.7",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.7,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7374,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.677385,
+       0.68585,
+       0.702843,
+       0.697119
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.677385,
+         0.68585,
+         0.702843,
+         0.697119
+        ]
+       }
+      ],
+      "y": 0.6915
+     },
+     "row": {
+      "text": "Power-Supply Voltage",
+      "box": [
+       0.098039,
+       0.730799,
+       0.234689,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "Power-Supply",
+        "box": [
+         0.098039,
+         0.730799,
+         0.184484,
+         0.742068
+        ]
+       },
+       {
+        "text": "Voltage",
+        "box": [
+         0.188345,
+         0.730799,
+         0.234689,
+         0.742068
+        ]
+       }
+      ],
+      "y": 0.7374,
+      "lines": [
+       {
+        "text": "Power-Supply Voltage",
+        "box": [
+         0.098039,
+         0.730799,
+         0.234689,
+         0.742068
+        ],
+        "words": [
+         {
+          "text": "Power-Supply",
+          "box": [
+           0.098039,
+           0.730799,
+           0.184484,
+           0.742068
+          ]
+         },
+         {
+          "text": "Voltage",
+          "box": [
+           0.188345,
+           0.730799,
+           0.234689,
+           0.742068
+          ]
+         }
+        ],
+        "y": 0.7374
+       }
+      ]
+     },
+     "cell": {
+      "text": "1.7",
+      "box": [
+       0.680461,
+       0.730799,
+       0.699766,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "1.7",
+        "box": [
+         0.680461,
+         0.730799,
+         0.699766,
+         0.742068
+        ]
+       }
+      ],
+      "y": 0.7374
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.874453,
+       0.730799,
+       0.883717,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.874453,
+         0.730799,
+         0.883717,
+         0.742068
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7364
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.1,
+       "V"
+      ]
+     ],
+     "cell": "driver 3.1"
+    },
+    "wrong_header": {
+     "row": "Power-Supply Voltage",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_power_supply_voltage_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "TYP",
+   "expected": {
+    "value": 1.8,
+    "unit": "V",
+    "value_printed": "1.8",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "1.8",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.8,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7374,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.742911,
+       0.68585,
+       0.769925,
+       0.697119
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.742911,
+         0.68585,
+         0.769925,
+         0.697119
+        ]
+       }
+      ],
+      "y": 0.6915
+     },
+     "row": {
+      "text": "Power-Supply Voltage",
+      "box": [
+       0.098039,
+       0.730799,
+       0.234689,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "Power-Supply",
+        "box": [
+         0.098039,
+         0.730799,
+         0.184484,
+         0.742068
+        ]
+       },
+       {
+        "text": "Voltage",
+        "box": [
+         0.188345,
+         0.730799,
+         0.234689,
+         0.742068
+        ]
+       }
+      ],
+      "y": 0.7374,
+      "lines": [
+       {
+        "text": "Power-Supply Voltage",
+        "box": [
+         0.098039,
+         0.730799,
+         0.234689,
+         0.742068
+        ],
+        "words": [
+         {
+          "text": "Power-Supply",
+          "box": [
+           0.098039,
+           0.730799,
+           0.184484,
+           0.742068
+          ]
+         },
+         {
+          "text": "Voltage",
+          "box": [
+           0.188345,
+           0.730799,
+           0.234689,
+           0.742068
+          ]
+         }
+        ],
+        "y": 0.7374
+       }
+      ]
+     },
+     "cell": {
+      "text": "1.8",
+      "box": [
+       0.746637,
+       0.730799,
+       0.765943,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "1.8",
+        "box": [
+         0.746637,
+         0.730799,
+         0.765943,
+         0.742068
+        ]
+       }
+      ],
+      "y": 0.7374
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.874453,
+       0.730799,
+       0.883717,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.874453,
+         0.730799,
+         0.883717,
+         0.742068
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7364
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    },
+    "wrong_header": {
+     "row": "Power-Supply Voltage",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.0,
+       "V"
+      ]
+     ],
+     "cell": "2.0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_power_supply_voltage_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "MAX",
+   "expected": {
+    "value": 2.0,
+    "unit": "V",
+    "value_printed": "2.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "2.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7374,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.801153,
+       0.68585,
+       0.832014,
+       0.697119
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.801153,
+         0.68585,
+         0.832014,
+         0.697119
+        ]
+       }
+      ],
+      "y": 0.6915
+     },
+     "row": {
+      "text": "Power-Supply Voltage",
+      "box": [
+       0.098039,
+       0.730799,
+       0.234689,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "Power-Supply",
+        "box": [
+         0.098039,
+         0.730799,
+         0.184484,
+         0.742068
+        ]
+       },
+       {
+        "text": "Voltage",
+        "box": [
+         0.188345,
+         0.730799,
+         0.234689,
+         0.742068
+        ]
+       }
+      ],
+      "y": 0.7374,
+      "lines": [
+       {
+        "text": "Power-Supply Voltage",
+        "box": [
+         0.098039,
+         0.730799,
+         0.234689,
+         0.742068
+        ],
+        "words": [
+         {
+          "text": "Power-Supply",
+          "box": [
+           0.098039,
+           0.730799,
+           0.184484,
+           0.742068
+          ]
+         },
+         {
+          "text": "Voltage",
+          "box": [
+           0.188345,
+           0.730799,
+           0.234689,
+           0.742068
+          ]
+         }
+        ],
+        "y": 0.7374
+       }
+      ]
+     },
+     "cell": {
+      "text": "2.0",
+      "box": [
+       0.806931,
+       0.730799,
+       0.826237,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "2.0",
+        "box": [
+         0.806931,
+         0.730799,
+         0.826237,
+         0.742068
+        ]
+       }
+      ],
+      "y": 0.7374
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.874453,
+       0.730799,
+       0.883717,
+       0.742068
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.874453,
+         0.730799,
+         0.883717,
+         0.742068
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7364
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       5.0,
+       "V"
+      ]
+     ],
+     "cell": "5.0"
+    },
+    "wrong_header": {
+     "row": "Power-Supply Voltage",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_min",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "MIN",
+   "expected": {
+    "value": 3.1,
+    "unit": "V",
+    "value_printed": "3.1",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "driver 3.1",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.1,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7817,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.677385,
+       0.68585,
+       0.702843,
+       0.697119
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.677385,
+         0.68585,
+         0.702843,
+         0.697119
+        ]
+       }
+      ],
+      "y": 0.6915
+     },
+     "row": {
+      "text": "LED Supply Voltage VLED+ to PGND",
+      "box": [
+       0.098039,
+       0.767478,
+       0.221573,
+       0.794909
+      ],
+      "words": [
+       {
+        "text": "LED",
+        "box": [
+         0.098039,
+         0.767478,
+         0.125053,
+         0.778747
+        ]
+       },
+       {
+        "text": "Supply",
+        "box": [
+         0.128914,
+         0.767478,
+         0.171373,
+         0.778747
+        ]
+       },
+       {
+        "text": "Voltage",
+        "box": [
+         0.175234,
+         0.767478,
+         0.221573,
+         0.778747
+        ]
+       },
+       {
+        "text": "VLED+",
+        "box": [
+         0.098039,
+         0.781367,
+         0.138296,
+         0.794909
+        ]
+       },
+       {
+        "text": "to",
+        "box": [
+         0.141704,
+         0.781367,
+         0.153287,
+         0.792636
+        ]
+       },
+       {
+        "text": "PGND",
+        "box": [
+         0.157149,
+         0.781367,
+         0.197274,
+         0.792636
+        ]
+       }
+      ],
+      "y": 0.7817,
+      "lines": [
+       {
+        "text": "LED Supply Voltage",
+        "box": [
+         0.098039,
+         0.767478,
+         0.221573,
+         0.778747
+        ],
+        "words": [
+         {
+          "text": "LED",
+          "box": [
+           0.098039,
+           0.767478,
+           0.125053,
+           0.778747
+          ]
+         },
+         {
+          "text": "Supply",
+          "box": [
+           0.128914,
+           0.767478,
+           0.171373,
+           0.778747
+          ]
+         },
+         {
+          "text": "Voltage",
+          "box": [
+           0.175234,
+           0.767478,
+           0.221573,
+           0.778747
+          ]
+         }
+        ],
+        "y": 0.7731
+       },
+       {
+        "text": "VLED+ to PGND",
+        "box": [
+         0.098039,
+         0.781367,
+         0.197274,
+         0.794909
+        ],
+        "words": [
+         {
+          "text": "VLED+",
+          "box": [
+           0.098039,
+           0.781367,
+           0.138296,
+           0.794909
+          ]
+         },
+         {
+          "text": "to",
+          "box": [
+           0.141704,
+           0.781367,
+           0.153287,
+           0.792636
+          ]
+         },
+         {
+          "text": "PGND",
+          "box": [
+           0.157149,
+           0.781367,
+           0.197274,
+           0.792636
+          ]
+         }
+        ],
+        "y": 0.7817
+       }
+      ]
+     },
+     "cell": {
+      "text": "driver 3.1",
+      "box": [
+       0.591853,
+       0.774423,
+       0.699766,
+       0.785692
+      ],
+      "words": [
+       {
+        "text": "driver",
+        "box": [
+         0.591853,
+         0.774423,
+         0.626575,
+         0.785692
+        ]
+       },
+       {
+        "text": "3.1",
+        "box": [
+         0.680461,
+         0.774423,
+         0.699766,
+         0.785692
+        ]
+       }
+      ],
+      "y": 0.7817
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.874453,
+       0.774423,
+       0.883717,
+       0.785692
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.874453,
+         0.774423,
+         0.883717,
+         0.785692
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7801
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Power-Supply Voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.7,
+       "V"
+      ]
+     ],
+     "cell": "1.7"
+    },
+    "wrong_header": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "TYP",
+   "expected": {
+    "value": 3.3,
+    "unit": "V",
+    "value_printed": "3.3",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "3.3",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.3,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7817,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.742911,
+       0.68585,
+       0.769925,
+       0.697119
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.742911,
+         0.68585,
+         0.769925,
+         0.697119
+        ]
+       }
+      ],
+      "y": 0.6915
+     },
+     "row": {
+      "text": "LED Supply Voltage VLED+ to PGND",
+      "box": [
+       0.098039,
+       0.767478,
+       0.221573,
+       0.794909
+      ],
+      "words": [
+       {
+        "text": "LED",
+        "box": [
+         0.098039,
+         0.767478,
+         0.125053,
+         0.778747
+        ]
+       },
+       {
+        "text": "Supply",
+        "box": [
+         0.128914,
+         0.767478,
+         0.171373,
+         0.778747
+        ]
+       },
+       {
+        "text": "Voltage",
+        "box": [
+         0.175234,
+         0.767478,
+         0.221573,
+         0.778747
+        ]
+       },
+       {
+        "text": "VLED+",
+        "box": [
+         0.098039,
+         0.781367,
+         0.138296,
+         0.794909
+        ]
+       },
+       {
+        "text": "to",
+        "box": [
+         0.141704,
+         0.781367,
+         0.153287,
+         0.792636
+        ]
+       },
+       {
+        "text": "PGND",
+        "box": [
+         0.157149,
+         0.781367,
+         0.197274,
+         0.792636
+        ]
+       }
+      ],
+      "y": 0.7817,
+      "lines": [
+       {
+        "text": "LED Supply Voltage",
+        "box": [
+         0.098039,
+         0.767478,
+         0.221573,
+         0.778747
+        ],
+        "words": [
+         {
+          "text": "LED",
+          "box": [
+           0.098039,
+           0.767478,
+           0.125053,
+           0.778747
+          ]
+         },
+         {
+          "text": "Supply",
+          "box": [
+           0.128914,
+           0.767478,
+           0.171373,
+           0.778747
+          ]
+         },
+         {
+          "text": "Voltage",
+          "box": [
+           0.175234,
+           0.767478,
+           0.221573,
+           0.778747
+          ]
+         }
+        ],
+        "y": 0.7731
+       },
+       {
+        "text": "VLED+ to PGND",
+        "box": [
+         0.098039,
+         0.781367,
+         0.197274,
+         0.794909
+        ],
+        "words": [
+         {
+          "text": "VLED+",
+          "box": [
+           0.098039,
+           0.781367,
+           0.138296,
+           0.794909
+          ]
+         },
+         {
+          "text": "to",
+          "box": [
+           0.141704,
+           0.781367,
+           0.153287,
+           0.792636
+          ]
+         },
+         {
+          "text": "PGND",
+          "box": [
+           0.157149,
+           0.781367,
+           0.197274,
+           0.792636
+          ]
+         }
+        ],
+        "y": 0.7817
+       }
+      ]
+     },
+     "cell": {
+      "text": "3.3",
+      "box": [
+       0.746637,
+       0.774423,
+       0.765943,
+       0.785692
+      ],
+      "words": [
+       {
+        "text": "3.3",
+        "box": [
+         0.746637,
+         0.774423,
+         0.765943,
+         0.785692
+        ]
+       }
+      ],
+      "y": 0.7817
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.874453,
+       0.774423,
+       0.883717,
+       0.785692
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.874453,
+         0.774423,
+         0.883717,
+         0.785692
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7801
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Supply Current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       5.0,
+       "V"
+      ]
+     ],
+     "cell": "5.0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "MAX",
+   "expected": {
+    "value": 5.0,
+    "unit": "V",
+    "value_printed": "5.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "5.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      5.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7817,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.801153,
+       0.68585,
+       0.832014,
+       0.697119
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.801153,
+         0.68585,
+         0.832014,
+         0.697119
+        ]
+       }
+      ],
+      "y": 0.6915
+     },
+     "row": {
+      "text": "LED Supply Voltage VLED+ to PGND",
+      "box": [
+       0.098039,
+       0.767478,
+       0.221573,
+       0.794909
+      ],
+      "words": [
+       {
+        "text": "LED",
+        "box": [
+         0.098039,
+         0.767478,
+         0.125053,
+         0.778747
+        ]
+       },
+       {
+        "text": "Supply",
+        "box": [
+         0.128914,
+         0.767478,
+         0.171373,
+         0.778747
+        ]
+       },
+       {
+        "text": "Voltage",
+        "box": [
+         0.175234,
+         0.767478,
+         0.221573,
+         0.778747
+        ]
+       },
+       {
+        "text": "VLED+",
+        "box": [
+         0.098039,
+         0.781367,
+         0.138296,
+         0.794909
+        ]
+       },
+       {
+        "text": "to",
+        "box": [
+         0.141704,
+         0.781367,
+         0.153287,
+         0.792636
+        ]
+       },
+       {
+        "text": "PGND",
+        "box": [
+         0.157149,
+         0.781367,
+         0.197274,
+         0.792636
+        ]
+       }
+      ],
+      "y": 0.7817,
+      "lines": [
+       {
+        "text": "LED Supply Voltage",
+        "box": [
+         0.098039,
+         0.767478,
+         0.221573,
+         0.778747
+        ],
+        "words": [
+         {
+          "text": "LED",
+          "box": [
+           0.098039,
+           0.767478,
+           0.125053,
+           0.778747
+          ]
+         },
+         {
+          "text": "Supply",
+          "box": [
+           0.128914,
+           0.767478,
+           0.171373,
+           0.778747
+          ]
+         },
+         {
+          "text": "Voltage",
+          "box": [
+           0.175234,
+           0.767478,
+           0.221573,
+           0.778747
+          ]
+         }
+        ],
+        "y": 0.7731
+       },
+       {
+        "text": "VLED+ to PGND",
+        "box": [
+         0.098039,
+         0.781367,
+         0.197274,
+         0.794909
+        ],
+        "words": [
+         {
+          "text": "VLED+",
+          "box": [
+           0.098039,
+           0.781367,
+           0.138296,
+           0.794909
+          ]
+         },
+         {
+          "text": "to",
+          "box": [
+           0.141704,
+           0.781367,
+           0.153287,
+           0.792636
+          ]
+         },
+         {
+          "text": "PGND",
+          "box": [
+           0.157149,
+           0.781367,
+           0.197274,
+           0.792636
+          ]
+         }
+        ],
+        "y": 0.7817
+       }
+      ]
+     },
+     "cell": {
+      "text": "5.0",
+      "box": [
+       0.806931,
+       0.774423,
+       0.826237,
+       0.785692
+      ],
+      "words": [
+       {
+        "text": "5.0",
+        "box": [
+         0.806931,
+         0.774423,
+         0.826237,
+         0.785692
+        ]
+       }
+      ],
+      "y": 0.7817
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.874453,
+       0.774423,
+       0.883717,
+       0.785692
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.874453,
+         0.774423,
+         0.883717,
+         0.785692
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7801
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Supply Current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_supply_current_in_shutdown_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Supply Current in Shutdown",
+   "header": "TYP",
+   "expected": {
+    "value": 0.7,
+    "unit": "µA",
+    "value_printed": "0.7",
+    "unit_printed": "µA",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.7",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "µA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.7,
+      "µA"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.8684,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.742911,
+       0.68585,
+       0.769925,
+       0.697119
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.742911,
+         0.68585,
+         0.769925,
+         0.697119
+        ]
+       }
+      ],
+      "y": 0.6915
+     },
+     "row": {
+      "text": "Supply Current in Shutdown",
+      "box": [
+       0.098039,
+       0.862586,
+       0.270956,
+       0.873855
+      ],
+      "words": [
+       {
+        "text": "Supply",
+        "box": [
+         0.098039,
+         0.862586,
+         0.140498,
+         0.873855
+        ]
+       },
+       {
+        "text": "Current",
+        "box": [
+         0.144359,
+         0.862586,
+         0.190664,
+         0.873855
+        ]
+       },
+       {
+        "text": "in",
+        "box": [
+         0.194525,
+         0.862586,
+         0.205331,
+         0.873855
+        ]
+       },
+       {
+        "text": "Shutdown",
+        "box": [
+         0.209192,
+         0.862586,
+         0.270956,
+         0.873855
+        ]
+       }
+      ],
+      "y": 0.8684,
+      "lines": [
+       {
+        "text": "Supply Current in Shutdown",
+        "box": [
+         0.098039,
+         0.862586,
+         0.270956,
+         0.873855
+        ],
+        "words": [
+         {
+          "text": "Supply",
+          "box": [
+           0.098039,
+           0.862586,
+           0.140498,
+           0.873855
+          ]
+         },
+         {
+          "text": "Current",
+          "box": [
+           0.144359,
+           0.862586,
+           0.190664,
+           0.873855
+          ]
+         },
+         {
+          "text": "in",
+          "box": [
+           0.194525,
+           0.862586,
+           0.205331,
+           0.873855
+          ]
+         },
+         {
+          "text": "Shutdown",
+          "box": [
+           0.209192,
+           0.862586,
+           0.270956,
+           0.873855
+          ]
+         }
+        ],
+        "y": 0.8684
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.7",
+      "box": [
+       0.746637,
+       0.862586,
+       0.765943,
+       0.873855
+      ],
+      "words": [
+       {
+        "text": "0.7",
+        "box": [
+         0.746637,
+         0.862586,
+         0.765943,
+         0.873855
+        ]
+       }
+      ],
+      "y": 0.8684
+     },
+     "unit": {
+      "text": "µA",
+      "box": [
+       0.870835,
+       0.862586,
+       0.888099,
+       0.873855
+      ],
+      "words": [
+       {
+        "text": "µA",
+        "box": [
+         0.870835,
+         0.862586,
+         0.888099,
+         0.873855
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.8682
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Supply Current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Supply Current in Shutdown",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_supply_current_in_shutdown_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Supply Current in Shutdown",
+   "header": "MAX",
+   "expected": {
+    "value": 10.0,
+    "unit": "µA",
+    "value_printed": "10",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "µA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      10.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.8684,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.801153,
+       0.68585,
+       0.832014,
+       0.697119
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.801153,
+         0.68585,
+         0.832014,
+         0.697119
+        ]
+       }
+      ],
+      "y": 0.6915
+     },
+     "row": {
+      "text": "Supply Current in Shutdown",
+      "box": [
+       0.098039,
+       0.862586,
+       0.270956,
+       0.873855
+      ],
+      "words": [
+       {
+        "text": "Supply",
+        "box": [
+         0.098039,
+         0.862586,
+         0.140498,
+         0.873855
+        ]
+       },
+       {
+        "text": "Current",
+        "box": [
+         0.144359,
+         0.862586,
+         0.190664,
+         0.873855
+        ]
+       },
+       {
+        "text": "in",
+        "box": [
+         0.194525,
+         0.862586,
+         0.205331,
+         0.873855
+        ]
+       },
+       {
+        "text": "Shutdown",
+        "box": [
+         0.209192,
+         0.862586,
+         0.270956,
+         0.873855
+        ]
+       }
+      ],
+      "y": 0.8684,
+      "lines": [
+       {
+        "text": "Supply Current in Shutdown",
+        "box": [
+         0.098039,
+         0.862586,
+         0.270956,
+         0.873855
+        ],
+        "words": [
+         {
+          "text": "Supply",
+          "box": [
+           0.098039,
+           0.862586,
+           0.140498,
+           0.873855
+          ]
+         },
+         {
+          "text": "Current",
+          "box": [
+           0.144359,
+           0.862586,
+           0.190664,
+           0.873855
+          ]
+         },
+         {
+          "text": "in",
+          "box": [
+           0.194525,
+           0.862586,
+           0.205331,
+           0.873855
+          ]
+         },
+         {
+          "text": "Shutdown",
+          "box": [
+           0.209192,
+           0.862586,
+           0.270956,
+           0.873855
+          ]
+         }
+        ],
+        "y": 0.8684
+       }
+      ]
+     },
+     "cell": {
+      "text": "10",
+      "box": [
+       0.808861,
+       0.862586,
+       0.824305,
+       0.873855
+      ],
+      "words": [
+       {
+        "text": "10",
+        "box": [
+         0.808861,
+         0.862586,
+         0.824305,
+         0.873855
+        ]
+       }
+      ],
+      "y": 0.8684
+     },
+     "unit": {
+      "text": "µA",
+      "box": [
+       0.870835,
+       0.862586,
+       0.888099,
+       0.873855
+      ],
+      "words": [
+       {
+        "text": "µA",
+        "box": [
+         0.870835,
+         0.862586,
+         0.888099,
+         0.873855
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.8682
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Supply Current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Supply Current in Shutdown",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.7,
+       "µA"
+      ]
+     ],
+     "cell": "0.7"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_input_power_pins_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "Input power pins",
+   "header": "Min",
+   "expected": {
+    "value": -0.3,
+    "unit": "V",
+    "value_printed": "−0.3",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "–0.3",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -0.3,
+      "V"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.2916,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.609295,
+       0.266652,
+       0.636574,
+       0.279077
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.609295,
+         0.266652,
+         0.636574,
+         0.279077
+        ]
+       }
+      ],
+      "y": 0.2729
+     },
+     "row": {
+      "text": "Input power pins1",
+      "box": [
+       0.216507,
+       0.281292,
+       0.345708,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.216507,
+         0.285586,
+         0.254029,
+         0.298011
+        ]
+       },
+       {
+        "text": "power",
+        "box": [
+         0.258598,
+         0.285586,
+         0.304538,
+         0.298011
+        ]
+       },
+       {
+        "text": "pins1",
+        "box": [
+         0.309107,
+         0.281292,
+         0.345708,
+         0.298011
+        ]
+       }
+      ],
+      "y": 0.2916,
+      "lines": [
+       {
+        "text": "Input power pins1",
+        "box": [
+         0.216507,
+         0.281292,
+         0.345708,
+         0.298011
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.216507,
+           0.285586,
+           0.254029,
+           0.298011
+          ]
+         },
+         {
+          "text": "power",
+          "box": [
+           0.258598,
+           0.285586,
+           0.304538,
+           0.298011
+          ]
+         },
+         {
+          "text": "pins1",
+          "box": [
+           0.309107,
+           0.281292,
+           0.345708,
+           0.298011
+          ]
+         }
+        ],
+        "y": 0.2916
+       }
+      ]
+     },
+     "cell": {
+      "text": "–0.3",
+      "box": [
+       0.614402,
+       0.285586,
+       0.64676,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "–0.3",
+        "box": [
+         0.614402,
+         0.285586,
+         0.64676,
+         0.298011
+        ]
+       }
+      ],
+      "y": 0.2916
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.754774,
+       0.285586,
+       0.764582,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.754774,
+         0.285586,
+         0.764582,
+         0.298011
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2918
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "TSTORE",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "–40"
+    },
+    "wrong_header": {
+     "row": "Input power pins",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.6,
+       "V"
+      ]
+     ],
+     "cell": "3.6"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_input_power_pins_max",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "Input power pins",
+   "header": "Max",
+   "expected": {
+    "value": 3.6,
+    "unit": "V",
+    "value_printed": "3.6",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "3.6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.6,
+      "V"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.2916,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.675959,
+       0.266652,
+       0.70667,
+       0.279077
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.675959,
+         0.266652,
+         0.70667,
+         0.279077
+        ]
+       }
+      ],
+      "y": 0.2729
+     },
+     "row": {
+      "text": "Input power pins1",
+      "box": [
+       0.216507,
+       0.281292,
+       0.345708,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.216507,
+         0.285586,
+         0.254029,
+         0.298011
+        ]
+       },
+       {
+        "text": "power",
+        "box": [
+         0.258598,
+         0.285586,
+         0.304538,
+         0.298011
+        ]
+       },
+       {
+        "text": "pins1",
+        "box": [
+         0.309107,
+         0.281292,
+         0.345708,
+         0.298011
+        ]
+       }
+      ],
+      "y": 0.2916,
+      "lines": [
+       {
+        "text": "Input power pins1",
+        "box": [
+         0.216507,
+         0.281292,
+         0.345708,
+         0.298011
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.216507,
+           0.285586,
+           0.254029,
+           0.298011
+          ]
+         },
+         {
+          "text": "power",
+          "box": [
+           0.258598,
+           0.285586,
+           0.304538,
+           0.298011
+          ]
+         },
+         {
+          "text": "pins1",
+          "box": [
+           0.309107,
+           0.281292,
+           0.345708,
+           0.298011
+          ]
+         }
+        ],
+        "y": 0.2916
+       }
+      ]
+     },
+     "cell": {
+      "text": "3.6",
+      "box": [
+       0.691937,
+       0.285586,
+       0.715116,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "3.6",
+        "box": [
+         0.691937,
+         0.285586,
+         0.715116,
+         0.298011
+        ]
+       }
+      ],
+      "y": 0.2916
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.754774,
+       0.285586,
+       0.764582,
+       0.298011
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.754774,
+         0.285586,
+         0.764582,
+         0.298011
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2918
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ioutput",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1500.0,
+       "mA"
+      ]
+     ],
+     "cell": "1500"
+    },
+    "wrong_header": {
+     "row": "Input power pins",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -0.3,
+       "V"
+      ]
+     ],
+     "cell": "–0.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_tstore_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "TSTORE",
+   "header": "Min",
+   "expected": {
+    "value": -40.0,
+    "unit": "°C",
+    "value_printed": "−40",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "–40",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -40.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.3298,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.609295,
+       0.266652,
+       0.636574,
+       0.279077
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.609295,
+         0.266652,
+         0.636574,
+         0.279077
+        ]
+       }
+      ],
+      "y": 0.2729
+     },
+     "row": {
+      "text": "TSTORE",
+      "box": [
+       0.216507,
+       0.323454,
+       0.275157,
+       0.336944
+      ],
+      "words": [
+       {
+        "text": "TSTORE",
+        "box": [
+         0.216507,
+         0.323454,
+         0.275157,
+         0.336944
+        ]
+       }
+      ],
+      "y": 0.3298,
+      "lines": [
+       {
+        "text": "TSTORE",
+        "box": [
+         0.216507,
+         0.323454,
+         0.275157,
+         0.336944
+        ],
+        "words": [
+         {
+          "text": "TSTORE",
+          "box": [
+           0.216507,
+           0.323454,
+           0.275157,
+           0.336944
+          ]
+         }
+        ],
+        "y": 0.3298
+       }
+      ]
+     },
+     "cell": {
+      "text": "–40",
+      "box": [
+       0.619171,
+       0.323454,
+       0.646744,
+       0.335879
+      ],
+      "words": [
+       {
+        "text": "–40",
+        "box": [
+         0.619171,
+         0.323454,
+         0.646744,
+         0.335879
+        ]
+       }
+      ],
+      "y": 0.3298
+     },
+     "unit": {
+      "text": "°C",
+      "box": [
+       0.750623,
+       0.323454,
+       0.768732,
+       0.335879
+      ],
+      "words": [
+       {
+        "text": "°C",
+        "box": [
+         0.750623,
+         0.323454,
+         0.768732,
+         0.335879
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.3297
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input power pins",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -0.3,
+       "V"
+      ]
+     ],
+     "cell": "–0.3"
+    },
+    "wrong_header": {
+     "row": "TSTORE",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "150"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_tstore_max",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "TSTORE",
+   "header": "Max",
+   "expected": {
+    "value": 150.0,
+    "unit": "°C",
+    "value_printed": "150",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "150",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      150.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.3298,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.675959,
+       0.266652,
+       0.70667,
+       0.279077
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.675959,
+         0.266652,
+         0.70667,
+         0.279077
+        ]
+       }
+      ],
+      "y": 0.2729
+     },
+     "row": {
+      "text": "TSTORE",
+      "box": [
+       0.216507,
+       0.323454,
+       0.275157,
+       0.336944
+      ],
+      "words": [
+       {
+        "text": "TSTORE",
+        "box": [
+         0.216507,
+         0.323454,
+         0.275157,
+         0.336944
+        ]
+       }
+      ],
+      "y": 0.3298,
+      "lines": [
+       {
+        "text": "TSTORE",
+        "box": [
+         0.216507,
+         0.323454,
+         0.275157,
+         0.336944
+        ],
+        "words": [
+         {
+          "text": "TSTORE",
+          "box": [
+           0.216507,
+           0.323454,
+           0.275157,
+           0.336944
+          ]
+         }
+        ],
+        "y": 0.3298
+       }
+      ]
+     },
+     "cell": {
+      "text": "150",
+      "box": [
+       0.689408,
+       0.323454,
+       0.715115,
+       0.335879
+      ],
+      "words": [
+       {
+        "text": "150",
+        "box": [
+         0.689408,
+         0.323454,
+         0.715115,
+         0.335879
+        ]
+       }
+      ],
+      "y": 0.3298
+     },
+     "unit": {
+      "text": "°C",
+      "box": [
+       0.750623,
+       0.323454,
+       0.768732,
+       0.335879
+      ],
+      "words": [
+       {
+        "text": "°C",
+        "box": [
+         0.750623,
+         0.323454,
+         0.768732,
+         0.335879
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.3297
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ioutput",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1500.0,
+       "mA"
+      ]
+     ],
+     "cell": "1500"
+    },
+    "wrong_header": {
+     "row": "TSTORE",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "–40"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_vdda_vdd3p3_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "VDDA, VDD3P3",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.5668,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.595579,
+       0.541625,
+       0.622858,
+       0.55405
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.595579,
+         0.541625,
+         0.622858,
+         0.55405
+        ]
+       }
+      ],
+      "y": 0.5472
+     },
+     "row": {
+      "text": "VDDA, VDD3P3",
+      "box": [
+       0.195184,
+       0.560559,
+       0.307683,
+       0.572984
+      ],
+      "words": [
+       {
+        "text": "VDDA,",
+        "box": [
+         0.195184,
+         0.560559,
+         0.241509,
+         0.572984
+        ]
+       },
+       {
+        "text": "VDD3P3",
+        "box": [
+         0.246095,
+         0.560559,
+         0.307683,
+         0.572984
+        ]
+       }
+      ],
+      "y": 0.5668,
+      "lines": [
+       {
+        "text": "VDDA, VDD3P3",
+        "box": [
+         0.195184,
+         0.560559,
+         0.307683,
+         0.572984
+        ],
+        "words": [
+         {
+          "text": "VDDA,",
+          "box": [
+           0.195184,
+           0.560559,
+           0.241509,
+           0.572984
+          ]
+         },
+         {
+          "text": "VDD3P3",
+          "box": [
+           0.246095,
+           0.560559,
+           0.307683,
+           0.572984
+          ]
+         }
+        ],
+        "y": 0.5668
+       }
+      ]
+     },
+     "cell": {
+      "text": "voltage 3.0",
+      "box": [
+       0.515511,
+       0.560559,
+       0.628282,
+       0.572984
+      ],
+      "words": [
+       {
+        "text": "voltage",
+        "box": [
+         0.515511,
+         0.560559,
+         0.569418,
+         0.572984
+        ]
+       },
+       {
+        "text": "3.0",
+        "box": [
+         0.604517,
+         0.560559,
+         0.628282,
+         0.572984
+        ]
+       }
+      ],
+      "y": 0.5668
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.780858,
+       0.560559,
+       0.790665,
+       0.572984
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.780858,
+         0.560559,
+         0.790665,
+         0.572984
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5668
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VDD_SPI (as input)",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    },
+    "wrong_header": {
+     "row": "VDDA, VDD3P3",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_vdd3p3_rtc_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "VDD3P3_RTC",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.5852,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.595579,
+       0.541625,
+       0.622858,
+       0.55405
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.595579,
+         0.541625,
+         0.622858,
+         0.55405
+        ]
+       }
+      ],
+      "y": 0.5472
+     },
+     "row": {
+      "text": "VDD3P3_RTC",
+      "box": [
+       0.195184,
+       0.579494,
+       0.29652,
+       0.591919
+      ],
+      "words": [
+       {
+        "text": "VDD3P3_RTC",
+        "box": [
+         0.195184,
+         0.579494,
+         0.29652,
+         0.591919
+        ]
+       }
+      ],
+      "y": 0.5852,
+      "lines": [
+       {
+        "text": "VDD3P3_RTC",
+        "box": [
+         0.195184,
+         0.579494,
+         0.29652,
+         0.591919
+        ],
+        "words": [
+         {
+          "text": "VDD3P3_RTC",
+          "box": [
+           0.195184,
+           0.579494,
+           0.29652,
+           0.591919
+          ]
+         }
+        ],
+        "y": 0.5852
+       }
+      ]
+     },
+     "cell": {
+      "text": "voltage 3.0",
+      "box": [
+       0.515511,
+       0.579494,
+       0.628282,
+       0.591919
+      ],
+      "words": [
+       {
+        "text": "voltage",
+        "box": [
+         0.515511,
+         0.579494,
+         0.569418,
+         0.591919
+        ]
+       },
+       {
+        "text": "3.0",
+        "box": [
+         0.604517,
+         0.579494,
+         0.628282,
+         0.591919
+        ]
+       }
+      ],
+      "y": 0.5852
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.780858,
+       0.579494,
+       0.790665,
+       0.591919
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.780858,
+         0.579494,
+         0.790665,
+         0.591919
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5857
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VDD_SPI (as input)",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    },
+    "wrong_header": {
+     "row": "VDD3P3_RTC",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_vdd_spi_as_input_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "VDD_SPI (as input)",
+   "header": "Min",
+   "expected": {
+    "value": 1.8,
+    "unit": "V",
+    "value_printed": "1.8",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "1.8",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.8,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.6046,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.595579,
+       0.541625,
+       0.622858,
+       0.55405
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.595579,
+         0.541625,
+         0.622858,
+         0.55405
+        ]
+       }
+      ],
+      "y": 0.5472
+     },
+     "row": {
+      "text": "VDD_SPI (as input)",
+      "box": [
+       0.195184,
+       0.598427,
+       0.33518,
+       0.610852
+      ],
+      "words": [
+       {
+        "text": "VDD_SPI",
+        "box": [
+         0.195184,
+         0.598427,
+         0.260755,
+         0.610852
+        ]
+       },
+       {
+        "text": "(as",
+        "box": [
+         0.265324,
+         0.598427,
+         0.287751,
+         0.610852
+        ]
+       },
+       {
+        "text": "input)",
+        "box": [
+         0.292319,
+         0.598427,
+         0.33518,
+         0.610852
+        ]
+       }
+      ],
+      "y": 0.6046,
+      "lines": [
+       {
+        "text": "VDD_SPI (as input)",
+        "box": [
+         0.195184,
+         0.598427,
+         0.33518,
+         0.610852
+        ],
+        "words": [
+         {
+          "text": "VDD_SPI",
+          "box": [
+           0.195184,
+           0.598427,
+           0.260755,
+           0.610852
+          ]
+         },
+         {
+          "text": "(as",
+          "box": [
+           0.265324,
+           0.598427,
+           0.287751,
+           0.610852
+          ]
+         },
+         {
+          "text": "input)",
+          "box": [
+           0.292319,
+           0.598427,
+           0.33518,
+           0.610852
+          ]
+         }
+        ],
+        "y": 0.6046
+       }
+      ]
+     },
+     "cell": {
+      "text": "1.8",
+      "box": [
+       0.609002,
+       0.598427,
+       0.628282,
+       0.610852
+      ],
+      "words": [
+       {
+        "text": "1.8",
+        "box": [
+         0.609002,
+         0.598427,
+         0.628282,
+         0.610852
+        ]
+       }
+      ],
+      "y": 0.6046
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.780858,
+       0.598427,
+       0.790665,
+       0.610852
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.780858,
+         0.598427,
+         0.790665,
+         0.610852
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.6046
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VDD3P3_CPU",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.0,
+       "V"
+      ]
+     ],
+     "cell": "voltage 3.0"
+    },
+    "wrong_header": {
+     "row": "VDD_SPI (as input)",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_vdd3p3_cpu_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "VDD3P3_CPU",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.6231,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.595579,
+       0.541625,
+       0.622858,
+       0.55405
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.595579,
+         0.541625,
+         0.622858,
+         0.55405
+        ]
+       }
+      ],
+      "y": 0.5472
+     },
+     "row": {
+      "text": "VDD3P3_CPU",
+      "box": [
+       0.195184,
+       0.617361,
+       0.298361,
+       0.629786
+      ],
+      "words": [
+       {
+        "text": "VDD3P3_CPU",
+        "box": [
+         0.195184,
+         0.617361,
+         0.298361,
+         0.629786
+        ]
+       }
+      ],
+      "y": 0.6231,
+      "lines": [
+       {
+        "text": "VDD3P3_CPU",
+        "box": [
+         0.195184,
+         0.617361,
+         0.298361,
+         0.629786
+        ],
+        "words": [
+         {
+          "text": "VDD3P3_CPU",
+          "box": [
+           0.195184,
+           0.617361,
+           0.298361,
+           0.629786
+          ]
+         }
+        ],
+        "y": 0.6231
+       }
+      ]
+     },
+     "cell": {
+      "text": "voltage 3.0",
+      "box": [
+       0.515511,
+       0.617361,
+       0.628282,
+       0.629786
+      ],
+      "words": [
+       {
+        "text": "voltage",
+        "box": [
+         0.515511,
+         0.617361,
+         0.569418,
+         0.629786
+        ]
+       },
+       {
+        "text": "3.0",
+        "box": [
+         0.604517,
+         0.617361,
+         0.628282,
+         0.629786
+        ]
+       }
+      ],
+      "y": 0.6231
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.780858,
+       0.617361,
+       0.790665,
+       0.629786
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.780858,
+         0.617361,
+         0.790665,
+         0.629786
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.6236
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "IVDD",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.5,
+       "A"
+      ]
+     ],
+     "cell": "current 0.5"
+    },
+    "wrong_header": {
+     "row": "VDD3P3_CPU",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  }
+ ],
+ "failures": [],
+ "source": "live bp_extract_char_quads, libkret_pdf_engine.so",
+ "recorded_engine_commit": "working-tree"
+}

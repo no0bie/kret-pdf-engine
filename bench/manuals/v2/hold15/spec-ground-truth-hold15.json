@@ -1,0 +1,880 @@
+{
+ "schema": "bestpdf-spec-ground-truth/v1",
+ "created": "2026-12-21",
+ "corpus": "manuals v2 (bench/manuals/<category>.json + bench/manuals/v2/overlay.json); sha256 per case is the v2 effective manifest pin",
+ "description": "Held-out specification-table cells (independent verification set): the row label, column header, printed value and unit symbol of real cells from four unencrypted v2 documents that do not appear in spec14's spec-ground-truth.json (DRV8825, PCF8574, LIS3DH, NE555), transcribed from the rendered pages and scored with the same spec_benchmark.py and schema.",
+ "method": "Pages were rendered with pdftoppm (120 dpi whole page, then 200 dpi crops of every table area, saved under evidence/render/) and each printed cell was transcribed by hand from the rendered pixels; table rules were used to confirm which column holds a number. Ground truth therefore does not come from engine extraction, pdftotext or Poppler bounding boxes. abs_tol is half a unit in the last printed decimal place ('5' -> 0.5, '0.7' -> 0.05, '5.25' -> 0.005, '1.71' -> 0.005, '0.15' -> 0.005); rel_tol is 0.0 for every case. 'value_printed' shows the sign/decimal form on the page (U+2212 minus); 'unit' is the canonical symbol and 'unit_printed' the printed spelling. wrong_row keeps the case column and names another row whose cell in that column holds a different quantity (including equal numbers in different units: 10 pF against 10 µA, 20 µA against 20 nA); wrong_header keeps the case row and names another column that prints a number for it, and is null where the row has only one numeric column. Row anchors are single-line labels exactly as printed on the value line; wrapped group labels and merged two-level rows were not used because spec14's README lists them as a known gap, not because of engine output.",
+ "cases": [
+  {
+   "id": "drv8825_vm_operating_supply_current_typ",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "VM operating supply current",
+   "header": "TYP",
+   "value": 5.0,
+   "value_printed": "5",
+   "unit": "mA",
+   "unit_printed": "mA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "VM sleep mode supply current",
+    "header": "TYP",
+    "value": 10.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "VM operating supply current",
+    "header": "MAX",
+    "value": 8.0,
+    "unit": "mA"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "POWER SUPPLIES row 'VM operating supply current': MIN cell empty, TYP 5, MAX 8, UNIT mA."
+   }
+  },
+  {
+   "id": "drv8825_vm_sleep_mode_supply_current_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "VM sleep mode supply current",
+   "header": "MAX",
+   "value": 20.0,
+   "value_printed": "20",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "VM operating supply current",
+    "header": "MAX",
+    "value": 8.0,
+    "unit": "mA"
+   },
+   "wrong_header": {
+    "row": "VM sleep mode supply current",
+    "header": "TYP",
+    "value": 10.0,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "POWER SUPPLIES row 'VM sleep mode supply current': MIN empty, TYP 10, MAX 20, UNIT µA."
+   }
+  },
+  {
+   "id": "drv8825_input_low_voltage_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "Input low voltage",
+   "header": "MAX",
+   "value": 0.7,
+   "value_printed": "0.7",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Input high voltage",
+    "header": "MAX",
+    "value": 5.25,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Input low voltage",
+    "header": "MIN",
+    "value": 0.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "LOGIC-LEVEL INPUTS row 'Input low voltage': MIN 0, TYP empty, MAX 0.7, UNIT V."
+   }
+  },
+  {
+   "id": "drv8825_input_high_voltage_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "Input high voltage",
+   "header": "MIN",
+   "value": 2.2,
+   "value_printed": "2.2",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Input low voltage",
+    "header": "MIN",
+    "value": 0.0,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Input high voltage",
+    "header": "MAX",
+    "value": 5.25,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "LOGIC-LEVEL INPUTS row 'Input high voltage': MIN 2.2, TYP empty, MAX 5.25, UNIT V."
+   }
+  },
+  {
+   "id": "drv8825_input_hysteresis_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "Input hysteresis",
+   "header": "MIN",
+   "value": 0.3,
+   "value_printed": "0.3",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Input high voltage",
+    "header": "MIN",
+    "value": 2.2,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "Input hysteresis",
+    "header": "TYP",
+    "value": 0.45,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "LOGIC-LEVEL INPUTS row 'Input hysteresis': MIN 0.3, TYP 0.45, MAX 0.6, UNIT V."
+   }
+  },
+  {
+   "id": "drv8825_input_low_current_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "Input low current",
+   "header": "MIN",
+   "value": -20.0,
+   "value_printed": "−20",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Input current",
+    "header": "MIN",
+    "value": -40.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "Input low current",
+    "header": "MAX",
+    "value": 20.0,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "LOGIC-LEVEL INPUTS row 'Input low current': MIN −20, TYP empty, MAX 20, UNIT µA; minus is U+2212 on the page."
+   }
+  },
+  {
+   "id": "drv8825_thermal_shutdown_temperature_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "Thermal shutdown temperature",
+   "header": "MAX",
+   "value": 180.0,
+   "value_printed": "180",
+   "unit": "°C",
+   "unit_printed": "°C",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Rise time",
+    "header": "MAX",
+    "value": 200.0,
+    "unit": "ns"
+   },
+   "wrong_header": {
+    "row": "Thermal shutdown temperature",
+    "header": "TYP",
+    "value": 160.0,
+    "unit": "°C"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "PROTECTION CIRCUITS row 'Thermal shutdown temperature', condition 'Die temperature': MIN 150, TYP 160, MAX 180, UNIT °C."
+   }
+  },
+  {
+   "id": "drv8825_rise_time_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "Rise time",
+   "header": "MAX",
+   "value": 200.0,
+   "value_printed": "200",
+   "unit": "ns",
+   "unit_printed": "ns",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Thermal shutdown temperature",
+    "header": "MAX",
+    "value": 180.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Rise time",
+    "header": "MIN",
+    "value": 30.0,
+    "unit": "ns"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "MOTOR DRIVER row 'Rise time', condition '20% to 100%': MIN 30, TYP empty, MAX 200, UNIT ns."
+   }
+  },
+  {
+   "id": "drv8825_offstate_leakage_current_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+   "page": 6,
+   "row": "Off-state leakage current",
+   "header": "MAX",
+   "value": 20.0,
+   "value_printed": "20",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Input high current",
+    "header": "MAX",
+    "value": 100.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "Off-state leakage current",
+    "header": "MIN",
+    "value": -20.0,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "7.5 Electrical Characteristics (p6)",
+    "render": "pdftoppm -f 6 -l 6 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_drv8825_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/drv8825_p6_top200.png, drv8825_p6_mid200.png, drv8825_p6_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "MOTOR DRIVER row 'Off-state leakage current': MIN −20, TYP empty, MAX 20, UNIT µA."
+   }
+  },
+  {
+   "id": "pcf8574_supply_voltage_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 16,
+   "row": "supply voltage",
+   "header": "Min",
+   "value": 2.5,
+   "value_printed": "2.5",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "input leakage current",
+    "header": "Min",
+    "value": -250.0,
+    "unit": "nA"
+   },
+   "wrong_header": {
+    "row": "supply voltage",
+    "header": "Max",
+    "value": 6.0,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 9. Static characteristics (p16)",
+    "render": "pdftoppm -f 16 -l 16 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p16_top200.png, pcf8574_p16_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "SUPPLY section row VDD 'supply voltage': Min 2.5, Typ '-', Max 6.0, Unit V."
+   }
+  },
+  {
+   "id": "pcf8574_supply_voltage_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 16,
+   "row": "supply voltage",
+   "header": "Max",
+   "value": 6.0,
+   "value_printed": "6.0",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "standby current",
+    "header": "Max",
+    "value": 10.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "supply voltage",
+    "header": "Min",
+    "value": 2.5,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 9. Static characteristics (p16)",
+    "render": "pdftoppm -f 16 -l 16 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p16_top200.png, pcf8574_p16_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "SUPPLY section row VDD 'supply voltage': Min 2.5, Typ '-', Max 6.0, Unit V."
+   }
+  },
+  {
+   "id": "pcf8574_supply_current_typ",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 16,
+   "row": "supply current",
+   "header": "Typ",
+   "value": 40.0,
+   "value_printed": "40",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "standby current",
+    "header": "Typ",
+    "value": 2.5,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "supply current",
+    "header": "Max",
+    "value": 100.0,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "Table 9. Static characteristics (p16)",
+    "render": "pdftoppm -f 16 -l 16 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p16_top200.png, pcf8574_p16_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "SUPPLY section row IDD 'supply current': Min '-', Typ 40, Max 100, Unit µA."
+   }
+  },
+  {
+   "id": "pcf8574_standby_current_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 16,
+   "row": "standby current",
+   "header": "Max",
+   "value": 10.0,
+   "value_printed": "10",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "supply current",
+    "header": "Max",
+    "value": 100.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "standby current",
+    "header": "Typ",
+    "value": 2.5,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "Table 9. Static characteristics (p16)",
+    "render": "pdftoppm -f 16 -l 16 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p16_top200.png, pcf8574_p16_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "SUPPLY section row Istb 'standby current': Min '-', Typ 2.5, Max 10, Unit µA."
+   }
+  },
+  {
+   "id": "pcf8574_power_on_reset_voltage_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 16,
+   "row": "power-on reset voltage",
+   "header": "Max",
+   "value": 2.4,
+   "value_printed": "2.4",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "supply voltage",
+    "header": "Max",
+    "value": 6.0,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "power-on reset voltage",
+    "header": "Typ",
+    "value": 1.3,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 9. Static characteristics (p16)",
+    "render": "pdftoppm -f 16 -l 16 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p16_top200.png, pcf8574_p16_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "SUPPLY section row VPOR 'power-on reset voltage' (printed with footnote marker [1] after the label): Min '-', Typ 1.3, Max 2.4, Unit V."
+   }
+  },
+  {
+   "id": "pcf8574_high_level_output_current_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 16,
+   "row": "HIGH-level output current",
+   "header": "Min",
+   "value": 30.0,
+   "value_printed": "30",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "supply voltage",
+    "header": "Min",
+    "value": 2.5,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "HIGH-level output current",
+    "header": "Max",
+    "value": 300.0,
+    "unit": "µA"
+   },
+   "evidence": {
+    "table": "Table 9. Static characteristics (p16)",
+    "render": "pdftoppm -f 16 -l 16 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p16_top200.png, pcf8574_p16_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "I/Os P0 to P7 section row IOH 'HIGH-level output current', condition 'HIGH during acknowledge ...': Min 30, Typ '-', Max 300, Unit µA. Label is unique on the page (the inputs section has no IOH row)."
+   }
+  },
+  {
+   "id": "pcf8574_input_leakage_current_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 16,
+   "row": "input leakage current",
+   "header": "Min",
+   "value": -250.0,
+   "value_printed": "−250",
+   "unit": "nA",
+   "unit_printed": "nA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "supply voltage",
+    "header": "Min",
+    "value": 2.5,
+    "unit": "V"
+   },
+   "wrong_header": {
+    "row": "input leakage current",
+    "header": "Max",
+    "value": 250.0,
+    "unit": "nA"
+   },
+   "evidence": {
+    "table": "Table 9. Static characteristics (p16)",
+    "render": "pdftoppm -f 16 -l 16 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p16_top200.png, pcf8574_p16_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Select inputs A0, A1, A2 section row ILI 'input leakage current': Min −250, Typ '-', Max +250, Unit nA. Distinct from the 'leakage current' row (IL) in the SCL and INT sections."
+   }
+  },
+  {
+   "id": "pcf8574_output_capacitance_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 16,
+   "row": "output capacitance",
+   "header": "Max",
+   "value": 10.0,
+   "value_printed": "10",
+   "unit": "pF",
+   "unit_printed": "pF",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "standby current",
+    "header": "Max",
+    "value": 10.0,
+    "unit": "µA"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "Table 9. Static characteristics (p16)",
+    "render": "pdftoppm -f 16 -l 16 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p16_top200.png, pcf8574_p16_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "I/Os P0 to P7 section row Co 'output capacitance': Min '-', Typ '-', Max 10, Unit pF. No other numeric column for this row, so wrong_header is null. wrong_row holds the same number 10 in a different unit (µA)."
+   }
+  },
+  {
+   "id": "pcf8574_scl_clock_frequency_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 17,
+   "row": "SCL clock frequency",
+   "header": "Max",
+   "value": 100.0,
+   "value_printed": "100",
+   "unit": "kHz",
+   "unit_printed": "kHz",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "data valid time",
+    "header": "Max",
+    "value": 3.4,
+    "unit": "µs"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "Table 10. Dynamic characteristics (p17)",
+    "render": "pdftoppm -f 17 -l 17 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p17_top200.png, pcf8574_p17_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Dynamic characteristics row fSCL 'SCL clock frequency': Min '-', Typ '-', Max 100, Unit kHz. Only the Max column holds a number for this row, so wrong_header is null."
+   }
+  },
+  {
+   "id": "pcf8574_hold_time_repeated_start_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+   "page": 17,
+   "row": "hold time (repeated) START condition",
+   "header": "Min",
+   "value": 4.0,
+   "value_printed": "4",
+   "unit": "µs",
+   "unit_printed": "µs",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "data set-up time",
+    "header": "Min",
+    "value": 250.0,
+    "unit": "ns"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "Table 10. Dynamic characteristics (p17)",
+    "render": "pdftoppm -f 17 -l 17 -r 120 -png -singlefile bench/manuals/corpus/electronics/nxp_pcf8574_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/pcf8574_p17_top200.png, pcf8574_p17_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Dynamic characteristics row tHD;STA 'hold time (repeated) START condition': Min 4, Typ '-', Max '-', Unit µs. Only the Min column holds a number for this row, so wrong_header is null."
+   }
+  },
+  {
+   "id": "lis3dh_supply_voltage_min",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "sha256": "852bfcf1a993f04cc147f26a26612a22fdc307c234f3e53d2c24c850ad421533",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Min",
+   "value": 1.71,
+   "value_printed": "1.71",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.005,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Operating temperature range",
+    "header": "Min",
+    "value": -40.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Supply voltage",
+    "header": "Typ",
+    "value": 2.5,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 6. Electrical characteristics (p12)",
+    "render": "pdftoppm -f 12 -l 12 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_lis3dh_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/lis3dh_p12_t6_200.png, lis3dh_p12_t6b_200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Table 6 row Vdd 'Supply voltage': Min 1.71, Typ 2.5, Max 3.6, Unit V. Header printed 'Min.'. wrong_row 'Operating temperature range' is printed in both Table 5 and Table 6 on this page with the same Min −40 / Max +85."
+   }
+  },
+  {
+   "id": "lis3dh_supply_voltage_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "sha256": "852bfcf1a993f04cc147f26a26612a22fdc307c234f3e53d2c24c850ad421533",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Typ",
+   "value": 2.5,
+   "value_printed": "2.5",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Current consumption in low-power mode 50 Hz ODR",
+    "header": "Typ",
+    "value": 6.0,
+    "unit": "µA"
+   },
+   "wrong_header": {
+    "row": "Supply voltage",
+    "header": "Max",
+    "value": 3.6,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 6. Electrical characteristics (p12)",
+    "render": "pdftoppm -f 12 -l 12 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_lis3dh_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/lis3dh_p12_t6_200.png, lis3dh_p12_t6b_200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Table 6 row Vdd 'Supply voltage': Min 1.71, Typ 2.5, Max 3.6, Unit V. Header printed 'Typ.(1)'."
+   }
+  },
+  {
+   "id": "lis3dh_supply_voltage_max",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "sha256": "852bfcf1a993f04cc147f26a26612a22fdc307c234f3e53d2c24c850ad421533",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Max",
+   "value": 3.6,
+   "value_printed": "3.6",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Operating temperature range",
+    "header": "Max",
+    "value": 85.0,
+    "unit": "°C"
+   },
+   "wrong_header": {
+    "row": "Supply voltage",
+    "header": "Min",
+    "value": 1.71,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "Table 6. Electrical characteristics (p12)",
+    "render": "pdftoppm -f 12 -l 12 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_lis3dh_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/lis3dh_p12_t6_200.png, lis3dh_p12_t6b_200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Table 6 row Vdd 'Supply voltage': Min 1.71, Typ 2.5, Max 3.6, Unit V. Header printed 'Max.'."
+   }
+  },
+  {
+   "id": "lis3dh_current_normal_mode_50hz_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "sha256": "852bfcf1a993f04cc147f26a26612a22fdc307c234f3e53d2c24c850ad421533",
+   "page": 12,
+   "row": "Current consumption in normal mode 50 Hz ODR",
+   "header": "Typ",
+   "value": 11.0,
+   "value_printed": "11",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Current consumption in normal mode 1 Hz ODR",
+    "header": "Typ",
+    "value": 2.0,
+    "unit": "µA"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "Table 6. Electrical characteristics (p12)",
+    "render": "pdftoppm -f 12 -l 12 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_lis3dh_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/lis3dh_p12_t6_200.png, lis3dh_p12_t6b_200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Table 6 row Idd 'Current consumption in normal mode' with test condition '50 Hz ODR' printed on the same line: Typ 11, Unit µA. The label alone repeats for the 1 Hz ODR row (Typ 2), so the anchor includes the condition words printed on that row line. Min and Max cells are empty, so wrong_header is null."
+   }
+  },
+  {
+   "id": "lis3dh_current_low_power_mode_50hz_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "sha256": "852bfcf1a993f04cc147f26a26612a22fdc307c234f3e53d2c24c850ad421533",
+   "page": 12,
+   "row": "Current consumption in low-power mode 50 Hz ODR",
+   "header": "Typ",
+   "value": 6.0,
+   "value_printed": "6",
+   "unit": "µA",
+   "unit_printed": "µA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "Current consumption in normal mode 50 Hz ODR",
+    "header": "Typ",
+    "value": 11.0,
+    "unit": "µA"
+   },
+   "wrong_header": null,
+   "evidence": {
+    "table": "Table 6. Electrical characteristics (p12)",
+    "render": "pdftoppm -f 12 -l 12 -r 120 -png -singlefile bench/manuals/corpus/electronics/stmicroelectronics_lis3dh_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/lis3dh_p12_t6_200.png, lis3dh_p12_t6b_200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Table 6 row IddLP 'Current consumption in low-power mode' with test condition '50 Hz ODR' printed on the same line: Typ 6, Unit µA. Min and Max cells are empty, so wrong_header is null."
+   }
+  },
+  {
+   "id": "ne555_thres_current_typ",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "sha256": "888b3cd9613bbd6335a1d436c68cfead52bcf6337b31f5ae9f517d3e8ccab54c",
+   "page": 5,
+   "row": "THRES current",
+   "header": "TYP",
+   "value": 30.0,
+   "value_printed": "30",
+   "unit": "nA",
+   "unit_printed": "nA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "DISCH switch off-state current",
+    "header": "TYP",
+    "value": 20.0,
+    "unit": "nA"
+   },
+   "wrong_header": {
+    "row": "THRES current",
+    "header": "MAX",
+    "value": 250.0,
+    "unit": "nA"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ne555_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/ne555_p5_thdr200.png, ne555_p5_ec_top200.png, ne555_p5_ec_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Row printed 'THRES current(1)' (superscript footnote 1 after the label), single value line: MIN cell empty, TYP 30, MAX 250, UNIT nA."
+   }
+  },
+  {
+   "id": "ne555_thres_current_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "sha256": "888b3cd9613bbd6335a1d436c68cfead52bcf6337b31f5ae9f517d3e8ccab54c",
+   "page": 5,
+   "row": "THRES current",
+   "header": "MAX",
+   "value": 250.0,
+   "value_printed": "250",
+   "unit": "nA",
+   "unit_printed": "nA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "DISCH switch off-state current",
+    "header": "MAX",
+    "value": 100.0,
+    "unit": "nA"
+   },
+   "wrong_header": {
+    "row": "THRES current",
+    "header": "TYP",
+    "value": 30.0,
+    "unit": "nA"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ne555_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/ne555_p5_thdr200.png, ne555_p5_ec_top200.png, ne555_p5_ec_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Row printed 'THRES current(1)': MIN cell empty, TYP 30, MAX 250, UNIT nA."
+   }
+  },
+  {
+   "id": "ne555_disch_offstate_current_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "sha256": "888b3cd9613bbd6335a1d436c68cfead52bcf6337b31f5ae9f517d3e8ccab54c",
+   "page": 5,
+   "row": "DISCH switch off-state current",
+   "header": "MAX",
+   "value": 100.0,
+   "value_printed": "100",
+   "unit": "nA",
+   "unit_printed": "nA",
+   "abs_tol": 0.5,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "THRES current",
+    "header": "MAX",
+    "value": 250.0,
+    "unit": "nA"
+   },
+   "wrong_header": {
+    "row": "DISCH switch off-state current",
+    "header": "TYP",
+    "value": 20.0,
+    "unit": "nA"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ne555_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/ne555_p5_thdr200.png, ne555_p5_ec_top200.png, ne555_p5_ec_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Row 'DISCH switch off-state current': MIN cell empty, TYP 20, MAX 100, UNIT nA."
+   }
+  },
+  {
+   "id": "ne555_disch_onstate_voltage_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "sha256": "888b3cd9613bbd6335a1d436c68cfead52bcf6337b31f5ae9f517d3e8ccab54c",
+   "page": 5,
+   "row": "DISCH switch on-state voltage",
+   "header": "MAX",
+   "value": 0.4,
+   "value_printed": "0.4",
+   "unit": "V",
+   "unit_printed": "V",
+   "abs_tol": 0.05,
+   "rel_tol": 0.0,
+   "wrong_row": {
+    "row": "THRES current",
+    "header": "MAX",
+    "value": 250.0,
+    "unit": "nA"
+   },
+   "wrong_header": {
+    "row": "DISCH switch on-state voltage",
+    "header": "TYP",
+    "value": 0.15,
+    "unit": "V"
+   },
+   "evidence": {
+    "table": "5.5 Electrical Characteristics (p5)",
+    "render": "pdftoppm -f 5 -l 5 -r 120 -png -singlefile bench/manuals/corpus/electronics/texas-instruments_ne555_datasheet.pdf <out>.png; 200 dpi crops hold15/evidence/render/ne555_p5_thdr200.png, ne555_p5_ec_top200.png, ne555_p5_ec_bot200.png",
+    "verified": "2026-12-21: page rendered with pdftoppm at 120 dpi and 200 dpi table crops viewed; row label, column header, printed value and unit symbol transcribed from the rendered pixels, not from engine output or pdftotext",
+    "note": "Row 'DISCH switch on-state voltage', condition 'VCC = 5V, IO = 8mA', device column 'NA555, NE555, SA555': MIN cell empty, TYP 0.15, MAX 0.4, UNIT V."
+   }
+  }
+ ]
+}

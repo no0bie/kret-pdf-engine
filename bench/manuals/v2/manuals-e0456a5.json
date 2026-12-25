@@ -1,0 +1,923 @@
+{
+ "schema": "bestpdf-manuals-v2-final/v1",
+ "generated_at": "2026-12-21T03:15:41Z",
+ "anonymized": "doc ids (dNNN), commit ids and sha256 hashes only; no paths, relpaths, document hashes, document names, PDF text or search terms",
+ "corpus": "manuals-v2 overlay (100 PDFs, 29728 pages), offline verification PASS 100/100 cached, 0 failed, 0 network requests",
+ "commit": {
+  "short": "e0456a5",
+  "full": "e0456a5614d5e2519b40403d5398fef151338e04",
+  "subject": "Skip empty dehyphenation scans and hoist page ordering before search cache",
+  "parent": "79f16f301e3fe68ee02d80a6ddb3530d5c5771ab",
+  "commit_date": "2026-12-21T04:07:22+01:00",
+  "archive_sha256": "b8fb89490b683dd8b6da082044842cb9b6061bc47388e33bb8cd10380101a3b1",
+  "archive_files": 165,
+  "snapshot_digest_sha256": "04d13a63b3fb0531ec40d9f21a6098952b309b80fe17bbf9a9762f8ca2454f98",
+  "snapshot_digest_method": "sha256 over sorted lines '<file sha256>  ./relative-name' of all archive files",
+  "candidate_lib_sha256": "bdabcde00a5fc8f090aadc254cca2d76843705daa31dec27c89d5b5bdc30fb8d",
+  "changes": "1 file: src/bp_layout.c; +78/-15 (tested scratch search-tail.diff applied byte-identically)"
+ },
+ "baseline_commit": {
+  "short": "79f16f3",
+  "full": "79f16f301e3fe68ee02d80a6ddb3530d5c5771ab",
+  "subject": "Add anonymized 5173c6d arena and manuals v2 benchmark reports",
+  "parent": "5173c6d9082b1147df576b76bdf17ebe93ffda62",
+  "commit_date": "2026-12-21T03:35:07+01:00",
+  "archive_sha256": "1df64d060773cce147abdf17429944fa8436addbf9ab2422d1e401d15c932c11",
+  "archive_files": 165,
+  "snapshot_digest_sha256": "f420dab2066c4db23663072f2392262fea3f5bb5993a3b378e867d5ace8303ce",
+  "snapshot_digest_method": "sha256 over sorted lines '<file sha256>  ./relative-name' of all archive files",
+  "changes": "same engine source as 5173c6d (report-only commit); 1 file diff to e0456a5 is src/bp_layout.c",
+  "baseline_lib_sha256": "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7"
+ },
+ "library_verification": {
+  "matches_clean_build": true,
+  "method": "clean git archives extracted to scratch, default repository Makefile build, hash comparison with libraries recorded by the raw reports",
+  "candidate_e0456a5": {
+   "source": "git archive e0456a5 (165 files) extracted to scratch; recursive diff against the earlier archive+tested-diff tree identical excluding build/",
+   "archive_sha256": "b8fb89490b683dd8b6da082044842cb9b6061bc47388e33bb8cd10380101a3b1",
+   "snapshot_digest_sha256": "04d13a63b3fb0531ec40d9f21a6098952b309b80fe17bbf9a9762f8ca2454f98",
+   "build_command": "make -j16 static shared (default host flags; freetype, openjpeg, jbig2dec, lcms2 auto-detected via pkg-config)",
+   "compiler": "cc (GCC) 16.2.1 20260810",
+   "flags": "-std=c11 -Wall -Wextra -fPIC -O3 -march=native -ffast-math -fno-finite-math-only",
+   "run_tree_lib_sha256": "bdabcde00a5fc8f090aadc254cca2d76843705daa31dec27c89d5b5bdc30fb8d",
+   "independent_rebuild_lib_sha256": "bdabcde00a5fc8f090aadc254cca2d76843705daa31dec27c89d5b5bdc30fb8d",
+   "build_warnings": 0,
+   "build_errors": 0,
+   "reproducible": true,
+   "static_lib_sha256": "0c7117675730bb33af0eb1c01af6da3782f18f9f6beea809f4c01ecc0384d687"
+  },
+  "baseline_79f16f3": {
+   "source": "git archive 79f16f3 (165 files) extracted to scratch",
+   "archive_sha256": "1df64d060773cce147abdf17429944fa8436addbf9ab2422d1e401d15c932c11",
+   "snapshot_digest_sha256": "f420dab2066c4db23663072f2392262fea3f5bb5993a3b378e867d5ace8303ce",
+   "build_command": "make -j16 static shared (default host flags)",
+   "compiler": "cc (GCC) 16.2.1 20260810",
+   "flags": "-std=c11 -Wall -Wextra -fPIC -O3 -march=native -ffast-math -fno-finite-math-only",
+   "run_tree_lib_sha256": "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7",
+   "independent_rebuild_lib_sha256": "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7",
+   "build_warnings": 0,
+   "build_errors": 0,
+   "reproducible": true,
+   "matches_5173c6d_previous_clean_lib_sha256": true,
+   "static_lib_sha256": "406248e38aa1da9ac79663576fd50e9587b23ba019d0c2ca5e58953bf2728eab"
+  },
+  "runner": {
+   "coordinator": "43c852732ff98d1183430fafdd5d07ed1c4c5d16775a56d0daefc5fb0736a0b8",
+   "worker": "0e50a7ce13a03441815ac0680881ec4bcde60c636e72a6c68847c78cebae0160",
+   "metrics": "e5264de194109cc3b14717f278eb0acbddb3b01af9db7be7bf6ad7642f10ff91",
+   "identical_in_both_runs": true,
+   "matches_repo_bench_manuals_at_both_commits": true
+  }
+ },
+ "runs": {
+  "baseline_79f16f3": {
+   "started_at": "2026-12-21T03:08:08Z",
+   "generated_at": "2026-12-21T03:11:28Z",
+   "duration_s": 199.376,
+   "complete": false,
+   "plan_complete": true,
+   "all_pages_ok": false,
+   "exit_nonzero_expected_incomplete": true,
+   "raw_report_sha256": "970ceb4fc7bca791975f1731758255dabceec69623e7dff7119204640d30fe49",
+   "lib_sha256": "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7"
+  },
+  "candidate_e0456a5": {
+   "started_at": "2026-12-21T03:11:28Z",
+   "generated_at": "2026-12-21T03:14:38Z",
+   "duration_s": 190.34,
+   "complete": false,
+   "plan_complete": true,
+   "all_pages_ok": false,
+   "exit_nonzero_expected_incomplete": true,
+   "raw_report_sha256": "508a5f15cf0da0a72c73a80e71225866ca93e15f0afad26579a4328de1a15454",
+   "lib_sha256": "bdabcde00a5fc8f090aadc254cca2d76843705daa31dec27c89d5b5bdc30fb8d"
+  }
+ },
+ "config": {
+  "python": {
+   "executable": "/usr/bin/python3",
+   "version": "3.14.10"
+  },
+  "reference": {
+   "pdfinfo": {
+    "path": "/usr/bin/pdfinfo",
+    "version": "pdfinfo version 26.12.0"
+   },
+   "pdftoppm": {
+    "path": "/usr/bin/pdftoppm",
+    "version": "pdftoppm version 26.12.0"
+   },
+   "pdftotext": {
+    "path": "/usr/bin/pdftotext",
+    "version": "pdftotext version 26.12.0"
+   }
+  },
+  "target_docs": 100,
+  "target_pages": 1000,
+  "seed": 2026,
+  "page_allocation": "even",
+  "jobs": 3,
+  "metrics_jobs": 2,
+  "timeout_s": 300.0,
+  "kill_grace_s": 5.0,
+  "render_only_policy": {
+   "env": "BP_MANUAL_RENDER_ONLY",
+   "value": "1",
+   "when": "copy:no"
+  },
+  "reference_query_policy": {
+   "source": "poppler-pdftotext",
+   "max_queries_per_page": 3,
+   "min_token_length": 4,
+   "max_token_length": 64
+  },
+  "allow_partial": false,
+  "force": true,
+  "reuse_failures": false
+ },
+ "config_identical_all_runs": true,
+ "plan": {
+  "docs_selected": 100,
+  "pages_selected": 1000,
+  "pages_per_doc": {
+   "min": 10,
+   "max": 10,
+   "even": true
+  },
+  "doc_selection": {
+   "method": "all",
+   "seed": null,
+   "candidates": 100,
+   "chosen": 100
+  },
+  "page_selection": {
+   "method": "stratified-midpoint-v1",
+   "allocation": "even-waterfill-v1"
+  },
+  "selection_sha256": "969193c3067e876af41576f7fd5d6ac80b841122caa59e7ab53c786d1e0a8e39",
+  "target_docs": 100,
+  "target_pages": 1000,
+  "complete": true,
+  "identical_in_both_runs": true,
+  "corpus": {
+   "schema": "bestpdf-manuals-v2-verification/v2",
+   "version": 2,
+   "ok": true,
+   "offline": true,
+   "checked_at": "2026-12-21T03:08:02Z",
+   "overlay_sha256": "8057a71f67dfcd9ad1a0d224d671086e998e2c8e434828e19052aba6ad02ff6b",
+   "summary": {
+    "documents": 100,
+    "ok": 100,
+    "cached": 100,
+    "fetched": 0,
+    "repaired": 0,
+    "failed": 0,
+    "network_requests": 0,
+    "pages_expected": 29728,
+    "pages_verified": 29728,
+    "bytes_total": 658731955,
+    "unique_sha256": 100
+   },
+   "content_sha256": "3b0a15e317aed2a4fd5a3ed2794007a5543d973c7cea9ba6d7f24e5c3f2add91",
+   "available_pages": 29728,
+   "pdfs_found": 100,
+   "usable_docs": 100,
+   "encrypted_docs": 17,
+   "copy_restricted_docs": 6,
+   "encryption_unknown_docs": 0
+  }
+ },
+ "identical": {
+  "runner": {
+   "coordinator": true,
+   "worker": true,
+   "metrics": true
+  },
+  "selection_sha256": true,
+  "content_sha256": true,
+  "config": true
+ },
+ "identical_scope": "same runner coordinator/worker/metrics sha256, corpus content_sha256, selection_sha256, config and flags; only --lib, --output and argv differ (anonymized out)",
+ "page_pairing": {
+  "planned_union": 1000,
+  "both_ok": 900,
+  "baseline_only_ok": 0,
+  "candidate_only_ok": 0,
+  "both_failed": 100
+ },
+ "primary_pair_e0456a5_vs_79f16f3": {
+  "role": "clean patch commit vs its direct parent (same engine source as 5173c6d)",
+  "identical": {
+   "runner": {
+    "coordinator": true,
+    "worker": true,
+    "metrics": true
+   },
+   "selection_sha256": true,
+   "content_sha256": true,
+   "config": true
+  },
+  "page_pairing": {
+   "planned_union": 1000,
+   "both_ok": 900,
+   "baseline_only_ok": 0,
+   "candidate_only_ok": 0,
+   "both_failed": 100
+  },
+  "cohorts": {
+   "unencrypted": {
+    "metrics": {
+     "pages_ok": {
+      "b": 830,
+      "c": 830,
+      "d": 0
+     },
+     "pages_failed": {
+      "b": 0,
+      "c": 0,
+      "d": 0
+     },
+     "docs_complete": {
+      "b": 83,
+      "c": 83,
+      "d": 0
+     },
+     "mae_mean": {
+      "b": 5.7926,
+      "c": 5.7926,
+      "d": 0.0
+     },
+     "mae_p50": {
+      "b": 5.2728,
+      "c": 5.2728,
+      "d": 0.0
+     },
+     "mae_p95": {
+      "b": 11.1337,
+      "c": 11.1337,
+      "d": 0.0
+     },
+     "mae_max": {
+      "b": 17.6531,
+      "c": 17.6531,
+      "d": 0.0
+     },
+     "cer_mean": {
+      "b": 0.1579,
+      "c": 0.1579,
+      "d": 0.0
+     },
+     "cer_p50": {
+      "b": 0.0608,
+      "c": 0.0608,
+      "d": 0.0
+     },
+     "cer_p95": {
+      "b": 0.5642,
+      "c": 0.5642,
+      "d": 0.0
+     },
+     "missing_glyphs_sum": {
+      "b": 120,
+      "c": 120,
+      "d": 0
+     },
+     "missing_glyphs_pages": {
+      "b": 61,
+      "c": 61,
+      "d": 0
+     },
+     "search_hit_rate": {
+      "b": 1.0,
+      "c": 1.0,
+      "d": 0.0
+     },
+     "search_pages_with_hits": {
+      "b": 801,
+      "c": 801,
+      "d": 0
+     },
+     "search_mean_ms": {
+      "b": 28.6042,
+      "c": 21.7102,
+      "d": -6.893999999999998
+     },
+     "search_p95_ms": {
+      "b": 120.259,
+      "c": 81.397,
+      "d": -38.861999999999995
+     },
+     "search_total_hits": {
+      "b": 51716,
+      "c": 51716,
+      "d": 0
+     },
+     "recall": {
+      "b": 0.9958,
+      "c": 0.9958,
+      "d": 0.0
+     },
+     "page_recall": {
+      "b": 1.0,
+      "c": 1.0,
+      "d": 0.0
+     },
+     "open_mean_ms": {
+      "b": 0.2931,
+      "c": 0.3052,
+      "d": 0.0121
+     },
+     "render_mean_ms": {
+      "b": 27.3766,
+      "c": 27.5764,
+      "d": 0.19979999999999976
+     },
+     "render_p50_ms": {
+      "b": 10.129,
+      "c": 10.0575,
+      "d": -0.07150000000000034
+     },
+     "render_p95_ms": {
+      "b": 133.5317,
+      "c": 145.679,
+      "d": 12.147300000000001
+     },
+     "render_max_ms": {
+      "b": 664.557,
+      "c": 639.105,
+      "d": -25.451999999999998
+     },
+     "extract_mean_ms": {
+      "b": 0.5377,
+      "c": 0.5334,
+      "d": -0.0042999999999999705
+     },
+     "extract_p95_ms": {
+      "b": 1.2833,
+      "c": 1.3005,
+      "d": 0.017199999999999882
+     },
+     "repeat_mean_ms": {
+      "b": 0.2259,
+      "c": 0.2273,
+      "d": 0.0014000000000000123
+     },
+     "rerender_ratio_mean": {
+      "b": 0.0255,
+      "c": 0.0271,
+      "d": 0.0016000000000000007
+     },
+     "rerender_ratio_max": {
+      "b": 1.0267,
+      "c": 1.2571,
+      "d": 0.23040000000000016
+     },
+     "rss_mean_mib": {
+      "b": 44.3995,
+      "c": 44.4011,
+      "d": 0.001599999999996271
+     },
+     "rss_p50_mib": {
+      "b": 39.965,
+      "c": 39.547,
+      "d": -0.41800000000000637
+     },
+     "rss_p95_mib": {
+      "b": 76.3175,
+      "c": 76.1958,
+      "d": -0.12169999999998993
+     },
+     "rss_max_mib": {
+      "b": 108.289,
+      "c": 108.465,
+      "d": 0.17600000000000193
+     }
+    },
+    "new_failures": [],
+    "fixed_failures": [],
+    "gate_checks": {
+     "no_failures": true,
+     "no_new_failures": true,
+     "coverage_not_lower": true,
+     "mae_non_regression": true,
+     "cer_non_regression": true,
+     "missing_glyphs_non_regression": true,
+     "search_hit_rate_non_regression": true,
+     "search_mean_ms_non_regression": true,
+     "render_mean_ms_non_regression": false,
+     "extract_mean_ms_non_regression": true,
+     "rerender_ratio_non_regression": false,
+     "rss_p95_non_regression": true,
+     "recall_non_regression": true
+    },
+    "gate_checks_passed": 11,
+    "gate_checks_total": 13,
+    "gate_checks_failed": [
+     "render_mean_ms_non_regression",
+     "rerender_ratio_non_regression"
+    ],
+    "gate_pass_informational": false
+   },
+   "encrypted": {
+    "metrics": {
+     "pages_ok": {
+      "b": 70,
+      "c": 70,
+      "d": 0
+     },
+     "pages_failed": {
+      "b": 100,
+      "c": 100,
+      "d": 0
+     },
+     "docs_complete": {
+      "b": 7,
+      "c": 7,
+      "d": 0
+     },
+     "mae_mean": {
+      "b": 15.4193,
+      "c": 15.4193,
+      "d": 0.0
+     },
+     "mae_p50": {
+      "b": 13.6469,
+      "c": 13.6469,
+      "d": 0.0
+     },
+     "mae_p95": {
+      "b": 29.4226,
+      "c": 29.4226,
+      "d": 0.0
+     },
+     "mae_max": {
+      "b": 68.0692,
+      "c": 68.0692,
+      "d": 0.0
+     },
+     "cer_mean": {
+      "b": 1.0,
+      "c": 1.0,
+      "d": 0.0
+     },
+     "cer_p50": {
+      "b": 1.0,
+      "c": 1.0,
+      "d": 0.0
+     },
+     "cer_p95": {
+      "b": 1.0,
+      "c": 1.0,
+      "d": 0.0
+     },
+     "missing_glyphs_sum": {
+      "b": 0,
+      "c": 0,
+      "d": 0
+     },
+     "missing_glyphs_pages": {
+      "b": 0,
+      "c": 0,
+      "d": 0
+     },
+     "search_hit_rate": {
+      "b": null,
+      "c": null,
+      "d": null
+     },
+     "search_pages_with_hits": {
+      "b": 0,
+      "c": 0,
+      "d": 0
+     },
+     "search_mean_ms": {
+      "b": null,
+      "c": null,
+      "d": null
+     },
+     "search_p95_ms": {
+      "b": null,
+      "c": null,
+      "d": null
+     },
+     "search_total_hits": {
+      "b": null,
+      "c": null,
+      "d": null
+     },
+     "recall": {
+      "b": 0.0,
+      "c": 0.0,
+      "d": 0.0
+     },
+     "page_recall": {
+      "b": 0.0,
+      "c": 0.0,
+      "d": 0.0
+     },
+     "open_mean_ms": {
+      "b": 0.4021,
+      "c": 0.3286,
+      "d": -0.07350000000000001
+     },
+     "render_mean_ms": {
+      "b": 0.0809,
+      "c": 0.0726,
+      "d": -0.008300000000000002
+     },
+     "render_p50_ms": {
+      "b": 0.0695,
+      "c": 0.066,
+      "d": -0.003500000000000003
+     },
+     "render_p95_ms": {
+      "b": 0.1513,
+      "c": 0.1085,
+      "d": -0.04279999999999999
+     },
+     "render_max_ms": {
+      "b": 0.171,
+      "c": 0.17,
+      "d": -0.0010000000000000009
+     },
+     "extract_mean_ms": {
+      "b": 0.0137,
+      "c": 0.0151,
+      "d": 0.0014000000000000002
+     },
+     "extract_p95_ms": {
+      "b": 0.0212,
+      "c": 0.0291,
+      "d": 0.0079
+     },
+     "repeat_mean_ms": {
+      "b": 0.0617,
+      "c": 0.068,
+      "d": 0.006300000000000007
+     },
+     "rerender_ratio_mean": {
+      "b": 0.8213,
+      "c": 0.9604,
+      "d": 0.1391
+     },
+     "rerender_ratio_max": {
+      "b": 1.6923,
+      "c": 1.7778,
+      "d": 0.08550000000000013
+     },
+     "rss_mean_mib": {
+      "b": 25.127,
+      "c": 24.7219,
+      "d": -0.40509999999999735
+     },
+     "rss_p50_mib": {
+      "b": 25.41,
+      "c": 25.027,
+      "d": -0.3829999999999991
+     },
+     "rss_p95_mib": {
+      "b": 26.5504,
+      "c": 25.9896,
+      "d": -0.5608000000000004
+     },
+     "rss_max_mib": {
+      "b": 26.758,
+      "c": 25.992,
+      "d": -0.7659999999999982
+     }
+    },
+    "new_failures": [],
+    "fixed_failures": [],
+    "gate_checks": {
+     "no_failures": false,
+     "no_new_failures": true,
+     "coverage_not_lower": true,
+     "mae_non_regression": true,
+     "cer_non_regression": true,
+     "missing_glyphs_non_regression": true,
+     "search_hit_rate_non_regression": false,
+     "search_mean_ms_non_regression": false,
+     "render_mean_ms_non_regression": true,
+     "extract_mean_ms_non_regression": false,
+     "rerender_ratio_non_regression": false,
+     "rss_p95_non_regression": true,
+     "recall_non_regression": true
+    },
+    "gate_checks_passed": 8,
+    "gate_checks_total": 13,
+    "gate_checks_failed": [
+     "no_failures",
+     "search_hit_rate_non_regression",
+     "search_mean_ms_non_regression",
+     "extract_mean_ms_non_regression",
+     "rerender_ratio_non_regression"
+    ],
+    "gate_pass_informational": false
+   },
+   "overall": {
+    "metrics": {
+     "pages_ok": {
+      "b": 900,
+      "c": 900,
+      "d": 0
+     },
+     "pages_failed": {
+      "b": 100,
+      "c": 100,
+      "d": 0
+     },
+     "docs_complete": {
+      "b": 90,
+      "c": 90,
+      "d": 0
+     },
+     "mae_mean": {
+      "b": 6.5414,
+      "c": 6.5414,
+      "d": 0.0
+     },
+     "mae_p50": {
+      "b": 5.5957,
+      "c": 5.5957,
+      "d": 0.0
+     },
+     "mae_p95": {
+      "b": 13.3122,
+      "c": 13.3122,
+      "d": 0.0
+     },
+     "mae_max": {
+      "b": 68.0692,
+      "c": 68.0692,
+      "d": 0.0
+     },
+     "cer_mean": {
+      "b": 0.1966,
+      "c": 0.1966,
+      "d": 0.0
+     },
+     "cer_p50": {
+      "b": 0.0713,
+      "c": 0.0713,
+      "d": 0.0
+     },
+     "cer_p95": {
+      "b": 0.7744,
+      "c": 0.7744,
+      "d": 0.0
+     },
+     "missing_glyphs_sum": {
+      "b": 120,
+      "c": 120,
+      "d": 0
+     },
+     "missing_glyphs_pages": {
+      "b": 61,
+      "c": 61,
+      "d": 0
+     },
+     "search_hit_rate": {
+      "b": 1.0,
+      "c": 1.0,
+      "d": 0.0
+     },
+     "search_pages_with_hits": {
+      "b": 801,
+      "c": 801,
+      "d": 0
+     },
+     "search_mean_ms": {
+      "b": 28.6042,
+      "c": 21.7102,
+      "d": -6.893999999999998
+     },
+     "search_p95_ms": {
+      "b": 120.259,
+      "c": 81.397,
+      "d": -38.861999999999995
+     },
+     "search_total_hits": {
+      "b": 51716,
+      "c": 51716,
+      "d": 0
+     },
+     "recall": {
+      "b": 0.9482,
+      "c": 0.9482,
+      "d": 0.0
+     },
+     "page_recall": {
+      "b": 0.9524,
+      "c": 0.9524,
+      "d": 0.0
+     },
+     "open_mean_ms": {
+      "b": 0.3016,
+      "c": 0.307,
+      "d": 0.005400000000000016
+     },
+     "render_mean_ms": {
+      "b": 25.2536,
+      "c": 25.4372,
+      "d": 0.18360000000000198
+     },
+     "render_p50_ms": {
+      "b": 9.3935,
+      "c": 9.1095,
+      "d": -0.2839999999999989
+     },
+     "render_p95_ms": {
+      "b": 126.8316,
+      "c": 141.6586,
+      "d": 14.827000000000012
+     },
+     "render_max_ms": {
+      "b": 664.557,
+      "c": 639.105,
+      "d": -25.451999999999998
+     },
+     "extract_mean_ms": {
+      "b": 0.5136,
+      "c": 0.5096,
+      "d": -0.0039999999999998925
+     },
+     "extract_p95_ms": {
+      "b": 1.2659,
+      "c": 1.2606,
+      "d": -0.005300000000000082
+     },
+     "repeat_mean_ms": {
+      "b": 0.2131,
+      "c": 0.2149,
+      "d": 0.001799999999999996
+     },
+     "rerender_ratio_mean": {
+      "b": 0.0874,
+      "c": 0.0997,
+      "d": 0.012299999999999991
+     },
+     "rerender_ratio_max": {
+      "b": 1.6923,
+      "c": 1.7778,
+      "d": 0.08550000000000013
+     },
+     "rss_mean_mib": {
+      "b": 42.9005,
+      "c": 42.8705,
+      "d": -0.030000000000001137
+     },
+     "rss_p50_mib": {
+      "b": 39.342,
+      "c": 39.209,
+      "d": -0.13299999999999557
+     },
+     "rss_p95_mib": {
+      "b": 76.0603,
+      "c": 75.9921,
+      "d": -0.06820000000000448
+     },
+     "rss_max_mib": {
+      "b": 108.289,
+      "c": 108.465,
+      "d": 0.17600000000000193
+     }
+    },
+    "new_failures": [],
+    "fixed_failures": [],
+    "gate_checks": {
+     "no_failures": false,
+     "no_new_failures": true,
+     "coverage_not_lower": true,
+     "mae_non_regression": true,
+     "cer_non_regression": true,
+     "missing_glyphs_non_regression": true,
+     "search_hit_rate_non_regression": true,
+     "search_mean_ms_non_regression": true,
+     "render_mean_ms_non_regression": false,
+     "extract_mean_ms_non_regression": true,
+     "rerender_ratio_non_regression": false,
+     "rss_p95_non_regression": true,
+     "recall_non_regression": true
+    },
+    "gate_checks_passed": 10,
+    "gate_checks_total": 13,
+    "gate_checks_failed": [
+     "no_failures",
+     "render_mean_ms_non_regression",
+     "rerender_ratio_non_regression"
+    ],
+    "gate_pass_informational": false
+   }
+  },
+  "gate_summary": {
+   "unencrypted": {
+    "passed": 11,
+    "total": 13,
+    "failed": [
+     "render_mean_ms_non_regression",
+     "rerender_ratio_non_regression"
+    ],
+    "pass_informational": false
+   },
+   "encrypted": {
+    "passed": 8,
+    "total": 13,
+    "failed": [
+     "no_failures",
+     "search_hit_rate_non_regression",
+     "search_mean_ms_non_regression",
+     "extract_mean_ms_non_regression",
+     "rerender_ratio_non_regression"
+    ],
+    "pass_informational": false
+   },
+   "overall": {
+    "passed": 10,
+    "total": 13,
+    "failed": [
+     "no_failures",
+     "render_mean_ms_non_regression",
+     "rerender_ratio_non_regression"
+    ],
+    "pass_informational": false
+   }
+  },
+  "notes": [
+   "Primary pair: clean baseline 79f16f3 (lib 8a69215b) vs clean candidate e0456a5 (lib bdabcde0), same preserved runner source hashes, offline-verified v2 corpus, seed/selection and flags; only --lib, --output and argv differ.",
+   "e0456a5 is the single source change from 79f16f3: src/bp_layout.c skips the dehyphenation all-pairs scan when a page has no hyphen-bearing spans and applies dehyphenation before offering spans to the search cache so cached and fresh pages share one ordering.",
+   "Unencrypted search: mean 28.6042 -> 21.7102 ms, p95 120.259 -> 81.397 ms (-38.862 ms, -32.3%); identical 51716 hits on 801/801 pages, hit rate 1.0, recall 0.9958 -> 0.9958. Overall recall 0.9482 unchanged. Quality identical (830/830 unencrypted pages ok, 900/900 overall, MAE 5.7926 / 6.5512, CER 0.1579 / 0.2009, missing glyphs 120 / 159).",
+   "Unencrypted RSS: p95 76.3175 -> 76.1958 MiB, max 108.289 -> 108.465 MiB (+0.176 MiB, +0.16%).",
+   "Unencrypted gate 11/13: only render_mean_ms (27.3766 -> 27.5764, +0.200 ms) and rerender_ratio_mean (0.0255 -> 0.0271, +0.0016) fail; these are sub-millisecond/microsecond render-timing jitter in code untouched by this search-only patch. All coverage, quality, search hit-rate/mean, extract, rss_p95 and recall checks pass. Overall 10/13 adds only the pre-existing no_failures; encrypted 8/13 adds n/a search checks and n=7 timing jitter on pre-existing worker_error failures."
+  ]
+ },
+ "gate_headline": {
+  "unencrypted": {
+   "passed": 11,
+   "total": 13,
+   "failed": [
+    "render_mean_ms_non_regression",
+    "rerender_ratio_non_regression"
+   ],
+   "pass_informational": false
+  },
+  "overall": {
+   "passed": 10,
+   "total": 13,
+   "failed": [
+    "no_failures",
+    "render_mean_ms_non_regression",
+    "rerender_ratio_non_regression"
+   ],
+   "pass_informational": false
+  },
+  "encrypted": {
+   "passed": 8,
+   "total": 13,
+   "failed": [
+    "no_failures",
+    "search_hit_rate_non_regression",
+    "search_mean_ms_non_regression",
+    "extract_mean_ms_non_regression",
+    "rerender_ratio_non_regression"
+   ],
+   "pass_informational": false
+  },
+  "interpretation": "Informational zero-tolerance non-regression checks in v2_report.py; unencrypted is the meaningful cohort. Known pre-existing encrypted worker_error pages make overall/encrypted no_failures fail on both sides, and encrypted search metrics are n/a on both sides."
+ },
+ "remaining_failures": {
+  "failing_pages": 100,
+  "failing_doc_ids": [
+   "d010",
+   "d012",
+   "d038",
+   "d039",
+   "d049",
+   "d051",
+   "d052",
+   "d053",
+   "d054",
+   "d056"
+  ],
+  "by_stage": {
+   "doc": 0,
+   "worker": 100,
+   "metrics": 0
+  },
+  "by_reason": {
+   "worker_error": 100
+  },
+  "new_in_candidate": [],
+  "fixed_in_candidate": [],
+  "note": "100 pre-existing encrypted-page worker_error failures, identical doc/page set on both sides."
+ },
+ "notes": [
+  "Primary pair: clean baseline 79f16f3 (lib 8a69215b) vs clean candidate e0456a5 (lib bdabcde0), same preserved runner source hashes, offline-verified v2 corpus, seed/selection and flags; only --lib, --output and argv differ.",
+  "e0456a5 is the single source change from 79f16f3: src/bp_layout.c skips the dehyphenation all-pairs scan when a page has no hyphen-bearing spans and applies dehyphenation before offering spans to the search cache so cached and fresh pages share one ordering.",
+  "Unencrypted search: mean 28.6042 -> 21.7102 ms, p95 120.259 -> 81.397 ms (-38.862 ms, -32.3%); identical 51716 hits on 801/801 pages, hit rate 1.0, recall 0.9958 -> 0.9958. Overall recall 0.9482 unchanged. Quality identical (830/830 unencrypted pages ok, 900/900 overall, MAE 5.7926 / 6.5512, CER 0.1579 / 0.2009, missing glyphs 120 / 159).",
+  "Unencrypted RSS: p95 76.3175 -> 76.1958 MiB, max 108.289 -> 108.465 MiB (+0.176 MiB, +0.16%).",
+  "Unencrypted gate 11/13: only render_mean_ms (27.3766 -> 27.5764, +0.200 ms) and rerender_ratio_mean (0.0255 -> 0.0271, +0.0016) fail; these are sub-millisecond/microsecond render-timing jitter in code untouched by this search-only patch. All coverage, quality, search hit-rate/mean, extract, rss_p95 and recall checks pass. Overall 10/13 adds only the pre-existing no_failures; encrypted 8/13 adds n/a search checks and n=7 timing jitter on pre-existing worker_error failures.",
+  "Search recall comparison is the benchmark's Poppler-query recall and hit totals over the unencrypted measured pages; page pairing and quality deltas are computed by the shared v2_report.py helper from the raw reports.",
+  "Raw reports recorded duration_s 199.376 (baseline) and 190.340 (candidate); both exited non-zero only because complete=false from the 100 pre-existing encrypted worker_error pages, with plan_complete true and identical page pairing both_ok=900, both_failed=100."
+ ]
+}

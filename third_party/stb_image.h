@@ -464,6 +464,12 @@ typedef struct
 
 STBIDEF stbi_uc *stbi_load_from_memory   (stbi_uc           const *buffer, int len   , int *x, int *y, int *channels_in_file, int desired_channels);
 STBIDEF stbi_uc *stbi_load_from_callbacks(stbi_io_callbacks const *clbk  , void *user, int *x, int *y, int *channels_in_file, int desired_channels);
+#ifndef STBI_NO_JPEG
+// Raw 4-component JPEG decode for PDF DeviceCMYK images: returns the four
+// components as the JPEG stores them (YCCK is converted to C=255-R, M=255-G,
+// Y=255-B and K unchanged); no ink inversion is applied.
+STBIDEF stbi_uc *stbi_load_cmyk_from_memory(stbi_uc const *buffer, int len, int *x, int *y, int *comp);
+#endif
 
 #ifndef STBI_NO_STDIO
 STBIDEF stbi_uc *stbi_load            (char const *filename, int *x, int *y, int *channels_in_file, int desired_channels);
@@ -3938,7 +3944,7 @@ static stbi_uc stbi__blinn_8x8(stbi_uc x, stbi_uc y)
    return (stbi_uc) ((t + (t >>8)) >> 8);
 }
 
-static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp, int req_comp)
+static stbi_uc *load_jpeg_image_ex(stbi__jpeg *z, int *out_x, int *out_y, int *comp, int req_comp, int raw_cmyk)
 {
    int n, decode_n, is_rgb;
    z->s->img_n = 0; // make stbi__cleanup_jpeg safe
@@ -3949,15 +3955,22 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
    // load a jpeg image from whichever source, but leave in YCbCr format
    if (!stbi__decode_jpeg_image(z)) { stbi__cleanup_jpeg(z); return NULL; }
 
-   // determine actual number of components to generate
-   n = req_comp ? req_comp : z->s->img_n >= 3 ? 3 : 1;
+   if (raw_cmyk) {
+      if (z->s->img_n != 4) { stbi__cleanup_jpeg(z); return stbi__errpuc("not cmyk", "JPEG is not 4-component"); }
+      n = 4;
+      decode_n = 4;
+      is_rgb = 0;
+   } else {
+      // determine actual number of components to generate
+      n = req_comp ? req_comp : z->s->img_n >= 3 ? 3 : 1;
 
-   is_rgb = z->s->img_n == 3 && (z->rgb == 3 || (z->app14_color_transform == 0 && !z->jfif));
+      is_rgb = z->s->img_n == 3 && (z->rgb == 3 || (z->app14_color_transform == 0 && !z->jfif));
 
-   if (z->s->img_n == 3 && n < 3 && !is_rgb)
-      decode_n = 1;
-   else
-      decode_n = z->s->img_n;
+      if (z->s->img_n == 3 && n < 3 && !is_rgb)
+         decode_n = 1;
+      else
+         decode_n = z->s->img_n;
+   }
 
    // nothing to do if no components requested; check this now to avoid
    // accessing uninitialized coutput[0] later
@@ -4014,6 +4027,25 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
                if (++r->ypos < z->img_comp[k].y)
                   r->line1 += z->img_comp[k].w2;
             }
+         }
+         if (raw_cmyk) {
+            if (z->app14_color_transform == 2) { // Adobe YCCK: C/M/Y = complement of YCbCr->RGB
+               z->YCbCr_to_RGB_kernel(out, coutput[0], coutput[1], coutput[2], z->s->img_x, 4);
+               for (i=0; i < (unsigned int)z->s->img_x; ++i) {
+                  out[4*i+0] = (stbi_uc)(255 - out[4*i+0]);
+                  out[4*i+1] = (stbi_uc)(255 - out[4*i+1]);
+                  out[4*i+2] = (stbi_uc)(255 - out[4*i+2]);
+                  out[4*i+3] = coutput[3][i];
+               }
+            } else { // Adobe CMYK (transform 0) or unspecified: stored components
+               for (i=0; i < (unsigned int)z->s->img_x; ++i) {
+                  out[4*i+0] = coutput[0][i];
+                  out[4*i+1] = coutput[1][i];
+                  out[4*i+2] = coutput[2][i];
+                  out[4*i+3] = coutput[3][i];
+               }
+            }
+            continue;
          }
          if (n >= 3) {
             stbi_uc *y = coutput[0];
@@ -4096,9 +4128,14 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
       stbi__cleanup_jpeg(z);
       *out_x = z->s->img_x;
       *out_y = z->s->img_y;
-      if (comp) *comp = z->s->img_n >= 3 ? 3 : 1; // report original components, not output
+      if (comp) *comp = raw_cmyk ? 4 : (z->s->img_n >= 3 ? 3 : 1); // report original components, not output
       return output;
    }
+}
+
+static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp, int req_comp)
+{
+   return load_jpeg_image_ex(z, out_x, out_y, comp, req_comp, 0);
 }
 
 static void *stbi__jpeg_load(stbi__context *s, int *x, int *y, int *comp, int req_comp, stbi__result_info *ri)
@@ -4111,6 +4148,22 @@ static void *stbi__jpeg_load(stbi__context *s, int *x, int *y, int *comp, int re
    j->s = s;
    stbi__setup_jpeg(j);
    result = load_jpeg_image(j, x,y,comp,req_comp);
+   STBI_FREE(j);
+   return result;
+}
+
+STBIDEF stbi_uc *stbi_load_cmyk_from_memory(stbi_uc const *buffer, int len, int *x, int *y, int *comp)
+{
+   unsigned char* result;
+   stbi__context s;
+   stbi__jpeg* j;
+   stbi__start_mem(&s, buffer, len);
+   j = (stbi__jpeg*) stbi__malloc(sizeof(stbi__jpeg));
+   if (!j) return stbi__errpuc("outofmem", "Out of memory");
+   memset(j, 0, sizeof(stbi__jpeg));
+   j->s = &s;
+   stbi__setup_jpeg(j);
+   result = load_jpeg_image_ex(j, x, y, comp, 4, 1);
    STBI_FREE(j);
    return result;
 }

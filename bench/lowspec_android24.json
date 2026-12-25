@@ -1,0 +1,30 @@
+{
+  "profile": "android24",
+  "specs": {
+    "desc": "0.25 CPU (1 core), 24 MiB RAM (0 swap), 24 pids - $30 budget Android Go phone",
+    "cpus": "0.25",
+    "cpuset": "0",
+    "memory": "24m",
+    "pids": "24"
+  },
+  "results": [
+    {
+      "pdf": "abismo",
+      "session": "portada",
+      "page": 1,
+      "status": "PASS",
+      "rc": 0,
+      "open_s": 8.5e-05,
+      "draw_s": 18.762091,
+      "total_s": 18.762176,
+      "wall_docker_s": 19.289,
+      "cpu_s": 4.7,
+      "maxrss_mib": 19.58,
+      "cg_peak_mib": 16.07,
+      "majflt": 0,
+      "throttled_ms": 13866.2,
+      "mae": null,
+      "error": null
+    }
+  ]
+}

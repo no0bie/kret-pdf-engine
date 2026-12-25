@@ -1,0 +1,12 @@
+_ symbol | Parametor | Minmum | Typical | _Maximum | Unit
+Fioc Operatir;g:]cfjr?;]:ter:g)éés)tandard 0 - 400 (1 KHz
+tLow Clock pulse width low 1.6 — _
+tHIGH Clock pulse width high 0.6 — — He
+tsp Pulse width of spike_s that_are L L 50 ns
+
+suppressed by the input filter
+taUF Bus free tirr_1e petween 13 - - ms
+transmissions
+tHD.sTA Start hold time 0.26 — _
+tsu.sTA Start setup time 0.26 — — us
+tHD.DAT Data in hold time 0 — 0.9

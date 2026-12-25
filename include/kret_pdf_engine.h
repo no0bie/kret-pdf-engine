@@ -56,9 +56,36 @@ typedef struct bp_annot {
 /* Version string */
 const char *bp_version(void);
 
-/* Document lifecycle */
+/* Document lifecycle
+ *
+ * The historical bp_open_file()/bp_open_memory() entry points are unchanged:
+ * they attempt the empty password. For an encrypted PDF protected by a valid
+ * password they return NULL and fill err_buf with a message containing
+ * "password".
+ *
+ * The _password variants authorize Standard security handler documents
+ * (revision 2 RC4-40 /V 1, revision 3 RC4-128, revision 4 RC4-128/AES-128,
+ * and revision 5/6 AES-256 /V 5 AESV3 crypt filters) using the caller-supplied
+ * password. NULL or "" means the
+ * empty password. A valid user or owner password opens the document; a
+ * missing, incorrect or unsupported password returns NULL, fills err_buf when
+ * err_buf/err_cap are non-NULL/nonzero (the message mentions "password" and
+ * never echoes the supplied secret), and leaks no document handle.
+ *
+ * A user-password session honors the encryption dictionary's /P flags:
+ * ISO 32000-1 Table 24 bit 2 (enable all permissions) or bit 5 (copy or
+ * extract text and graphics) is required for text extraction and search;
+ * otherwise those calls fail and return no spans or hits. Rendering and
+ * owner-password sessions are not restricted by the copy bit. Decryption
+ * happens only in memory; no plaintext temporary file is written.
+ * Unencrypted PDFs ignore the password.
+ */
 bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap);
 bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t err_cap);
+bp_doc *bp_open_file_password(const char *path, const char *password,
+                              char *err_buf, size_t err_cap);
+bp_doc *bp_open_memory_password(const uint8_t *data, size_t len, const char *password,
+                                char *err_buf, size_t err_cap);
 void bp_close(bp_doc *doc);
 
 /* Page metadata */
@@ -75,9 +102,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
  * bp_extract_text() keeps its historical return contract: 0 for every
  * readable page, including one whose extraction stopped at an internal
  * budget or hit an allocation failure (the returned spans are then empty or
- * a valid prefix), -1 for invalid arguments/page. A budget-limited result is
- * a valid prefix, not the whole page. Use bp_extract_text_ex() when that
- * distinction matters. */
+ * a valid prefix), -1 for invalid arguments/page or for a user-password
+ * session whose /P flags withhold copying (bit 5 and bit 2 both clear). A
+ * budget-limited result is a valid prefix, not the whole page. Use
+ * bp_extract_text_ex() when that distinction matters. */
 int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count);
 void bp_free_text_spans(bp_text_span *spans, int count);
 
@@ -129,6 +157,18 @@ typedef struct bp_extract_report {
 int bp_extract_text_ex(bp_doc *doc, int page_idx, bp_text_span **out_spans,
                        int *out_count, bp_extract_report *out_report);
 
+/* /ActualText marked-content replacement (ISO 32000 14.9.4). BDC/DP property
+ * lists are read inline or by name from the stream's /Properties resource
+ * subdictionary. The replacement text of a completed BDC...EMC sequence
+ * replaces the glyphs inside it in extraction and therefore in search; text
+ * and paths inside the sequence only contribute geometry. An enclosing
+ * replacement wins over nested /ActualText sequences. A non-empty replacement
+ * becomes one span whose box is the union of the replaced glyph cells and
+ * painted path bounds (emptied sequences use a half-em cell at the text pen
+ * where BDC opened); vector-only content is still walked when it has
+ * /ActualText, even on a page or Form with no Font or XObject resources. An
+ * empty /ActualText string suppresses its content and emits no span. */
+
 /* Per-character (glyph-cell) quads, in PDF content-stream order.
  *
  * bp_extract_char_quads() collects one bp_char_quad per decoded character code (one
@@ -138,9 +178,12 @@ int bp_extract_text_ex(bp_doc *doc, int page_idx, bp_text_span **out_spans,
  * are contiguous and never overlap. A ToUnicode mapping that expands one code
  * to several Unicode scalars, such as a fi ligature mapping to U+0066 U+0069,
  * stays one cluster with codepoint_count > 1 and BP_CHAR_FLAG_LIGATURE set;
- * both characters map to that one quad. The text contains only decoded
- * clusters: TJ numeric gaps do not insert synthetic spaces, while a real
- * space character is a cluster of its own.
+ * both characters map to that one quad. An /ActualText replacement is one
+ * such expanded cluster for the whole sequence (codepoint_count is its number
+ * of Unicode scalars, with BP_CHAR_FLAG_LIGATURE when that is > 1); empty
+ * /ActualText emits no cluster. The text contains only decoded clusters and
+ * replacements: TJ numeric gaps do not insert synthetic spaces, while a real
+ * space character (or whitespace in /ActualText) is kept as written.
  *
  * Geometry: x/y[0..3] are the four corners of the glyph's text cell in
  * rotated top-down normalized page coordinates [0,1]^2, ordered top-left,
@@ -148,17 +191,26 @@ int bp_extract_text_ex(bp_doc *doc, int page_idx, bp_text_span **out_spans,
  * (before rotation), then mapped through the text matrix, CTM and page
  * /Rotate/CropBox. Rotated or sheared text therefore yields a rotated or
  * sheared quad, not an axis-aligned approximation; each corner is clamped to
- * [0,1]. x0/y0/x1/y1 are the axis-aligned bounds of those corners.
+ * [0,1]. x0/y0/x1/y1 are the axis-aligned bounds of those corners. A
+ * replacement sequence takes its orientation from its first shown text run
+ * (so its quad bounds the replaced cells in that text space); a graphic-only
+ * sequence uses page-axis corners over its replaced path bounds. Its
+ * font_size comes from the first shown run, or the current font at BDC for
+ * graphic-only content.
  *
  * Cells use the same text-space bands as bp_text_span: in horizontal writing
- * a cell spans the pen to the next pen and y = rise + [-0.20, +0.85] font
- * size; in vertical (WMode 1) writing it spans x = [-0.50, +0.50] font size
- * scaled by Tz, with the cell hanging from the vertical origin at the pen:
- * [pen + advance + 0.12 fs, pen + 0.12 fs] for downward advances and
+ * a cell spans the pen to the next pen and, for positive Tfs, y = rise +
+ * [-0.20, +0.85] fs; in vertical (WMode 1) writing it spans x = [-0.50, +0.50]
+ * |fs| scaled by Tz, with the cell hanging from the vertical origin at the
+ * pen: [pen + advance + 0.12 fs, pen + 0.12 fs] for downward advances and
  * [pen - 0.88 fs, pen + advance - 0.88 fs] for upward advances, plus rise.
+ * A negative Tfs reverses the advance direction and mirrors the cell in the
+ * glyph's own space: horizontal y = rise + [-0.85, +0.20] |fs|, while the
+ * vertical offsets become +0.88 |fs| (downward) and -0.12 |fs| (upward).
  * Horizontal advances and cell widths include Tz; Tc/Tw follow the font
  * decoder, and TJ adjustments move the pen without creating clusters.
- * font_size is the effective absolute size used (12 when Tf is zero).
+ * font_size is the effective absolute size used (12 when Tf is zero),
+ * including for /ActualText replacements shown with a negative Tfs.
  *
  * out_page receives an allocation to release with bp_free_char_quads(), even
  * when TRUNCATED is returned. On INVALID/ALLOC it is NULL. */
@@ -189,27 +241,32 @@ int bp_extract_char_quads(bp_doc *doc, int page_idx, bp_char_page **out_page,
                           bp_extract_report *out_report);
 void bp_free_char_quads(bp_char_page *page);
 
-/* SEARCH INTEGRATION (bp_layout.c owns the search loop and span cache):
- * bp_layout_search_ex() calls bp_extract_text(), so a budget-truncated page
- * is currently indistinguishable from a complete one and is counted as
- * complete. To surface truncation there:
- *   1. Call bp_extract_text_ex(..., &er) instead. On INVALID/ALLOC keep the
- *      existing pages_failed path. On TRUNCATED still match the returned
- *      spans, but mark the page incomplete (for example a new stop reason
- *      BP_LAYOUT_STOP_PAGE_TRUNCATED and report.incomplete = 1) and have
- *      bp_layout_search() return -2 when any report says incomplete; that
- *      preserves its documented "no partial success caused by an internal
- *      cap is returned as 0" contract.
- *   2. The reusable span cache stores only spans and count. Add one
- *      truncated bit per bp_sc_page, set it in bp_sc_offer(), carry it into
- *      the per-page match result, and clear it with the entry. Otherwise a
- *      second search served from cache loses the truncation status.
- *   3. Do not store bp_char_page results in the span cache or mix them with
- *      ordered/merged spans: quads are content-stream order and use their
- *      own ownership (bp_free_char_quads). Search keeps using spans.
- *   4. bp_layout_search()/bp_search_text() status codes stay 0/-1/-2/-3;
- *      detailed reasons belong in bp_layout_search_report and in callers
- *      that request bp_extract_text_ex() directly. */
+/* Search (bp_layout.c owns the search loop and span cache; its API and
+ * report structure are declared in bp_layout.h).
+ *
+ * bp_search_text() delegates to bp_layout_search(), which scans every page
+ * with layout-ordered, Unicode-aware cross-span matching and no hidden page
+ * count or wall-clock cap. For explicit page/time budgets and a coverage
+ * report, call bp_layout_search_ex(). Replacement text from /ActualText is
+ * part of the span stream, so queries match and highlight that text.
+ *
+ * Extraction truncation is surfaced, not silent: bp_layout_search_ex()
+ * extracts each page with bp_extract_text_ex(), and a page whose status is
+ * not BP_EXTRACT_STATUS_OK (invalid, allocation failure, or a budget-
+ * truncated prefix) is counted in report.pages_failed, marks the search
+ * incomplete, is not searched, and is never stored in the reusable span
+ * cache. The cache retains only complete reading-ordered span sets, so a
+ * second search served from cache cannot lose a truncation status.
+ *
+ * Status codes: 0 every page was scanned and extracted, -1 invalid
+ * arguments or a user-password session whose /P flags withhold copying,
+ * -2 valid but incomplete because a page failed extraction, -3
+ * allocation failure (hits returned so far remain valid). The per-page
+ * reasons are in bp_layout_search_report and bp_extract_report.
+ *
+ * The cache stores text spans only; bp_char_page results (content-stream
+ * ordered glyph quads, released with bp_free_char_quads()) are never cached
+ * or merged into search spans. */
 int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
                    int *out_count, int max_hits);
 void bp_free_search_hits(bp_search_hit *hits);
@@ -254,6 +311,137 @@ int bp_doc_prefetch_note_manual_nav(bp_doc *doc, int page_idx, int wpx, int hpx,
                                     const bp_render_opts *opts, int direction);
 int bp_doc_prefetch_step(bp_doc *doc);
 void bp_doc_prefetch_cancel(bp_doc *doc);
+
+/* ==================== AcroForm Inspection, Editing & Saving ==================== */
+
+typedef enum bp_form_field_type {
+    BP_FIELD_UNKNOWN = 0,
+    BP_FIELD_TEXT,       /* /FT /Tx */
+    BP_FIELD_CHECKBOX,   /* /FT /Btn (not pushbutton, not radio) */
+    BP_FIELD_RADIO,      /* /FT /Btn with /Ff bit 16 (Radio) */
+    BP_FIELD_PUSHBUTTON, /* /FT /Btn with /Ff bit 17 (Pushbutton) */
+    BP_FIELD_CHOICE,     /* /FT /Ch (dropdown or list box) */
+    BP_FIELD_SIGNATURE   /* /FT /Sig */
+} bp_form_field_type;
+
+typedef struct bp_form_field {
+    char *name;              /* Full dot-separated field name (/T hierarchy) */
+    bp_form_field_type type;
+    char *value;             /* Current UTF-8 value (or staged edited value) */
+    char *on_state;          /* For checkbox/radio: "on" appearance state name, or NULL */
+    char **options;          /* For choice fields (/Opt): option strings */
+    int option_count;
+    uint32_t flags;          /* /Ff field flags (bit 0 = ReadOnly, bit 1 = Required, etc.) */
+    int page_idx;            /* 0-based page index of primary widget, or -1 if unplaced */
+    double x0, y0, x1, y1;   /* Normalized [0..1] top-down bbox on page_idx */
+    int obj_num;             /* Indirect object number of the field/widget */
+} bp_form_field;
+
+int bp_list_form_fields(bp_doc *doc, bp_form_field **out_fields, int *out_count);
+void bp_free_form_fields(bp_form_field *fields, int count);
+
+/* Stage a field value change in memory by full field name.
+ * Text/Choice: value is UTF-8 text.
+ * Checkbox: "true"/"1"/"Yes"/on_state checks it; ""/"false"/"0"/"Off" unchecks it.
+ * Radio: value is the state name to select (or "Off").
+ * Returns 0 on success, -1 on error (err_buf populated). */
+int bp_set_form_field(bp_doc *doc, const char *field_name, const char *value,
+                      char *err_buf, size_t err_cap);
+
+/* Save the document with all staged form edits appended as a PDF incremental
+ * update (preserving original bytes and any earlier digital signatures).
+ * Generates fresh /AP /N appearance streams for edited widgets. */
+int bp_save_file(bp_doc *doc, const char *out_path, char *err_buf, size_t err_cap);
+int bp_save_memory(bp_doc *doc, uint8_t **out_data, size_t *out_len,
+                   char *err_buf, size_t err_cap);
+void bp_free_buffer(void *buf);
+
+/* ==================== Digital Signature Verification & Signing ==================== */
+
+typedef enum bp_sig_status {
+    BP_SIG_VALID = 0,       /* Cryptographic signature valid AND certificate chain trusted */
+    BP_SIG_VALID_UNTRUSTED, /* Cryptographic signature valid over ByteRange, cert not trusted */
+    BP_SIG_INVALID_DIGEST,  /* Document bytes modified after signing or signature corrupted */
+    BP_SIG_MALFORMED,       /* Missing/invalid /ByteRange, /Contents, or CMS structure */
+    BP_SIG_UNSUPPORTED      /* Unsupported /SubFilter */
+} bp_sig_status;
+
+typedef struct bp_sig_info {
+    char *field_name;       /* Full signature field name */
+    char *sub_filter;       /* e.g. "adbe.pkcs7.detached", "ETSI.CAdES.detached", "adbe.pkcs7.sha1" */
+    char *signer_name;      /* Certificate Subject CN (or /Name fallback) */
+    char *signer_email;     /* Certificate email if present, else "" */
+    char *issuer_name;      /* Certificate Issuer CN */
+    char *reason;           /* /Reason from signature dict, or "" */
+    char *location;         /* /Location from signature dict, or "" */
+    char *signing_time;     /* /M from signature dict or CMS signingTime, or "" */
+    bp_sig_status status;
+    int covers_whole_doc;   /* 1 if /ByteRange reaches EOF, 0 if trailing modifications exist */
+    int cert_expired;       /* 1 if signing cert is outside validity window */
+    int cert_self_signed;   /* 1 if signer cert is self-signed */
+    int64_t byte_range[4];  /* [off0, len0, off1, len1] */
+    char detail[256];       /* Human-readable verification summary */
+} bp_sig_info;
+
+/* Verify all digital signatures in the document.
+ * ca_bundle_path: optional PEM CA bundle path (NULL = system default trust store). */
+int bp_verify_signatures(bp_doc *doc, const char *ca_bundle_path,
+                         bp_sig_info **out_sigs, int *out_count);
+void bp_free_signatures(bp_sig_info *sigs, int count);
+
+typedef struct bp_sign_opts {
+    const char *field_name;     /* Signature field name (default "Signature1") */
+    const char *reason;         /* Optional /Reason */
+    const char *location;       /* Optional /Location */
+    const char *contact_info;   /* Optional /ContactInfo */
+    /* Credential source: PEM (cert_pem_path + key_pem_path) OR PKCS#12 (p12_path) */
+    const char *cert_pem_path;
+    const char *key_pem_path;
+    const char *chain_pem_path; /* Optional extra intermediate CA chain PEM */
+    const char *p12_path;       /* Optional PKCS#12 (.p12 / .pfx) file */
+    const char *key_password;   /* Optional passphrase for private key or .p12 */
+    /* Optional visible signature box (set visible = 1) */
+    int visible;
+    int page_idx;               /* 0-based page index when visible != 0 */
+    double x0, y0, x1, y1;      /* Normalized [0..1] top-down rect on page_idx */
+    const char *header_label;   /* Optional right-column header (e.g. "Digitally signed by" / "Certificado por") */
+    const uint8_t *sig_image_rgba; /* Optional RGBA8888 handwritten signature/logo for left column */
+    int sig_image_w;            /* Width in pixels of sig_image_rgba */
+    int sig_image_h;            /* Height in pixels of sig_image_rgba */
+    /* Optional DocMDP certification level:
+     * 0 = normal approval signature (default),
+     * 1 = certify: no changes allowed,
+     * 2 = certify: form filling & signing allowed,
+     * 3 = certify: annotations, form filling & signing allowed */
+    int certify_mdp;
+    int show_email;             /* 1 = include certificate email in visible signature box */
+    int hide_watermark;         /* 1 = omit center watermark emblem */
+} bp_sign_opts;
+
+typedef struct bp_digital_id_opts {
+    const char *common_name;    /* Required: signer full name (CN) */
+    const char *email;          /* Optional: emailAddress */
+    const char *organization;   /* Optional: Organization (O) */
+    const char *org_unit;       /* Optional: Organizational Unit (OU) */
+    const char *country;        /* Optional: 2-letter Country code (C), e.g. "ES" or "US" */
+    int key_bits;               /* RSA key size: 2048 (default) or 4096 */
+    int validity_days;          /* Certificate lifetime in days (default 1825 = 5 years) */
+    const char *password;       /* Passphrase to protect the output .p12 file (NULL or "" = empty) */
+} bp_digital_id_opts;
+
+/* Create a self-signed X.509 Digital ID (RSA key + certificate with digitalSignature
+ * key usage) saved as a standard PKCS#12 (.p12/.pfx) file ready for bp_sign_file().
+ * Returns 0 on success, -1 on error (err_buf populated). */
+int bp_create_digital_id(const bp_digital_id_opts *opts, const char *out_p12_path,
+                         char *err_buf, size_t err_cap);
+
+/* Digitally sign the document (including any staged form edits) via a standard
+ * incremental update using SHA-256 CMS detached signature (adbe.pkcs7.detached). */
+int bp_sign_file(bp_doc *doc, const bp_sign_opts *opts, const char *out_path,
+                 char *err_buf, size_t err_cap);
+int bp_sign_memory(bp_doc *doc, const bp_sign_opts *opts,
+                   uint8_t **out_data, size_t *out_len,
+                   char *err_buf, size_t err_cap);
 
 #ifdef __cplusplus
 }

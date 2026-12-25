@@ -1,0 +1,6321 @@
+{
+ "schema": "bestpdf-spec-benchmark/v1",
+ "created": "2026-12-21T23:13:54Z",
+ "ground_truth_schema": "bestpdf-spec-ground-truth/v1",
+ "metrics": {
+  "cases": 28,
+  "documents": 4,
+  "pages": 5,
+  "row_located": 28,
+  "header_located": 28,
+  "value_correct": 28,
+  "unit_correct": 28,
+  "value_unit_correct": 28,
+  "association_correct": 28,
+  "value_accuracy": 1.0,
+  "unit_accuracy": 1.0,
+  "value_unit_accuracy": 1.0,
+  "association_accuracy": 1.0,
+  "wrong_row_controls": 28,
+  "wrong_row_rejected": 28,
+  "wrong_row_false_accepts": 0,
+  "wrong_row_probe_recovered": 28,
+  "wrong_header_controls": 23,
+  "wrong_header_rejected": 23,
+  "wrong_header_false_accepts": 0,
+  "wrong_header_probe_recovered": 23,
+  "controls_ok": true
+ },
+ "by_doc": {
+  "electronics/texas-instruments_drv8825_datasheet.pdf": {
+   "cases": 9,
+   "association_correct": 9,
+   "value_unit_correct": 9,
+   "wrong_row_controls": 9,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 9,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    6
+   ]
+  },
+  "electronics/nxp_pcf8574_datasheet.pdf": {
+   "cases": 10,
+   "association_correct": 10,
+   "value_unit_correct": 10,
+   "wrong_row_controls": 10,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 7,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    16,
+    17
+   ]
+  },
+  "electronics/stmicroelectronics_lis3dh_datasheet.pdf": {
+   "cases": 5,
+   "association_correct": 5,
+   "value_unit_correct": 5,
+   "wrong_row_controls": 5,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 3,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    12
+   ]
+  },
+  "electronics/texas-instruments_ne555_datasheet.pdf": {
+   "cases": 4,
+   "association_correct": 4,
+   "value_unit_correct": 4,
+   "wrong_row_controls": 4,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 4,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    5
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "drv8825_vm_operating_supply_current_typ",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "VM operating supply current",
+   "header": "TYP",
+   "expected": {
+    "value": 5.0,
+    "unit": "mA",
+    "value_printed": "5",
+    "unit_printed": "mA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      5.0,
+      "mA"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.1701,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.767157,
+       0.131313,
+       0.792542,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.767157,
+         0.131313,
+         0.792542,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "VM operating supply current",
+      "box": [
+       0.150163,
+       0.164646,
+       0.314441,
+       0.175253
+      ],
+      "words": [
+       {
+        "text": "VM",
+        "box": [
+         0.150163,
+         0.164646,
+         0.169758,
+         0.175253
+        ]
+       },
+       {
+        "text": "operating",
+        "box": [
+         0.173676,
+         0.164646,
+         0.22816,
+         0.175253
+        ]
+       },
+       {
+        "text": "supply",
+        "box": [
+         0.232075,
+         0.164646,
+         0.269853,
+         0.175253
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.273775,
+         0.164646,
+         0.314441,
+         0.175253
+        ]
+       }
+      ],
+      "y": 0.1701,
+      "lines": [
+       {
+        "text": "VM operating supply current",
+        "box": [
+         0.150163,
+         0.164646,
+         0.314441,
+         0.175253
+        ],
+        "words": [
+         {
+          "text": "VM",
+          "box": [
+           0.150163,
+           0.164646,
+           0.169758,
+           0.175253
+          ]
+         },
+         {
+          "text": "operating",
+          "box": [
+           0.173676,
+           0.164646,
+           0.22816,
+           0.175253
+          ]
+         },
+         {
+          "text": "supply",
+          "box": [
+           0.232075,
+           0.164646,
+           0.269853,
+           0.175253
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.273775,
+           0.164646,
+           0.314441,
+           0.175253
+          ]
+         }
+        ],
+        "y": 0.1701
+       }
+      ]
+     },
+     "cell": {
+      "text": "5",
+      "box": [
+       0.785294,
+       0.164646,
+       0.792562,
+       0.175253
+      ],
+      "words": [
+       {
+        "text": "5",
+        "box": [
+         0.785294,
+         0.164646,
+         0.792562,
+         0.175253
+        ]
+       }
+      ],
+      "y": 0.1701
+     },
+     "unit": {
+      "text": "mA",
+      "box": [
+       0.877288,
+       0.164646,
+       0.896882,
+       0.175253
+      ],
+      "words": [
+       {
+        "text": "mA",
+        "box": [
+         0.877288,
+         0.164646,
+         0.896882,
+         0.175253
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.1699
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VM sleep mode supply current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    },
+    "wrong_header": {
+     "row": "VM operating supply current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       8.0,
+       "mA"
+      ]
+     ],
+     "cell": "8"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_vm_sleep_mode_supply_current_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "VM sleep mode supply current",
+   "header": "MAX",
+   "expected": {
+    "value": 20.0,
+    "unit": "µA",
+    "value_printed": "20",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "20",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      20.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.1867,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.828758,
+       0.131313,
+       0.857791,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.828758,
+         0.131313,
+         0.857791,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "VM sleep mode supply current",
+      "box": [
+       0.150163,
+       0.181313,
+       0.327824,
+       0.191919
+      ],
+      "words": [
+       {
+        "text": "VM",
+        "box": [
+         0.150163,
+         0.181313,
+         0.169758,
+         0.191919
+        ]
+       },
+       {
+        "text": "sleep",
+        "box": [
+         0.173676,
+         0.181313,
+         0.204918,
+         0.191919
+        ]
+       },
+       {
+        "text": "mode",
+        "box": [
+         0.20884,
+         0.181313,
+         0.241533,
+         0.191919
+        ]
+       },
+       {
+        "text": "supply",
+        "box": [
+         0.245458,
+         0.181313,
+         0.283235,
+         0.191919
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.287157,
+         0.181313,
+         0.327824,
+         0.191919
+        ]
+       }
+      ],
+      "y": 0.1867,
+      "lines": [
+       {
+        "text": "VM sleep mode supply current",
+        "box": [
+         0.150163,
+         0.181313,
+         0.327824,
+         0.191919
+        ],
+        "words": [
+         {
+          "text": "VM",
+          "box": [
+           0.150163,
+           0.181313,
+           0.169758,
+           0.191919
+          ]
+         },
+         {
+          "text": "sleep",
+          "box": [
+           0.173676,
+           0.181313,
+           0.204918,
+           0.191919
+          ]
+         },
+         {
+          "text": "mode",
+          "box": [
+           0.20884,
+           0.181313,
+           0.241533,
+           0.191919
+          ]
+         },
+         {
+          "text": "supply",
+          "box": [
+           0.245458,
+           0.181313,
+           0.283235,
+           0.191919
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.287157,
+           0.181313,
+           0.327824,
+           0.191919
+          ]
+         }
+        ],
+        "y": 0.1867
+       }
+      ]
+     },
+     "cell": {
+      "text": "20",
+      "box": [
+       0.843301,
+       0.181313,
+       0.857837,
+       0.191919
+      ],
+      "words": [
+       {
+        "text": "20",
+        "box": [
+         0.843301,
+         0.181313,
+         0.857837,
+         0.191919
+        ]
+       }
+      ],
+      "y": 0.1867
+     },
+     "unit": {
+      "text": "μA",
+      "box": [
+       0.878922,
+       0.181313,
+       0.895144,
+       0.191919
+      ],
+      "words": [
+       {
+        "text": "μA",
+        "box": [
+         0.878922,
+         0.181313,
+         0.895144,
+         0.191919
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.1866
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VM operating supply current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       8.0,
+       "mA"
+      ]
+     ],
+     "cell": "8"
+    },
+    "wrong_header": {
+     "row": "VM sleep mode supply current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_input_low_voltage_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Input low voltage",
+   "header": "MAX",
+   "expected": {
+    "value": 0.7,
+    "unit": "V",
+    "value_printed": "0.7",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.7",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.7,
+      "V"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.2534,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.828758,
+       0.131313,
+       0.857791,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.828758,
+         0.131313,
+         0.857791,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "Input low voltage",
+      "box": [
+       0.150163,
+       0.24798,
+       0.248797,
+       0.258586
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.150163,
+         0.24798,
+         0.179209,
+         0.258586
+        ]
+       },
+       {
+        "text": "low",
+        "box": [
+         0.183137,
+         0.24798,
+         0.202745,
+         0.258586
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.206667,
+         0.24798,
+         0.248797,
+         0.258586
+        ]
+       }
+      ],
+      "y": 0.2534,
+      "lines": [
+       {
+        "text": "Input low voltage",
+        "box": [
+         0.150163,
+         0.24798,
+         0.248797,
+         0.258586
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.150163,
+           0.24798,
+           0.179209,
+           0.258586
+          ]
+         },
+         {
+          "text": "low",
+          "box": [
+           0.183137,
+           0.24798,
+           0.202745,
+           0.258586
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.206667,
+           0.24798,
+           0.248797,
+           0.258586
+          ]
+         }
+        ],
+        "y": 0.2534
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.7",
+      "box": [
+       0.839706,
+       0.24798,
+       0.857863,
+       0.258586
+      ],
+      "words": [
+       {
+        "text": "0.7",
+        "box": [
+         0.839706,
+         0.24798,
+         0.857863,
+         0.258586
+        ]
+       }
+      ],
+      "y": 0.2534
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.882843,
+       0.24798,
+       0.891549,
+       0.258586
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.882843,
+         0.24798,
+         0.891549,
+         0.258586
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2533
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input high voltage",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       5.25,
+       "V"
+      ]
+     ],
+     "cell": "5.25"
+    },
+    "wrong_header": {
+     "row": "Input low voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "V"
+      ]
+     ],
+     "cell": "0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_input_high_voltage_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Input high voltage",
+   "header": "MIN",
+   "expected": {
+    "value": 2.2,
+    "unit": "V",
+    "value_printed": "2.2",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "2.2",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.2,
+      "V"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.2701,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.703268,
+       0.131313,
+       0.727216,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.703268,
+         0.131313,
+         0.727216,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "Input high voltage",
+      "box": [
+       0.150163,
+       0.264646,
+       0.253895,
+       0.275253
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.150163,
+         0.264646,
+         0.179209,
+         0.275253
+        ]
+       },
+       {
+        "text": "high",
+        "box": [
+         0.183137,
+         0.264646,
+         0.207843,
+         0.275253
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.211765,
+         0.264646,
+         0.253895,
+         0.275253
+        ]
+       }
+      ],
+      "y": 0.2701,
+      "lines": [
+       {
+        "text": "Input high voltage",
+        "box": [
+         0.150163,
+         0.264646,
+         0.253895,
+         0.275253
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.150163,
+           0.264646,
+           0.179209,
+           0.275253
+          ]
+         },
+         {
+          "text": "high",
+          "box": [
+           0.183137,
+           0.264646,
+           0.207843,
+           0.275253
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.211765,
+           0.264646,
+           0.253895,
+           0.275253
+          ]
+         }
+        ],
+        "y": 0.2701
+       }
+      ]
+     },
+     "cell": {
+      "text": "2.2",
+      "box": [
+       0.70915,
+       0.264646,
+       0.727307,
+       0.275253
+      ],
+      "words": [
+       {
+        "text": "2.2",
+        "box": [
+         0.70915,
+         0.264646,
+         0.727307,
+         0.275253
+        ]
+       }
+      ],
+      "y": 0.2701
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.882843,
+       0.264646,
+       0.891549,
+       0.275253
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.882843,
+         0.264646,
+         0.891549,
+         0.275253
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2699
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input low voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "V"
+      ]
+     ],
+     "cell": "0"
+    },
+    "wrong_header": {
+     "row": "Input high voltage",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       5.25,
+       "V"
+      ]
+     ],
+     "cell": "5.25"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_input_hysteresis_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Input hysteresis",
+   "header": "MIN",
+   "expected": {
+    "value": 0.3,
+    "unit": "V",
+    "value_printed": "0.3",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.3",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.3,
+      "V"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.2867,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.703268,
+       0.131313,
+       0.727216,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.703268,
+         0.131313,
+         0.727216,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "Input hysteresis",
+      "box": [
+       0.150163,
+       0.281313,
+       0.241961,
+       0.291919
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.150163,
+         0.281313,
+         0.179209,
+         0.291919
+        ]
+       },
+       {
+        "text": "hysteresis",
+        "box": [
+         0.183137,
+         0.281313,
+         0.241961,
+         0.291919
+        ]
+       }
+      ],
+      "y": 0.2867,
+      "lines": [
+       {
+        "text": "Input hysteresis",
+        "box": [
+         0.150163,
+         0.281313,
+         0.241961,
+         0.291919
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.150163,
+           0.281313,
+           0.179209,
+           0.291919
+          ]
+         },
+         {
+          "text": "hysteresis",
+          "box": [
+           0.183137,
+           0.281313,
+           0.241961,
+           0.291919
+          ]
+         }
+        ],
+        "y": 0.2867
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.3",
+      "box": [
+       0.70915,
+       0.281313,
+       0.727307,
+       0.291919
+      ],
+      "words": [
+       {
+        "text": "0.3",
+        "box": [
+         0.70915,
+         0.281313,
+         0.727307,
+         0.291919
+        ]
+       }
+      ],
+      "y": 0.2867
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.882843,
+       0.281313,
+       0.891549,
+       0.291919
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.882843,
+         0.281313,
+         0.891549,
+         0.291919
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2866
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input high voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.2,
+       "V"
+      ]
+     ],
+     "cell": "2.2"
+    },
+    "wrong_header": {
+     "row": "Input hysteresis",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.45,
+       "V"
+      ]
+     ],
+     "cell": "0.45"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_input_low_current_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Input low current",
+   "header": "MIN",
+   "expected": {
+    "value": -20.0,
+    "unit": "µA",
+    "value_printed": "−20",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "–20",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -20.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.3034,
+    "evidence": {
+     "header": {
+      "text": "MIN",
+      "box": [
+       0.703268,
+       0.131313,
+       0.727216,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "MIN",
+        "box": [
+         0.703268,
+         0.131313,
+         0.727216,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "Input low current",
+      "box": [
+       0.150163,
+       0.29798,
+       0.247333,
+       0.308586
+      ],
+      "words": [
+       {
+        "text": "Input",
+        "box": [
+         0.150163,
+         0.29798,
+         0.179209,
+         0.308586
+        ]
+       },
+       {
+        "text": "low",
+        "box": [
+         0.183137,
+         0.29798,
+         0.202745,
+         0.308586
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.206667,
+         0.29798,
+         0.247333,
+         0.308586
+        ]
+       }
+      ],
+      "y": 0.3034,
+      "lines": [
+       {
+        "text": "Input low current",
+        "box": [
+         0.150163,
+         0.29798,
+         0.247333,
+         0.308586
+        ],
+        "words": [
+         {
+          "text": "Input",
+          "box": [
+           0.150163,
+           0.29798,
+           0.179209,
+           0.308586
+          ]
+         },
+         {
+          "text": "low",
+          "box": [
+           0.183137,
+           0.29798,
+           0.202745,
+           0.308586
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.206667,
+           0.29798,
+           0.247333,
+           0.308586
+          ]
+         }
+        ],
+        "y": 0.3034
+       }
+      ]
+     },
+     "cell": {
+      "text": "–20",
+      "box": [
+       0.705392,
+       0.29798,
+       0.727118,
+       0.308586
+      ],
+      "words": [
+       {
+        "text": "–20",
+        "box": [
+         0.705392,
+         0.29798,
+         0.727118,
+         0.308586
+        ]
+       }
+      ],
+      "y": 0.3034
+     },
+     "unit": {
+      "text": "μA",
+      "box": [
+       0.878922,
+       0.29798,
+       0.895144,
+       0.308586
+      ],
+      "words": [
+       {
+        "text": "μA",
+        "box": [
+         0.878922,
+         0.29798,
+         0.895144,
+         0.308586
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.3033
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input current",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "µA"
+      ]
+     ],
+     "cell": "–40"
+    },
+    "wrong_header": {
+     "row": "Input low current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       20.0,
+       "µA"
+      ]
+     ],
+     "cell": "20"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_thermal_shutdown_temperature_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Thermal shutdown temperature",
+   "header": "MAX",
+   "expected": {
+    "value": 180.0,
+    "unit": "°C",
+    "value_printed": "180",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "180",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      180.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.7761,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.828758,
+       0.131313,
+       0.857791,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.828758,
+         0.131313,
+         0.857791,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "Thermal shutdown temperature",
+      "box": [
+       0.150163,
+       0.770707,
+       0.332307,
+       0.781313
+      ],
+      "words": [
+       {
+        "text": "Thermal",
+        "box": [
+         0.150163,
+         0.770707,
+         0.198085,
+         0.781313
+        ]
+       },
+       {
+        "text": "shutdown",
+        "box": [
+         0.20201,
+         0.770707,
+         0.257944,
+         0.781313
+        ]
+       },
+       {
+        "text": "temperature",
+        "box": [
+         0.261863,
+         0.770707,
+         0.332307,
+         0.781313
+        ]
+       }
+      ],
+      "y": 0.7761,
+      "lines": [
+       {
+        "text": "Thermal shutdown temperature",
+        "box": [
+         0.150163,
+         0.770707,
+         0.332307,
+         0.781313
+        ],
+        "words": [
+         {
+          "text": "Thermal",
+          "box": [
+           0.150163,
+           0.770707,
+           0.198085,
+           0.781313
+          ]
+         },
+         {
+          "text": "shutdown",
+          "box": [
+           0.20201,
+           0.770707,
+           0.257944,
+           0.781313
+          ]
+         },
+         {
+          "text": "temperature",
+          "box": [
+           0.261863,
+           0.770707,
+           0.332307,
+           0.781313
+          ]
+         }
+        ],
+        "y": 0.7761
+       }
+      ]
+     },
+     "cell": {
+      "text": "180",
+      "box": [
+       0.835948,
+       0.770707,
+       0.857752,
+       0.781313
+      ],
+      "words": [
+       {
+        "text": "180",
+        "box": [
+         0.835948,
+         0.770707,
+         0.857752,
+         0.781313
+        ]
+       }
+      ],
+      "y": 0.7761
+     },
+     "unit": {
+      "text": "°C",
+      "box": [
+       0.879739,
+       0.770707,
+       0.894405,
+       0.781313
+      ],
+      "words": [
+       {
+        "text": "°C",
+        "box": [
+         0.879739,
+         0.770707,
+         0.894405,
+         0.781313
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.776
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Rise time",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       200.0,
+       "ns"
+      ]
+     ],
+     "cell": "200"
+    },
+    "wrong_header": {
+     "row": "Thermal shutdown temperature",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       160.0,
+       "°C"
+      ]
+     ],
+     "cell": "160"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_rise_time_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Rise time",
+   "header": "MAX",
+   "expected": {
+    "value": 200.0,
+    "unit": "ns",
+    "value_printed": "200",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "200",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "ns",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      200.0,
+      "ns"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.6761,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.828758,
+       0.131313,
+       0.857791,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.828758,
+         0.131313,
+         0.857791,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "Rise time",
+      "box": [
+       0.150163,
+       0.670707,
+       0.204908,
+       0.681313
+      ],
+      "words": [
+       {
+        "text": "Rise",
+        "box": [
+         0.150163,
+         0.670707,
+         0.176307,
+         0.681313
+        ]
+       },
+       {
+        "text": "time",
+        "box": [
+         0.180229,
+         0.670707,
+         0.204908,
+         0.681313
+        ]
+       }
+      ],
+      "y": 0.6761,
+      "lines": [
+       {
+        "text": "Rise time",
+        "box": [
+         0.150163,
+         0.670707,
+         0.204908,
+         0.681313
+        ],
+        "words": [
+         {
+          "text": "Rise",
+          "box": [
+           0.150163,
+           0.670707,
+           0.176307,
+           0.681313
+          ]
+         },
+         {
+          "text": "time",
+          "box": [
+           0.180229,
+           0.670707,
+           0.204908,
+           0.681313
+          ]
+         }
+        ],
+        "y": 0.6761
+       }
+      ]
+     },
+     "cell": {
+      "text": "200",
+      "box": [
+       0.835948,
+       0.670707,
+       0.857752,
+       0.681313
+      ],
+      "words": [
+       {
+        "text": "200",
+        "box": [
+         0.835948,
+         0.670707,
+         0.857752,
+         0.681313
+        ]
+       }
+      ],
+      "y": 0.6761
+     },
+     "unit": {
+      "text": "ns",
+      "box": [
+       0.880229,
+       0.670707,
+       0.894033,
+       0.681313
+      ],
+      "words": [
+       {
+        "text": "ns",
+        "box": [
+         0.880229,
+         0.670707,
+         0.894033,
+         0.681313
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.676
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Thermal shutdown temperature",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       180.0,
+       "°C"
+      ]
+     ],
+     "cell": "180"
+    },
+    "wrong_header": {
+     "row": "Rise time",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       30.0,
+       "ns"
+      ]
+     ],
+     "cell": "30"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_offstate_leakage_current_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Off-state leakage current",
+   "header": "MAX",
+   "expected": {
+    "value": 20.0,
+    "unit": "µA",
+    "value_printed": "20",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "20",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      20.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.5981,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.828758,
+       0.131313,
+       0.857791,
+       0.141919
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.828758,
+         0.131313,
+         0.857791,
+         0.141919
+        ]
+       }
+      ],
+      "y": 0.1366
+     },
+     "row": {
+      "text": "Off-state leakage current",
+      "box": [
+       0.150163,
+       0.592677,
+       0.294523,
+       0.603283
+      ],
+      "words": [
+       {
+        "text": "Off-state",
+        "box": [
+         0.150163,
+         0.592677,
+         0.200229,
+         0.603283
+        ]
+       },
+       {
+        "text": "leakage",
+        "box": [
+         0.20415,
+         0.592677,
+         0.249928,
+         0.603283
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.253856,
+         0.592677,
+         0.294523,
+         0.603283
+        ]
+       }
+      ],
+      "y": 0.5981,
+      "lines": [
+       {
+        "text": "Off-state leakage current",
+        "box": [
+         0.150163,
+         0.592677,
+         0.294523,
+         0.603283
+        ],
+        "words": [
+         {
+          "text": "Off-state",
+          "box": [
+           0.150163,
+           0.592677,
+           0.200229,
+           0.603283
+          ]
+         },
+         {
+          "text": "leakage",
+          "box": [
+           0.20415,
+           0.592677,
+           0.249928,
+           0.603283
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.253856,
+           0.592677,
+           0.294523,
+           0.603283
+          ]
+         }
+        ],
+        "y": 0.5981
+       }
+      ]
+     },
+     "cell": {
+      "text": "20",
+      "box": [
+       0.843301,
+       0.592677,
+       0.857837,
+       0.603283
+      ],
+      "words": [
+       {
+        "text": "20",
+        "box": [
+         0.843301,
+         0.592677,
+         0.857837,
+         0.603283
+        ]
+       }
+      ],
+      "y": 0.5981
+     },
+     "unit": {
+      "text": "μA",
+      "box": [
+       0.878922,
+       0.592677,
+       0.895144,
+       0.603283
+      ],
+      "words": [
+       {
+        "text": "μA",
+        "box": [
+         0.878922,
+         0.592677,
+         0.895144,
+         0.603283
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.598
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input high current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       100.0,
+       "µA"
+      ]
+     ],
+     "cell": "100"
+    },
+    "wrong_header": {
+     "row": "Off-state leakage current",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -20.0,
+       "µA"
+      ]
+     ],
+     "cell": "–20"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_supply_voltage_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "supply voltage",
+   "header": "Min",
+   "expected": {
+    "value": 2.5,
+    "unit": "V",
+    "value_printed": "2.5",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "2.5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.5,
+      "V"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.249,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.678606,
+       0.207612,
+       0.704548,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.678606,
+         0.207612,
+         0.704548,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "supply voltage",
+      "box": [
+       0.171567,
+       0.243242,
+       0.267905,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "supply",
+        "box": [
+         0.171567,
+         0.243242,
+         0.215262,
+         0.254465
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.219397,
+         0.243242,
+         0.267905,
+         0.254465
+        ]
+       }
+      ],
+      "y": 0.249,
+      "lines": [
+       {
+        "text": "supply voltage",
+        "box": [
+         0.171567,
+         0.243242,
+         0.267905,
+         0.254465
+        ],
+        "words": [
+         {
+          "text": "supply",
+          "box": [
+           0.171567,
+           0.243242,
+           0.215262,
+           0.254465
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.219397,
+           0.243242,
+           0.267905,
+           0.254465
+          ]
+         }
+        ],
+        "y": 0.249
+       }
+      ]
+     },
+     "cell": {
+      "text": "2.5",
+      "box": [
+       0.678662,
+       0.243242,
+       0.699617,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "2.5",
+        "box": [
+         0.678662,
+         0.243242,
+         0.699617,
+         0.254465
+        ]
+       }
+      ],
+      "y": 0.249
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.87594,
+       0.243242,
+       0.886015,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.87594,
+         0.243242,
+         0.886015,
+         0.254465
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2489
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "input leakage current",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -250.0,
+       "nA"
+      ]
+     ],
+     "cell": "250"
+    },
+    "wrong_header": {
+     "row": "supply voltage",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "V"
+      ]
+     ],
+     "cell": "6.0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_supply_voltage_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "supply voltage",
+   "header": "Max",
+   "expected": {
+    "value": 6.0,
+    "unit": "V",
+    "value_printed": "6.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "6.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      6.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.249,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.795135,
+       0.207612,
+       0.824485,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.795135,
+         0.207612,
+         0.824485,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "supply voltage",
+      "box": [
+       0.171567,
+       0.243242,
+       0.267905,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "supply",
+        "box": [
+         0.171567,
+         0.243242,
+         0.215262,
+         0.254465
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.219397,
+         0.243242,
+         0.267905,
+         0.254465
+        ]
+       }
+      ],
+      "y": 0.249,
+      "lines": [
+       {
+        "text": "supply voltage",
+        "box": [
+         0.171567,
+         0.243242,
+         0.267905,
+         0.254465
+        ],
+        "words": [
+         {
+          "text": "supply",
+          "box": [
+           0.171567,
+           0.243242,
+           0.215262,
+           0.254465
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.219397,
+           0.243242,
+           0.267905,
+           0.254465
+          ]
+         }
+        ],
+        "y": 0.249
+       }
+      ]
+     },
+     "cell": {
+      "text": "6.0",
+      "box": [
+       0.795138,
+       0.243242,
+       0.816093,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "6.0",
+        "box": [
+         0.795138,
+         0.243242,
+         0.816093,
+         0.254465
+        ]
+       }
+      ],
+      "y": 0.249
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.87594,
+       0.243242,
+       0.886015,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.87594,
+         0.243242,
+         0.886015,
+         0.254465
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2489
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "standby current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    },
+    "wrong_header": {
+     "row": "supply voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "V"
+      ]
+     ],
+     "cell": "2.5"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_supply_current_typ",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "supply current",
+   "header": "Typ",
+   "expected": {
+    "value": 40.0,
+    "unit": "µA",
+    "value_printed": "40",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "40",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "A",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      40.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2668,
+    "evidence": {
+     "header": {
+      "text": "Typ",
+      "box": [
+       0.743322,
+       0.207612,
+       0.768023,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Typ",
+        "box": [
+         0.743322,
+         0.207612,
+         0.768023,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "supply current",
+      "box": [
+       0.171567,
+       0.261057,
+       0.26628,
+       0.27228
+      ],
+      "words": [
+       {
+        "text": "supply",
+        "box": [
+         0.171567,
+         0.261057,
+         0.215156,
+         0.27228
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.219292,
+         0.261057,
+         0.26628,
+         0.27228
+        ]
+       }
+      ],
+      "y": 0.2668,
+      "lines": [
+       {
+        "text": "supply current",
+        "box": [
+         0.171567,
+         0.261057,
+         0.26628,
+         0.27228
+        ],
+        "words": [
+         {
+          "text": "supply",
+          "box": [
+           0.171567,
+           0.261057,
+           0.215156,
+           0.27228
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.219292,
+           0.261057,
+           0.26628,
+           0.27228
+          ]
+         }
+        ],
+        "y": 0.2668
+       }
+      ]
+     },
+     "cell": {
+      "text": "40",
+      "box": [
+       0.743325,
+       0.261053,
+       0.76016,
+       0.272276
+      ],
+      "words": [
+       {
+        "text": "40",
+        "box": [
+         0.743325,
+         0.261053,
+         0.76016,
+         0.272276
+        ]
+       }
+      ],
+      "y": 0.2668
+     },
+     "unit": {
+      "text": "A",
+      "box": [
+       0.875974,
+       0.261053,
+       0.894829,
+       0.272276
+      ],
+      "words": [
+       {
+        "text": "A",
+        "box": [
+         0.875974,
+         0.261053,
+         0.894829,
+         0.272276
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2667
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "standby current",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "µA"
+      ]
+     ],
+     "cell": "2.5"
+    },
+    "wrong_header": {
+     "row": "supply current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       100.0,
+       "µA"
+      ]
+     ],
+     "cell": "100"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_standby_current_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "standby current",
+   "header": "Max",
+   "expected": {
+    "value": 10.0,
+    "unit": "µA",
+    "value_printed": "10",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "A",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      10.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2977,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.795135,
+       0.207612,
+       0.824485,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.795135,
+         0.207612,
+         0.824485,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "standby current",
+      "box": [
+       0.171567,
+       0.291983,
+       0.275215,
+       0.303206
+      ],
+      "words": [
+       {
+        "text": "standby",
+        "box": [
+         0.171567,
+         0.291983,
+         0.224145,
+         0.303206
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.228382,
+         0.291983,
+         0.275215,
+         0.303206
+        ]
+       }
+      ],
+      "y": 0.2977,
+      "lines": [
+       {
+        "text": "standby current",
+        "box": [
+         0.171567,
+         0.291983,
+         0.275215,
+         0.303206
+        ],
+        "words": [
+         {
+          "text": "standby",
+          "box": [
+           0.171567,
+           0.291983,
+           0.224145,
+           0.303206
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.228382,
+           0.291983,
+           0.275215,
+           0.303206
+          ]
+         }
+        ],
+        "y": 0.2977
+       }
+      ]
+     },
+     "cell": {
+      "text": "10",
+      "box": [
+       0.795124,
+       0.291983,
+       0.814709,
+       0.303206
+      ],
+      "words": [
+       {
+        "text": "10",
+        "box": [
+         0.795124,
+         0.291983,
+         0.814709,
+         0.303206
+        ]
+       }
+      ],
+      "y": 0.2977
+     },
+     "unit": {
+      "text": "A",
+      "box": [
+       0.875974,
+       0.291983,
+       0.894829,
+       0.303206
+      ],
+      "words": [
+       {
+        "text": "A",
+        "box": [
+         0.875974,
+         0.291983,
+         0.894829,
+         0.303206
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2976
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "supply current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       100.0,
+       "µA"
+      ]
+     ],
+     "cell": "100"
+    },
+    "wrong_header": {
+     "row": "standby current",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "µA"
+      ]
+     ],
+     "cell": "2.5"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_power_on_reset_voltage_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "power-on reset voltage",
+   "header": "Max",
+   "expected": {
+    "value": 2.4,
+    "unit": "V",
+    "value_printed": "2.4",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "2.4",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.4,
+      "V"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.3285,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.795135,
+       0.207612,
+       0.824485,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.795135,
+         0.207612,
+         0.824485,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "power-on reset voltage",
+      "box": [
+       0.171567,
+       0.322838,
+       0.324879,
+       0.334061
+      ],
+      "words": [
+       {
+        "text": "power-on",
+        "box": [
+         0.171567,
+         0.322838,
+         0.234522,
+         0.334061
+        ]
+       },
+       {
+        "text": "reset",
+        "box": [
+         0.238759,
+         0.322838,
+         0.272274,
+         0.334061
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.276405,
+         0.322838,
+         0.324879,
+         0.334061
+        ]
+       }
+      ],
+      "y": 0.3285,
+      "lines": [
+       {
+        "text": "power-on reset voltage",
+        "box": [
+         0.171567,
+         0.322838,
+         0.324879,
+         0.334061
+        ],
+        "words": [
+         {
+          "text": "power-on",
+          "box": [
+           0.171567,
+           0.322838,
+           0.234522,
+           0.334061
+          ]
+         },
+         {
+          "text": "reset",
+          "box": [
+           0.238759,
+           0.322838,
+           0.272274,
+           0.334061
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.276405,
+           0.322838,
+           0.324879,
+           0.334061
+          ]
+         }
+        ],
+        "y": 0.3285
+       }
+      ]
+     },
+     "cell": {
+      "text": "2.4",
+      "box": [
+       0.795124,
+       0.322838,
+       0.818943,
+       0.334061
+      ],
+      "words": [
+       {
+        "text": "2.4",
+        "box": [
+         0.795124,
+         0.322838,
+         0.818943,
+         0.334061
+        ]
+       }
+      ],
+      "y": 0.3285
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.875958,
+       0.322838,
+       0.887182,
+       0.334061
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.875958,
+         0.322838,
+         0.887182,
+         0.334061
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.3284
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "supply voltage",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "V"
+      ]
+     ],
+     "cell": "6.0"
+    },
+    "wrong_header": {
+     "row": "power-on reset voltage",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.3,
+       "V"
+      ]
+     ],
+     "cell": "1.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_high_level_output_current_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "HIGH-level output current",
+   "header": "Min",
+   "expected": {
+    "value": 30.0,
+    "unit": "µA",
+    "value_printed": "30",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "30",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "A",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      30.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.5555,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.678606,
+       0.207612,
+       0.704548,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.678606,
+         0.207612,
+         0.704548,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "HIGH-level output current",
+      "box": [
+       0.171567,
+       0.549726,
+       0.342644,
+       0.56095
+      ],
+      "words": [
+       {
+        "text": "HIGH-level",
+        "box": [
+         0.171567,
+         0.549726,
+         0.24534,
+         0.56095
+        ]
+       },
+       {
+        "text": "output",
+        "box": [
+         0.249576,
+         0.549726,
+         0.291533,
+         0.56095
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.295769,
+         0.549726,
+         0.342644,
+         0.56095
+        ]
+       }
+      ],
+      "y": 0.5555,
+      "lines": [
+       {
+        "text": "HIGH-level output current",
+        "box": [
+         0.171567,
+         0.549726,
+         0.342644,
+         0.56095
+        ],
+        "words": [
+         {
+          "text": "HIGH-level",
+          "box": [
+           0.171567,
+           0.549726,
+           0.24534,
+           0.56095
+          ]
+         },
+         {
+          "text": "output",
+          "box": [
+           0.249576,
+           0.549726,
+           0.291533,
+           0.56095
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.295769,
+           0.549726,
+           0.342644,
+           0.56095
+          ]
+         }
+        ],
+        "y": 0.5555
+       }
+      ]
+     },
+     "cell": {
+      "text": "30",
+      "box": [
+       0.678606,
+       0.549726,
+       0.695336,
+       0.56095
+      ],
+      "words": [
+       {
+        "text": "30",
+        "box": [
+         0.678606,
+         0.549726,
+         0.695336,
+         0.56095
+        ]
+       }
+      ],
+      "y": 0.5555
+     },
+     "unit": {
+      "text": "A",
+      "box": [
+       0.875974,
+       0.549726,
+       0.894829,
+       0.56095
+      ],
+      "words": [
+       {
+        "text": "A",
+        "box": [
+         0.875974,
+         0.549726,
+         0.894829,
+         0.56095
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5553
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "supply voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "V"
+      ]
+     ],
+     "cell": "2.5"
+    },
+    "wrong_header": {
+     "row": "HIGH-level output current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       300.0,
+       "µA"
+      ]
+     ],
+     "cell": "300"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_input_leakage_current_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "input leakage current",
+   "header": "Min",
+   "expected": {
+    "value": -250.0,
+    "unit": "nA",
+    "value_printed": "−250",
+    "unit_printed": "nA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "250",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "nA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -250.0,
+      "nA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.7467,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.678606,
+       0.207612,
+       0.704548,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.678606,
+         0.207612,
+         0.704548,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "input leakage current",
+      "box": [
+       0.171567,
+       0.740914,
+       0.312514,
+       0.752137
+      ],
+      "words": [
+       {
+        "text": "input",
+        "box": [
+         0.171567,
+         0.740914,
+         0.204287,
+         0.752137
+        ]
+       },
+       {
+        "text": "leakage",
+        "box": [
+         0.208423,
+         0.740914,
+         0.261357,
+         0.752137
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.265492,
+         0.740914,
+         0.312514,
+         0.752137
+        ]
+       }
+      ],
+      "y": 0.7467,
+      "lines": [
+       {
+        "text": "input leakage current",
+        "box": [
+         0.171567,
+         0.740914,
+         0.312514,
+         0.752137
+        ],
+        "words": [
+         {
+          "text": "input",
+          "box": [
+           0.171567,
+           0.740914,
+           0.204287,
+           0.752137
+          ]
+         },
+         {
+          "text": "leakage",
+          "box": [
+           0.208423,
+           0.740914,
+           0.261357,
+           0.752137
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.265492,
+           0.740914,
+           0.312514,
+           0.752137
+          ]
+         }
+        ],
+        "y": 0.7467
+       }
+      ]
+     },
+     "cell": {
+      "text": "250",
+      "box": [
+       0.678606,
+       0.740914,
+       0.712154,
+       0.752137
+      ],
+      "words": [
+       {
+        "text": "250",
+        "box": [
+         0.678606,
+         0.740914,
+         0.712154,
+         0.752137
+        ]
+       }
+      ],
+      "y": 0.7467
+     },
+     "unit": {
+      "text": "nA",
+      "box": [
+       0.875961,
+       0.740914,
+       0.89436,
+       0.752137
+      ],
+      "words": [
+       {
+        "text": "nA",
+        "box": [
+         0.875961,
+         0.740914,
+         0.89436,
+         0.752137
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7465
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "supply voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "V"
+      ]
+     ],
+     "cell": "2.5"
+    },
+    "wrong_header": {
+     "row": "input leakage current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "nA"
+      ]
+     ],
+     "cell": "+250"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_output_capacitance_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "output capacitance",
+   "header": "Max",
+   "expected": {
+    "value": 10.0,
+    "unit": "pF",
+    "value_printed": "10",
+    "unit_printed": "pF",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "pF",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      10.0,
+      "pF"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.6219,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.795135,
+       0.207612,
+       0.824485,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.795135,
+         0.207612,
+         0.824485,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "output capacitance",
+      "box": [
+       0.171567,
+       0.616211,
+       0.297801,
+       0.627434
+      ],
+      "words": [
+       {
+        "text": "output",
+        "box": [
+         0.171567,
+         0.616211,
+         0.213454,
+         0.627434
+        ]
+       },
+       {
+        "text": "capacitance",
+        "box": [
+         0.21769,
+         0.616211,
+         0.297801,
+         0.627434
+        ]
+       }
+      ],
+      "y": 0.6219,
+      "lines": [
+       {
+        "text": "output capacitance",
+        "box": [
+         0.171567,
+         0.616211,
+         0.297801,
+         0.627434
+        ],
+        "words": [
+         {
+          "text": "output",
+          "box": [
+           0.171567,
+           0.616211,
+           0.213454,
+           0.627434
+          ]
+         },
+         {
+          "text": "capacitance",
+          "box": [
+           0.21769,
+           0.616211,
+           0.297801,
+           0.627434
+          ]
+         }
+        ],
+        "y": 0.6219
+       }
+      ]
+     },
+     "cell": {
+      "text": "10",
+      "box": [
+       0.795035,
+       0.616211,
+       0.811764,
+       0.627434
+      ],
+      "words": [
+       {
+        "text": "10",
+        "box": [
+         0.795035,
+         0.616211,
+         0.811764,
+         0.627434
+        ]
+       }
+      ],
+      "y": 0.6219
+     },
+     "unit": {
+      "text": "pF",
+      "box": [
+       0.875875,
+       0.616211,
+       0.893436,
+       0.627434
+      ],
+      "words": [
+       {
+        "text": "pF",
+        "box": [
+         0.875875,
+         0.616211,
+         0.893436,
+         0.627434
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.6218
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "standby current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_scl_clock_frequency_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 17,
+   "row": "SCL clock frequency",
+   "header": "Max",
+   "expected": {
+    "value": 100.0,
+    "unit": "kHz",
+    "value_printed": "100",
+    "unit_printed": "kHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "100",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "kHz",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      100.0,
+      "kHz"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2489,
+    "evidence": {
+     "header": {
+      "text": "Max",
+      "box": [
+       0.80582,
+       0.207612,
+       0.83517,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Max",
+        "box": [
+         0.80582,
+         0.207612,
+         0.83517,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "SCL clock frequency",
+      "box": [
+       0.171567,
+       0.243242,
+       0.310007,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "SCL",
+        "box": [
+         0.171567,
+         0.243242,
+         0.200894,
+         0.254465
+        ]
+       },
+       {
+        "text": "clock",
+        "box": [
+         0.205131,
+         0.243242,
+         0.23944,
+         0.254465
+        ]
+       },
+       {
+        "text": "frequency",
+        "box": [
+         0.243676,
+         0.243242,
+         0.310007,
+         0.254465
+        ]
+       }
+      ],
+      "y": 0.2489,
+      "lines": [
+       {
+        "text": "SCL clock frequency",
+        "box": [
+         0.171567,
+         0.243242,
+         0.310007,
+         0.254465
+        ],
+        "words": [
+         {
+          "text": "SCL",
+          "box": [
+           0.171567,
+           0.243242,
+           0.200894,
+           0.254465
+          ]
+         },
+         {
+          "text": "clock",
+          "box": [
+           0.205131,
+           0.243242,
+           0.23944,
+           0.254465
+          ]
+         },
+         {
+          "text": "frequency",
+          "box": [
+           0.243676,
+           0.243242,
+           0.310007,
+           0.254465
+          ]
+         }
+        ],
+        "y": 0.2489
+       }
+      ]
+     },
+     "cell": {
+      "text": "100",
+      "box": [
+       0.80577,
+       0.243242,
+       0.831,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "100",
+        "box": [
+         0.80577,
+         0.243242,
+         0.831,
+         0.254465
+        ]
+       }
+      ],
+      "y": 0.2489
+     },
+     "unit": {
+      "text": "kHz",
+      "box": [
+       0.869799,
+       0.243242,
+       0.895785,
+       0.254465
+      ],
+      "words": [
+       {
+        "text": "kHz",
+        "box": [
+         0.869799,
+         0.243242,
+         0.895785,
+         0.254465
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2489
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "data valid time",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.4,
+       "µs"
+      ]
+     ],
+     "cell": "3.4"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_hold_time_repeated_start_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 17,
+   "row": "hold time (repeated) START condition",
+   "header": "Min",
+   "expected": {
+    "value": 4.0,
+    "unit": "µs",
+    "value_printed": "4",
+    "unit_printed": "µs",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "4",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "s",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      4.0,
+      "µs"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2977,
+    "evidence": {
+     "header": {
+      "text": "Min",
+      "box": [
+       0.677699,
+       0.207612,
+       0.703572,
+       0.218836
+      ],
+      "words": [
+       {
+        "text": "Min",
+        "box": [
+         0.677699,
+         0.207612,
+         0.703572,
+         0.218836
+        ]
+       }
+      ],
+      "y": 0.2132
+     },
+     "row": {
+      "text": "hold time (repeated) START condition",
+      "box": [
+       0.171567,
+       0.291983,
+       0.423501,
+       0.303206
+      ],
+      "words": [
+       {
+        "text": "hold",
+        "box": [
+         0.171567,
+         0.291983,
+         0.200114,
+         0.303206
+        ]
+       },
+       {
+        "text": "time",
+        "box": [
+         0.204351,
+         0.291983,
+         0.232793,
+         0.303206
+        ]
+       },
+       {
+        "text": "(repeated)",
+        "box": [
+         0.237014,
+         0.291983,
+         0.306553,
+         0.303206
+        ]
+       },
+       {
+        "text": "START",
+        "box": [
+         0.31079,
+         0.291983,
+         0.358843,
+         0.303206
+        ]
+       },
+       {
+        "text": "condition",
+        "box": [
+         0.36308,
+         0.291983,
+         0.423501,
+         0.303206
+        ]
+       }
+      ],
+      "y": 0.2977,
+      "lines": [
+       {
+        "text": "hold time (repeated) START condition",
+        "box": [
+         0.171567,
+         0.291983,
+         0.423501,
+         0.303206
+        ],
+        "words": [
+         {
+          "text": "hold",
+          "box": [
+           0.171567,
+           0.291983,
+           0.200114,
+           0.303206
+          ]
+         },
+         {
+          "text": "time",
+          "box": [
+           0.204351,
+           0.291983,
+           0.232793,
+           0.303206
+          ]
+         },
+         {
+          "text": "(repeated)",
+          "box": [
+           0.237014,
+           0.291983,
+           0.306553,
+           0.303206
+          ]
+         },
+         {
+          "text": "START",
+          "box": [
+           0.31079,
+           0.291983,
+           0.358843,
+           0.303206
+          ]
+         },
+         {
+          "text": "condition",
+          "box": [
+           0.36308,
+           0.291983,
+           0.423501,
+           0.303206
+          ]
+         }
+        ],
+        "y": 0.2977
+       }
+      ]
+     },
+     "cell": {
+      "text": "4",
+      "box": [
+       0.677649,
+       0.291983,
+       0.686025,
+       0.303206
+      ],
+      "words": [
+       {
+        "text": "4",
+        "box": [
+         0.677649,
+         0.291983,
+         0.686025,
+         0.303206
+        ]
+       }
+      ],
+      "y": 0.2977
+     },
+     "unit": {
+      "text": "s",
+      "box": [
+       0.86983,
+       0.291983,
+       0.886054,
+       0.303206
+      ],
+      "words": [
+       {
+        "text": "s",
+        "box": [
+         0.86983,
+         0.291983,
+         0.886054,
+         0.303206
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.2976
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "data set-up time",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "ns"
+      ]
+     ],
+     "cell": "250"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_supply_voltage_min",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Min",
+   "expected": {
+    "value": 1.71,
+    "unit": "V",
+    "value_printed": "1.71",
+    "unit_printed": "V",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "1.71",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.71,
+      "V"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.4417,
+    "evidence": {
+     "header": {
+      "text": "Min.",
+      "box": [
+       0.623427,
+       0.413551,
+       0.653679,
+       0.424774
+      ],
+      "words": [
+       {
+        "text": "Min.",
+        "box": [
+         0.623427,
+         0.413551,
+         0.653679,
+         0.424774
+        ]
+       }
+      ],
+      "y": 0.419
+     },
+     "row": {
+      "text": "Supply voltage",
+      "box": [
+       0.18302,
+       0.436116,
+       0.282232,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "Supply",
+        "box": [
+         0.18302,
+         0.436116,
+         0.229261,
+         0.44734
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.233466,
+         0.436116,
+         0.282232,
+         0.44734
+        ]
+       }
+      ],
+      "y": 0.4417,
+      "lines": [
+       {
+        "text": "Supply voltage",
+        "box": [
+         0.18302,
+         0.436116,
+         0.282232,
+         0.44734
+        ],
+        "words": [
+         {
+          "text": "Supply",
+          "box": [
+           0.18302,
+           0.436116,
+           0.229261,
+           0.44734
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.233466,
+           0.436116,
+           0.282232,
+           0.44734
+          ]
+         }
+        ],
+        "y": 0.4417
+       }
+      ]
+     },
+     "cell": {
+      "text": "1.71",
+      "box": [
+       0.623811,
+       0.436116,
+       0.653247,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "1.71",
+        "box": [
+         0.623811,
+         0.436116,
+         0.653247,
+         0.44734
+        ]
+       }
+      ],
+      "y": 0.4417
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.862776,
+       0.436116,
+       0.872865,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.862776,
+         0.436116,
+         0.872865,
+         0.44734
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.4417
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating temperature range",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "-40"
+    },
+    "wrong_header": {
+     "row": "Supply voltage",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "V"
+      ]
+     ],
+     "cell": "2.5"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_supply_voltage_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Typ",
+   "expected": {
+    "value": 2.5,
+    "unit": "V",
+    "value_printed": "2.5",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "2.5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.5,
+      "V"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.4417,
+    "evidence": {
+     "header": {
+      "text": "Typ.(1)",
+      "box": [
+       0.69945,
+       0.411093,
+       0.744199,
+       0.424774
+      ],
+      "words": [
+       {
+        "text": "Typ.(1)",
+        "box": [
+         0.69945,
+         0.411093,
+         0.744199,
+         0.424774
+        ]
+       }
+      ],
+      "y": 0.419
+     },
+     "row": {
+      "text": "Supply voltage",
+      "box": [
+       0.18302,
+       0.436116,
+       0.282232,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "Supply",
+        "box": [
+         0.18302,
+         0.436116,
+         0.229261,
+         0.44734
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.233466,
+         0.436116,
+         0.282232,
+         0.44734
+        ]
+       }
+      ],
+      "y": 0.4417,
+      "lines": [
+       {
+        "text": "Supply voltage",
+        "box": [
+         0.18302,
+         0.436116,
+         0.282232,
+         0.44734
+        ],
+        "words": [
+         {
+          "text": "Supply",
+          "box": [
+           0.18302,
+           0.436116,
+           0.229261,
+           0.44734
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.233466,
+           0.436116,
+           0.282232,
+           0.44734
+          ]
+         }
+        ],
+        "y": 0.4417
+       }
+      ]
+     },
+     "cell": {
+      "text": "2.5",
+      "box": [
+       0.711285,
+       0.436116,
+       0.732311,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "2.5",
+        "box": [
+         0.711285,
+         0.436116,
+         0.732311,
+         0.44734
+        ]
+       }
+      ],
+      "y": 0.4417
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.862776,
+       0.436116,
+       0.872865,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.862776,
+         0.436116,
+         0.872865,
+         0.44734
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.4417
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Current consumption in low-power mode 50 Hz ODR",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "µA"
+      ]
+     ],
+     "cell": "6"
+    },
+    "wrong_header": {
+     "row": "Supply voltage",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.6,
+       "V"
+      ]
+     ],
+     "cell": "3.6"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_supply_voltage_max",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Max",
+   "expected": {
+    "value": 3.6,
+    "unit": "V",
+    "value_printed": "3.6",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "3.6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.6,
+      "V"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.4417,
+    "evidence": {
+     "header": {
+      "text": "Max.",
+      "box": [
+       0.786353,
+       0.413551,
+       0.819978,
+       0.424774
+      ],
+      "words": [
+       {
+        "text": "Max.",
+        "box": [
+         0.786353,
+         0.413551,
+         0.819978,
+         0.424774
+        ]
+       }
+      ],
+      "y": 0.419
+     },
+     "row": {
+      "text": "Supply voltage",
+      "box": [
+       0.18302,
+       0.436116,
+       0.282232,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "Supply",
+        "box": [
+         0.18302,
+         0.436116,
+         0.229261,
+         0.44734
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.233466,
+         0.436116,
+         0.282232,
+         0.44734
+        ]
+       }
+      ],
+      "y": 0.4417,
+      "lines": [
+       {
+        "text": "Supply voltage",
+        "box": [
+         0.18302,
+         0.436116,
+         0.282232,
+         0.44734
+        ],
+        "words": [
+         {
+          "text": "Supply",
+          "box": [
+           0.18302,
+           0.436116,
+           0.229261,
+           0.44734
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.233466,
+           0.436116,
+           0.282232,
+           0.44734
+          ]
+         }
+        ],
+        "y": 0.4417
+       }
+      ]
+     },
+     "cell": {
+      "text": "3.6",
+      "box": [
+       0.792627,
+       0.436116,
+       0.813652,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "3.6",
+        "box": [
+         0.792627,
+         0.436116,
+         0.813652,
+         0.44734
+        ]
+       }
+      ],
+      "y": 0.4417
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.862776,
+       0.436116,
+       0.872865,
+       0.44734
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.862776,
+         0.436116,
+         0.872865,
+         0.44734
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.4417
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating temperature range",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       85.0,
+       "°C"
+      ]
+     ],
+     "cell": "+85"
+    },
+    "wrong_header": {
+     "row": "Supply voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.71,
+       "V"
+      ]
+     ],
+     "cell": "1.71"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_current_normal_mode_50hz_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Current consumption in normal mode 50 Hz ODR",
+   "header": "Typ",
+   "expected": {
+    "value": 11.0,
+    "unit": "µA",
+    "value_printed": "11",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "11",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      11.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.4821,
+    "evidence": {
+     "header": {
+      "text": "Typ.(1)",
+      "box": [
+       0.69945,
+       0.411093,
+       0.744199,
+       0.424774
+      ],
+      "words": [
+       {
+        "text": "Typ.(1)",
+        "box": [
+         0.69945,
+         0.411093,
+         0.744199,
+         0.424774
+        ]
+       }
+      ],
+      "y": 0.419
+     },
+     "row": {
+      "text": "Current consumption in normal mode 50 Hz ODR",
+      "box": [
+       0.183023,
+       0.476497,
+       0.548516,
+       0.48772
+      ],
+      "words": [
+       {
+        "text": "Current",
+        "box": [
+         0.183023,
+         0.476497,
+         0.233453,
+         0.48772
+        ]
+       },
+       {
+        "text": "consumption",
+        "box": [
+         0.237658,
+         0.476497,
+         0.323407,
+         0.48772
+        ]
+       },
+       {
+        "text": "in",
+        "box": [
+         0.327612,
+         0.476497,
+         0.339381,
+         0.48772
+        ]
+       },
+       {
+        "text": "normal",
+        "box": [
+         0.343586,
+         0.476497,
+         0.389811,
+         0.48772
+        ]
+       },
+       {
+        "text": "mode",
+        "box": [
+         0.394016,
+         0.476497,
+         0.431846,
+         0.48772
+        ]
+       },
+       {
+        "text": "50",
+        "box": [
+         0.471192,
+         0.476497,
+         0.488012,
+         0.48772
+        ]
+       },
+       {
+        "text": "Hz",
+        "box": [
+         0.492217,
+         0.476497,
+         0.510701,
+         0.48772
+        ]
+       },
+       {
+        "text": "ODR",
+        "box": [
+         0.514906,
+         0.476497,
+         0.548516,
+         0.48772
+        ]
+       }
+      ],
+      "y": 0.4821,
+      "lines": [
+       {
+        "text": "Current consumption in normal mode 50 Hz ODR",
+        "box": [
+         0.183023,
+         0.476497,
+         0.548516,
+         0.48772
+        ],
+        "words": [
+         {
+          "text": "Current",
+          "box": [
+           0.183023,
+           0.476497,
+           0.233453,
+           0.48772
+          ]
+         },
+         {
+          "text": "consumption",
+          "box": [
+           0.237658,
+           0.476497,
+           0.323407,
+           0.48772
+          ]
+         },
+         {
+          "text": "in",
+          "box": [
+           0.327612,
+           0.476497,
+           0.339381,
+           0.48772
+          ]
+         },
+         {
+          "text": "normal",
+          "box": [
+           0.343586,
+           0.476497,
+           0.389811,
+           0.48772
+          ]
+         },
+         {
+          "text": "mode",
+          "box": [
+           0.394016,
+           0.476497,
+           0.431846,
+           0.48772
+          ]
+         },
+         {
+          "text": "50",
+          "box": [
+           0.471192,
+           0.476497,
+           0.488012,
+           0.48772
+          ]
+         },
+         {
+          "text": "Hz",
+          "box": [
+           0.492217,
+           0.476497,
+           0.510701,
+           0.48772
+          ]
+         },
+         {
+          "text": "ODR",
+          "box": [
+           0.514906,
+           0.476497,
+           0.548516,
+           0.48772
+          ]
+         }
+        ],
+        "y": 0.4821
+       }
+      ]
+     },
+     "cell": {
+      "text": "11",
+      "box": [
+       0.713944,
+       0.476497,
+       0.72963,
+       0.48772
+      ],
+      "words": [
+       {
+        "text": "11",
+        "box": [
+         0.713944,
+         0.476497,
+         0.72963,
+         0.48772
+        ]
+       }
+      ],
+      "y": 0.4821
+     },
+     "unit": {
+      "text": "μA",
+      "box": [
+       0.858454,
+       0.476497,
+       0.877258,
+       0.48772
+      ],
+      "words": [
+       {
+        "text": "μA",
+        "box": [
+         0.858454,
+         0.476497,
+         0.877258,
+         0.48772
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.4821
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Current consumption in normal mode 1 Hz ODR",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.0,
+       "µA"
+      ]
+     ],
+     "cell": "2"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_current_low_power_mode_50hz_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Current consumption in low-power mode 50 Hz ODR",
+   "header": "Typ",
+   "expected": {
+    "value": 6.0,
+    "unit": "µA",
+    "value_printed": "6",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      6.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.5225,
+    "evidence": {
+     "header": {
+      "text": "Typ.(1)",
+      "box": [
+       0.69945,
+       0.411093,
+       0.744199,
+       0.424774
+      ],
+      "words": [
+       {
+        "text": "Typ.(1)",
+        "box": [
+         0.69945,
+         0.411093,
+         0.744199,
+         0.424774
+        ]
+       }
+      ],
+      "y": 0.419
+     },
+     "row": {
+      "text": "Current consumption in low-power mode 50 Hz ODR",
+      "box": [
+       0.183021,
+       0.516877,
+       0.548507,
+       0.5281
+      ],
+      "words": [
+       {
+        "text": "Current",
+        "box": [
+         0.183021,
+         0.516877,
+         0.233451,
+         0.5281
+        ]
+       },
+       {
+        "text": "consumption",
+        "box": [
+         0.237656,
+         0.516877,
+         0.323406,
+         0.5281
+        ]
+       },
+       {
+        "text": "in",
+        "box": [
+         0.327611,
+         0.516877,
+         0.339379,
+         0.5281
+        ]
+       },
+       {
+        "text": "low-power",
+        "box": [
+         0.343584,
+         0.516877,
+         0.412498,
+         0.5281
+        ]
+       },
+       {
+        "text": "mode",
+        "box": [
+         0.416703,
+         0.516877,
+         0.454534,
+         0.5281
+        ]
+       },
+       {
+        "text": "50",
+        "box": [
+         0.471183,
+         0.516877,
+         0.488003,
+         0.5281
+        ]
+       },
+       {
+        "text": "Hz",
+        "box": [
+         0.492208,
+         0.516877,
+         0.510692,
+         0.5281
+        ]
+       },
+       {
+        "text": "ODR",
+        "box": [
+         0.514897,
+         0.516877,
+         0.548507,
+         0.5281
+        ]
+       }
+      ],
+      "y": 0.5225,
+      "lines": [
+       {
+        "text": "Current consumption in low-power mode 50 Hz ODR",
+        "box": [
+         0.183021,
+         0.516877,
+         0.548507,
+         0.5281
+        ],
+        "words": [
+         {
+          "text": "Current",
+          "box": [
+           0.183021,
+           0.516877,
+           0.233451,
+           0.5281
+          ]
+         },
+         {
+          "text": "consumption",
+          "box": [
+           0.237656,
+           0.516877,
+           0.323406,
+           0.5281
+          ]
+         },
+         {
+          "text": "in",
+          "box": [
+           0.327611,
+           0.516877,
+           0.339379,
+           0.5281
+          ]
+         },
+         {
+          "text": "low-power",
+          "box": [
+           0.343584,
+           0.516877,
+           0.412498,
+           0.5281
+          ]
+         },
+         {
+          "text": "mode",
+          "box": [
+           0.416703,
+           0.516877,
+           0.454534,
+           0.5281
+          ]
+         },
+         {
+          "text": "50",
+          "box": [
+           0.471183,
+           0.516877,
+           0.488003,
+           0.5281
+          ]
+         },
+         {
+          "text": "Hz",
+          "box": [
+           0.492208,
+           0.516877,
+           0.510692,
+           0.5281
+          ]
+         },
+         {
+          "text": "ODR",
+          "box": [
+           0.514897,
+           0.516877,
+           0.548507,
+           0.5281
+          ]
+         }
+        ],
+        "y": 0.5225
+       }
+      ]
+     },
+     "cell": {
+      "text": "6",
+      "box": [
+       0.717565,
+       0.516877,
+       0.725975,
+       0.5281
+      ],
+      "words": [
+       {
+        "text": "6",
+        "box": [
+         0.717565,
+         0.516877,
+         0.725975,
+         0.5281
+        ]
+       }
+      ],
+      "y": 0.5225
+     },
+     "unit": {
+      "text": "μA",
+      "box": [
+       0.858454,
+       0.516877,
+       0.877258,
+       0.5281
+      ],
+      "words": [
+       {
+        "text": "μA",
+        "box": [
+         0.858454,
+         0.516877,
+         0.877258,
+         0.5281
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.5225
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Current consumption in normal mode 50 Hz ODR",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       11.0,
+       "µA"
+      ]
+     ],
+     "cell": "11"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ne555_thres_current_typ",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "page": 5,
+   "row": "THRES current",
+   "header": "TYP",
+   "expected": {
+    "value": 30.0,
+    "unit": "nA",
+    "value_printed": "30",
+    "unit_printed": "nA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "30",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "nA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      30.0,
+      "nA"
+     ]
+    ],
+    "header_y": 0.463,
+    "row_y": 0.5509,
+    "evidence": {
+     "header": {
+      "text": "TYP",
+      "box": [
+       0.757974,
+       0.457677,
+       0.783399,
+       0.468283
+      ],
+      "words": [
+       {
+        "text": "TYP",
+        "box": [
+         0.757974,
+         0.457677,
+         0.783399,
+         0.468283
+        ]
+       }
+      ],
+      "y": 0.463
+     },
+     "row": {
+      "text": "THRES current(1)",
+      "box": [
+       0.09619,
+       0.544524,
+       0.196784,
+       0.556351
+      ],
+      "words": [
+       {
+        "text": "THRES",
+        "box": [
+         0.09619,
+         0.545745,
+         0.14049,
+         0.556351
+        ]
+       },
+       {
+        "text": "current(1)",
+        "box": [
+         0.144124,
+         0.544524,
+         0.196784,
+         0.556351
+        ]
+       }
+      ],
+      "y": 0.5509,
+      "lines": [
+       {
+        "text": "THRES current(1)",
+        "box": [
+         0.09619,
+         0.544524,
+         0.196784,
+         0.556351
+        ],
+        "words": [
+         {
+          "text": "THRES",
+          "box": [
+           0.09619,
+           0.545745,
+           0.14049,
+           0.556351
+          ]
+         },
+         {
+          "text": "current(1)",
+          "box": [
+           0.144124,
+           0.544524,
+           0.196784,
+           0.556351
+          ]
+         }
+        ],
+        "y": 0.5509
+       }
+      ]
+     },
+     "cell": {
+      "text": "30",
+      "box": [
+       0.76885,
+       0.545745,
+       0.783386,
+       0.556351
+      ],
+      "words": [
+       {
+        "text": "30",
+        "box": [
+         0.76885,
+         0.545745,
+         0.783386,
+         0.556351
+        ]
+       }
+      ],
+      "y": 0.5509
+     },
+     "unit": {
+      "text": "nA",
+      "box": [
+       0.869196,
+       0.545745,
+       0.885183,
+       0.556351
+      ],
+      "words": [
+       {
+        "text": "nA",
+        "box": [
+         0.869196,
+         0.545745,
+         0.885183,
+         0.556351
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.551
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "DISCH switch off-state current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       20.0,
+       "nA"
+      ]
+     ],
+     "cell": "20"
+    },
+    "wrong_header": {
+     "row": "THRES current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "nA"
+      ]
+     ],
+     "cell": "250"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ne555_thres_current_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "page": 5,
+   "row": "THRES current",
+   "header": "MAX",
+   "expected": {
+    "value": 250.0,
+    "unit": "nA",
+    "value_printed": "250",
+    "unit_printed": "nA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "250",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "nA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      250.0,
+      "nA"
+     ]
+    ],
+    "header_y": 0.463,
+    "row_y": 0.5509,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.814415,
+       0.457677,
+       0.843461,
+       0.468283
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.814415,
+         0.457677,
+         0.843461,
+         0.468283
+        ]
+       }
+      ],
+      "y": 0.463
+     },
+     "row": {
+      "text": "THRES current(1)",
+      "box": [
+       0.09619,
+       0.544524,
+       0.196784,
+       0.556351
+      ],
+      "words": [
+       {
+        "text": "THRES",
+        "box": [
+         0.09619,
+         0.545745,
+         0.14049,
+         0.556351
+        ]
+       },
+       {
+        "text": "current(1)",
+        "box": [
+         0.144124,
+         0.544524,
+         0.196784,
+         0.556351
+        ]
+       }
+      ],
+      "y": 0.5509,
+      "lines": [
+       {
+        "text": "THRES current(1)",
+        "box": [
+         0.09619,
+         0.544524,
+         0.196784,
+         0.556351
+        ],
+        "words": [
+         {
+          "text": "THRES",
+          "box": [
+           0.09619,
+           0.545745,
+           0.14049,
+           0.556351
+          ]
+         },
+         {
+          "text": "current(1)",
+          "box": [
+           0.144124,
+           0.544524,
+           0.196784,
+           0.556351
+          ]
+         }
+        ],
+        "y": 0.5509
+       }
+      ]
+     },
+     "cell": {
+      "text": "250",
+      "box": [
+       0.821644,
+       0.545745,
+       0.843448,
+       0.556351
+      ],
+      "words": [
+       {
+        "text": "250",
+        "box": [
+         0.821644,
+         0.545745,
+         0.843448,
+         0.556351
+        ]
+       }
+      ],
+      "y": 0.5509
+     },
+     "unit": {
+      "text": "nA",
+      "box": [
+       0.869196,
+       0.545745,
+       0.885183,
+       0.556351
+      ],
+      "words": [
+       {
+        "text": "nA",
+        "box": [
+         0.869196,
+         0.545745,
+         0.885183,
+         0.556351
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.551
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "DISCH switch off-state current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       100.0,
+       "nA"
+      ]
+     ],
+     "cell": "100"
+    },
+    "wrong_header": {
+     "row": "THRES current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       30.0,
+       "nA"
+      ]
+     ],
+     "cell": "30"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ne555_disch_offstate_current_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "page": 5,
+   "row": "DISCH switch off-state current",
+   "header": "MAX",
+   "expected": {
+    "value": 100.0,
+    "unit": "nA",
+    "value_printed": "100",
+    "unit_printed": "nA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "100",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "nA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      100.0,
+      "nA"
+     ]
+    ],
+    "header_y": 0.463,
+    "row_y": 0.7976,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.814415,
+       0.457677,
+       0.843461,
+       0.468283
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.814415,
+         0.457677,
+         0.843461,
+         0.468283
+        ]
+       }
+      ],
+      "y": 0.463
+     },
+     "row": {
+      "text": "DISCH switch off-state current",
+      "box": [
+       0.09619,
+       0.792336,
+       0.271745,
+       0.802942
+      ],
+      "words": [
+       {
+        "text": "DISCH",
+        "box": [
+         0.09619,
+         0.792336,
+         0.136856,
+         0.802942
+        ]
+       },
+       {
+        "text": "switch",
+        "box": [
+         0.14049,
+         0.792336,
+         0.176804,
+         0.802942
+        ]
+       },
+       {
+        "text": "off-state",
+        "box": [
+         0.180438,
+         0.792336,
+         0.227431,
+         0.802942
+        ]
+       },
+       {
+        "text": "current",
+        "box": [
+         0.231065,
+         0.792336,
+         0.271745,
+         0.802942
+        ]
+       }
+      ],
+      "y": 0.7976,
+      "lines": [
+       {
+        "text": "DISCH switch off-state current",
+        "box": [
+         0.09619,
+         0.792336,
+         0.271745,
+         0.802942
+        ],
+        "words": [
+         {
+          "text": "DISCH",
+          "box": [
+           0.09619,
+           0.792336,
+           0.136856,
+           0.802942
+          ]
+         },
+         {
+          "text": "switch",
+          "box": [
+           0.14049,
+           0.792336,
+           0.176804,
+           0.802942
+          ]
+         },
+         {
+          "text": "off-state",
+          "box": [
+           0.180438,
+           0.792336,
+           0.227431,
+           0.802942
+          ]
+         },
+         {
+          "text": "current",
+          "box": [
+           0.231065,
+           0.792336,
+           0.271745,
+           0.802942
+          ]
+         }
+        ],
+        "y": 0.7976
+       }
+      ]
+     },
+     "cell": {
+      "text": "100",
+      "box": [
+       0.821644,
+       0.792336,
+       0.843448,
+       0.802942
+      ],
+      "words": [
+       {
+        "text": "100",
+        "box": [
+         0.821644,
+         0.792336,
+         0.843448,
+         0.802942
+        ]
+       }
+      ],
+      "y": 0.7976
+     },
+     "unit": {
+      "text": "nA",
+      "box": [
+       0.869196,
+       0.792336,
+       0.885183,
+       0.802942
+      ],
+      "words": [
+       {
+        "text": "nA",
+        "box": [
+         0.869196,
+         0.792336,
+         0.885183,
+         0.802942
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.7976
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "THRES current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "nA"
+      ]
+     ],
+     "cell": "250"
+    },
+    "wrong_header": {
+     "row": "DISCH switch off-state current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       20.0,
+       "nA"
+      ]
+     ],
+     "cell": "20"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ne555_disch_onstate_voltage_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "page": 5,
+   "row": "DISCH switch on-state voltage",
+   "header": "MAX",
+   "expected": {
+    "value": 0.4,
+    "unit": "V",
+    "value_printed": "0.4",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "header_candidates_with_content": 1,
+    "cell": "0.4",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.4,
+      "V"
+     ]
+    ],
+    "header_y": 0.463,
+    "row_y": 0.8153,
+    "evidence": {
+     "header": {
+      "text": "MAX",
+      "box": [
+       0.814415,
+       0.457677,
+       0.843461,
+       0.468283
+      ],
+      "words": [
+       {
+        "text": "MAX",
+        "box": [
+         0.814415,
+         0.457677,
+         0.843461,
+         0.468283
+        ]
+       }
+      ],
+      "y": 0.463
+     },
+     "row": {
+      "text": "DISCH switch on-state voltage",
+      "box": [
+       0.09619,
+       0.809949,
+       0.273444,
+       0.820556
+      ],
+      "words": [
+       {
+        "text": "DISCH",
+        "box": [
+         0.09619,
+         0.809949,
+         0.136856,
+         0.820556
+        ]
+       },
+       {
+        "text": "switch",
+        "box": [
+         0.14049,
+         0.809949,
+         0.176804,
+         0.820556
+        ]
+       },
+       {
+        "text": "on-state",
+        "box": [
+         0.180438,
+         0.809949,
+         0.227667,
+         0.820556
+        ]
+       },
+       {
+        "text": "voltage",
+        "box": [
+         0.231301,
+         0.809949,
+         0.273444,
+         0.820556
+        ]
+       }
+      ],
+      "y": 0.8153,
+      "lines": [
+       {
+        "text": "DISCH switch on-state voltage",
+        "box": [
+         0.09619,
+         0.809949,
+         0.273444,
+         0.820556
+        ],
+        "words": [
+         {
+          "text": "DISCH",
+          "box": [
+           0.09619,
+           0.809949,
+           0.136856,
+           0.820556
+          ]
+         },
+         {
+          "text": "switch",
+          "box": [
+           0.14049,
+           0.809949,
+           0.176804,
+           0.820556
+          ]
+         },
+         {
+          "text": "on-state",
+          "box": [
+           0.180438,
+           0.809949,
+           0.227667,
+           0.820556
+          ]
+         },
+         {
+          "text": "voltage",
+          "box": [
+           0.231301,
+           0.809949,
+           0.273444,
+           0.820556
+          ]
+         }
+        ],
+        "y": 0.8153
+       }
+      ]
+     },
+     "cell": {
+      "text": "0.4",
+      "box": [
+       0.825291,
+       0.809949,
+       0.843461,
+       0.820556
+      ],
+      "words": [
+       {
+        "text": "0.4",
+        "box": [
+         0.825291,
+         0.809949,
+         0.843461,
+         0.820556
+        ]
+       }
+      ],
+      "y": 0.8153
+     },
+     "unit": {
+      "text": "V",
+      "box": [
+       0.87283,
+       0.809949,
+       0.881549,
+       0.820556
+      ],
+      "words": [
+       {
+        "text": "V",
+        "box": [
+         0.87283,
+         0.809949,
+         0.881549,
+         0.820556
+        ]
+       }
+      ],
+      "source": "unit_column",
+      "y": 0.8153
+     },
+     "coordinates": "normalized top-down page coordinates [x0, y0, x1, y1] in [0, 1]"
+    },
+    "failure": null,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "THRES current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "nA"
+      ]
+     ],
+     "cell": "250"
+    },
+    "wrong_header": {
+     "row": "DISCH switch on-state voltage",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.15,
+       "V"
+      ]
+     ],
+     "cell": "0.15"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  }
+ ],
+ "failures": [],
+ "source": "live bp_extract_char_quads, libkret_pdf_engine.so",
+ "recorded_engine_commit": "working-tree"
+}

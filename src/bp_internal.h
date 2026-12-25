@@ -8,7 +8,7 @@
 
 #include "kret_pdf_engine.h"
 
-#define BP_MAX_CS_COMPS 8
+#define BP_MAX_CS_COMPS 32
 #include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -292,6 +292,7 @@ struct bp_val {
             size_t data_len;   /* Compressed/raw length in bytes */
             const uint8_t *mem_data; /* Non-NULL: payload lives in memory (inline images), data_off unused */
             int obj_num;
+            int gen_num;       /* Generation of the indirect stream object (0 when in an ObjStm) */
         } stream;
     } u;
 };
@@ -306,6 +307,14 @@ typedef uint64_t bp_xref_entry;
 #define BP_XREF_TYPE(e) ((int)((e) >> 62))
 #define BP_XREF_HIGH(e) (((e) >> 20) & 0x3FFFFFFFFFFULL)
 #define BP_XREF_LOW(e)  ((uint32_t)((e) & 0xFFFFFULL))
+
+/* PDF Standard security handler ciphers supported by bp_crypt.c. */
+typedef enum bp_crypt_alg {
+    BP_CRYPT_ALG_NONE = 0,
+    BP_CRYPT_ALG_RC4,
+    BP_CRYPT_ALG_AES128,
+    BP_CRYPT_ALG_AES256
+} bp_crypt_alg;
 
 /* LRU ObjStm cache entry */
 #define BP_OBJSTM_CACHE_SLOTS 8
@@ -382,10 +391,32 @@ typedef struct bp_surface {
     bool all_opaque;           /* True when destination alpha is uniformly 255 across the surface */
     void *sbatch;              /* Optional deferred straight-stroke batch for L2-tiled parallel float32 blending */
     int sbatch_threads;        /* Thread hint for sbatch flush */
+    uint32_t pending_bg_px;    /* Deferred initial background still to materialize */
+    int pending_bg_threads;
+    bool pending_bg;
+    bool page_target;          /* final page destination (not an internal form cache) */
 } bp_surface;
+
+void bp_surface_ensure_bg(bp_surface *surf);
+void bp_surface_flatten_bg(bp_surface *surf, uint32_t bg_px);
+void bp_fill_pixels_parallel(uint8_t *dst, size_t npx, uint32_t c, int num_threads);
+/* Knockout transparency group state for the content interpreter: the group buffer,
+ * its initial backdrop (NULL when isolated) and an optional shape mask. */
+typedef struct bp_ko_ctx {
+    bp_surface *group;
+    const bp_surface *backdrop;
+    const float *clip;
+} bp_ko_ctx;
 
 void bp_surface_flush_sbatch(bp_surface *surf, int num_threads);
 void bp_surface_free_sbatch(bp_surface *surf);
+/* Read a surface as straight RGBA float (4 floats per pixel). Settles a deferred
+ * background first, so a lazy page backdrop is never read as transparent black. */
+void bp_surface_read_straight(bp_surface *surf, float *out);
+/* Composite one knockout element (float straight RGBA source painted over transparency)
+ * into group, restoring the initial backdrop inside the element's shape. */
+void bp_knockout_composite(bp_surface *group, const bp_surface *elem, const bp_surface *backdrop,
+                           float ca, bp_blend_mode bm, const float *clip, int num_threads);
 
 static inline void bp_surface_flush_rgba16(bp_surface *surf) {
     if (!surf) return;
@@ -420,10 +451,35 @@ static inline bool bp_surface_promote_rgba16(bp_surface *surf) {
 typedef struct bp_form_cache_entry {
     int obj_num;
     int w, h;
+    uint64_t gs_hash;
     double bbox[4];
     uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32) */
     bool has_alpha;
 } bp_form_cache_entry;
+
+/* Adaptive cache of presampled supersampled transparency-group windows.
+ * Each entry holds the 4x4-grid coverage result at page resolution for one
+ * (form, texture size, scale, destination window) key, so a repeated draw of
+ * the same group skips both the supersized texture render and the sampling.
+ * Admission is adaptive (second sighting) and bounded by the memory budget. */
+typedef struct bp_aa_cache_entry {
+    int obj_num;
+    int src_w, src_h;          /* supersampled texture dimensions */
+    int tex_scale;             /* 2, 3 or 4 */
+    uint64_t gs_hash;
+    int x0, y0, x1, y1;        /* destination window in surface pixels */
+    double m[6];               /* src_to_dst matrix of the sampled draw */
+    float *rgba;               /* straight RGBA + coverage alpha, 16 bytes per pixel */
+} bp_aa_cache_entry;
+
+typedef struct bp_aa_seen_key {
+    int obj_num;
+    int src_w, src_h, tex_scale;
+    uint64_t gs_hash;
+    int x0, y0, x1, y1;
+    double m[6];
+} bp_aa_seen_key;
+#define BP_AA_SEEN_SLOTS 8
 
 /* Shading render cache entry (e.g. reused Type 5 mesh in SMask) */
 typedef struct bp_shading_cache_entry {
@@ -493,6 +549,10 @@ struct bp_doc {
     pthread_mutex_t cache_mu;
 
     bp_page_tree_index tree_idx;
+    /* LAZY per-object classification of page-tree kids (0 unknown, 1 leaf,
+     * >=2 Pages node with Count = value-2). Lets repeated page resolution
+     * skip reloading kids it already counted. Atomic slot/entries. */
+    uint32_t *tree_kid_cache;
 
     /* Per-document caches for rendering */
     bp_form_cache_entry *form_cache;
@@ -500,9 +560,29 @@ struct bp_doc {
     int form_cache_cap;
     size_t form_cache_bytes;
 
+    bp_aa_cache_entry *aa_cache;
+    int aa_cache_len;
+    int aa_cache_cap;
+    size_t aa_cache_bytes;
+    bp_aa_seen_key aa_seen[BP_AA_SEEN_SLOTS];
+    int aa_seen_len;
+    int aa_seen_next;
+
     bp_shading_cache_entry *sh_cache;
     int sh_cache_len;
     int sh_cache_cap;
+
+    struct {
+        int g_obj_num;
+        bool is_alpha;
+        int w, h;
+        bp_mat ctm;
+        float bc[4];
+        int bc_n;
+        float *lum;
+        int in_use;
+    } smask_cache[8];
+    int smask_cache_next;
 
     bp_font_cache *fonts;
     bp_docfonts *docfonts;     /* LAZY decoded embedded-font program cache; NULL until first use */
@@ -512,7 +592,40 @@ struct bp_doc {
     bp_dlist *dlist;           /* LAZY bounded reusable page display list; NULL until a render needs it */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
+
+    /* Standard security handler state (see bp_crypt.c). The file key is
+     * derived once during open, kept only in memory, and cleared by
+     * bp_close(). encrypt_obj_num is 0 for none, <0 for an unsupported direct
+     * /Encrypt value, or the indirect encryption dictionary object number. */
+    bool encrypted;
+    int encrypt_obj_num;
+    uint8_t encrypt_key[32];
+    int encrypt_key_len;
+    bp_crypt_alg encrypt_stm_alg;
+    bp_crypt_alg encrypt_str_alg;
+    bool encrypt_metadata;
+    uint32_t encrypt_permissions; /* /P flags when opened with the user password */
+    bool encrypt_owner;           /* authenticated with the owner password: no /P limits */
+    uint8_t *trailer_id0;      /* owned copy of trailer /ID[0] until authentication */
+    size_t trailer_id0_len;
+
+    /* Incremental update & AcroForm editing state (lazy; zero hot-path cost) */
+    int64_t last_startxref;
+    bool last_xref_is_stream;
+    struct bp_form_edits *form_edits;
 };
+
+void bp_form_edits_destroy(bp_doc *doc);
+
+/* Copy/extract authorization. An unencrypted document and an owner-password
+ * session allow every operation. For a user-password session, ISO 32000-1
+ * Table 24 says /P bit 2 (value 2) enables all other permissions, and bit 5
+ * (value 16) permits copying or otherwise extracting text and graphics.
+ * Rendering is viewing, not extracting, and stays available. */
+static inline bool bp_doc_may_extract(const bp_doc *doc) {
+    if (!doc || !doc->encrypted || doc->encrypt_owner) return true;
+    return (doc->encrypt_permissions & 0x12u) != 0;
+}
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {
     pthread_attr_t attr;
@@ -557,6 +670,18 @@ static inline float bp_clampf(float x, float lo, float hi) {
     return x < lo ? lo : (x > hi ? hi : x);
 }
 
+/* Inline 16-bit popcount: avoids libgcc __popcountdi2 call + register spills
+ * on baseline x86-64 SSE2 targets compiled without -mpopcnt. */
+static inline int bp_popcnt16(unsigned x) {
+#if defined(__POPCNT__) || defined(__AVX2__) || defined(__aarch64__) || defined(__ARM_NEON)
+    return __builtin_popcount(x);
+#else
+    x -= (x >> 1) & 0x5555u;
+    x = (x & 0x3333u) + ((x >> 2) & 0x3333u);
+    return (int)(((x + (x >> 4)) & 0x0F0Fu) * 0x0101u >> 8);
+#endif
+}
+
 static inline uint8_t bp_f32_to_u8(float x) {
     if (x <= 0.0f) return 0u;
     if (x >= 1.0f) return 255u;
@@ -584,6 +709,16 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out);
 
+/* bp_crypt.c */
+bool bp_crypt_load_setup(bp_doc *doc, bp_arena *arena, const char *password,
+                         char *err_buf, size_t err_cap);
+void bp_crypt_clear(bp_doc *doc);
+bool bp_crypt_decrypt_strings(bp_doc *doc, bp_arena *arena, bp_val *val,
+                              int obj_num, int gen_num);
+bool bp_crypt_decrypt_stream_data(bp_doc *doc, bp_arena *arena, const bp_val *stm_val,
+                                  uint8_t **data_io, size_t *len_io);
+bool bp_crypt_stream_exempt(const bp_doc *doc, const bp_val *dict);
+
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);
 int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out);
@@ -603,6 +738,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
 /* bp_ps.c */
 typedef struct bp_ps_func bp_ps_func;
 bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val);
+int bp_func_inputs(const bp_ps_func *fn);
 void bp_func_free(bp_ps_func *fn);
 void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out, int n_out);
 int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
@@ -610,6 +746,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 
 /* bp_mesh_pat.c */
+bool bp_shading_background_rgb(bp_doc *doc, bp_arena *arena, const bp_val *sh_val, float rgb[3]);
 int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                               bp_mat ctm, const uint8_t *clip_mask,
                               float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
@@ -618,6 +755,11 @@ int bp_render_shading_type5(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
+int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
+                           bp_mat ctm, const uint8_t *clip_mask,
+                           float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
+int bp_render_shading_mesh_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
+                                 bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
 int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
                                   bp_mat page_ctm, bp_mat fill_ctm,
                                   double rx0, double ry0, double rx1, double ry1,
@@ -735,25 +877,98 @@ void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *s
 void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
                                  const float *smask_lum, float group_alpha,
                                  bp_blend_mode bm, int num_threads);
+/* Same straight-surface composite with a uint8 clip coverage mask, applied
+ * without materializing an intermediate float luminance plane. */
+void bp_composite_surface_clip8(bp_surface *dst, const bp_surface *src, const uint8_t *clip_mask,
+                                float group_alpha, bp_blend_mode bm, int num_threads);
+void bp_composite_surface_offset_clip8(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
+                                       const uint8_t *clip_mask, float group_alpha,
+                                       bp_blend_mode bm, int num_threads);
 void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
                                  bp_mat src_to_dst, const float *smask_lum,
                                  float alpha, bp_blend_mode bm, int num_threads);
+/* 4x4 coverage supersampling of a high-resolution form texture onto the page.
+ * The window is the destination-pixel rectangle the texture can touch.
+ * bp_aa_presample_window() samples it in parallel into a page-resolution
+ * straight RGBA buffer (alpha = coverage); bp_aa_blend_window() blends that
+ * buffer; bp_composite_surface_affine_aa() is the fused fallback. */
+bool bp_aa_window(const bp_surface *dst, int src_w, int src_h, bp_mat src_to_dst,
+                  bp_mat *dst_to_src_out, int win[4]);
+float *bp_aa_presample_window(bp_surface *dst, const bp_surface *src, bp_mat src_to_dst,
+                              const int win[4], size_t scratch_limit, int num_threads);
+void bp_aa_blend_window(bp_surface *dst, const float *pre, const int win[4],
+                        const float *smask_lum, float alpha, bp_blend_mode bm, int num_threads);
+void bp_composite_surface_affine_aa(bp_surface *dst, const bp_surface *src,
+                                    bp_mat src_to_dst, const float *smask_lum,
+                                    float alpha, bp_blend_mode bm, int num_threads);
 
 /* Rasterizers */
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+void bp_rast_fill_path_clipped(const bp_path *path, bp_mat ctm, bool even_odd,
+                               float r, float g, float b, float a, bp_blend_mode bm,
+                               const uint8_t *clip_mask, int clip_y0, int clip_y1,
+                               bp_surface *surf, int num_threads);
 typedef struct { int lo, hi; } bp_clip_row;
 bool bp_clip_shrink(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask,
                     bp_surface *surf, bp_clip_row *rows, const uint8_t *previous,
                     int *act_y0, int *act_y1);
+typedef struct bp_clip_aa bp_clip_aa;
+bp_clip_aa *bp_clip_aa_create(int w, int h);
+bp_clip_aa *bp_clip_aa_create_from_mask(int w, int h, const uint8_t *mask);
+void bp_clip_aa_destroy(bp_clip_aa *aa);
+bool bp_clip_aa_shrink(const bp_path *path, bp_mat ctm, bool even_odd,
+                       bp_surface *surf, bp_clip_aa *aa);
+bool bp_clip_aa_shrink_rows(const bp_path *path, bp_mat ctm, bool even_odd,
+                            bp_surface *surf, bp_clip_aa *aa, uint8_t *mask,
+                            bp_clip_row *rows, const uint8_t *previous,
+                            int *act_y0, int *act_y1, bool *aa_ok);
+typedef struct bp_clip_batch_item {
+    bp_path path;
+    bp_mat ctm;
+    bool even_odd;
+    bool have_color;
+    uint8_t prev_color[4];
+    float prev_color_f[3];
+    int raw_cn;
+    double raw_mx, raw_my, raw_flat;
+    double raw_c[32][6];
+    bool pre_ellipse;
+    double ell_cx, ell_cy, ell_rx, ell_ry;
+} bp_clip_batch_item;
+bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
+                             bp_surface *surf, bp_clip_aa *aa, uint8_t *mask,
+                             bp_clip_row *rows, int *act_y0, int *act_y1,
+                             int num_threads, bool *aa_ok);
+void bp_clip_aa_set_color(bp_clip_aa *aa, const float color[3]);
+bool bp_clip_aa_get_color(const bp_clip_aa *aa, float color[3]);
+void bp_clip_aa_init_rows(const bp_clip_aa *aa, bp_clip_row *rows, int *ay0, int *ay1);
+void bp_clip_aa_finish(bp_clip_aa *aa, bp_surface *surf);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h);
+void bp_rast_clip_path_mt(const bp_path *path, bp_mat ctm, bool even_odd,
+                          uint8_t *clip_mask, int w, int h, int num_threads);
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase,
                          float r, float g, float b, float a, bp_blend_mode bm,
                          const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+void bp_rast_dot_stroke(double ux, double uy, bp_mat ctm,
+                        double line_width, int line_cap,
+                        const double *dash_arr, int dash_len,
+                        float r, float g, float b, float a, bp_blend_mode bm,
+                        const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+void bp_rast_dot_stroke_many(const double *xy, int count, bp_mat ctm,
+                             double line_width, int line_cap,
+                             const double *dash_arr, int dash_len,
+                             float r, float g, float b, float a, bp_blend_mode bm,
+                             const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+bool bp_rast_seg_stroke_many(const double *xy4, int count, bp_mat ctm,
+                             double line_width, int line_cap,
+                             const double *dash_arr, int dash_len,
+                             float r, float g, float b, float a, bp_blend_mode bm,
+                             const uint8_t *clip_mask, bp_surface *surf, int num_threads);
 
 /* Font & Text rendering */
 bp_font_cache *bp_font_cache_create(const char *font_dir);
@@ -764,7 +979,7 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
                        bp_mat text_to_dev, double font_size,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf,
-                       double *advance_out);
+                       double *advance_out, bool floor_baseline);
 
 /* bp_render.c */
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,

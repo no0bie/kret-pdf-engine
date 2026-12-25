@@ -1,0 +1,212 @@
+[
+  {
+    "filename": "arxiv_1706.03762_attention_is_all_you_need.pdf",
+    "url": "https://arxiv.org/pdf/1706.03762",
+    "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697",
+    "pages": 15,
+    "title": "Attention Is All You Need"
+  },
+  {
+    "filename": "arxiv_1512.03385_deep_residual_learning.pdf",
+    "url": "https://arxiv.org/pdf/1512.03385",
+    "sha256": "1e0651b6810ecba34a3dbc5b5b0209226f889004607c1f203540a48d64e5a93a",
+    "pages": 12,
+    "title": "Deep Residual Learning for Image Recognition"
+  },
+  {
+    "filename": "arxiv_1409.0473_neural_machine_translation.pdf",
+    "url": "https://arxiv.org/pdf/1409.0473",
+    "sha256": "84801c8410da51b449d379d2fa4939a416123f2c93991077a680f863026022a7",
+    "pages": 15,
+    "title": "Neural Machine Translation by Jointly Learning to Align and Translate"
+  },
+  {
+    "filename": "arxiv_1810.04805_bert.pdf",
+    "url": "https://arxiv.org/pdf/1810.04805",
+    "sha256": "5692a5514787a8c6727b4ff3b726a3385798bc68e12138d1d4af83947e2acf6e",
+    "pages": 16,
+    "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding"
+  },
+  {
+    "filename": "arxiv_1603.04467_tensorflow.pdf",
+    "url": "https://arxiv.org/pdf/1603.04467",
+    "sha256": "49fb080dd2dddb433478c4000b71d23c1391056d79cc16fadcba01819e3fba3c",
+    "pages": 19,
+    "title": "TensorFlow: Large-Scale Machine Learning on Heterogeneous Distributed Systems"
+  },
+  {
+    "filename": "arxiv_gr-qc_9712019_general_relativity_lectures.pdf",
+    "url": "https://arxiv.org/pdf/gr-qc/9712019",
+    "sha256": "d4cbfeed3a18370cb7e1a256da6fa7de722982ad7f6a146b4fc0fe14a6bebf6c",
+    "pages": 238,
+    "title": "Lecture Notes on General Relativity"
+  },
+  {
+    "filename": "gaussian_processes_for_machine_learning.pdf",
+    "url": "https://gaussianprocess.org/gpml/chapters/RW.pdf",
+    "sha256": "20355ed64b3df27c4477850dd5fcff8bfc25f56dcde043dbd08d1e5d5582db25",
+    "pages": 266,
+    "title": "Gaussian Processes for Machine Learning"
+  },
+  {
+    "filename": "freecad_manual.pdf",
+    "url": "https://www.freecad.org/manual/a-freecad-manual.pdf",
+    "sha256": "113c420b63033d29dc76063758adefb9bf4fcb124c52b0e2acd2236f59e1a411",
+    "pages": 181,
+    "title": "A FreeCAD manual"
+  },
+  {
+    "filename": "librecad_manual.pdf",
+    "url": "https://docs.librecad.org/_/downloads/en/latest/pdf/",
+    "sha256": "50b690e81b83af1599f44275ddefff3670a032308f14eabb9c2ed9f4cc04ed39",
+    "pages": 119,
+    "title": "LibreCAD User Manual"
+  },
+  {
+    "filename": "kicad_10_reference_manual.pdf",
+    "url": "https://docs.kicad.org/10.0/en/kicad/kicad.pdf",
+    "sha256": "d488c62281b78b44cc04455ebc1ba592daf965308f26352f85aacb076510c6ea",
+    "pages": 55,
+    "title": "KiCad 10.0 Reference Manual"
+  },
+  {
+    "filename": "gmsh_reference_manual.pdf",
+    "url": "https://gmsh.info/doc/texinfo/gmsh.pdf",
+    "sha256": "ad9d5a31e3b0c60108f81b390cfa42e5f09dd85b86de1fd813629c2a0371c989",
+    "pages": 506,
+    "title": "Gmsh Reference Manual"
+  },
+  {
+    "filename": "historical_1898_reid_course_in_mechanical_drawing.pdf",
+    "url": "https://archive.org/download/reidmechanical00reidrich/reidmechanical00reidrich.pdf",
+    "sha256": "12a981f240aee0fb2d10ffb50c080992c697935e41038cf64060b0010fd0ba28",
+    "pages": 162,
+    "title": "A Course in Mechanical Drawing"
+  },
+  {
+    "filename": "historical_1865_bourne_handbook_of_the_steam_engine.pdf",
+    "url": "https://archive.org/download/handbooksteamen01bourgoog/handbooksteamen01bourgoog.pdf",
+    "sha256": "efe4d009c66cb909bf56cfcf5d5d3155737c3f10e7c475a07350e84561c6d7ba",
+    "pages": 745,
+    "title": "Handbook of the Steam-Engine: Containing All the Rules Required for the Right Construction and Management of Engines of Every Class"
+  },
+  {
+    "filename": "historical_1901_wiener_practical_calculation_dynamo_electric_machines.pdf",
+    "url": "https://archive.org/download/practicalcalcula00wieniala/practicalcalcula00wieniala.pdf",
+    "sha256": "c845967781dbd3745b9edd9dbe89ec153271cc1ca444301dd76b301c855d0722",
+    "pages": 792,
+    "title": "Practical Calculation of Dynamo-Electric Machines: A Manual for Electrical and Mechanical Engineers and a Text-Book for Students of Electrical Engineering"
+  },
+  {
+    "filename": "historical_1907_military_field_engineering.pdf",
+    "url": "https://archive.org/download/manualofmilitar00unit/manualofmilitar00unit.pdf",
+    "sha256": "e1c11fcaace4dc8606c4148e672368c27c7e3f7e242061ba78f965d25de01ca4",
+    "pages": 304,
+    "title": "Manual of Military Field Engineering for the Use of Officers and Troops of the Line"
+  },
+  {
+    "filename": "historical_1908_schon_hydro_electric_practice.pdf",
+    "url": "https://archive.org/download/hydroelectricpra00schouoft/hydroelectricpra00schouoft.pdf",
+    "sha256": "cdbc35c130181cf5ff533a39e7954cf4fc5a9c269d3ca51fbd0aa81a9745f5bc",
+    "pages": 446,
+    "title": "Hydro-Electric Practice: A Practical Manual of the Development of Water Power, Its Conversion to Electric Energy, and Its Distant Transmission"
+  },
+  {
+    "filename": "historical_1905_railway_engineering_recommended_practice.pdf",
+    "url": "https://archive.org/download/manualofrecommen1905amer/manualofrecommen1905amer.pdf",
+    "sha256": "92f5961e1d24c62110d93c9b7904aa51d1fd9f17a6b7f1a266a19e4b4d8465cf",
+    "pages": 202,
+    "title": "Manual of Recommended Practice for Railway Engineering and Maintenance of Way"
+  },
+  {
+    "filename": "nasa_systems_engineering_handbook.pdf",
+    "url": "https://www.nasa.gov/wp-content/uploads/2018/09/nasa_systems_engineering_handbook_0.pdf",
+    "sha256": "8eeb4887a4dc57a23049da7dd2ed556833cf98e214b240468d987873164ff688",
+    "pages": 297,
+    "title": "NASA Systems Engineering Handbook (NASA/SP-2016-6105 Rev 2)"
+  },
+  {
+    "filename": "fips_197_aes.pdf",
+    "url": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197-upd1.pdf",
+    "sha256": "62c86eb567f13edb8f71826e985da870b04ef6381634f303cdb16e84d47becd1",
+    "pages": 46,
+    "title": "Advanced Encryption Standard (AES)"
+  },
+  {
+    "filename": "nist_sp_800_38d_gcm.pdf",
+    "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf",
+    "sha256": "d99f3921ccebca049e7522426553aba071dae14ec3d5b6041e8c111a6cb57bba",
+    "pages": 39,
+    "title": "Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) and GMAC"
+  },
+  {
+    "filename": "gnu_make_manual.pdf",
+    "url": "https://www.gnu.org/software/make/manual/make.pdf",
+    "sha256": "a4bc06026984382815e392159e60a4bc356cac6c5b81e5ae84fa4f58f621f4d3",
+    "pages": 229,
+    "title": "GNU Make: A Program for Directing Recompilation"
+  },
+  {
+    "filename": "gcc_14_2_manual.pdf",
+    "url": "https://gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc.pdf",
+    "sha256": "13f9f543d59e9cb3e4c6aa2c02fd4b683c6b9ef6d27918edad46d13bd99dba47",
+    "pages": 1195,
+    "title": "Using the GNU Compiler Collection (GCC 14.2.0)"
+  },
+  {
+    "filename": "bash_reference_manual.pdf",
+    "url": "https://www.gnu.org/software/bash/manual/bash.pdf",
+    "sha256": "6652f0353ee8027f5069afd3adabeeaa9a50347a212361736f18ad4efbe69de7",
+    "pages": 214,
+    "title": "Bash Reference Manual"
+  },
+  {
+    "filename": "gnu_autoconf_manual.pdf",
+    "url": "https://www.gnu.org/software/autoconf/manual/autoconf.pdf",
+    "sha256": "874f9b921207fe089c27e6801ce7bb5f40272131224aefc4be04bbd2f3a939a6",
+    "pages": 404,
+    "title": "Autoconf: Creating Automatic Configuration Scripts"
+  },
+  {
+    "filename": "gdb_user_manual.pdf",
+    "url": "https://sourceware.org/gdb/current/onlinedocs/gdb.pdf",
+    "sha256": "435a31610fcd6fba3a96121e5b8712d760258e030a7444d7d8a9c97876ec3d38",
+    "pages": 1008,
+    "title": "Debugging with GDB: The GNU Source-Level Debugger"
+  },
+  {
+    "filename": "postgresql_17_manual.pdf",
+    "url": "https://www.postgresql.org/files/documentation/pdf/17/postgresql-17-A4.pdf",
+    "sha256": "5546b8f52250ea574e5ce9c216571516d16950a73d2ec3ed7de26d2e7559f575",
+    "pages": 3120,
+    "title": "PostgreSQL 17.12 Documentation"
+  },
+  {
+    "filename": "gnu_octave_manual.pdf",
+    "url": "https://docs.octave.org/octave.pdf",
+    "sha256": "47b6f7463831573359a4cc812f040efa9a5b24d9bf862c8faab596525961586b",
+    "pages": 1262,
+    "title": "GNU Octave: A High-Level Interactive Language for Numerical Computations"
+  },
+  {
+    "filename": "r_introduction_to_r.pdf",
+    "url": "https://cran.r-project.org/doc/manuals/r-release/R-intro.pdf",
+    "sha256": "1b258ef783af0205eacc0bef187f6b94de76c310215b8a075647c5d1fa895fac",
+    "pages": 103,
+    "title": "An Introduction to R"
+  },
+  {
+    "filename": "rfc_9110_http_semantics.pdf",
+    "url": "https://www.rfc-editor.org/rfc/rfc9110.pdf",
+    "sha256": "60b30efa1048900833d1758440247fe8ac85a3134f2327388dcb24e07d814c89",
+    "pages": 194,
+    "title": "RFC 9110: HTTP Semantics"
+  },
+  {
+    "filename": "cpp_working_draft_n4950.pdf",
+    "url": "https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2023/n4950.pdf",
+    "sha256": "2a2fdee7eb4271263451468ff689d6fd3bbb377d7c6e45375796badfb60d50a2",
+    "pages": 2134,
+    "title": "Working Draft, Standard for Programming Language C++ (N4950)"
+  }
+]

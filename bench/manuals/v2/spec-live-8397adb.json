@@ -1,0 +1,3636 @@
+{
+ "schema": "bestpdf-spec-benchmark/v1",
+ "created": "2026-12-21T20:09:29Z",
+ "ground_truth_schema": "bestpdf-spec-ground-truth/v1",
+ "metrics": {
+  "cases": 49,
+  "documents": 7,
+  "pages": 8,
+  "row_located": 49,
+  "header_located": 49,
+  "value_correct": 49,
+  "unit_correct": 49,
+  "value_unit_correct": 49,
+  "association_correct": 49,
+  "value_accuracy": 1.0,
+  "unit_accuracy": 1.0,
+  "value_unit_accuracy": 1.0,
+  "association_accuracy": 1.0,
+  "wrong_row_controls": 49,
+  "wrong_row_rejected": 49,
+  "wrong_row_false_accepts": 0,
+  "wrong_row_probe_recovered": 49,
+  "wrong_header_controls": 44,
+  "wrong_header_rejected": 44,
+  "wrong_header_false_accepts": 0,
+  "wrong_header_probe_recovered": 44,
+  "controls_ok": true
+ },
+ "by_doc": {
+  "electronics/nxp_pca9685_datasheet.pdf": {
+   "cases": 9,
+   "association_correct": 9,
+   "value_unit_correct": 9,
+   "wrong_row_controls": 9,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 6,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    38
+   ]
+  },
+  "electronics/texas-instruments_ina219_datasheet.pdf": {
+   "cases": 5,
+   "association_correct": 5,
+   "value_unit_correct": 5,
+   "wrong_row_controls": 5,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 4,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    4
+   ]
+  },
+  "electronics/texas-instruments_ads1115_datasheet.pdf": {
+   "cases": 6,
+   "association_correct": 6,
+   "value_unit_correct": 6,
+   "wrong_row_controls": 6,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 5,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    5
+   ]
+  },
+  "electronics/onsemi_ncp1117_datasheet.pdf": {
+   "cases": 10,
+   "association_correct": 10,
+   "value_unit_correct": 10,
+   "wrong_row_controls": 10,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 10,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    3
+   ]
+  },
+  "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf": {
+   "cases": 6,
+   "association_correct": 6,
+   "value_unit_correct": 6,
+   "wrong_row_controls": 6,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 6,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    38
+   ]
+  },
+  "equipment/fluke-87v-max-users-manual.pdf": {
+   "cases": 9,
+   "association_correct": 9,
+   "value_unit_correct": 9,
+   "wrong_row_controls": 9,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 9,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    46,
+    47
+   ]
+  },
+  "equipment/tektronix-tbs1000b-user-manual.pdf": {
+   "cases": 4,
+   "association_correct": 4,
+   "value_unit_correct": 4,
+   "wrong_row_controls": 4,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 4,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    139
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "pca9685_storage_temperature_min",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "storage temperature",
+   "header": "Min",
+   "expected": {
+    "value": -65.0,
+    "unit": "°C",
+    "value_printed": "−65",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "65",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -65.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.3205,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "ambient temperature",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "40"
+    },
+    "wrong_header": {
+     "row": "storage temperature",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "+150"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pca9685_ambient_temperature_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "ambient temperature",
+   "header": "Max",
+   "expected": {
+    "value": 85.0,
+    "unit": "°C",
+    "value_printed": "+85",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "+85",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      85.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.3382,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "storage temperature",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "+150"
+    },
+    "wrong_header": {
+     "row": "ambient temperature",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "40"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pca9685_output_current_led_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "output current on pin LEDn",
+   "header": "Max",
+   "expected": {
+    "value": 25.0,
+    "unit": "mA",
+    "value_printed": "25",
+    "unit_printed": "mA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "25",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      25.0,
+      "mA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2669,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "ground supply current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       400.0,
+       "mA"
+      ]
+     ],
+     "cell": "400"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pca9685_ground_current_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "ground supply current",
+   "header": "Max",
+   "expected": {
+    "value": 400.0,
+    "unit": "mA",
+    "value_printed": "400",
+    "unit_printed": "mA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "400",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      400.0,
+      "mA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2848,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "total power dissipation",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       400.0,
+       "mW"
+      ]
+     ],
+     "cell": "400"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pca9685_total_power_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "total power dissipation",
+   "header": "Max",
+   "expected": {
+    "value": 400.0,
+    "unit": "mW",
+    "value_printed": "400",
+    "unit_printed": "mW",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "400",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mW",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      400.0,
+      "mW"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.3026,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "ground supply current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       400.0,
+       "mA"
+      ]
+     ],
+     "cell": "400"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pca9685_standby_current_typ",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "standby current",
+   "header": "Typ",
+   "expected": {
+    "value": 2.2,
+    "unit": "µA",
+    "value_printed": "2.2",
+    "unit_printed": "µA",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "2.2",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "A",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.2,
+      "µA"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.525,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "input capacitance",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "pF"
+      ]
+     ],
+     "cell": "6"
+    },
+    "wrong_header": {
+     "row": "standby current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       15.5,
+       "µA"
+      ]
+     ],
+     "cell": "15.5"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pca9685_standby_current_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "standby current",
+   "header": "Max",
+   "expected": {
+    "value": 15.5,
+    "unit": "µA",
+    "value_printed": "15.5",
+    "unit_printed": "µA",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "15.5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "A",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      15.5,
+      "µA"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.525,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "input capacitance",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "pF"
+      ]
+     ],
+     "cell": "10"
+    },
+    "wrong_header": {
+     "row": "standby current",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.2,
+       "µA"
+      ]
+     ],
+     "cell": "2.2"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pca9685_input_capacitance_max",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "input capacitance",
+   "header": "Max",
+   "expected": {
+    "value": 10.0,
+    "unit": "pF",
+    "value_printed": "10",
+    "unit_printed": "pF",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "pF",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      10.0,
+      "pF"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.6805,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "standby current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       15.5,
+       "µA"
+      ]
+     ],
+     "cell": "15.5"
+    },
+    "wrong_header": {
+     "row": "input capacitance",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "pF"
+      ]
+     ],
+     "cell": "6"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ina219_operating_temperature_min",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "page": 4,
+   "row": "Operating temperature",
+   "header": "MIN",
+   "expected": {
+    "value": -40.0,
+    "unit": "°C",
+    "value_printed": "−40",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "Operating temperature –40",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -40.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1668,
+    "row_y": 0.3001,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Storage temperature",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -65.0,
+       "°C"
+      ]
+     ],
+     "cell": "Tstg Storage temperature –65"
+    },
+    "wrong_header": {
+     "row": "Operating temperature",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       125.0,
+       "°C"
+      ]
+     ],
+     "cell": "125"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ina219_operating_temperature_max",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "page": 4,
+   "row": "Operating temperature",
+   "header": "MAX",
+   "expected": {
+    "value": 125.0,
+    "unit": "°C",
+    "value_printed": "125",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "125",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      125.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1668,
+    "row_y": 0.3001,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Storage temperature",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "150"
+    },
+    "wrong_header": {
+     "row": "Operating temperature",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "Operating temperature –40"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ina219_storage_temperature_min",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "page": 4,
+   "row": "Storage temperature",
+   "header": "MIN",
+   "expected": {
+    "value": -65.0,
+    "unit": "°C",
+    "value_printed": "−65",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "Tstg Storage temperature –65",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -65.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1668,
+    "row_y": 0.3338,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating temperature",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "Operating temperature –40"
+    },
+    "wrong_header": {
+     "row": "Storage temperature",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "150"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ina219_input_current_max",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "page": 4,
+   "row": "Input current into any pin",
+   "header": "MAX",
+   "expected": {
+    "value": 5.0,
+    "unit": "mA",
+    "value_printed": "5",
+    "unit_printed": "mA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      5.0,
+      "mA"
+     ]
+    ],
+    "header_y": 0.1668,
+    "row_y": 0.2668,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Open-drain digital output current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "mA"
+      ]
+     ],
+     "cell": "10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ina219_recommended_ta_max",
+   "doc": "electronics/texas-instruments_ina219_datasheet.pdf",
+   "page": 4,
+   "row": "TA",
+   "header": "MAX",
+   "expected": {
+    "value": 85.0,
+    "unit": "°C",
+    "value_printed": "85",
+    "unit_printed": "ºC",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "85",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "ºC",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      85.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.5804,
+    "row_y": 0.6308,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating temperature",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       125.0,
+       "°C"
+      ]
+     ],
+     "cell": "125"
+    },
+    "wrong_header": {
+     "row": "TA",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -25.0,
+       "°C"
+      ]
+     ],
+     "cell": "TA –25"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_gain_match_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Gain match",
+   "header": "TYP",
+   "expected": {
+    "value": 0.02,
+    "unit": "%",
+    "value_printed": "0.02%",
+    "unit_printed": "%",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.02%",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "ppm/V",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.02,
+      "%"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.6948,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Gain channel match",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.05,
+       "%"
+      ]
+     ],
+     "cell": "0.05%"
+    },
+    "wrong_header": {
+     "row": "Gain match",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.1,
+       "%"
+      ]
+     ],
+     "cell": "0.1%"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_gain_match_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Gain match",
+   "header": "MAX",
+   "expected": {
+    "value": 0.1,
+    "unit": "%",
+    "value_printed": "0.1%",
+    "unit_printed": "%",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.1%",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "ppm/V",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.1,
+      "%"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.6948,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Low-level output voltage",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.4,
+       "V"
+      ]
+     ],
+     "cell": "0.4"
+    },
+    "wrong_header": {
+     "row": "Gain match",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.02,
+       "%"
+      ]
+     ],
+     "cell": "0.02%"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_gain_channel_match_typ",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Gain channel match",
+   "header": "TYP",
+   "expected": {
+    "value": 0.05,
+    "unit": "%",
+    "value_printed": "0.05%",
+    "unit_printed": "%",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.05%",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "ppm/V",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.05,
+      "%"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.7126,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Gain match",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.02,
+       "%"
+      ]
+     ],
+     "cell": "0.02%"
+    },
+    "wrong_header": {
+     "row": "Gain channel match",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.1,
+       "%"
+      ]
+     ],
+     "cell": "0.1%"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_input_leakage_max",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Input leakage current",
+   "header": "MAX",
+   "expected": {
+    "value": 10.0,
+    "unit": "µA",
+    "value_printed": "10",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "µA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      10.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.8889,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Low-level output voltage",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.4,
+       "V"
+      ]
+     ],
+     "cell": "0.4"
+    },
+    "wrong_header": {
+     "row": "Input leakage current",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -10.0,
+       "µA"
+      ]
+     ],
+     "cell": "–10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_input_leakage_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Input leakage current",
+   "header": "MIN",
+   "expected": {
+    "value": -10.0,
+    "unit": "µA",
+    "value_printed": "–10",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "–10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "µA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -10.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.8889,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "High-level input voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.7,
+       "VDD"
+      ]
+     ],
+     "cell": "0.7 VDD"
+    },
+    "wrong_header": {
+     "row": "Input leakage current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ads1115_resolution_min",
+   "doc": "electronics/texas-instruments_ads1115_datasheet.pdf",
+   "page": 5,
+   "row": "Resolution (no missing codes)",
+   "header": "MIN",
+   "expected": {
+    "value": 16.0,
+    "unit": "bits",
+    "value_printed": "16",
+    "unit_printed": "Bits",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "16",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "Bits",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      16.0,
+      "bits"
+     ]
+    ],
+    "header_y": 0.1599,
+    "row_y": 0.3713,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "High-level input voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.7,
+       "VDD"
+      ]
+     ],
+     "cell": "0.7 VDD"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_output_current_limit_typ",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "Output Current Limit",
+   "header": "Typ",
+   "expected": {
+    "value": 1500.0,
+    "unit": "mA",
+    "value_printed": "1500",
+    "unit_printed": "mA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1500",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1500.0,
+      "mA"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.818,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Minimum Required Load Current for Regulation, Adjustable Output Devices",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.8,
+       "mA"
+      ]
+     ],
+     "cell": "0.8"
+    },
+    "wrong_header": {
+     "row": "Output Current Limit",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2200.0,
+       "mA"
+      ]
+     ],
+     "cell": "2200"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_output_current_limit_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "Output Current Limit",
+   "header": "Max",
+   "expected": {
+    "value": 2200.0,
+    "unit": "mA",
+    "value_printed": "2200",
+    "unit_printed": "mA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "2200",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2200.0,
+      "mA"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.818,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Minimum Required Load Current for Regulation, Adjustable Output Devices",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       5.0,
+       "mA"
+      ]
+     ],
+     "cell": "5.0"
+    },
+    "wrong_header": {
+     "row": "Output Current Limit",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1000.0,
+       "mA"
+      ]
+     ],
+     "cell": "1000"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_line_regulation_typ",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "Line Regulation (Note 5) Adjustable",
+   "header": "Typ",
+   "expected": {
+    "value": 0.04,
+    "unit": "%",
+    "value_printed": "0.04",
+    "unit_printed": "%",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.04",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "%",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.04,
+      "%"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.5077,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Load Regulation (Note 5) Adjustable",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.2,
+       "%"
+      ]
+     ],
+     "cell": "0.2"
+    },
+    "wrong_header": {
+     "row": "Line Regulation (Note 5) Adjustable",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.1,
+       "%"
+      ]
+     ],
+     "cell": "0.1"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_line_regulation_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "Line Regulation (Note 5) Adjustable",
+   "header": "Max",
+   "expected": {
+    "value": 0.1,
+    "unit": "%",
+    "value_printed": "0.1",
+    "unit_printed": "%",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.1",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "%",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.1,
+      "%"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.5077,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Load Regulation (Note 5) Adjustable",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.4,
+       "%"
+      ]
+     ],
+     "cell": "0.4"
+    },
+    "wrong_header": {
+     "row": "Line Regulation (Note 5) Adjustable",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.04,
+       "%"
+      ]
+     ],
+     "cell": "0.04"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_load_regulation_typ",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "Load Regulation (Note 5) Adjustable",
+   "header": "Typ",
+   "expected": {
+    "value": 0.2,
+    "unit": "%",
+    "value_printed": "0.2",
+    "unit_printed": "%",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.2",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "%",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.2,
+      "%"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.6361,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Line Regulation (Note 5) Adjustable",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.04,
+       "%"
+      ]
+     ],
+     "cell": "0.04"
+    },
+    "wrong_header": {
+     "row": "Load Regulation (Note 5) Adjustable",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.4,
+       "%"
+      ]
+     ],
+     "cell": "0.4"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_load_regulation_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "Load Regulation (Note 5) Adjustable",
+   "header": "Max",
+   "expected": {
+    "value": 0.4,
+    "unit": "%",
+    "value_printed": "0.4",
+    "unit_printed": "%",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.4",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "%",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.4,
+      "%"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.6361,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Line Regulation (Note 5) Adjustable",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.1,
+       "%"
+      ]
+     ],
+     "cell": "0.1"
+    },
+    "wrong_header": {
+     "row": "Load Regulation (Note 5) Adjustable",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.2,
+       "%"
+      ]
+     ],
+     "cell": "0.2"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_min_load_current_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "Minimum Required Load Current for Regulation, Adjustable Output Devices",
+   "header": "Max",
+   "expected": {
+    "value": 5.0,
+    "unit": "mA",
+    "value_printed": "5.0",
+    "unit_printed": "mA",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "5.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      5.0,
+      "mA"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.8372,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Output Current Limit",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2200.0,
+       "mA"
+      ]
+     ],
+     "cell": "2200"
+    },
+    "wrong_header": {
+     "row": "Minimum Required Load Current for Regulation, Adjustable Output Devices",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.8,
+       "mA"
+      ]
+     ],
+     "cell": "0.8"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "stm32_internal_apb1_clock_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "page": 38,
+   "row": "Internal APB1 clock frequency",
+   "header": "Max",
+   "expected": {
+    "value": 36.0,
+    "unit": "MHz",
+    "value_printed": "36",
+    "unit_printed": "MHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "36",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "MHz",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      36.0,
+      "MHz"
+     ]
+    ],
+    "header_y": 0.2013,
+    "row_y": 0.2444,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Internal APB2 clock frequency",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       72.0,
+       "MHz"
+      ]
+     ],
+     "cell": "72"
+    },
+    "wrong_header": {
+     "row": "Internal APB1 clock frequency",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "MHz"
+      ]
+     ],
+     "cell": "0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "stm32_internal_apb1_clock_min",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "page": 38,
+   "row": "Internal APB1 clock frequency",
+   "header": "Min",
+   "expected": {
+    "value": 0.0,
+    "unit": "MHz",
+    "value_printed": "0",
+    "unit_printed": "MHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "MHz",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.0,
+      "MHz"
+     ]
+    ],
+    "header_y": 0.2013,
+    "row_y": 0.2444,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Standard operating voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.0,
+       "V"
+      ]
+     ],
+     "cell": "2"
+    },
+    "wrong_header": {
+     "row": "Internal APB1 clock frequency",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       36.0,
+       "MHz"
+      ]
+     ],
+     "cell": "36"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "stm32_internal_apb2_clock_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "page": 38,
+   "row": "Internal APB2 clock frequency",
+   "header": "Max",
+   "expected": {
+    "value": 72.0,
+    "unit": "MHz",
+    "value_printed": "72",
+    "unit_printed": "MHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "72",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "MHz",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      72.0,
+      "MHz"
+     ]
+    ],
+    "header_y": 0.2013,
+    "row_y": 0.2646,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Internal APB1 clock frequency",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       36.0,
+       "MHz"
+      ]
+     ],
+     "cell": "36"
+    },
+    "wrong_header": {
+     "row": "Internal APB2 clock frequency",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "MHz"
+      ]
+     ],
+     "cell": "0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "stm32_standard_operating_voltage_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "page": 38,
+   "row": "Standard operating voltage",
+   "header": "Max",
+   "expected": {
+    "value": 3.6,
+    "unit": "V",
+    "value_printed": "3.6",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "3.6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      3.6,
+      "V"
+     ]
+    ],
+    "header_y": 0.2013,
+    "row_y": 0.2848,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Internal APB1 clock frequency",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       36.0,
+       "MHz"
+      ]
+     ],
+     "cell": "36"
+    },
+    "wrong_header": {
+     "row": "Standard operating voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.0,
+       "V"
+      ]
+     ],
+     "cell": "2"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "stm32_backup_operating_voltage_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "page": 38,
+   "row": "Backup operating voltage",
+   "header": "Max",
+   "expected": {
+    "value": 3.6,
+    "unit": "V",
+    "value_printed": "3.6",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "3.6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      3.6,
+      "V"
+     ]
+    ],
+    "header_y": 0.2013,
+    "row_y": 0.3716,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Internal APB1 clock frequency",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       36.0,
+       "MHz"
+      ]
+     ],
+     "cell": "36"
+    },
+    "wrong_header": {
+     "row": "Backup operating voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_acv_600mv_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 46,
+   "row": "600.0 mV",
+   "header": "Resolution",
+   "expected": {
+    "value": 0.1,
+    "unit": "mV",
+    "value_printed": "0.1 mV",
+    "unit_printed": "mV",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.1 mV [2]",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.1,
+      "mV"
+     ]
+    ],
+    "header_y": 0.3943,
+    "row_y": 0.4515,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "1000 V",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.0,
+       "V"
+      ],
+      [
+       2.0,
+       "Unspecified"
+      ]
+     ],
+     "cell": "1 V ±(0.7 % + 2) Unspecified Unspecified"
+    },
+    "wrong_header": {
+     "row": "600.0 mV",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       600.0,
+       "mV"
+      ]
+     ],
+     "cell": "600.0 mV"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_acv_1000v_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 46,
+   "row": "1000 V",
+   "header": "Resolution",
+   "expected": {
+    "value": 1.0,
+    "unit": "V",
+    "value_printed": "1 V",
+    "unit_printed": "V",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1 V ±(0.7 % + 2) Unspecified Unspecified",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.0,
+      "V"
+     ],
+     [
+      2.0,
+      "Unspecified"
+     ]
+    ],
+    "header_y": 0.3943,
+    "row_y": 0.5885,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "600.0 mV",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.1,
+       "mV"
+      ]
+     ],
+     "cell": "0.1 mV [2]"
+    },
+    "wrong_header": {
+     "row": "1000 V",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1000.0,
+       "V"
+      ]
+     ],
+     "cell": "1000 V"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_acv_600v_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 46,
+   "row": "600.0 V",
+   "header": "Resolution",
+   "expected": {
+    "value": 0.1,
+    "unit": "V",
+    "value_printed": "0.1 V",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.1 V Unspecified",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.1,
+      "V"
+     ]
+    ],
+    "header_y": 0.3943,
+    "row_y": 0.5543,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "600.0 mV",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.1,
+       "mV"
+      ]
+     ],
+     "cell": "0.1 mV [2]"
+    },
+    "wrong_header": {
+     "row": "600.0 V",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       600.0,
+       "V"
+      ]
+     ],
+     "cell": "600.0 V"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_acv_6v_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 46,
+   "row": "6.000 V",
+   "header": "Resolution",
+   "expected": {
+    "value": 0.001,
+    "unit": "V",
+    "value_printed": "0.001 V",
+    "unit_printed": "V",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.001 V",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.001,
+      "V"
+     ]
+    ],
+    "header_y": 0.3943,
+    "row_y": 0.4843,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "600.0 V",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.1,
+       "V"
+      ]
+     ],
+     "cell": "0.1 V Unspecified"
+    },
+    "wrong_header": {
+     "row": "6.000 V",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "V"
+      ]
+     ],
+     "cell": "6.000 V"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_res_600ohm_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 47,
+   "row": "600.0 Ω",
+   "header": "Resolution",
+   "expected": {
+    "value": 0.1,
+    "unit": "Ω",
+    "value_printed": "0.1 Ω",
+    "unit_printed": "Ω",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.1 Ω",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.1,
+      "Ω"
+     ]
+    ],
+    "header_y": 0.1933,
+    "row_y": 0.4061,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "6.000 kΩ",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.001,
+       "kΩ"
+      ]
+     ],
+     "cell": "0.001 kΩ"
+    },
+    "wrong_header": {
+     "row": "600.0 Ω",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       600.0,
+       "Ω"
+      ]
+     ],
+     "cell": "600.0 Ω"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_res_6kohm_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 47,
+   "row": "6.000 kΩ",
+   "header": "Resolution",
+   "expected": {
+    "value": 0.001,
+    "unit": "kΩ",
+    "value_printed": "0.001 kΩ",
+    "unit_printed": "kΩ",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.001 kΩ",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.001,
+      "kΩ"
+     ]
+    ],
+    "header_y": 0.1933,
+    "row_y": 0.4431,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "60.00 kΩ",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.01,
+       "kΩ"
+      ]
+     ],
+     "cell": "0.01 kΩ"
+    },
+    "wrong_header": {
+     "row": "6.000 kΩ",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "kΩ"
+      ]
+     ],
+     "cell": "6.000 kΩ"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_res_6mohm_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 47,
+   "row": "6.000 MΩ",
+   "header": "Resolution",
+   "expected": {
+    "value": 0.001,
+    "unit": "MΩ",
+    "value_printed": "0.001 MΩ",
+    "unit_printed": "MΩ",
+    "abs_tol": 0.0005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.001 MΩ",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.001,
+      "MΩ"
+     ]
+    ],
+    "header_y": 0.1933,
+    "row_y": 0.5482,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "50.00 MΩ",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.01,
+       "MΩ"
+      ]
+     ],
+     "cell": "0.01 MΩ"
+    },
+    "wrong_header": {
+     "row": "6.000 MΩ",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "MΩ"
+      ]
+     ],
+     "cell": "6.000 MΩ"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_res_50mohm_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 47,
+   "row": "50.00 MΩ",
+   "header": "Resolution",
+   "expected": {
+    "value": 0.01,
+    "unit": "MΩ",
+    "value_printed": "0.01 MΩ",
+    "unit_printed": "MΩ",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.01 MΩ",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.01,
+      "MΩ"
+     ]
+    ],
+    "header_y": 0.1933,
+    "row_y": 0.5837,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "6.000 MΩ",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.001,
+       "MΩ"
+      ]
+     ],
+     "cell": "0.001 MΩ"
+    },
+    "wrong_header": {
+     "row": "50.00 MΩ",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       50.0,
+       "MΩ"
+      ]
+     ],
+     "cell": "50.00 MΩ"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "fluke_conductance_60ns_resolution",
+   "doc": "equipment/fluke-87v-max-users-manual.pdf",
+   "page": 47,
+   "row": "60.00 nS",
+   "header": "Resolution",
+   "expected": {
+    "value": 0.01,
+    "unit": "nS",
+    "value_printed": "0.01 nS",
+    "unit_printed": "nS",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.01 nS",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.01,
+      "nS"
+     ]
+    ],
+    "header_y": 0.1933,
+    "row_y": 0.6213,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "50.00 MΩ",
+     "header": "Resolution",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.01,
+       "MΩ"
+      ]
+     ],
+     "cell": "0.01 MΩ"
+    },
+    "wrong_header": {
+     "row": "60.00 nS",
+     "header": "Range",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       60.0,
+       "nS"
+      ]
+     ],
+     "cell": "60.00 nS"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "tektronix_bandwidth_tbs1202b",
+   "doc": "equipment/tektronix-tbs1000b-user-manual.pdf",
+   "page": 139,
+   "row": "Bandwidth",
+   "header": "TBS1202B",
+   "expected": {
+    "value": 200.0,
+    "unit": "MHz",
+    "value_printed": "200 MHz",
+    "unit_printed": "MHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "200 MHz",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      200.0,
+      "MHz"
+     ]
+    ],
+    "header_y": 0.2861,
+    "row_y": 0.3071,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Sample rate on each channel",
+     "header": "TBS1202B",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.0,
+       "GS/s"
+      ]
+     ],
+     "cell": "2 .0 GS/s"
+    },
+    "wrong_header": {
+     "row": "Bandwidth",
+     "header": "TBS1032B",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       30.0,
+       "MHz"
+      ]
+     ],
+     "cell": "Bandwidth 30 MHz"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "tektronix_bandwidth_tbs1052b",
+   "doc": "equipment/tektronix-tbs1000b-user-manual.pdf",
+   "page": 139,
+   "row": "Bandwidth",
+   "header": "TBS1052B",
+   "expected": {
+    "value": 50.0,
+    "unit": "MHz",
+    "value_printed": "50 MHz",
+    "unit_printed": "MHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "50 MHz",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      50.0,
+      "MHz"
+     ]
+    ],
+    "header_y": 0.2861,
+    "row_y": 0.3071,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Sample rate on each channel",
+     "header": "TBS1052B",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.0,
+       "GS/s"
+      ]
+     ],
+     "cell": "1.0 GS/s"
+    },
+    "wrong_header": {
+     "row": "Bandwidth",
+     "header": "TBS1202B",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       200.0,
+       "MHz"
+      ]
+     ],
+     "cell": "200 MHz"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "tektronix_sample_rate_tbs1052b",
+   "doc": "equipment/tektronix-tbs1000b-user-manual.pdf",
+   "page": 139,
+   "row": "Sample rate on each channel",
+   "header": "TBS1052B",
+   "expected": {
+    "value": 1.0,
+    "unit": "GS/s",
+    "value_printed": "1.0 GS/s",
+    "unit_printed": "GS/s",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1.0 GS/s",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.0,
+      "GS/s"
+     ]
+    ],
+    "header_y": 0.2861,
+    "row_y": 0.3481,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Bandwidth",
+     "header": "TBS1052B",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       50.0,
+       "MHz"
+      ]
+     ],
+     "cell": "50 MHz"
+    },
+    "wrong_header": {
+     "row": "Sample rate on each channel",
+     "header": "TBS1032B",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       500.0,
+       "MS/s"
+      ]
+     ],
+     "cell": "Sample rate on each channel 500 MS/s"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "tektronix_sample_rate_tbs1202b",
+   "doc": "equipment/tektronix-tbs1000b-user-manual.pdf",
+   "page": 139,
+   "row": "Sample rate on each channel",
+   "header": "TBS1202B",
+   "expected": {
+    "value": 2.0,
+    "unit": "GS/s",
+    "value_printed": "2 .0 GS/s",
+    "unit_printed": "GS/s",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "2 .0 GS/s",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.0,
+      "GS/s"
+     ]
+    ],
+    "header_y": 0.2861,
+    "row_y": 0.3481,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Bandwidth",
+     "header": "TBS1202B",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       200.0,
+       "MHz"
+      ]
+     ],
+     "cell": "200 MHz"
+    },
+    "wrong_header": {
+     "row": "Sample rate on each channel",
+     "header": "TBS1032B",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       500.0,
+       "MS/s"
+      ]
+     ],
+     "cell": "Sample rate on each channel 500 MS/s"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pca9685_power_on_reset_typ",
+   "doc": "electronics/nxp_pca9685_datasheet.pdf",
+   "page": 38,
+   "row": "power-on reset voltage",
+   "header": "Typ",
+   "expected": {
+    "value": 1.7,
+    "unit": "V",
+    "value_printed": "1.70",
+    "unit_printed": "V",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1.70",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.7,
+      "V"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.5556,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "standby current",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.2,
+       "µA"
+      ]
+     ],
+     "cell": "2.2"
+    },
+    "wrong_header": {
+     "row": "power-on reset voltage",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.0,
+       "V"
+      ]
+     ],
+     "cell": "2.0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_load_reg_subrow_1v5_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "1.5 V (Iout = 0 mA to 800 mA, Vin = 2.9 V)",
+   "header": "Max",
+   "expected": {
+    "value": 5.5,
+    "unit": "mV",
+    "value_printed": "5.5",
+    "unit_printed": "mV",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "5.5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mV",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      5.5,
+      "mV"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.6555,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "1.8 V (Iout = 0 mA to 800 mA, Vin = 3.2 V)",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "mV"
+      ]
+     ],
+     "cell": "6.0"
+    },
+    "wrong_header": {
+     "row": "1.5 V (Iout = 0 mA to 800 mA, Vin = 2.9 V)",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.3,
+       "mV"
+      ]
+     ],
+     "cell": "2.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_dropout_500ma_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "(Iout = 500 mA)",
+   "header": "Max",
+   "expected": {
+    "value": 1.15,
+    "unit": "V",
+    "value_printed": "1.15",
+    "unit_printed": "V",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1.15",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      1.15,
+      "V"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.787,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "(Iout = 100 mA)",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.1,
+       "V"
+      ]
+     ],
+     "cell": "1.10"
+    },
+    "wrong_header": {
+     "row": "(Iout = 500 mA)",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.01,
+       "V"
+      ]
+     ],
+     "cell": "1.01"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ncp1117_dropout_800ma_max",
+   "doc": "electronics/onsemi_ncp1117_datasheet.pdf",
+   "page": 3,
+   "row": "(Iout = 800 mA)",
+   "header": "Max",
+   "expected": {
+    "value": 1.2,
+    "unit": "V",
+    "value_printed": "1.20",
+    "unit_printed": "V",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1.20",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      1.2,
+      "V"
+     ]
+    ],
+    "header_y": 0.1233,
+    "row_y": 0.7982,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "(Iout = 500 mA)",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.15,
+       "V"
+      ]
+     ],
+     "cell": "1.15"
+    },
+    "wrong_header": {
+     "row": "(Iout = 800 mA)",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.07,
+       "V"
+      ]
+     ],
+     "cell": "1.07"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "stm32_ambient_temp_6_suffix_max",
+   "doc": "electronics/stmicroelectronics_stm32f103c8_datasheet.pdf",
+   "page": 38,
+   "row": "Ambient temperature for 6 suffix version",
+   "header": "Max",
+   "expected": {
+    "value": 85.0,
+    "unit": "°C",
+    "value_printed": "85",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "85",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      85.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2013,
+    "row_y": 0.6483,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ambient temperature for 7 suffix version",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       105.0,
+       "°C"
+      ]
+     ],
+     "cell": "105"
+    },
+    "wrong_header": {
+     "row": "Ambient temperature for 6 suffix version",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "–40"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  }
+ ],
+ "failures": [],
+ "source": "live bp_extract_char_quads, libkret_pdf_engine.so",
+ "recorded_engine_commit": "working-tree"
+}

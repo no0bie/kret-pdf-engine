@@ -17,11 +17,14 @@
 #include <windows.h>
 #include <io.h>
 #else
+#include <sched.h>
 #include <unistd.h>
 #endif
 
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -50,11 +53,11 @@ typedef z_stream bp_pf_zstream;
 #define PF_SEARCH_BITS        (256u * 1024u * 8u)
 #define PF_TAIL_BYTES         (512u * 1024u)
 #define PF_WIN_SIZE           32768u
-#define PF_LIT_BITS           11
+#define PF_LIT_BITS           10
 #define PF_LIT_SIZE           (1u << PF_LIT_BITS)
 #define PF_LIT_MASK           (PF_LIT_SIZE - 1u)
 #define PF_LIT_MAX            (PF_LIT_SIZE + 2048u)
-#define PF_DIST_BITS          10
+#define PF_DIST_BITS          8
 #define PF_DIST_SIZE          (1u << PF_DIST_BITS)
 #define PF_DIST_MASK          (PF_DIST_SIZE - 1u)
 #define PF_DIST_MAX           (PF_DIST_SIZE + 1024u)
@@ -205,13 +208,21 @@ static int pf_cl_huff_build(pf_cl_huff *h, const uint8_t *lens, int num_syms) {
         code = (code + bl_count[b - 1]) << 1;
         nc[b] = code;
     }
-    memset(h->table, 0, sizeof(h->table));
     for (int sym = 0; sym < num_syms; sym++) {
         int len = lens[sym];
         if (len == 0) continue;
         uint32_t c = nc[len]++;
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_bitreverse32)
+        uint32_t rev = __builtin_bitreverse32(c) >> (32 - len);
+#else
         uint32_t rev = 0;
         for (int k = 0; k < len; k++) rev = (rev << 1) | ((c >> k) & 1u);
+#endif
+#else
+        uint32_t rev = 0;
+        for (int k = 0; k < len; k++) rev = (rev << 1) | ((c >> k) & 1u);
+#endif
         uint16_t entry = (uint16_t)(((uint32_t)sym << 4) | (uint32_t)len);
         uint32_t step = 1u << len;
         for (uint32_t idx = rev; idx < 128u; idx += step) {
@@ -226,8 +237,16 @@ typedef struct pf_huff_pair {
     uint32_t dtab[PF_DIST_MAX];
     int      lit_nz;
     int      dist_nz;
+    uint8_t  lit_min_len;
 } pf_huff_pair;
 
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_bitreverse32)
+#define PF_HAVE_BITREV32 1
+#endif
+#endif
+
+#ifndef PF_HAVE_BITREV32
 static const uint8_t pf_rev8[256] = {
     0x00,0x80,0x40,0xC0,0x20,0xA0,0x60,0xE0,0x10,0x90,0x50,0xD0,0x30,0xB0,0x70,0xF0,
     0x08,0x88,0x48,0xC8,0x28,0xA8,0x68,0xE8,0x18,0x98,0x58,0xD8,0x38,0xB8,0x78,0xF8,
@@ -246,15 +265,20 @@ static const uint8_t pf_rev8[256] = {
     0x07,0x87,0x47,0xC7,0x27,0xA7,0x67,0xE7,0x17,0x97,0x57,0xD7,0x37,0xB7,0x77,0xF7,
     0x0F,0x8F,0x4F,0xCF,0x2F,0xAF,0x6F,0xEF,0x1F,0x9F,0x5F,0xDF,0x3F,0xBF,0x7F,0xFF
 };
+#endif
 
 static inline uint32_t pf_bitrev(uint32_t c, int len) {
+#ifdef PF_HAVE_BITREV32
+    return __builtin_bitreverse32(c) >> (32 - len);
+#else
     uint32_t r = ((uint32_t)pf_rev8[c & 255u] << 8) | (uint32_t)pf_rev8[(c >> 8) & 255u];
     return r >> (16 - len);
+#endif
 }
 
 static inline uint32_t pf_encode_litlen(int sym, int len) {
     if (sym < 256) {
-        return PF_ENTRY_LIT | ((uint32_t)sym << 8) | (uint32_t)len;
+        return PF_ENTRY_LIT | (1u << 24) | ((uint32_t)sym << 8) | (uint32_t)len;
     }
     if (sym == 256) {
         return PF_ENTRY_EOB | (uint32_t)len;
@@ -277,9 +301,10 @@ static inline uint32_t pf_encode_dist(int dsym, int len) {
     return PF_DIST_ERR;
 }
 
-static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bits,
-                                const uint8_t *lens, int num_syms,
-                                int mode, bool is_dist, int *non_zero_out) {
+static inline int pf_huff_build_common(uint32_t * restrict table, size_t max_entries, int fast_bits,
+                                       const uint8_t * restrict lens, int num_syms,
+                                       int mode, bool is_dist, int *non_zero_out,
+                                       uint8_t *min_len_out) {
     uint16_t bl_count[16] = {0};
     for (int i = 0; i < num_syms; i++) {
         uint8_t l = lens[i];
@@ -288,13 +313,17 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
     }
     bl_count[0] = 0;
 
-    int left = 1, max_len = 0, non_zero = 0;
+    int left = 1, min_len = 16, max_len = 0, non_zero = 0;
     for (int l = 1; l <= 15; l++) {
-        if (bl_count[l] > 0) max_len = l;
+        if (bl_count[l] > 0) {
+            if (min_len == 16) min_len = l;
+            max_len = l;
+        }
         non_zero += bl_count[l];
         left = (left << 1) - bl_count[l];
         if (left < 0) return -1;
     }
+    if (min_len_out) *min_len_out = (uint8_t)min_len;
 
     if (mode == 1) {
         if (non_zero == 0) {
@@ -324,17 +353,19 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
     }
 
     uint8_t sub_max_len[PF_LIT_SIZE];
+    uint16_t sub_pfx[288];
+    uint16_t long_syms[288];
+    uint32_t long_revs[288];
+    int n_sub = 0, n_long = 0;
     if (max_len > fast_bits) {
         memset(sub_max_len, 0, fast_size);
     }
 
-    uint32_t codes[288];
     for (int sym = 0; sym < num_syms; sym++) {
         int len = lens[sym];
-        if (len == 0) { codes[sym] = 0; continue; }
+        if (len == 0) continue;
         uint32_t c = nc[len]++;
         uint32_t rev = pf_bitrev(c, len);
-        codes[sym] = rev;
         if (len <= fast_bits) {
             uint32_t entry = is_dist ? pf_encode_dist(sym, len) : pf_encode_litlen(sym, len);
             uint32_t step = 1u << len;
@@ -343,27 +374,32 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
             }
         } else {
             uint32_t pfx = rev & fast_mask;
+            if (sub_max_len[pfx] == 0) sub_pfx[n_sub++] = (uint16_t)pfx;
             if ((uint8_t)len > sub_max_len[pfx]) sub_max_len[pfx] = (uint8_t)len;
+            long_syms[n_long] = (uint16_t)sym;
+            long_revs[n_long] = rev;
+            n_long++;
         }
     }
 
-    if (max_len > fast_bits) {
+    if (n_long > 0) {
         uint32_t next_sub = fast_size;
         uint32_t sub_flag = is_dist ? PF_ENTRY_LIT : PF_ENTRY_SUB;
-        for (uint32_t pfx = 0; pfx < fast_size; pfx++) {
-            uint8_t sml = sub_max_len[pfx];
-            if (sml == 0) continue;
-            uint32_t sb = (uint32_t)(sml - fast_bits);
+        for (int s = 0; s < n_sub; s++) {
+            uint32_t pfx = sub_pfx[s];
+            uint32_t sb = (uint32_t)(sub_max_len[pfx] - fast_bits);
             uint32_t sz = 1u << sb;
             if (next_sub + sz > max_entries) return -1;
             table[pfx] = sub_flag | (next_sub << 16) | sb;
-            for (uint32_t q = 0; q < sz; q++) table[next_sub + q] = err_val;
+            if (PF_UNLIKELY(left != 0)) {
+                for (uint32_t q = 0; q < sz; q++) table[next_sub + q] = err_val;
+            }
             next_sub += sz;
         }
-        for (int sym = 0; sym < num_syms; sym++) {
+        for (int k = 0; k < n_long; k++) {
+            int sym = long_syms[k];
             int len = lens[sym];
-            if (len <= fast_bits) continue;
-            uint32_t rev = codes[sym];
+            uint32_t rev = long_revs[k];
             uint32_t pfx = rev & fast_mask;
             uint32_t sub_hdr = table[pfx];
             uint32_t sb = sub_hdr & 15u;
@@ -385,22 +421,32 @@ static pf_huff_pair pf_fixed_huff_lit2;
 static uint16_t     pf_kraft4[4096];
 static pthread_once_t pf_fixed_once = PTHREAD_ONCE_INIT;
 
-static void pf_pack_lit_pairs(uint32_t * restrict ltab) {
-    uint32_t orig[PF_LIT_SIZE];
-    memcpy(orig, ltab, sizeof(orig));
-    for (uint32_t i = 0; i < PF_LIT_SIZE; i++) {
-        uint32_t e1 = orig[i];
+static void pf_pack_lit_pairs(uint32_t * restrict ltab, uint8_t min_len) {
+    /* If even two shortest codes cannot fit in PF_LIT_BITS (e.g. min_len >= 6
+     * on high-entropy blocks), no 2-literal entry is possible and pf_encode_litlen
+     * already set (1u << 24) on every single-literal entry. */
+    if ((uint32_t)min_len * 2u > PF_LIT_BITS) return;
+    const uint32_t max_l1 = PF_LIT_BITS - (uint32_t)min_len;
+    /* Iterate backward in-place: for every i > 0 and l1 >= 1, (i >> l1) < i,
+     * so ltab[i >> l1] still holds its unmodified 1-symbol entry (no 8 KB copy). */
+    for (uint32_t i = PF_LIT_SIZE - 1u; i > 0u; i--) {
+        uint32_t e1 = ltab[i];
         if ((int32_t)e1 < 0) {
             uint32_t l1 = (uint8_t)e1;
-            uint32_t e2 = orig[i >> l1];
-            uint32_t l2 = (uint8_t)e2;
-            if ((int32_t)e2 < 0 && l1 + l2 <= PF_LIT_BITS) {
-                uint32_t s1 = (e1 >> 8) & 0xFFu;
-                uint32_t s2 = (e2 >> 8) & 0xFFu;
-                ltab[i] = PF_ENTRY_LIT | (2u << 24) | (s2 << 16) | (s1 << 8) | (l1 + l2);
-            } else {
-                ltab[i] = e1 | (1u << 24);
+            if (l1 <= max_l1) {
+                uint32_t e2 = ltab[i >> l1];
+                uint32_t l2 = (uint8_t)e2;
+                if ((int32_t)e2 < 0 && l1 + l2 <= PF_LIT_BITS) {
+                    ltab[i] = PF_ENTRY_LIT | (2u << 24) | ((e2 & 0xFF00u) << 8) | (e1 & 0xFF00u) | (l1 + l2);
+                }
             }
+        }
+    }
+    uint32_t e0 = ltab[0];
+    if ((int32_t)e0 < 0) {
+        uint32_t l0 = (uint8_t)e0;
+        if (l0 * 2u <= PF_LIT_BITS) {
+            ltab[0] = PF_ENTRY_LIT | (2u << 24) | ((e0 & 0xFF00u) << 8) | (e0 & 0xFF00u) | (l0 * 2u);
         }
     }
 }
@@ -421,11 +467,11 @@ static void pf_init_fixed_trees(void) {
     for (int i = 280; i <= 287; i++) lit_lens[i] = 8;
     for (int i = 0; i < 32; i++) dist_lens[i] = 5;
     pf_huff_build_common(pf_fixed_huff.ltab, PF_LIT_MAX, PF_LIT_BITS,
-                         lit_lens, 288, 2, false, &pf_fixed_huff.lit_nz);
+                         lit_lens, 288, 2, false, &pf_fixed_huff.lit_nz, &pf_fixed_huff.lit_min_len);
     pf_huff_build_common(pf_fixed_huff.dtab, PF_DIST_MAX, PF_DIST_BITS,
-                         dist_lens, 32, 1, true, &pf_fixed_huff.dist_nz);
+                         dist_lens, 32, 1, true, &pf_fixed_huff.dist_nz, NULL);
     pf_fixed_huff_lit2 = pf_fixed_huff;
-    pf_pack_lit_pairs(pf_fixed_huff_lit2.ltab);
+    pf_pack_lit_pairs(pf_fixed_huff_lit2.ltab, pf_fixed_huff_lit2.lit_min_len);
 }
 
 static bool pf_huff_lens_valid(const uint8_t *lens, int num_syms, int mode) {
@@ -571,9 +617,9 @@ slow_cl_loop:
         return 0;
     }
     if (pf_huff_build_common(hp->ltab, PF_LIT_MAX, PF_LIT_BITS,
-                             lens, hlit, 2, false, &hp->lit_nz) != 0) return -1;
+                             lens, hlit, 2, false, &hp->lit_nz, &hp->lit_min_len) != 0) return -1;
     if (pf_huff_build_common(hp->dtab, PF_DIST_MAX, PF_DIST_BITS,
-                             lens + hlit, hdist, 1, true, &hp->dist_nz) != 0) return -1;
+                             lens + hlit, hdist, 1, true, &hp->dist_nz, NULL) != 0) return -1;
     return 0;
 }
 
@@ -1171,11 +1217,18 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
                         bb >>= len;
                         cnt -= len;
                         *out_p++ = (uint8_t)(e >> 8);
-                        bb |= pf_load_le64(in_p) << cnt;
-                        in_p += (63u - cnt) >> 3;
-                        cnt |= 56u;
                         e = ltab[bb & PF_LIT_MASK];
-                        continue;
+                        if ((int32_t)e < 0) {
+                            len = (uint8_t)e;
+                            bb >>= len;
+                            cnt -= len;
+                            *out_p++ = (uint8_t)(e >> 8);
+                            bb |= pf_load_le64(in_p) << cnt;
+                            in_p += (63u - cnt) >> 3;
+                            cnt |= 56u;
+                            e = ltab[bb & PF_LIT_MASK];
+                            continue;
+                        }
                     }
                 }
             }
@@ -1224,7 +1277,7 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+        mlen += (uint32_t)(bb >> llen) & ((1u << (lex & 15u)) - 1u);
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1252,40 +1305,148 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & ((1u << (dex & 15u)) - 1u));
 #endif
 
         const uint8_t *src_p = out_p - dist;
 #if defined(__AVX2__)
-        /* Expand overlapping matches from the last 16 history bytes.
-         * For larger distances use the identity shuffle. */
-        {
-            static const uint8_t repeat[17][16] = {
+        if (PF_LIKELY(dist >= 32u)) {
+            _mm256_storeu_si256((__m256i *)out_p, _mm256_loadu_si256((const __m256i *)src_p));
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do {
+                    _mm256_storeu_si256((__m256i *)(out_p + k), _mm256_loadu_si256((const __m256i *)(src_p + k)));
+                    k += 32u;
+                } while (k < mlen);
+            }
+        } else if (dist >= 16u) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            __m256i v = _mm256_set1_epi8((char)src_p[0]);
+            _mm256_storeu_si256((__m256i *)out_p, v);
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do {
+                    _mm256_storeu_si256((__m256i *)(out_p + k), v);
+                    k += 32u;
+                } while (k < mlen);
+            }
+        } else {
+            static const uint8_t repeat[16][16] = {
 #define PF_REP(i) (16-(i)), (16-(i)+1%(i)), (16-(i)+2%(i)), (16-(i)+3%(i)), \
                   (16-(i)+4%(i)), (16-(i)+5%(i)), (16-(i)+6%(i)), (16-(i)+7%(i)), \
                   (16-(i)+8%(i)), (16-(i)+9%(i)), (16-(i)+10%(i)), (16-(i)+11%(i)), \
                   (16-(i)+12%(i)), (16-(i)+13%(i)), (16-(i)+14%(i)), (16-(i)+15%(i))
                 {0}, {PF_REP(1)}, {PF_REP(2)}, {PF_REP(3)}, {PF_REP(4)}, {PF_REP(5)},
                 {PF_REP(6)}, {PF_REP(7)}, {PF_REP(8)}, {PF_REP(9)}, {PF_REP(10)},
-                {PF_REP(11)}, {PF_REP(12)}, {PF_REP(13)}, {PF_REP(14)}, {PF_REP(15)}, {PF_REP(16)}
+                {PF_REP(11)}, {PF_REP(12)}, {PF_REP(13)}, {PF_REP(14)}, {PF_REP(15)}
 #undef PF_REP
             };
-            unsigned index = dist < 16u ? dist : 16u;
-            __m128i mask = _mm_loadu_si128((const __m128i *)repeat[index]);
-            const uint8_t *history = dist < 16u ? out_p - 16 : src_p;
-            __m128i word = _mm_loadu_si128((const __m128i *)history);
-            word = _mm_shuffle_epi8(word, mask);
-            _mm_storeu_si128((__m128i *)out_p, word);
-            if (PF_UNLIKELY(mlen > 16u)) {
-                for (uint32_t k = 16u; k < mlen; k += 16u) {
-                    word = dist < 16u ? _mm_shuffle_epi8(word, mask)
-                                      : _mm_loadu_si128((const __m128i *)(src_p + k));
-                    _mm_storeu_si128((__m128i *)(out_p + k), word);
-                }
+            static const uint8_t step_tbl[16] = {
+                0, 16, 16, 15, 16, 15, 12, 14, 16, 9, 10, 11, 12, 13, 14, 15
+            };
+            __m128i mask = _mm_loadu_si128((const __m128i *)repeat[dist]);
+            __m128i word = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(out_p - 16)), mask);
+            uint32_t step = step_tbl[dist];
+            uint32_t k = 0;
+            do {
+                _mm_storeu_si128((__m128i *)(out_p + k), word);
+                k += step;
+            } while (k < mlen);
+        }
+#elif defined(__SSE2__)
+        if (PF_LIKELY(dist >= 32u)) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            _mm_storeu_si128((__m128i *)(out_p + 16), _mm_loadu_si128((const __m128i *)(src_p + 16)));
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    _mm_storeu_si128((__m128i *)(out_p + k + 16), _mm_loadu_si128((const __m128i *)(src_p + k + 16)));
+                    k += 32u;
+                } while (k < mlen);
             }
+        } else if (dist >= 16u) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            __m128i v = _mm_set1_epi8((char)src_p[0]);
+            _mm_storeu_si128((__m128i *)out_p, v);
+            _mm_storeu_si128((__m128i *)(out_p + 16), v);
+            if (PF_UNLIKELY(mlen > 32u)) {
+                uint32_t k = 32u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), v);
+                    _mm_storeu_si128((__m128i *)(out_p + k + 16), v);
+                    k += 32u;
+                } while (k < mlen);
+            }
+        } else if (dist == 3u) {
+            char v0 = (char)src_p[0], v1 = (char)src_p[1], v2 = (char)src_p[2];
+            __m128i w = _mm_setr_epi8(v0, v1, v2, v0, v1, v2, v0, v1, v2, v0, v1, v2, v0, v1, v2, v0);
+            uint32_t k = 0;
+            do {
+                _mm_storeu_si128((__m128i *)(out_p + k), w);
+                k += 15u;
+            } while (k < mlen);
+        } else if (dist >= 8u) {
+            uint64_t w;
+            memcpy(&w, src_p, 8u); memcpy(out_p, &w, 8u);
+            if (mlen > 8u) {
+                uint32_t k = 8u;
+                do { memcpy(&w, src_p + k, 8u); memcpy(out_p + k, &w, 8u); k += 8u; } while (k < mlen);
+            }
+        } else {
+            for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
         }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
-        {
+        if (PF_LIKELY(dist >= 16u)) {
+            vst1q_u8(out_p, vld1q_u8(src_p));
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                if (dist >= 32u) {
+                    vst1q_u8(out_p + 16u, vld1q_u8(src_p + 16u));
+                    k = 32u;
+                    while (k < mlen) {
+                        uint8x16_t v0 = vld1q_u8(src_p + k);
+                        uint8x16_t v1 = vld1q_u8(src_p + k + 16u);
+                        vst1q_u8(out_p + k, v0);
+                        vst1q_u8(out_p + k + 16u, v1);
+                        k += 32u;
+                    }
+                } else {
+                    do {
+                        vst1q_u8(out_p + k, vld1q_u8(src_p + k));
+                        k += 16u;
+                    } while (k < mlen);
+                }
+            }
+        } else if (dist == 1u) {
+            uint8x16_t v = vdupq_n_u8(src_p[0]);
+            vst1q_u8(out_p, v);
+            if (PF_UNLIKELY(mlen > 16u)) {
+                vst1q_u8(out_p + 16u, v);
+                uint32_t k = 32u;
+                while (k < mlen) {
+                    vst1q_u8(out_p + k, v);
+                    vst1q_u8(out_p + k + 16u, v);
+                    k += 32u;
+                }
+            }
+        } else {
             static const uint8_t pfn_rep[16][16] = {
 #define PF_REP(i) (16-(i)), (16-(i)+1%(i)), (16-(i)+2%(i)), (16-(i)+3%(i)), \
                   (16-(i)+4%(i)), (16-(i)+5%(i)), (16-(i)+6%(i)), (16-(i)+7%(i)), \
@@ -1296,16 +1457,18 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
                 {PF_REP(11)}, {PF_REP(12)}, {PF_REP(13)}, {PF_REP(14)}, {PF_REP(15)}
 #undef PF_REP
             };
-            if (dist < 16u) {
-                uint8x16_t pmask = vld1q_u8(pfn_rep[dist - 1u]);
-                uint8x16_t word = vqtbl1q_u8(vld1q_u8(out_p - 16), pmask);
-                uint32_t step = 16u - (16u % dist);
-                for (uint32_t k = 0; k < mlen; k += step) vst1q_u8(out_p + k, word);
-            } else {
-                uint32_t k = 0;
+            static const uint8_t pfn_step[16] = {
+                0, 16, 16, 15, 16, 15, 12, 14, 16, 9, 10, 11, 12, 13, 14, 15
+            };
+            uint8x16_t pmask = vld1q_u8(pfn_rep[dist - 1u]);
+            uint8x16_t word = vqtbl1q_u8(vld1q_u8(out_p - 16), pmask);
+            uint32_t step = pfn_step[dist];
+            vst1q_u8(out_p, word);
+            if (PF_UNLIKELY(mlen > step)) {
+                uint32_t k = step;
                 do {
-                    vst1q_u8(out_p + k, vld1q_u8(src_p + k));
-                    k += 16u;
+                    vst1q_u8(out_p + k, word);
+                    k += step;
                 } while (k < mlen);
             }
         }
@@ -1358,6 +1521,307 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
     return 0;
 }
 
+static inline void pf_copy_match_u8(uint8_t *out_p, uint32_t dist, uint32_t mlen) {
+    const uint8_t *src_p = out_p - dist;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    static const uint8_t pfn_rep[16][16] = {
+#define PF_REP2(i) (16-(i)), (16-(i)+1%(i)), (16-(i)+2%(i)), (16-(i)+3%(i)), \
+                   (16-(i)+4%(i)), (16-(i)+5%(i)), (16-(i)+6%(i)), (16-(i)+7%(i)), \
+                   (16-(i)+8%(i)), (16-(i)+9%(i)), (16-(i)+10%(i)), (16-(i)+11%(i)), \
+                   (16-(i)+12%(i)), (16-(i)+13%(i)), (16-(i)+14%(i)), (16-(i)+15%(i))
+        {PF_REP2(1)}, {PF_REP2(2)}, {PF_REP2(3)}, {PF_REP2(4)}, {PF_REP2(5)},
+        {PF_REP2(6)}, {PF_REP2(7)}, {PF_REP2(8)}, {PF_REP2(9)}, {PF_REP2(10)},
+        {PF_REP2(11)}, {PF_REP2(12)}, {PF_REP2(13)}, {PF_REP2(14)}, {PF_REP2(15)}
+#undef PF_REP2
+    };
+    static const uint8_t pfn_step[16] = {
+        0, 16, 16, 15, 16, 15, 12, 14, 16, 9, 10, 11, 12, 13, 14, 15
+    };
+    if (PF_LIKELY(dist >= 16u)) {
+        vst1q_u8(out_p, vld1q_u8(src_p));
+        if (PF_UNLIKELY(mlen > 16u)) {
+            uint32_t k = 16u;
+            if (dist >= 32u) {
+                vst1q_u8(out_p + 16u, vld1q_u8(src_p + 16u));
+                k = 32u;
+                while (k < mlen) {
+                    uint8x16_t v0 = vld1q_u8(src_p + k);
+                    uint8x16_t v1 = vld1q_u8(src_p + k + 16u);
+                    vst1q_u8(out_p + k, v0);
+                    vst1q_u8(out_p + k + 16u, v1);
+                    k += 32u;
+                }
+            } else {
+                do {
+                    vst1q_u8(out_p + k, vld1q_u8(src_p + k));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        }
+    } else if (dist == 1u) {
+        uint8x16_t v = vdupq_n_u8(src_p[0]);
+        vst1q_u8(out_p, v);
+        if (PF_UNLIKELY(mlen > 16u)) {
+            vst1q_u8(out_p + 16u, v);
+            uint32_t k = 32u;
+            while (k < mlen) {
+                vst1q_u8(out_p + k, v);
+                vst1q_u8(out_p + k + 16u, v);
+                k += 32u;
+            }
+        }
+    } else {
+        uint8x16_t pmask = vld1q_u8(pfn_rep[dist - 1u]);
+        uint8x16_t word = vqtbl1q_u8(vld1q_u8(out_p - 16), pmask);
+        uint32_t step = pfn_step[dist];
+        vst1q_u8(out_p, word);
+        if (PF_UNLIKELY(mlen > step)) {
+            uint32_t k = step;
+            do {
+                vst1q_u8(out_p + k, word);
+                k += step;
+            } while (k < mlen);
+        }
+    }
+#else
+    if (PF_LIKELY(dist >= 16u)) {
+        memcpy(out_p, src_p, 16u);
+        if (PF_UNLIKELY(mlen > 16u)) {
+            uint32_t k = 16u;
+            do { memcpy(out_p + k, src_p + k, 16u); k += 16u; } while (k < mlen);
+        }
+    } else if (dist == 1u) {
+        memset(out_p, src_p[0], mlen);
+    } else {
+        for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
+    }
+#endif
+}
+
+/* Two-lane interleaved DEFLATE u8 block decoder: runs two independent chunks
+ * simultaneously so out-of-order cores (especially ARM64 Apple Silicon) hide
+ * the 4-cycle L1 Huffman table lookup latency across the two dependency chains.
+ * Returns: 0 = boundary hit, 1 = lane 0 EOB, 2 = lane 1 EOB, -1/-2 = error. */
+static PF_NOINLINE int pf_u8_fast_block_2x(
+    const pf_huff_pair * restrict hp0, const uint8_t **in_pp0, const uint8_t *in_safe0,
+    uint8_t **out_pp0, uint8_t *out_safe0, uint64_t *bbp0, int *cntp0,
+    const pf_huff_pair * restrict hp1, const uint8_t **in_pp1, const uint8_t *in_safe1,
+    uint8_t **out_pp1, uint8_t *out_safe1, uint64_t *bbp1, int *cntp1) {
+    const uint32_t * restrict ltab0 = hp0->ltab;
+    const uint32_t * restrict dtab0 = hp0->dtab;
+    const uint8_t *in0 = *in_pp0;
+    uint8_t *out0 = *out_pp0;
+    uint64_t bb0 = *bbp0;
+    unsigned cnt0 = (unsigned)*cntp0;
+
+    const uint32_t * restrict ltab1 = hp1->ltab;
+    const uint32_t * restrict dtab1 = hp1->dtab;
+    const uint8_t *in1 = *in_pp1;
+    uint8_t *out1 = *out_pp1;
+    uint64_t bb1 = *bbp1;
+    unsigned cnt1 = (unsigned)*cntp1;
+
+    if (in0 > in_safe0 || out0 >= out_safe0 || in1 > in_safe1 || out1 >= out_safe1) return 0;
+
+    uint32_t e0 = ltab0[bb0 & PF_LIT_MASK];
+    uint32_t e1 = ltab1[bb1 & PF_LIT_MASK];
+    int rc = 0;
+
+    while (in0 <= in_safe0 && out0 < out_safe0 && in1 <= in_safe1 && out1 < out_safe1) {
+        /* Fast dual-literal path: both lanes emit 1-2 packed literals in lockstep */
+        if (((int32_t)e0 < 0) & ((int32_t)e1 < 0)) {
+            unsigned l0 = (uint8_t)e0, l1 = (uint8_t)e1;
+            uint16_t p0 = (uint16_t)(e0 >> 8), p1 = (uint16_t)(e1 >> 8);
+            bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
+            bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
+            e0 = ltab0[bb0 & PF_LIT_MASK];
+            e1 = ltab1[bb1 & PF_LIT_MASK];
+            if (((int32_t)e0 < 0) & ((int32_t)e1 < 0)) {
+                l0 = (uint8_t)e0; l1 = (uint8_t)e1;
+                p0 = (uint16_t)(e0 >> 8); p1 = (uint16_t)(e1 >> 8);
+                bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
+                bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
+                e0 = ltab0[bb0 & PF_LIT_MASK];
+                e1 = ltab1[bb1 & PF_LIT_MASK];
+                if (((int32_t)e0 < 0) & ((int32_t)e1 < 0)) {
+                    l0 = (uint8_t)e0; l1 = (uint8_t)e1;
+                    p0 = (uint16_t)(e0 >> 8); p1 = (uint16_t)(e1 >> 8);
+                    bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
+                    bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
+                    e0 = ltab0[bb0 & PF_LIT_MASK];
+                    e1 = ltab1[bb1 & PF_LIT_MASK];
+                    if (((int32_t)e0 < 0) & ((int32_t)e1 < 0)) {
+                        l0 = (uint8_t)e0; l1 = (uint8_t)e1;
+                        p0 = (uint16_t)(e0 >> 8); p1 = (uint16_t)(e1 >> 8);
+                        bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
+                        bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
+                        e0 = ltab0[bb0 & PF_LIT_MASK];
+                        e1 = ltab1[bb1 & PF_LIT_MASK];
+                        if (((int32_t)e0 < 0) & ((int32_t)e1 < 0)) {
+                            l0 = (uint8_t)e0; l1 = (uint8_t)e1;
+                            p0 = (uint16_t)(e0 >> 8); p1 = (uint16_t)(e1 >> 8);
+                            bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
+                            bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
+                            bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+                            bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+                            e0 = ltab0[bb0 & PF_LIT_MASK];
+                            e1 = ltab1[bb1 & PF_LIT_MASK];
+                            continue;
+                        }
+                    }
+                }
+            }
+            bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+            bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+        }
+
+        /* Fast dual-match path: both lanes are normal matches — overlap dtab & ltab loads! */
+        if ((((e0 | e1) & (0x80000000u | PF_ENTRY_EXCEPT)) == 0u)) {
+            uint32_t ltot0 = (uint8_t)e0, llen0 = (uint8_t)(e0 >> 8);
+            uint32_t ltot1 = (uint8_t)e1, llen1 = (uint8_t)(e1 >> 8);
+            uint32_t mlen0 = (e0 >> 16) + ((uint32_t)(bb0 >> llen0) & ((1u << (ltot0 - llen0)) - 1u));
+            uint32_t mlen1 = (e1 >> 16) + ((uint32_t)(bb1 >> llen1) & ((1u << (ltot1 - llen1)) - 1u));
+            uint64_t bb_d0 = bb0 >> (e0 & 63u);
+            uint64_t bb_d1 = bb1 >> (e1 & 63u);
+            uint32_t de0 = dtab0[bb_d0 & PF_DIST_MASK];
+            uint32_t de1 = dtab1[bb_d1 & PF_DIST_MASK];
+            if (PF_LIKELY(((int32_t)(de0 | de1)) >= 0)) {
+                uint32_t dtot0 = (uint8_t)de0, dlen0 = (uint8_t)(de0 >> 8);
+                uint32_t dtot1 = (uint8_t)de1, dlen1 = (uint8_t)(de1 >> 8);
+                uint32_t dist0 = (de0 >> 16) + ((uint32_t)(bb_d0 >> dlen0) & ((1u << (dtot0 - dlen0)) - 1u));
+                uint32_t dist1 = (de1 >> 16) + ((uint32_t)(bb_d1 >> dlen1) & ((1u << (dtot1 - dlen1)) - 1u));
+                bb0 = bb_d0 >> (de0 & 63u); cnt0 -= ltot0 + dtot0;
+                bb1 = bb_d1 >> (de1 & 63u); cnt1 -= ltot1 + dtot1;
+                bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+                bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+                e0 = ltab0[bb0 & PF_LIT_MASK];
+                e1 = ltab1[bb1 & PF_LIT_MASK];
+                pf_copy_match_u8(out0, dist0, mlen0); out0 += mlen0;
+                pf_copy_match_u8(out1, dist1, mlen1); out1 += mlen1;
+                continue;
+            }
+        }
+
+        /* Step lane 0 */
+        if ((int32_t)e0 < 0) {
+            unsigned l0 = (uint8_t)e0;
+            uint16_t p0 = (uint16_t)(e0 >> 8);
+            bb0 >>= l0; cnt0 -= l0; memcpy(out0, &p0, 2u); out0 += (e0 >> 24) & 3u;
+            bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+            e0 = ltab0[bb0 & PF_LIT_MASK];
+        } else {
+            if (PF_UNLIKELY(e0 & PF_ENTRY_EXCEPT)) {
+                if (PF_UNLIKELY(e0 & 0x20000000u)) {
+                    unsigned l0 = (uint8_t)e0;
+                    if (PF_UNLIKELY(l0 == 0)) { rc = -1; goto done; }
+                    bb0 >>= l0; cnt0 -= l0;
+                    rc = 1; goto done;
+                }
+                uint32_t sb = (uint8_t)e0;
+                uint32_t soff = (e0 >> 16) & 0x1FFFu;
+                e0 = ltab0[soff + ((bb0 >> PF_LIT_BITS) & ((1u << sb) - 1u))];
+                if ((int32_t)e0 < 0) {
+                    unsigned l0 = (uint8_t)e0;
+                    bb0 >>= l0; cnt0 -= l0; *out0++ = (uint8_t)(e0 >> 8);
+                    bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+                    e0 = ltab0[bb0 & PF_LIT_MASK];
+                    goto step_lane1;
+                }
+                if (PF_UNLIKELY(e0 & 0x20000000u)) {
+                    unsigned l0 = (uint8_t)e0;
+                    if (PF_UNLIKELY(l0 == 0)) { rc = -1; goto done; }
+                    bb0 >>= l0; cnt0 -= l0;
+                    rc = 1; goto done;
+                }
+            }
+            uint32_t ltot = (uint8_t)e0;
+            uint32_t llen = (uint8_t)(e0 >> 8);
+            uint32_t mlen = (e0 >> 16) + ((uint32_t)(bb0 >> llen) & ((1u << (ltot - llen)) - 1u));
+            uint64_t bb_d = bb0 >> (e0 & 63u);
+            uint32_t de = dtab0[bb_d & PF_DIST_MASK];
+            cnt0 -= ltot;
+            if (PF_UNLIKELY((int32_t)de < 0)) {
+                if (PF_UNLIKELY(de & 0x40000000u)) { rc = -1; goto done; }
+                uint32_t sb = (uint8_t)de;
+                uint32_t soff = (de >> 16) & 0x3FFFu;
+                de = dtab0[soff + ((bb_d >> PF_DIST_BITS) & ((1u << sb) - 1u))];
+                if (PF_UNLIKELY((int32_t)de < 0)) { rc = -1; goto done; }
+            }
+            uint32_t dtot = (uint8_t)de;
+            uint32_t dlen = (uint8_t)(de >> 8);
+            uint32_t dist = (de >> 16) + ((uint32_t)(bb_d >> dlen) & ((1u << (dtot - dlen)) - 1u));
+            bb0 = bb_d >> (de & 63u);
+            cnt0 -= dtot;
+            bb0 |= pf_load_le64(in0) << cnt0; in0 += (63u - cnt0) >> 3; cnt0 |= 56u;
+            e0 = ltab0[bb0 & PF_LIT_MASK];
+            pf_copy_match_u8(out0, dist, mlen);
+            out0 += mlen;
+        }
+
+step_lane1:
+        /* Step lane 1 */
+        if ((int32_t)e1 < 0) {
+            unsigned l1 = (uint8_t)e1;
+            uint16_t p1 = (uint16_t)(e1 >> 8);
+            bb1 >>= l1; cnt1 -= l1; memcpy(out1, &p1, 2u); out1 += (e1 >> 24) & 3u;
+            bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+            e1 = ltab1[bb1 & PF_LIT_MASK];
+        } else {
+            if (PF_UNLIKELY(e1 & PF_ENTRY_EXCEPT)) {
+                if (PF_UNLIKELY(e1 & 0x20000000u)) {
+                    unsigned l1 = (uint8_t)e1;
+                    if (PF_UNLIKELY(l1 == 0)) { rc = -2; goto done; }
+                    bb1 >>= l1; cnt1 -= l1;
+                    rc = 2; goto done;
+                }
+                uint32_t sb = (uint8_t)e1;
+                uint32_t soff = (e1 >> 16) & 0x1FFFu;
+                e1 = ltab1[soff + ((bb1 >> PF_LIT_BITS) & ((1u << sb) - 1u))];
+                if ((int32_t)e1 < 0) {
+                    unsigned l1 = (uint8_t)e1;
+                    bb1 >>= l1; cnt1 -= l1; *out1++ = (uint8_t)(e1 >> 8);
+                    bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+                    e1 = ltab1[bb1 & PF_LIT_MASK];
+                    continue;
+                }
+                if (PF_UNLIKELY(e1 & 0x20000000u)) {
+                    unsigned l1 = (uint8_t)e1;
+                    if (PF_UNLIKELY(l1 == 0)) { rc = -2; goto done; }
+                    bb1 >>= l1; cnt1 -= l1;
+                    rc = 2; goto done;
+                }
+            }
+            uint32_t ltot = (uint8_t)e1;
+            uint32_t llen = (uint8_t)(e1 >> 8);
+            uint32_t mlen = (e1 >> 16) + ((uint32_t)(bb1 >> llen) & ((1u << (ltot - llen)) - 1u));
+            uint64_t bb_d = bb1 >> (e1 & 63u);
+            uint32_t de = dtab1[bb_d & PF_DIST_MASK];
+            cnt1 -= ltot;
+            if (PF_UNLIKELY((int32_t)de < 0)) {
+                if (PF_UNLIKELY(de & 0x40000000u)) { rc = -2; goto done; }
+                uint32_t sb = (uint8_t)de;
+                uint32_t soff = (de >> 16) & 0x3FFFu;
+                de = dtab1[soff + ((bb_d >> PF_DIST_BITS) & ((1u << sb) - 1u))];
+                if (PF_UNLIKELY((int32_t)de < 0)) { rc = -2; goto done; }
+            }
+            uint32_t dtot = (uint8_t)de;
+            uint32_t dlen = (uint8_t)(de >> 8);
+            uint32_t dist = (de >> 16) + ((uint32_t)(bb_d >> dlen) & ((1u << (dtot - dlen)) - 1u));
+            bb1 = bb_d >> (de & 63u);
+            cnt1 -= dtot;
+            bb1 |= pf_load_le64(in1) << cnt1; in1 += (63u - cnt1) >> 3; cnt1 |= 56u;
+            e1 = ltab1[bb1 & PF_LIT_MASK];
+            pf_copy_match_u8(out1, dist, mlen);
+            out1 += mlen;
+        }
+    }
+
+done:
+    *in_pp0 = in0; *out_pp0 = out0; *bbp0 = bb0; *cntp0 = (int)cnt0;
+    *in_pp1 = in1; *out_pp1 = out1; *bbp1 = bb1; *cntp1 = (int)cnt1;
+    return rc;
+}
+
 static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp,
                                                 const uint8_t **in_pp,
                                                 const uint8_t *in_safe_end,
@@ -1407,11 +1871,20 @@ static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp
                         uint16_t p3 = (uint16_t)(e >> 8);
                         memcpy(out_p, &p3, 2u);
                         out_p += (e >> 24) & 3u;
-                        bb |= pf_load_le64(in_p) << cnt;
-                        in_p += (63u - cnt) >> 3;
-                        cnt |= 56u;
                         e = ltab[bb & PF_LIT_MASK];
-                        continue;
+                        if ((int32_t)e < 0) {
+                            len = (uint8_t)e;
+                            bb >>= len;
+                            cnt -= len;
+                            uint16_t p4 = (uint16_t)(e >> 8);
+                            memcpy(out_p, &p4, 2u);
+                            out_p += (e >> 24) & 3u;
+                            bb |= pf_load_le64(in_p) << cnt;
+                            in_p += (63u - cnt) >> 3;
+                            cnt |= 56u;
+                            e = ltab[bb & PF_LIT_MASK];
+                            continue;
+                        }
                     }
                 }
             }
@@ -1460,7 +1933,7 @@ static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+        mlen += (uint32_t)(bb >> llen) & ((1u << (lex & 15u)) - 1u);
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1488,7 +1961,7 @@ static PF_NOINLINE int pf_u8_checked_fast_block(const pf_huff_pair * restrict hp
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & ((1u << (dex & 15u)) - 1u));
 #endif
 
         if (PF_UNLIKELY(dist > (size_t)(out_p - dst_base))) return -1;
@@ -1577,11 +2050,18 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
                         bb >>= len;
                         cnt -= len;
                         *out_p++ = (uint8_t)(e >> 8);
-                        bb |= pf_load_le64(in_p) << cnt;
-                        in_p += (63u - cnt) >> 3;
-                        cnt |= 56u;
                         e = ltab[bb & PF_LIT_MASK];
-                        continue;
+                        if ((int32_t)e < 0) {
+                            len = (uint8_t)e;
+                            bb >>= len;
+                            cnt -= len;
+                            *out_p++ = (uint8_t)(e >> 8);
+                            bb |= pf_load_le64(in_p) << cnt;
+                            in_p += (63u - cnt) >> 3;
+                            cnt |= 56u;
+                            e = ltab[bb & PF_LIT_MASK];
+                            continue;
+                        }
                     }
                 }
             }
@@ -1630,7 +2110,7 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         mlen += (uint32_t)_bzhi_u64(bb >> llen, lex);
 #else
-        mlen += (uint32_t)((bb >> llen) & ((1ULL << lex) - 1ULL));
+        mlen += (uint32_t)(bb >> llen) & ((1u << (lex & 15u)) - 1u);
 #endif
         cnt -= ltot;
 #if defined(__GNUC__) || defined(__clang__)
@@ -1660,31 +2140,90 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
 #ifdef __BMI2__
         uint32_t dist = dbase + (uint32_t)_bzhi_u64(bb_d >> dlen, dex);
 #else
-        uint32_t dist = dbase + (uint32_t)((bb_d >> dlen) & ((1ULL << dex) - 1ULL));
+        uint32_t dist = dbase + ((uint32_t)(bb_d >> dlen) & ((1u << (dex & 15u)) - 1u));
 #endif
 
         const uint16_t *src_p = out_p - dist;
 #if defined(__AVX2__)
-        /* Speculative symbols are 16-bit: shuffle byte pairs together so
-         * unresolved dictionary references propagate just like literals. */
+        if (PF_LIKELY(dist >= 16u)) {
+            _mm256_storeu_si256((__m256i *)out_p, _mm256_loadu_si256((const __m256i *)src_p));
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    _mm256_storeu_si256((__m256i *)(out_p + k), _mm256_loadu_si256((const __m256i *)(src_p + k)));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else if (dist >= 8u) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            __m256i v = _mm256_set1_epi16((short)src_p[0]);
+            _mm256_storeu_si256((__m256i *)out_p, v);
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                do {
+                    _mm256_storeu_si256((__m256i *)(out_p + k), v);
+                    k += 16u;
+                } while (k < mlen);
+            }
+        } else {
 #define PF_PAIR(d,k) (16-2*(d)+2*((k)%(d))), (17-2*(d)+2*((k)%(d)))
 #define PF_ROW(d) { PF_PAIR(d,0), PF_PAIR(d,1), PF_PAIR(d,2), PF_PAIR(d,3), \
                     PF_PAIR(d,4), PF_PAIR(d,5), PF_PAIR(d,6), PF_PAIR(d,7) }
-        static const uint8_t masks[9][16] = {
-            {0}, PF_ROW(1), PF_ROW(2), PF_ROW(3), PF_ROW(4),
-            PF_ROW(5), PF_ROW(6), PF_ROW(7), PF_ROW(8)
-        };
+            static const uint8_t masks[8][16] = {
+                {0}, PF_ROW(1), PF_ROW(2), PF_ROW(3), PF_ROW(4),
+                PF_ROW(5), PF_ROW(6), PF_ROW(7)
+            };
+            static const uint8_t step_tbl[8] = { 0, 8, 8, 6, 8, 5, 6, 7 };
 #undef PF_ROW
 #undef PF_PAIR
-        const uint8_t *m = masks[dist < 8u ? dist : 8u];
-        __m128i mask = _mm_loadu_si128((const __m128i *)m);
-        const uint16_t *history = dist < 8u ? out_p - 8 : src_p;
-        __m128i word = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)history), mask);
-        _mm_storeu_si128((__m128i *)out_p, word);
-        for (uint32_t k = 8; k < mlen; k += 8) {
-            word = dist < 8u ? _mm_shuffle_epi8(word, mask)
-                             : _mm_loadu_si128((const __m128i *)(src_p + k));
-            _mm_storeu_si128((__m128i *)(out_p + k), word);
+            __m128i mask = _mm_loadu_si128((const __m128i *)masks[dist]);
+            __m128i word = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(out_p - 8)), mask);
+            uint32_t step = step_tbl[dist];
+            uint32_t k = 0;
+            do {
+                _mm_storeu_si128((__m128i *)(out_p + k), word);
+                k += step;
+            } while (k < mlen);
+        }
+#elif defined(__SSE2__)
+        if (PF_LIKELY(dist >= 8u)) {
+            _mm_storeu_si128((__m128i *)out_p, _mm_loadu_si128((const __m128i *)src_p));
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), _mm_loadu_si128((const __m128i *)(src_p + k)));
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            __m128i v = _mm_set1_epi16((short)src_p[0]);
+            _mm_storeu_si128((__m128i *)out_p, v);
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    _mm_storeu_si128((__m128i *)(out_p + k), v);
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 3u) {
+            uint16_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];
+            __m128i w = _mm_setr_epi16((short)v0, (short)v1, (short)v2, (short)v0,
+                                       (short)v1, (short)v2, (short)v0, (short)v1);
+            uint32_t k = 0;
+            do {
+                _mm_storeu_si128((__m128i *)(out_p + k), w);
+                k += 6u;
+            } while (k < mlen);
+        } else {
+            for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
         }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
         /* Same speculative semantics on NEON: a small distance repeats the
@@ -1699,18 +2238,39 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
         };
 #undef PF_ROW
 #undef PF_PAIR
-        if (dist < 8u) {
+        if (PF_LIKELY(dist >= 8u)) {
+            vst1q_u16(out_p, vld1q_u16(src_p));
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    vst1q_u16(out_p + k, vld1q_u16(src_p + k));
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            uint16x8_t word = vdupq_n_u16(src_p[0]);
+            vst1q_u16(out_p, word);
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    vst1q_u16(out_p + k, word);
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else {
+            static const uint8_t pfn_step16[8] = {0, 8, 8, 6, 8, 5, 6, 7};
             uint8x16_t pmask = vld1q_u8(pfn_masks[dist - 1u]);
             uint8x16_t hist = vld1q_u8((const uint8_t *)(out_p - 8));
             uint16x8_t word = vreinterpretq_u16_u8(vqtbl1q_u8(hist, pmask));
-            uint32_t step = 8u - (8u % dist);
-            for (uint32_t k = 0; k < mlen; k += step) vst1q_u16(out_p + k, word);
-        } else {
-            uint32_t k = 0;
-            do {
-                vst1q_u16(out_p + k, vld1q_u16(src_p + k));
-                k += 8u;
-            } while (k < mlen);
+            uint32_t step = pfn_step16[dist];
+            vst1q_u16(out_p, word);
+            if (PF_UNLIKELY(mlen > step)) {
+                uint32_t k = step;
+                do {
+                    vst1q_u16(out_p + k, word);
+                    k += step;
+                } while (k < mlen);
+            }
         }
 #else
         if (PF_LIKELY(dist >= 16u)) {
@@ -1996,16 +2556,24 @@ fallback_zng:
 
 /* ==================== Blazing-Fast Speculative Inflate ==================== */
 
+typedef struct pf_u8_handoff {
+    size_t pos;
+    size_t out_pos;
+    int    stop_idx;
+    bool   is_last;
+} pf_u8_handoff;
+
 static int pf_spec_and_zng_decode(pf_chunk_state *c,
                                   const uint8_t *buf, size_t buf_len,
                                   size_t start_bit,
                                   const size_t *stop_bits, int n_stops,
                                   bool is_last_thread, size_t wave_target_bit,
-                                  int fd, size_t file_buf_base_off, size_t file_end_off) {
+                                  int fd, size_t file_buf_base_off, size_t file_end_off,
+                                  pf_u8_handoff *handoff) {
     size_t bit_limit = buf_len * 8u;
     size_t pos = start_bit;
     size_t out_pos = 0;
-    bool track_markers = true;
+    size_t next_marker_check = PF_WIN_SIZE;
     int stop_idx = c->thread_idx + 1;
 
     for (;;) {
@@ -2201,7 +2769,7 @@ block_done:
             }
         }
 
-        if (track_markers && out_pos >= PF_WIN_SIZE) {
+        if (out_pos >= next_marker_check) {
             const uint16_t *win_p = c->spec_buf + (out_pos - PF_WIN_SIZE);
             bool has_marker = false;
 #if defined(__AVX2__)
@@ -2255,14 +2823,21 @@ block_done:
                     c->spec_buf = NULL;
                     c->spec_cap = 0;
                 }
+                if (handoff) {
+                    handoff->pos = pos;
+                    handoff->out_pos = out_pos;
+                    handoff->stop_idx = stop_idx;
+                    handoff->is_last = is_last_thread;
+                    return 2;
+                }
                 return pf_fast_u8_decode_from(c, buf, buf_len, pos, out_pos,
                                               c->dict_tmp, PF_WIN_SIZE,
                                               stop_bits, stop_idx, n_stops,
                                               is_last_thread, wave_target_bit,
                                               fd, file_buf_base_off, file_end_off,
                                               NULL, NULL, 0);
-            } else if (out_pos >= 65536u) {
-                track_markers = false;
+            } else {
+                next_marker_check = out_pos + PF_WIN_SIZE;
             }
         }
     }
@@ -2468,7 +3043,238 @@ static void pf_decode_one_spec_chunk(pf_pool *pool, int k, const size_t *local_s
                                     local_stops, pool->k_act,
                                     (k == pool->k_act - 1) || is_last_active,
                                     pool->wave_target_bit,
-                                    pool->fd, pool->file_buf_base_off, pool->file_end_off);
+                                    pool->fd, pool->file_buf_base_off, pool->file_end_off,
+                                    NULL);
+}
+
+typedef struct pf_u8_lane {
+    pf_chunk_state     *c;
+    const pf_huff_pair *hp;
+    size_t              pos;
+    size_t              out_pos;
+    size_t              blk_pos;
+    size_t              blk_out;
+    const uint8_t      *in_p;
+    uint8_t            *out_p;
+    uint8_t            *out_safe;
+    uint64_t            bb;
+    int                 cnt;
+    int                 stop_idx;
+    unsigned            bfinal;
+    bool                is_last;
+    bool                in_block;
+    bool                active;
+} pf_u8_lane;
+
+static void pf_lane_finish_single(pf_pool *pool, const size_t *local_stops, pf_u8_lane *L) {
+    if (!L->active) return;
+    size_t start_bit = L->in_block ? L->blk_pos : L->pos;
+    size_t start_out = L->in_block ? L->blk_out : L->out_pos;
+    L->c->err = pf_fast_u8_decode_from(L->c, pool->wave_buf, pool->wave_buf_len,
+                                       start_bit, start_out,
+                                       L->c->dict_tmp, PF_WIN_SIZE,
+                                       local_stops, L->stop_idx, pool->k_act,
+                                       L->is_last, pool->wave_target_bit,
+                                       pool->fd, pool->file_buf_base_off, pool->file_end_off,
+                                       NULL, NULL, 0);
+    L->active = false;
+    L->in_block = false;
+}
+
+static bool pf_lane_acquire(pf_pool *pool, const size_t *local_stops, pf_u8_lane *L) {
+    L->active = false;
+    L->in_block = false;
+    for (;;) {
+        int k = atomic_fetch_add_explicit(&pool->next_dec, 1, memory_order_relaxed);
+        if (k >= pool->k_act) return false;
+        pf_chunk_state *c = &pool->chunks[k];
+        if (!c->cand_found) continue;
+        int first_stop_idx = k + 1;
+        while (first_stop_idx < pool->k_act && local_stops[first_stop_idx] == 0) {
+            first_stop_idx++;
+        }
+        bool is_last = (k == pool->k_act - 1) || (first_stop_idx >= pool->k_act);
+        pf_u8_handoff ho;
+        int rc = pf_spec_and_zng_decode(c, pool->wave_buf, pool->wave_buf_len,
+                                        c->cand_bit, local_stops, pool->k_act,
+                                        is_last, pool->wave_target_bit,
+                                        pool->fd, pool->file_buf_base_off, pool->file_end_off,
+                                        &ho);
+        if (rc == 2) {
+            if (pf_ensure_out_cap(c, ho.out_pos + 256u * 1024u) != 0) {
+                c->err = -1;
+                continue;
+            }
+            L->c = c;
+            L->pos = ho.pos;
+            L->out_pos = ho.out_pos;
+            L->stop_idx = ho.stop_idx;
+            L->is_last = ho.is_last;
+            L->in_block = false;
+            L->active = true;
+            return true;
+        }
+        c->err = rc;
+    }
+}
+
+static bool pf_lane_open_block(pf_pool *pool, const size_t *local_stops, pf_u8_lane *L) {
+    const uint8_t *buf = pool->wave_buf;
+    size_t buf_len = pool->wave_buf_len;
+    size_t bit_limit = buf_len * 8u;
+    const uint8_t *in_end = buf + buf_len;
+    const uint8_t *in_safe_end = (buf_len >= 16u) ? (in_end - 16u) : buf;
+
+    L->blk_pos = L->pos;
+    L->blk_out = L->out_pos;
+    if (L->pos + 3u > bit_limit) {
+        pf_lane_finish_single(pool, local_stops, L);
+        return false;
+    }
+    size_t pos = L->pos;
+    uint32_t hdr = pf_read_bits(buf, buf_len, &pos, bit_limit, 3);
+    if (hdr == UINT32_MAX) { L->c->err = -1; L->active = false; return false; }
+    unsigned bfinal = hdr & 1u;
+    unsigned btype  = (hdr >> 1) & 3u;
+    if (btype == 3u) { L->c->err = -1; L->active = false; return false; }
+    if (btype == 0u) {
+        pf_lane_finish_single(pool, local_stops, L);
+        return false;
+    }
+    const pf_huff_pair *hp = &pf_fixed_huff_lit2;
+    if (btype == 2u) {
+        if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &L->c->huff) != 0) {
+            L->c->err = -1;
+            L->active = false;
+            return false;
+        }
+        pf_pack_lit_pairs(L->c->huff.ltab, L->c->huff.lit_min_len);
+        hp = &L->c->huff;
+    }
+    if (pf_ensure_out_cap(L->c, L->out_pos + 65536u) != 0) {
+        L->c->err = -1;
+        L->active = false;
+        return false;
+    }
+    const uint8_t *in_p = buf + (pos >> 3);
+    if (in_p > in_safe_end) {
+        pf_lane_finish_single(pool, local_stops, L);
+        return false;
+    }
+    unsigned bit_rem = (unsigned)(pos & 7u);
+    uint64_t bb;
+    int cnt;
+    if (bit_rem == 0u) {
+        bb = pf_load_le64(in_p);
+        in_p += 7;
+        cnt = 56;
+    } else {
+        bb = pf_load_le64(in_p) >> bit_rem;
+        in_p += 8;
+        cnt = 64 - (int)bit_rem;
+    }
+    L->hp = hp;
+    L->bfinal = bfinal;
+    L->in_p = in_p;
+    L->bb = bb;
+    L->cnt = cnt;
+    L->out_p = L->c->out_buf + L->out_pos;
+    L->out_safe = L->c->out_buf + (L->c->out_cap - 320u);
+    L->in_block = true;
+    return true;
+}
+
+static void pf_lane_close_block(pf_pool *pool, const size_t *local_stops, pf_u8_lane *L) {
+    pf_chunk_state *c = L->c;
+    L->out_pos = (size_t)(L->out_p - c->out_buf);
+    L->pos = (size_t)(L->in_p - pool->wave_buf) * 8u - (size_t)L->cnt;
+    L->in_block = false;
+    if (L->bfinal) {
+        c->hit_stream_end = true;
+        c->end_bit = L->pos;
+        c->used_zng = true;
+        c->out_len = L->out_pos;
+        c->err = 0;
+        L->active = false;
+        return;
+    }
+    if (!L->is_last) {
+        while (L->stop_idx < pool->k_act &&
+               (local_stops[L->stop_idx] == 0 || L->pos > local_stops[L->stop_idx])) {
+            L->stop_idx++;
+        }
+        if ((L->stop_idx < pool->k_act && L->pos == local_stops[L->stop_idx]) ||
+            (L->stop_idx >= pool->k_act && L->pos >= pool->wave_target_bit)) {
+            c->end_bit = L->pos;
+            c->used_zng = true;
+            c->out_len = L->out_pos;
+            c->err = 0;
+            L->active = false;
+        }
+    } else if (L->pos >= pool->wave_target_bit) {
+        c->end_bit = L->pos;
+        c->used_zng = true;
+        c->out_len = L->out_pos;
+        c->err = 0;
+        L->active = false;
+    }
+}
+
+static void pf_decode_2lane_worksteal(pf_pool *pool, const size_t *local_stops) {
+    const uint8_t *buf = pool->wave_buf;
+    size_t buf_len = pool->wave_buf_len;
+    const uint8_t *in_safe_end = (buf_len >= 16u) ? (buf + buf_len - 16u) : buf;
+    pf_u8_lane L[2];
+    memset(L, 0, sizeof(L));
+    pf_lane_acquire(pool, local_stops, &L[0]);
+    pf_lane_acquire(pool, local_stops, &L[1]);
+
+    while (L[0].active && L[1].active) {
+        if (!L[0].in_block && !pf_lane_open_block(pool, local_stops, &L[0])) {
+            pf_lane_acquire(pool, local_stops, &L[0]);
+            continue;
+        }
+        if (!L[1].in_block && !pf_lane_open_block(pool, local_stops, &L[1])) {
+            pf_lane_acquire(pool, local_stops, &L[1]);
+            continue;
+        }
+        int rc = pf_u8_fast_block_2x(
+            L[0].hp, &L[0].in_p, in_safe_end, &L[0].out_p, L[0].out_safe, &L[0].bb, &L[0].cnt,
+            L[1].hp, &L[1].in_p, in_safe_end, &L[1].out_p, L[1].out_safe, &L[1].bb, &L[1].cnt);
+        L[0].out_pos = (size_t)(L[0].out_p - L[0].c->out_buf);
+        L[1].out_pos = (size_t)(L[1].out_p - L[1].c->out_buf);
+        if (rc == 1) {
+            pf_lane_close_block(pool, local_stops, &L[0]);
+            if (!L[0].active) pf_lane_acquire(pool, local_stops, &L[0]);
+        } else if (rc == 2) {
+            pf_lane_close_block(pool, local_stops, &L[1]);
+            if (!L[1].active) pf_lane_acquire(pool, local_stops, &L[1]);
+        } else if (rc == -1) {
+            L[0].c->err = -1; L[0].active = false;
+            pf_lane_acquire(pool, local_stops, &L[0]);
+        } else if (rc == -2) {
+            L[1].c->err = -1; L[1].active = false;
+            pf_lane_acquire(pool, local_stops, &L[1]);
+        } else {
+            /* One or both lanes hit in_safe_end or out_safe */
+            for (int i = 0; i < 2; i++) {
+                if (L[i].in_p > in_safe_end) {
+                    pf_lane_finish_single(pool, local_stops, &L[i]);
+                    pf_lane_acquire(pool, local_stops, &L[i]);
+                } else if (L[i].out_p >= L[i].out_safe) {
+                    if (pf_ensure_out_cap(L[i].c, L[i].out_pos + 65536u) != 0) {
+                        L[i].c->err = -1; L[i].active = false;
+                        pf_lane_acquire(pool, local_stops, &L[i]);
+                    } else {
+                        L[i].out_p = L[i].c->out_buf + L[i].out_pos;
+                        L[i].out_safe = L[i].c->out_buf + (L[i].c->out_cap - 320u);
+                    }
+                }
+            }
+        }
+    }
+    if (L[0].active) pf_lane_finish_single(pool, local_stops, &L[0]);
+    if (L[1].active) pf_lane_finish_single(pool, local_stops, &L[1]);
 }
 
 static void pf_run_decode_task(pf_pool *pool, int t) {
@@ -2505,11 +3311,7 @@ static void pf_run_decode_task(pf_pool *pool, int t) {
             int dummy_idx = 1;
             bool dummy_last = false;
             pf_t0_wait_stops(pool, local_stops, &dummy_idx, &dummy_last);
-            for (;;) {
-                int k = atomic_fetch_add_explicit(&pool->next_dec, 1, memory_order_relaxed);
-                if (k >= pool->k_act) break;
-                pf_decode_one_spec_chunk(pool, k, local_stops);
-            }
+            pf_decode_2lane_worksteal(pool, local_stops);
         }
         return;
     }
@@ -2523,11 +3325,7 @@ static void pf_run_decode_task(pf_pool *pool, int t) {
         pf_workers_barrier_wait(pool);
         size_t local_stops[PF_MAX_CHUNKS] = {0};
         for (int i = 0; i < pool->k_act; i++) local_stops[i] = pool->stop_bits[i];
-        for (;;) {
-            int k = atomic_fetch_add_explicit(&pool->next_dec, 1, memory_order_relaxed);
-            if (k >= pool->k_act) break;
-            pf_decode_one_spec_chunk(pool, k, local_stops);
-        }
+        pf_decode_2lane_worksteal(pool, local_stops);
     } else {
         pf_find_one_chunk(pool, t);
         pf_workers_barrier_wait(pool);
@@ -2564,6 +3362,16 @@ static PF_NOINLINE void pf_resolve_block16_pack64(uint8_t *dst, const uint16_t *
     }
 }
 #endif
+
+static inline __attribute__((unused)) int pf_popcnt16(unsigned x) {
+#if defined(__POPCNT__) || defined(__AVX2__) || defined(__aarch64__) || defined(__ARM_NEON)
+    return __builtin_popcount(x);
+#else
+    x -= (x >> 1) & 0x5555u;
+    x = (x & 0x3333u) + ((x >> 2) & 0x3333u);
+    return (int)(((x + (x >> 4)) & 0x0F0Fu) * 0x0101u >> 8);
+#endif
+}
 
 static void pf_resolve_span_to(uint8_t *dst, const uint16_t *src, size_t n, const uint8_t *map) {
     size_t i = 0;
@@ -2609,6 +3417,45 @@ static void pf_resolve_span_to(uint8_t *dst, const uint16_t *src, size_t n, cons
                                    | ((uint64_t)map[sp[q + 5u]] << 40)
                                    | ((uint64_t)map[sp[q + 6u]] << 48)
                                    | ((uint64_t)map[sp[q + 7u]] << 56);
+                        memcpy(dst + i + q, &o, 8u);
+                    }
+                }
+            }
+        }
+    }
+#elif defined(__SSE2__)
+    {
+        for (; i + 16u <= n; i += 16u) {
+            __m128i v0 = _mm_loadu_si128((const __m128i *)(src + i));
+            __m128i v1 = _mm_loadu_si128((const __m128i *)(src + i + 8u));
+            __m128i vor = _mm_or_si128(v0, v1);
+            if (PF_LIKELY((_mm_movemask_epi8(vor) & 0xAAAA) == 0)) {
+                _mm_storeu_si128((__m128i *)(dst + i), _mm_packus_epi16(v0, v1));
+            } else {
+                uint32_t m0 = (uint32_t)_mm_movemask_epi8(v0) & 0xAAAAu;
+                uint32_t m1 = (uint32_t)_mm_movemask_epi8(v1) & 0xAAAAu;
+                if (pf_popcnt16(m0 | (m1 >> 1)) <= 5) {
+                    _mm_storeu_si128((__m128i *)(dst + i), _mm_packus_epi16(v0, v1));
+                    while (m0) {
+                        unsigned idx = (unsigned)__builtin_ctz(m0) >> 1;
+                        m0 &= m0 - 1u;
+                        dst[i + idx] = map[src[i + idx]];
+                    }
+                    while (m1) {
+                        unsigned idx = (unsigned)__builtin_ctz(m1) >> 1;
+                        m1 &= m1 - 1u;
+                        dst[i + 8u + idx] = map[src[i + 8u + idx]];
+                    }
+                } else {
+                    for (size_t q = 0; q < 16u; q += 8u) {
+                        uint64_t o = (uint64_t)map[src[i + q + 0u]]
+                                   | ((uint64_t)map[src[i + q + 1u]] << 8)
+                                   | ((uint64_t)map[src[i + q + 2u]] << 16)
+                                   | ((uint64_t)map[src[i + q + 3u]] << 24)
+                                   | ((uint64_t)map[src[i + q + 4u]] << 32)
+                                   | ((uint64_t)map[src[i + q + 5u]] << 40)
+                                   | ((uint64_t)map[src[i + q + 6u]] << 48)
+                                   | ((uint64_t)map[src[i + q + 7u]] << 56);
                         memcpy(dst + i + q, &o, 8u);
                     }
                 }
@@ -2819,6 +3666,866 @@ static void pf_dispatch_phase(pf_pool *pool, pf_phase ph) {
     pthread_mutex_unlock(&pool->mu);
 }
 
+/* ==================== Barrier-Free Continuous Zone Ring ==================== */
+/* For large in-memory / mmap'd streams with unordered chunk consumers
+ * (!pass_chunk_idx), workers continuously scan, 2-lane decode, chain 32 KB
+ * dictionaries, and consume zones through a bounded ring of slots with zero
+ * inter-wave barriers. Keeps heterogeneous P-core + E-core CPUs 100% utilized. */
+
+enum {
+    PF_RING_SLOTS = 32,
+    RS_FREE       = 0,
+    RS_DECODING   = 1,
+    RS_DECODED    = 2,
+    RS_CHAINED    = 3,
+    RS_CONSUMING  = 4,
+    RS_DONE       = 5
+};
+
+typedef struct pf_ring_slot {
+    pf_chunk_state c;
+    int            zone_idx;
+    _Atomic int    state;
+    uint8_t       *in_buf;
+    size_t         in_cap;
+    size_t         in_len;
+    size_t         in_base_byte;
+} pf_ring_slot;
+
+typedef struct pf_ring_ctx {
+    const uint8_t        *src;
+    size_t                src_len;
+    size_t                bit_limit;
+    bool                  use_pread;
+    bool                  pass_chunk_idx;
+    int                   fd;
+    size_t                file_off;
+    int                   nthreads;
+    int                   n_zones;
+    size_t                z_stride;
+    int                   ring_slots;
+    size_t                stream_slice_align;
+    size_t                stream_slice_cap;
+    bp_par_flate_chunk_fn on_chunk;
+    void                 *user_ctx;
+
+    size_t               *z_target_bit;
+    size_t               *z_cand_bit;
+    uint8_t              *z_cand_found;
+    _Atomic int          *z_scan_state; /* 0 = unscanned, 1 = scanned */
+
+    pf_ring_slot          slots[PF_RING_SLOTS];
+    uint8_t              *worker_rmap[PF_MAX_THREADS];
+    uint8_t              *worker_slice[PF_MAX_THREADS];
+    uint8_t              *worker_scan[PF_MAX_THREADS];
+    uint8_t              *chain_rmap;
+
+    _Atomic int           next_scan;
+    _Atomic int           next_dec;
+    _Atomic int           next_cons;
+    _Atomic int           chain_z;
+    _Atomic int           retire_z;
+    _Atomic int           err;
+    _Atomic int           stream_ended;
+
+    pthread_mutex_t       chain_mu;
+    uint8_t               prev_win[PF_WIN_SIZE];
+    size_t                prev_win_len;
+    size_t                cur_expected_bit;
+    uint64_t              global_out;
+    bool                  chain_stream_end;
+} pf_ring_ctx;
+
+static void pf_ring_try_chain(pf_ring_ctx *R) {
+    if (pthread_mutex_trylock(&R->chain_mu) != 0) return;
+
+    /* 1. Retire completed slots from the tail of the ring. */
+    int rz = atomic_load_explicit(&R->retire_z, memory_order_relaxed);
+    while (rz < R->n_zones) {
+        pf_ring_slot *sl = &R->slots[rz % R->ring_slots];
+        if (atomic_load_explicit(&sl->state, memory_order_acquire) != RS_DONE) break;
+        atomic_store_explicit(&sl->state, RS_FREE, memory_order_release);
+        rz++;
+    }
+    atomic_store_explicit(&R->retire_z, rz, memory_order_release);
+
+    /* 2. Chain newly decoded zones in order: verify bit alignment, copy 32 KB dict. */
+    int cz = atomic_load_explicit(&R->chain_z, memory_order_relaxed);
+    while (cz < R->n_zones && atomic_load_explicit(&R->err, memory_order_relaxed) == 0) {
+        pf_ring_slot *sl = &R->slots[cz % R->ring_slots];
+        if (atomic_load_explicit(&sl->state, memory_order_acquire) != RS_DECODED) break;
+        pf_chunk_state *c = &sl->c;
+        if (R->chain_stream_end) {
+            c->absorbed = true;
+            c->out_len = 0;
+            atomic_store_explicit(&sl->state, RS_CHAINED, memory_order_release);
+            cz++;
+            continue;
+        }
+        if (cz > 0 && (!c->cand_found || c->cand_bit < R->cur_expected_bit)) {
+            c->absorbed = true;
+            c->out_len = 0;
+            atomic_store_explicit(&sl->state, RS_CHAINED, memory_order_release);
+            cz++;
+            continue;
+        }
+        if (cz > 0 && c->cand_bit > R->cur_expected_bit) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+            break;
+        }
+        if (c->err != 0) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+            break;
+        }
+
+        c->prev_win_copy_len = R->prev_win_len;
+        if (R->prev_win_len > 0) memcpy(c->prev_win_copy, R->prev_win, R->prev_win_len);
+        c->global_off = R->global_out;
+        R->global_out += (uint64_t)c->out_len;
+
+        if (c->out_len >= PF_WIN_SIZE) {
+            size_t tail_off = c->out_len - PF_WIN_SIZE;
+            if (c->used_zng && tail_off >= c->spec_prefix_len) {
+                memcpy(R->prev_win, c->out_buf + tail_off, PF_WIN_SIZE);
+            } else {
+                uint8_t *rmap = R->chain_rmap;
+                size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
+                if (wvs > 0) memset(rmap + 0x8000u, 0, wvs);
+                if (c->prev_win_copy_len > 0) {
+                    memcpy(rmap + 0x8000u + wvs, c->prev_win_copy, c->prev_win_copy_len);
+                }
+                if (c->used_zng) {
+                    for (size_t i = 0; i < PF_WIN_SIZE; i++) {
+                        size_t idx = tail_off + i;
+                        R->prev_win[i] = (idx < c->spec_prefix_len) ? rmap[c->spec_buf[idx]] : c->out_buf[idx];
+                    }
+                } else {
+                    const uint16_t *tp = c->spec_buf + tail_off;
+                    for (size_t i = 0; i < PF_WIN_SIZE; i++) R->prev_win[i] = rmap[tp[i]];
+                }
+            }
+            R->prev_win_len = PF_WIN_SIZE;
+        } else if (c->out_len > 0) {
+            size_t keep = PF_WIN_SIZE - c->out_len;
+            if (keep > R->prev_win_len) keep = R->prev_win_len;
+            if (keep > 0) memmove(R->prev_win, R->prev_win + R->prev_win_len - keep, keep);
+            if (c->used_zng) {
+                for (size_t i = 0; i < c->out_len; i++) {
+                    R->prev_win[keep + i] = (i < c->spec_prefix_len)
+                        ? pf_resolve_elem(c->spec_buf[i], c->prev_win_copy, c->prev_win_copy_len)
+                        : c->out_buf[i];
+                }
+            } else {
+                for (size_t i = 0; i < c->out_len; i++) {
+                    R->prev_win[keep + i] = pf_resolve_elem(c->spec_buf[i], c->prev_win_copy, c->prev_win_copy_len);
+                }
+            }
+            R->prev_win_len = keep + c->out_len;
+        }
+
+        R->cur_expected_bit = c->end_bit;
+        if (c->hit_stream_end) {
+            R->chain_stream_end = true;
+            atomic_store_explicit(&R->stream_ended, 1, memory_order_release);
+        }
+        atomic_store_explicit(&sl->state, RS_CHAINED, memory_order_release);
+        cz++;
+    }
+    atomic_store_explicit(&R->chain_z, cz, memory_order_release);
+    pthread_mutex_unlock(&R->chain_mu);
+}
+
+static void pf_ring_consume_one(pf_ring_ctx *R, int t, int z) {
+    pf_ring_slot *sl = &R->slots[z % R->ring_slots];
+    pf_chunk_state *c = &sl->c;
+    if (!c->absorbed && c->out_len > 0 && R->on_chunk) {
+        const uint8_t *final_ptr = NULL;
+        if (z == 0) {
+            final_ptr = c->out_buf;
+        } else {
+            uint8_t *map = R->worker_rmap[t];
+            size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
+            if (wvs > 0) memset(map + 0x8000u, 0, wvs);
+            if (c->prev_win_copy_len > 0) {
+                memcpy(map + 0x8000u + wvs, c->prev_win_copy, c->prev_win_copy_len);
+            }
+            if (c->used_zng) {
+                pf_resolve_span_to(c->out_buf, c->spec_buf, c->spec_prefix_len, map);
+                final_ptr = c->out_buf;
+            } else if (R->stream_slice_align > 0 && R->worker_slice[t]) {
+                uint8_t *sbuf = R->worker_slice[t];
+                size_t cap = R->stream_slice_cap;
+                size_t align = R->stream_slice_align;
+                const uint16_t *src = c->spec_buf;
+                size_t n = c->out_len, off = 0;
+                uint64_t goff = c->global_off;
+                size_t mod = (size_t)(goff % (uint64_t)align);
+                if (mod != 0 && off < n) {
+                    size_t first = align - mod;
+                    if (first > cap) first = cap;
+                    if (first > n) first = n;
+                    pf_resolve_span_to(sbuf, src, first, map);
+                    if (R->on_chunk(t, goff, sbuf, first, R->user_ctx) != 0) {
+                        atomic_store_explicit(&R->err, -1, memory_order_release);
+                    }
+                    off += first;
+                }
+                while (off < n && atomic_load_explicit(&R->err, memory_order_relaxed) == 0) {
+                    size_t take = n - off;
+                    if (take > cap) take = cap;
+                    pf_resolve_span_to(sbuf, src + off, take, map);
+                    if (R->on_chunk(t, goff + (uint64_t)off, sbuf, take, R->user_ctx) != 0) {
+                        atomic_store_explicit(&R->err, -1, memory_order_release);
+                    }
+                    off += take;
+                }
+                atomic_store_explicit(&sl->state, RS_DONE, memory_order_release);
+                return;
+            } else {
+                const uint16_t *src = c->spec_buf;
+                uint8_t *dst = (uint8_t *)c->spec_buf;
+                size_t n = c->out_len, i = 0;
+                if (n >= 32u) {
+                    uint8_t h32[32];
+                    for (size_t j = 0; j < 32u; j++) h32[j] = map[src[j]];
+                    memcpy(dst, h32, 32u);
+                    i = 32u;
+                }
+                pf_resolve_span_to(dst + i, src + i, n - i, map);
+                final_ptr = dst;
+            }
+        }
+        if (final_ptr && R->on_chunk(R->pass_chunk_idx ? z : t, c->global_off, final_ptr, c->out_len, R->user_ctx) != 0) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+        }
+    } else if (R->pass_chunk_idx) {
+        if (R->on_chunk(z, c->global_off, NULL, 0, R->user_ctx) != 0) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+        }
+    }
+    atomic_store_explicit(&sl->state, RS_DONE, memory_order_release);
+}
+
+static bool pf_ring_try_consume(pf_ring_ctx *R, int t) {
+    for (;;) {
+        int cz = atomic_load_explicit(&R->chain_z, memory_order_acquire);
+        int z = atomic_load_explicit(&R->next_cons, memory_order_relaxed);
+        if (z >= cz) return false;
+        if (atomic_compare_exchange_weak_explicit(&R->next_cons, &z, z + 1,
+                                                  memory_order_acq_rel, memory_order_relaxed)) {
+            pf_ring_consume_one(R, t, z);
+            return true;
+        }
+    }
+}
+
+static bool pf_ring_slot_load(pf_ring_ctx *R, pf_ring_slot *sl, size_t start_bit, size_t end_bit) {
+    size_t b0 = start_bit >> 3;
+    size_t b1 = ((end_bit + 7u) >> 3) + 65536u;
+    if (b1 > R->src_len) b1 = R->src_len;
+    size_t want = (b1 > b0) ? (b1 - b0) : 0u;
+    if (want == 0) { sl->in_base_byte = b0; sl->in_len = 0; return true; }
+    if (sl->in_cap < want) {
+        size_t ncap = want + 65536u;
+        uint8_t *nb = (uint8_t *)realloc(sl->in_buf, ncap);
+        if (!nb) return false;
+        sl->in_buf = nb;
+        sl->in_cap = ncap;
+    }
+    ssize_t got = pf_pread_exact(R->fd, sl->in_buf, want, R->file_off + b0);
+    if (got <= 0) return false;
+    sl->in_base_byte = b0;
+    sl->in_len = (size_t)got;
+    return true;
+}
+
+static bool pf_ring_try_scan(pf_ring_ctx *R, int t, pf_huff_pair *tmp_huff) {
+    for (;;) {
+        int z = atomic_load_explicit(&R->next_scan, memory_order_relaxed);
+        if (z >= R->n_zones) return false;
+        int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+        int rz = atomic_load_explicit(&R->retire_z, memory_order_relaxed);
+        if (z >= rz + R->ring_slots + 8 || z >= nd + 20) return false;
+        if (atomic_compare_exchange_weak_explicit(&R->next_scan, &z, z + 1,
+                                                  memory_order_acq_rel, memory_order_relaxed)) {
+            size_t b_start = R->z_target_bit[z];
+            size_t b_end = b_start + PF_SEARCH_BITS;
+            size_t max_b = (z + 1 < R->n_zones) ? R->z_target_bit[z + 1] : R->bit_limit;
+            if (b_end > max_b) b_end = max_b;
+            size_t cbit = 0;
+            bool ok = false;
+            if (R->use_pread) {
+                size_t sb0 = b_start >> 3;
+                size_t sb1 = ((b_end + 7u) >> 3) + 4096u;
+                if (sb1 > R->src_len) sb1 = R->src_len;
+                size_t swant = (sb1 > sb0) ? (sb1 - sb0) : 0u;
+                size_t scap = (PF_SEARCH_BITS >> 3) + 8192u;
+                if (swant > scap) swant = scap;
+                /* Try a 64 KB probe first: almost every DEFLATE block header lands
+                 * within 32-64 KB, avoiding ~120 MB of redundant pread() copies on 1.8 GB streams. */
+                size_t probe = (swant > 65536u) ? 65536u : swant;
+                ssize_t got = (probe > 0) ? pf_pread_exact(R->fd, R->worker_scan[t], probe, R->file_off + sb0) : 0;
+                if (got > 0) {
+                    size_t lstart = b_start - sb0 * 8u;
+                    size_t lend = b_end - sb0 * 8u;
+                    size_t glim = (size_t)got * 8u;
+                    if (lend > glim) lend = glim;
+                    ok = pf_find_deflate_block(R->worker_scan[t], (size_t)got, lstart, lend, &cbit, tmp_huff);
+                    if (ok) cbit += sb0 * 8u;
+                }
+                if (!ok && swant > probe && got == (ssize_t)probe) {
+                    ssize_t got2 = pf_pread_exact(R->fd, R->worker_scan[t] + probe,
+                                                  swant - probe, R->file_off + sb0 + probe);
+                    if (got2 > 0) {
+                        size_t tot = probe + (size_t)got2;
+                        size_t lstart = b_start - sb0 * 8u;
+                        size_t lend = b_end - sb0 * 8u;
+                        if (lend > tot * 8u) lend = tot * 8u;
+                        ok = pf_find_deflate_block(R->worker_scan[t], tot, lstart, lend, &cbit, tmp_huff);
+                        if (ok) cbit += sb0 * 8u;
+                    }
+                }
+            } else {
+                ok = pf_find_deflate_block(R->src, R->src_len, b_start, b_end, &cbit, tmp_huff);
+            }
+            R->z_cand_bit[z] = ok ? cbit : 0u;
+            R->z_cand_found[z] = ok ? 1u : 0u;
+            atomic_store_explicit(&R->z_scan_state[z], 1, memory_order_release);
+            return true;
+        }
+    }
+}
+
+typedef struct pf_ring_lane {
+    pf_ring_slot       *sl;
+    pf_chunk_state     *c;
+    const pf_huff_pair *hp;
+    const uint8_t      *in_buf;
+    size_t              in_len;
+    const uint8_t      *in_safe;
+    size_t              bit_base;
+    size_t              pos;
+    size_t              out_pos;
+    size_t              blk_pos;
+    size_t              blk_out;
+    const uint8_t      *in_p;
+    uint8_t            *out_p;
+    uint8_t            *out_safe;
+    uint64_t            bb;
+    int                 cnt;
+    size_t              stops[8];
+    int                 n_stops;
+    int                 stop_idx;
+    size_t              target_bit;
+    unsigned            bfinal;
+    bool                is_last;
+    bool                in_block;
+    bool                active;
+} pf_ring_lane;
+
+static void pf_ring_lane_finish_single(pf_ring_ctx *R, pf_ring_lane *L) {
+    if (!L->active) return;
+    size_t start_bit = L->in_block ? L->blk_pos : L->pos;
+    size_t start_out = L->in_block ? L->blk_out : L->out_pos;
+    int fd = R->use_pread ? R->fd : -1;
+    size_t fbase = R->use_pread ? (R->file_off + L->sl->in_base_byte) : 0u;
+    size_t fend  = R->use_pread ? (R->file_off + R->src_len) : 0u;
+    L->c->err = pf_fast_u8_decode_from(L->c, L->in_buf, L->in_len,
+                                       start_bit, start_out,
+                                       L->c->dict_tmp, PF_WIN_SIZE,
+                                       L->stops, L->stop_idx, L->n_stops,
+                                       L->is_last, L->target_bit,
+                                       fd, fbase, fend, NULL, NULL, 0);
+    if (L->c->err == 0 && L->bit_base > 0) L->c->end_bit += L->bit_base;
+    L->active = false;
+    L->in_block = false;
+    atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
+}
+
+static bool pf_ring_lane_open_block(pf_ring_ctx *R, pf_ring_lane *L) {
+    const uint8_t *buf = L->in_buf;
+    size_t buf_len = L->in_len;
+    size_t bit_limit = buf_len * 8u;
+    const uint8_t *in_safe_end = L->in_safe;
+
+    L->blk_pos = L->pos;
+    L->blk_out = L->out_pos;
+    if (L->pos + 3u > bit_limit) { pf_ring_lane_finish_single(R, L); return false; }
+    size_t pos = L->pos;
+    uint32_t hdr = pf_read_bits(buf, buf_len, &pos, bit_limit, 3);
+    if (hdr == UINT32_MAX) { L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false; }
+    unsigned bfinal = hdr & 1u;
+    unsigned btype  = (hdr >> 1) & 3u;
+    if (btype == 3u) { L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false; }
+    if (btype == 0u) { pf_ring_lane_finish_single(R, L); return false; }
+    const pf_huff_pair *hp = &pf_fixed_huff_lit2;
+    if (btype == 2u) {
+        if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &L->c->huff) != 0) {
+            L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false;
+        }
+        pf_pack_lit_pairs(L->c->huff.ltab, L->c->huff.lit_min_len);
+        hp = &L->c->huff;
+    }
+    if (pf_ensure_out_cap(L->c, L->out_pos + 65536u) != 0) {
+        L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false;
+    }
+    const uint8_t *in_p = buf + (pos >> 3);
+    if (in_p > in_safe_end) { pf_ring_lane_finish_single(R, L); return false; }
+    unsigned bit_rem = (unsigned)(pos & 7u);
+    uint64_t bb; int cnt;
+    if (bit_rem == 0u) { bb = pf_load_le64(in_p); in_p += 7; cnt = 56; }
+    else { bb = pf_load_le64(in_p) >> bit_rem; in_p += 8; cnt = 64 - (int)bit_rem; }
+    L->hp = hp; L->bfinal = bfinal; L->in_p = in_p; L->bb = bb; L->cnt = cnt;
+    L->out_p = L->c->out_buf + L->out_pos;
+    L->out_safe = L->c->out_buf + (L->c->out_cap - 320u);
+    L->in_block = true;
+    return true;
+}
+
+static void pf_ring_lane_close_block(pf_ring_ctx *R, pf_ring_lane *L) {
+    (void)R;
+    pf_chunk_state *c = L->c;
+    L->out_pos = (size_t)(L->out_p - c->out_buf);
+    L->pos = (size_t)(L->in_p - L->in_buf) * 8u - (size_t)L->cnt;
+    L->in_block = false;
+    if (L->bfinal) {
+        c->hit_stream_end = true; c->end_bit = L->pos + L->bit_base; c->used_zng = true;
+        c->out_len = L->out_pos; c->err = 0; L->active = false;
+        atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
+        return;
+    }
+    if (!L->is_last) {
+        while (L->stop_idx < L->n_stops && (L->stops[L->stop_idx] == 0 || L->pos > L->stops[L->stop_idx])) {
+            L->stop_idx++;
+        }
+        if ((L->stop_idx < L->n_stops && L->pos == L->stops[L->stop_idx]) ||
+            (L->stop_idx >= L->n_stops && L->pos >= L->target_bit)) {
+            c->end_bit = L->pos + L->bit_base; c->used_zng = true; c->out_len = L->out_pos; c->err = 0; L->active = false;
+            atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release);
+            return;
+        }
+    }
+}
+
+static bool pf_ring_try_acquire_lane(pf_ring_ctx *R, pf_ring_lane *L) {
+    for (;;) {
+        if (atomic_load_explicit(&R->err, memory_order_relaxed) != 0) return false;
+        int z = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+        if (z >= R->n_zones) return false;
+        int rz = atomic_load_explicit(&R->retire_z, memory_order_acquire);
+        if (z >= rz + R->ring_slots) return false;
+        /* Ensure z and at least z+1, z+2 (if in range) are scanned so stops[] has backup. */
+        if (atomic_load_explicit(&R->z_scan_state[z], memory_order_acquire) == 0) return false;
+        int scan_need = z + 1;
+        if (scan_need < R->n_zones) {
+            if (atomic_load_explicit(&R->z_scan_state[scan_need], memory_order_acquire) == 0) return false;
+            if (z + 2 < R->n_zones && atomic_load_explicit(&R->z_scan_state[z + 2], memory_order_acquire) == 0) return false;
+            while (scan_need < R->n_zones && !R->z_cand_found[scan_need] && scan_need < z + 6) {
+                if (atomic_load_explicit(&R->z_scan_state[scan_need], memory_order_acquire) == 0) return false;
+                scan_need++;
+            }
+            if (scan_need < R->n_zones && atomic_load_explicit(&R->z_scan_state[scan_need], memory_order_acquire) == 0) return false;
+        }
+        pf_ring_slot *sl = &R->slots[z % R->ring_slots];
+        if (atomic_load_explicit(&sl->state, memory_order_acquire) != RS_FREE) return false;
+
+        if (!atomic_compare_exchange_weak_explicit(&R->next_dec, &z, z + 1,
+                                                   memory_order_acq_rel, memory_order_relaxed)) {
+            continue;
+        }
+        sl->zone_idx = z;
+        atomic_store_explicit(&sl->state, RS_DECODING, memory_order_relaxed);
+        pf_chunk_state *c = &sl->c;
+        c->thread_idx = 0;
+        c->absorbed = false; c->hit_stream_end = false; c->used_zng = false;
+        c->err = 0; c->end_bit = 0; c->spec_prefix_len = 0; c->out_len = 0;
+        c->cand_found = (R->z_cand_found[z] != 0);
+        c->cand_bit = R->z_cand_bit[z];
+
+        if (atomic_load_explicit(&R->stream_ended, memory_order_acquire) != 0 || !c->cand_found) {
+            c->absorbed = true;
+            atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+            pf_ring_try_chain(R);
+            continue;
+        }
+
+        /* Collect up to 7 upcoming scanned stop bits so a false-positive cand_bit
+         * cleanly falls through to the next real block boundary instead of stopping early. */
+        size_t stops[8] = {0};
+        int ns = 1;
+        bool is_last = (z == R->n_zones - 1);
+        int last_scanned_k = z;
+        if (!is_last) {
+            for (int k = z + 1; k < R->n_zones && ns < 8; k++) {
+                if (atomic_load_explicit(&R->z_scan_state[k], memory_order_acquire) == 0) break;
+                stops[ns++] = R->z_cand_found[k] ? R->z_cand_bit[k] : 0u;
+                last_scanned_k = k;
+            }
+            bool any_stop = false;
+            for (int j = 1; j < ns; j++) if (stops[j] != 0) { any_stop = true; break; }
+            if (!any_stop && (last_scanned_k >= R->n_zones - 1)) is_last = true;
+        }
+        size_t tbit = (last_scanned_k + 1 < R->n_zones) ? R->z_target_bit[last_scanned_k + 1] : R->bit_limit;
+        const uint8_t *in_buf = R->src;
+        size_t in_len = R->src_len;
+        size_t bit_base = 0;
+        int fd = -1;
+        size_t fbase = 0, fend = 0;
+        if (R->use_pread) {
+            size_t end_hint = (ns > 1 && stops[1] > c->cand_bit) ? stops[1] : tbit;
+            if (is_last || end_hint < c->cand_bit) end_hint = R->bit_limit;
+            if (!pf_ring_slot_load(R, sl, c->cand_bit, end_hint)) {
+                c->err = -1;
+                atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+                pf_ring_try_chain(R);
+                continue;
+            }
+            in_buf = sl->in_buf;
+            in_len = sl->in_len;
+            bit_base = sl->in_base_byte * 8u;
+            fd = R->fd;
+            fbase = R->file_off + sl->in_base_byte;
+            fend = R->file_off + R->src_len;
+        }
+        size_t lcand = c->cand_bit - bit_base;
+        size_t ltbit = (tbit >= bit_base) ? (tbit - bit_base) : 0u;
+        size_t lstops[8] = {0};
+        for (int j = 1; j < ns; j++) {
+            lstops[j] = (stops[j] > bit_base) ? (stops[j] - bit_base) : 0u;
+        }
+
+        if (z == 0) {
+            c->err = pf_fast_u8_decode_from(c, in_buf, in_len,
+                                            lcand, 0, NULL, 0,
+                                            lstops, 1, ns, is_last, ltbit,
+                                            fd, fbase, fend, NULL, NULL, 0);
+            if (c->err == 0 && bit_base > 0) c->end_bit += bit_base;
+            atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+            pf_ring_try_chain(R);
+            continue;
+        }
+
+        pf_u8_handoff ho;
+        int rc = pf_spec_and_zng_decode(c, in_buf, in_len, lcand,
+                                        lstops, ns, is_last, ltbit,
+                                        fd, fbase, fend, &ho);
+        if (rc == 2) {
+            size_t init_out = R->z_stride * 4u;
+            if (init_out < 256u * 1024u) init_out = 256u * 1024u;
+            if (init_out > 12u * 1024u * 1024u) init_out = 12u * 1024u * 1024u;
+            if (pf_ensure_out_cap(c, ho.out_pos + init_out) != 0) {
+                c->err = -1;
+                atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+                pf_ring_try_chain(R);
+                continue;
+            }
+            L->sl = sl; L->c = c;
+            L->in_buf = in_buf; L->in_len = in_len;
+            L->in_safe = (in_len >= 16u) ? (in_buf + in_len - 16u) : in_buf;
+            L->bit_base = bit_base;
+            L->pos = ho.pos; L->out_pos = ho.out_pos;
+            memcpy(L->stops, lstops, sizeof(lstops));
+            L->n_stops = ns; L->stop_idx = ho.stop_idx;
+            L->target_bit = ltbit; L->is_last = ho.is_last;
+            L->in_block = false; L->active = true;
+            return true;
+        }
+        c->err = rc;
+        if (c->err == 0 && bit_base > 0) c->end_bit += bit_base;
+        atomic_store_explicit(&sl->state, RS_DECODED, memory_order_release);
+        pf_ring_try_chain(R);
+    }
+}
+
+typedef struct pf_ring_worker_arg {
+    pf_ring_ctx *R;
+    int          t;
+} pf_ring_worker_arg;
+
+static void *pf_ring_worker_main(void *arg) {
+    pf_ring_worker_arg wa = *(pf_ring_worker_arg *)arg;
+    pf_ring_ctx *R = wa.R;
+    int t = wa.t;
+    pf_huff_pair tmp_huff;
+    pf_ring_lane L[2];
+    memset(L, 0, sizeof(L));
+
+    for (;;) {
+        if (atomic_load_explicit(&R->err, memory_order_relaxed) != 0) break;
+        pf_ring_try_chain(R);
+        if (atomic_load_explicit(&R->retire_z, memory_order_acquire) >= R->n_zones) break;
+
+        /* 1. Drain consume work if ring is getting full or no active lanes. */
+        if (!L[0].active && !L[1].active) {
+            if (pf_ring_try_consume(R, t)) continue;
+        }
+
+        /* 2. Keep scanning ahead of decoding. */
+        if (!L[0].active && !L[1].active) {
+            if (pf_ring_try_scan(R, t, &tmp_huff)) continue;
+        }
+
+        /* 3. Acquire up to 2 lanes for 2-lane interleaved DEFLATE decode. */
+        if (!L[0].active) pf_ring_try_acquire_lane(R, &L[0]);
+        if (!L[1].active) {
+            if (!pf_ring_try_acquire_lane(R, &L[1])) {
+                if (pf_ring_try_scan(R, t, &tmp_huff)) pf_ring_try_acquire_lane(R, &L[1]);
+            }
+        }
+
+        if (L[0].active && L[1].active) {
+            while (L[0].active && L[1].active) {
+                if (!L[0].in_block) {
+                    if (!pf_ring_lane_open_block(R, &L[0])) break;
+                }
+                if (!L[1].in_block) {
+                    if (!pf_ring_lane_open_block(R, &L[1])) break;
+                }
+                int rc = pf_u8_fast_block_2x(
+                    L[0].hp, &L[0].in_p, L[0].in_safe, &L[0].out_p, L[0].out_safe, &L[0].bb, &L[0].cnt,
+                    L[1].hp, &L[1].in_p, L[1].in_safe, &L[1].out_p, L[1].out_safe, &L[1].bb, &L[1].cnt);
+                L[0].out_pos = (size_t)(L[0].out_p - L[0].c->out_buf);
+                L[1].out_pos = (size_t)(L[1].out_p - L[1].c->out_buf);
+                if (rc == 1) {
+                    pf_ring_lane_close_block(R, &L[0]);
+                    if (!L[0].active) {
+                        pf_ring_try_chain(R);
+                        /* Drain one consume item if ring is nearly full before refilling lane */
+                        int rz = atomic_load_explicit(&R->retire_z, memory_order_relaxed);
+                        int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+                        if (nd - rz >= R->ring_slots - 4) pf_ring_try_consume(R, t);
+                        if (!pf_ring_try_acquire_lane(R, &L[0])) break;
+                    }
+                } else if (rc == 2) {
+                    pf_ring_lane_close_block(R, &L[1]);
+                    if (!L[1].active) {
+                        pf_ring_try_chain(R);
+                        int rz = atomic_load_explicit(&R->retire_z, memory_order_relaxed);
+                        int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+                        if (nd - rz >= R->ring_slots - 4) pf_ring_try_consume(R, t);
+                        if (!pf_ring_try_acquire_lane(R, &L[1])) break;
+                    }
+                } else if (rc == -1) {
+                    L[0].c->err = -1; L[0].active = false;
+                    atomic_store_explicit(&L[0].sl->state, RS_DECODED, memory_order_release);
+                    break;
+                } else if (rc == -2) {
+                    L[1].c->err = -1; L[1].active = false;
+                    atomic_store_explicit(&L[1].sl->state, RS_DECODED, memory_order_release);
+                    break;
+                } else {
+                    for (int i = 0; i < 2; i++) {
+                        if (L[i].in_p > L[i].in_safe) {
+                            pf_ring_lane_finish_single(R, &L[i]);
+                            pf_ring_try_chain(R);
+                        } else if (L[i].out_p >= L[i].out_safe) {
+                            if (pf_ensure_out_cap(L[i].c, L[i].out_pos + 65536u) != 0) {
+                                L[i].c->err = -1; L[i].active = false;
+                                atomic_store_explicit(&L[i].sl->state, RS_DECODED, memory_order_release);
+                            } else {
+                                L[i].out_p = L[i].c->out_buf + L[i].out_pos;
+                                L[i].out_safe = L[i].c->out_buf + (L[i].c->out_cap - 320u);
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (L[0].active || L[1].active) {
+            /* Before falling back to 1-lane decode, try to free a ring slot via consume
+             * (or scan ahead if the ring has room) so we can pair into 2-lane decode. */
+            if (pf_ring_try_consume(R, t)) continue;
+            int rz = atomic_load_explicit(&R->retire_z, memory_order_acquire);
+            int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+            if (nd < R->n_zones && nd < rz + R->ring_slots && pf_ring_try_scan(R, t, &tmp_huff)) continue;
+            pf_ring_try_chain(R);
+            pf_ring_lane *AL = L[0].active ? &L[0] : &L[1];
+            if (nd < R->n_zones) {
+                /* Step just one block (~32 KB) in 1-lane mode when the block has
+                 * single-literal entries (pf_u8_fast_block) so we make forward
+                 * progress without dumping the entire 4 MiB zone out of 2-lane ILP. */
+                if (!AL->in_block) {
+                    if (!pf_ring_lane_open_block(R, AL)) { pf_ring_try_chain(R); continue; }
+                }
+                if ((uint32_t)AL->hp->lit_min_len * 2u > PF_LIT_BITS) {
+                    int rc1 = pf_u8_fast_block(AL->hp, &AL->in_p, AL->in_safe, &AL->out_p, AL->out_safe, &AL->bb, &AL->cnt);
+                    AL->out_pos = (size_t)(AL->out_p - AL->c->out_buf);
+                    if (rc1 == 1) {
+                        pf_ring_lane_close_block(R, AL);
+                        if (!AL->active) pf_ring_try_chain(R);
+                    } else if (rc1 < 0) {
+                        AL->c->err = -1; AL->active = false;
+                        atomic_store_explicit(&AL->sl->state, RS_DECODED, memory_order_release);
+                    } else if (AL->in_p > AL->in_safe) {
+                        pf_ring_lane_finish_single(R, AL);
+                        pf_ring_try_chain(R);
+                    } else if (AL->out_p >= AL->out_safe) {
+                        if (pf_ensure_out_cap(AL->c, AL->out_pos + 65536u) != 0) {
+                            AL->c->err = -1; AL->active = false;
+                            atomic_store_explicit(&AL->sl->state, RS_DECODED, memory_order_release);
+                        } else {
+                            AL->out_p = AL->c->out_buf + AL->out_pos;
+                            AL->out_safe = AL->c->out_buf + (AL->c->out_cap - 320u);
+                        }
+                    }
+                    continue;
+                }
+            }
+            pf_ring_lane_finish_single(R, AL);
+            pf_ring_try_chain(R);
+            continue;
+        }
+
+        /* Nothing to do right now: try consume/scan once more, else yield briefly. */
+        if (pf_ring_try_consume(R, t)) continue;
+        if (pf_ring_try_scan(R, t, &tmp_huff)) continue;
+        pf_ring_try_chain(R);
+        if (atomic_load_explicit(&R->retire_z, memory_order_acquire) >= R->n_zones) break;
+#ifdef _WIN32
+        SwitchToThread();
+#else
+        sched_yield();
+#endif
+    }
+    if (L[0].active) pf_ring_lane_finish_single(R, &L[0]);
+    if (L[1].active) pf_ring_lane_finish_single(R, &L[1]);
+    return NULL;
+}
+
+static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *total_out_bytes) {
+    size_t comp_len = opts->src_len - 2u;
+    size_t z_stride = 3u * 1024u * 1024u;
+    if (opts->pass_chunk_idx) {
+        z_stride = opts->chunk_comp_bytes ? opts->chunk_comp_bytes : (512u * 1024u);
+    } else if (comp_len >= 256u * 1024u * 1024u) {
+        z_stride = 4u * 1024u * 1024u;
+    } else if (comp_len < 64u * 1024u * 1024u) {
+        z_stride = 1024u * 1024u;
+    }
+    int n_zones = (int)((comp_len + z_stride - 1u) / z_stride);
+    if (n_zones < nthreads * 2) return 1; /* too small for ring, use wave path */
+    /* Avoid tiny tail zone */
+    if (n_zones > 1 && comp_len - (size_t)(n_zones - 1) * z_stride < 256u * 1024u) n_zones--;
+
+    pf_ring_ctx *R = (pf_ring_ctx *)calloc(1, sizeof(pf_ring_ctx));
+    if (!R) return -1;
+    R->src = opts->src;
+    R->src_len = opts->src_len;
+    R->bit_limit = opts->src_len * 8u;
+    R->use_pread = opts->use_pread && (opts->fd >= 0);
+    R->pass_chunk_idx = opts->pass_chunk_idx;
+    R->fd = opts->fd;
+    R->file_off = opts->file_off;
+    R->nthreads = nthreads;
+    R->n_zones = n_zones;
+    R->z_stride = z_stride;
+    R->ring_slots = (opts->num_threads <= 8) ? 16 : ((opts->num_threads <= 12) ? 20 : PF_RING_SLOTS);
+    R->on_chunk = opts->on_chunk;
+    R->user_ctx = opts->ctx;
+    if (opts->stream_slice_align > 0 && opts->stream_slice_align <= 524288u) {
+        size_t target = 262144u;
+        R->stream_slice_align = opts->stream_slice_align;
+        R->stream_slice_cap = (opts->stream_slice_align <= target)
+            ? ((target / opts->stream_slice_align) * opts->stream_slice_align)
+            : opts->stream_slice_align;
+    }
+
+    R->z_target_bit = (size_t *)malloc((size_t)n_zones * sizeof(size_t));
+    R->z_cand_bit   = (size_t *)calloc((size_t)n_zones, sizeof(size_t));
+    R->z_cand_found = (uint8_t *)calloc((size_t)n_zones, sizeof(uint8_t));
+    R->z_scan_state = (_Atomic int *)calloc((size_t)n_zones, sizeof(_Atomic int));
+    if (!R->z_target_bit || !R->z_cand_bit || !R->z_cand_found || !R->z_scan_state) {
+        free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+        free(R);
+        return -1;
+    }
+    R->z_target_bit[0] = 16u;
+    R->z_cand_bit[0] = 16u;
+    R->z_cand_found[0] = 1u;
+    atomic_store_explicit(&R->z_scan_state[0], 1, memory_order_relaxed);
+    for (int z = 1; z < n_zones; z++) {
+        R->z_target_bit[z] = 16u + (size_t)z * z_stride * 8u;
+    }
+
+    for (int t = 0; t < nthreads; t++) {
+        uint8_t *rmap = (uint8_t *)malloc(65536u + 4u);
+        if (!rmap) {
+            for (int j = 0; j < t; j++) { free(R->worker_rmap[j]); free(R->worker_slice[j]); }
+            free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+            free(R);
+            return -1;
+        }
+        for (int v = 0; v < 256; v++) rmap[v] = (uint8_t)v;
+        memset(rmap + 65536u, 0, 4u);
+        R->worker_rmap[t] = rmap;
+        if (R->stream_slice_cap > 0) R->worker_slice[t] = (uint8_t *)malloc(R->stream_slice_cap);
+        if (R->use_pread) {
+            R->worker_scan[t] = (uint8_t *)malloc((PF_SEARCH_BITS >> 3) + 8192u);
+            if (!R->worker_scan[t]) {
+                for (int j = 0; j <= t; j++) { free(R->worker_rmap[j]); free(R->worker_slice[j]); free(R->worker_scan[j]); }
+                free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+                free(R);
+                return -1;
+            }
+        }
+    }
+    R->chain_rmap = (uint8_t *)malloc(65536u + 4u);
+    if (!R->chain_rmap) {
+        for (int j = 0; j < nthreads; j++) { free(R->worker_rmap[j]); free(R->worker_slice[j]); free(R->worker_scan[j]); }
+        free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+        free(R);
+        return -1;
+    }
+    for (int v = 0; v < 256; v++) R->chain_rmap[v] = (uint8_t)v;
+    memset(R->chain_rmap + 65536u, 0, 4u);
+
+    pthread_mutex_init(&R->chain_mu, NULL);
+    atomic_store_explicit(&R->next_scan, 1, memory_order_relaxed);
+    atomic_store_explicit(&R->next_dec, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->next_cons, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->chain_z, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->retire_z, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->err, 0, memory_order_relaxed);
+    atomic_store_explicit(&R->stream_ended, 0, memory_order_relaxed);
+    R->cur_expected_bit = 16u;
+
+    pthread_t tids[PF_MAX_THREADS];
+    pf_ring_worker_arg wargs[PF_MAX_THREADS];
+    for (int t = 1; t < nthreads; t++) {
+        wargs[t].R = R; wargs[t].t = t;
+        if (pthread_create(&tids[t], NULL, pf_ring_worker_main, &wargs[t]) != 0) {
+            atomic_store_explicit(&R->err, -1, memory_order_release);
+            for (int j = 1; j < t; j++) pthread_join(tids[j], NULL);
+            goto cleanup;
+        }
+    }
+    wargs[0].R = R; wargs[0].t = 0;
+    pf_ring_worker_main(&wargs[0]);
+    for (int t = 1; t < nthreads; t++) pthread_join(tids[t], NULL);
+
+cleanup:;
+    int rc = atomic_load_explicit(&R->err, memory_order_acquire);
+    uint64_t out_bytes = R->global_out;
+    pthread_mutex_destroy(&R->chain_mu);
+    for (int i = 0; i < PF_RING_SLOTS; i++) {
+        free(R->slots[i].c.spec_raw);
+        free(R->slots[i].c.out_raw);
+        free(R->slots[i].in_buf);
+    }
+    for (int t = 0; t < nthreads; t++) {
+        free(R->worker_rmap[t]);
+        free(R->worker_slice[t]);
+        free(R->worker_scan[t]);
+    }
+    free(R->chain_rmap);
+    free(R->z_target_bit); free(R->z_cand_bit); free(R->z_cand_found); free(R->z_scan_state);
+    free(R);
+    if (total_out_bytes) *total_out_bytes = out_bytes;
+    return rc;
+}
+
 /* ==================== Public Entry Point ==================== */
 
 int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
@@ -2851,6 +4558,17 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     pthread_once(&pf_fixed_once, pf_init_fixed_trees);
 
+    /* Barrier-free continuous zone ring for large streams (mmap or pread)
+     * with unordered chunk consumers (giant images) or ordered ring consumers
+     * (pass_chunk_idx with on_wave == NULL). */
+    if ((opts->src || (opts->use_pread && opts->fd >= 0)) &&
+        (!opts->pass_chunk_idx || !opts->on_wave) &&
+        opts->work_steal && nthreads >= 4 && opts->src_len >= 16u * 1024u * 1024u) {
+        int rrc = pf_ring_run(opts, nthreads, total_out_bytes);
+        if (rrc == 0) return 0;
+        if (rrc < 0) return -1;
+    }
+
     pf_pool *pool = (pf_pool *)calloc(1, sizeof(pf_pool));
     if (!pool) return -1;
 
@@ -2860,7 +4578,10 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
      * gets equal compressed size (thread 0 included); more small work units
      * shorten the tail wait at each wave barrier. */
     int n_chunks = use_ws ? (nthreads * 4) : nthreads;
-    if (n_chunks > PF_MAX_CHUNKS / 2) n_chunks = PF_MAX_CHUNKS / 2;
+    int max_chunks = (opts->pass_chunk_idx && chunk_comp <= 96u * 1024u)
+                     ? (chunk_comp <= 64u * 1024u ? 16 : 24)
+                     : (PF_MAX_CHUNKS / 2);
+    if (n_chunks > max_chunks) n_chunks = max_chunks;
     /* Two disjoint banks for large streamed images. The worker that finishes
      * decoding first can process the previous bank with its own scratch. */
     bool pipeline = use_ws && opts->stream_slice_align && !opts->pass_chunk_idx &&
@@ -2914,11 +4635,14 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     }
 
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
-    if (sub_chunk < 128u * 1024u) sub_chunk = 128u * 1024u;
+    /* 64 KB sub-chunks keep the per-wave decode/scan buffers cache-friendly
+     * and lower peak RSS without changing the parallel schedule. */
+    if (sub_chunk < 32u * 1024u) sub_chunk = 32u * 1024u;
     /* Thread 0 decodes the wave's first chunk from a real dictionary with the
      * same u8 decoder kernel at the same speed as the speculative chunks, so
      * it gets the same compressed size as every other chunk. */
-    size_t t0_chunk = use_ws ? sub_chunk : (sub_chunk + sub_chunk / 2u);
+    size_t t0_chunk = use_ws ? (sub_chunk / 4u) : (sub_chunk + sub_chunk / 4u);
+    if (t0_chunk < 64u * 1024u) t0_chunk = sub_chunk < (64u * 1024u) ? sub_chunk : (64u * 1024u);
     size_t wave_comp_bytes = t0_chunk + (size_t)(n_chunks - 1) * sub_chunk;
     size_t wave_in_cap = wave_comp_bytes + PF_TAIL_BYTES + 256u * 1024u;
 
@@ -3347,7 +5071,7 @@ int bp_fast_zlib_inflate_into(const uint8_t *src, size_t src_len,
                 if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &dyn_huff) != 0) {
                     return -1;
                 }
-                pf_pack_lit_pairs(dyn_huff.ltab);
+                pf_pack_lit_pairs(dyn_huff.ltab, dyn_huff.lit_min_len);
                 hp = &dyn_huff;
             }
 

@@ -1,0 +1,39 @@
+MAX30102 High-Sensitivity Pulse Oximeter and
+Heart-Rate Sensor for Wearable Health
+Absolute Maximum Ratings
+VDD t0 GND ... =0.3V 1O +2.2V Continuous Power Dissipation (Tp = +70°C)
+GND to PGND.......cceeevviveeecieeeeeieee e eeen..=0.3V t0 +0.3V OESIP (derate 5.5mW/°C above +70°C) ....................440mW
+VI ED+ 0O PGND.....c.oooiiiiiiiciiccieeeen..-0.3V 10 46,0V Operating Temperature Range.......................... -40°C to +85°C
+All Other Pins to GND .........cccccvveeeiiiiee ... 0.3V to +6.0V Junction Temperature............ccccceeeeiciieeeiiieee e, ¥90°C
+Output Short-Circuit Current Duration.......................Continuous Soldering Temperature (reflow) ...........cccccccevvvveeeneee..... +260°C
+Continuous Input Current into Any Terminal ....................£20mA Storage Temperature Range............................ -40°C to +105°C
+ESD, Human Body Model (HBM).........cccccecvvveeviiieeeen. 2.5kV
+Latchup Immunity ... . 2250mMA
+Stresses beyond those listed under “Absolute Maximum Ratings” may cause permanent damage to the device. These are stress ratings only; functional operation of the device at these or any
+other conditions beyond those indicated in the operational sections of the specifications is not implied. Exposure to absolute maximum rating conditions for extended periods may affect device
+reliability.
+Package Information
+PACKAGE TYPE: 14 OESIP
+Package Code F143A5MK+1
+Outline Number 21-1048
+Land Pattern Number 90-0602
+THERMAL RESISTANCE, FOUR-LAYER BOARD
+Junction to Ambient (6 a) 180°C/W
+Junction to Case (6,¢) 150°C/W
+Package thermal resistances were obtained using the method described in JEDEC specification JESD51-7, using a four-layer board.
+For detailed information on package thermal considerations, refer to www.maximintegrated.com/thermal-tutorial.
+For the latest package outline information and land patterns (footprints), go to www.maximintegrated.com/packages. Note that a “+”,
+“#”, or “-” in the package code indicates RoHS status only. Package drawings may show a different suffix character, but the drawing
+pertains to the package regardless of RoHS status.
+Electrical Characteristics
+(Vpp = 1.8V, V gp+ = 5.0V, Tp = -40°C to +85°C, unless otherwise noted. Typical values are at Tp = +25°C) (Note 1)
+PARAMETER SYMBOL CONDITIONS MIN TYP MAX UNITS
+POWER SUPPLY
+Guaranteed by RED and IR count
+LED Supply Voltage )
+V| EDs to PGND VLED+ Guaranteed by PSRR of LED driver 3.1 3.3 5.0 \Y
+SpO5 and HR mode, PW = 215ps, 600 1200
+Supply Current 50sps pA
+IR only mode, PW = 215uS, 50sps 600 1200
+Supply Current in Shutdown Ta = +25°C, MODE = 0x80 07 10
+www.maximintegrated.com Maxim Integrated | 2

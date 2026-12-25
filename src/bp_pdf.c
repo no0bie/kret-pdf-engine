@@ -467,6 +467,10 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
     int count = 0;
     int cap = 32;
     bool heap_alloc = false;
+    /* Open-addressing hash table (0 = empty, idx + 1 = kvs[idx]) activated once
+     * count >= 32 so huge dictionaries (e.g. 400k keys) parse in O(N), not O(N^2). */
+    int *ht = NULL;
+    int ht_cap = 0;
 
     for (;;) {
         skip_ws_comments(buf, len, pos);
@@ -502,10 +506,27 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
 
         /* Update existing key if duplicated, else append */
         int found = -1;
-        for (int i = 0; i < count; i++) {
-            if (strcmp(kvs[i].key, key_val->u.str.s) == 0) {
-                found = i;
-                break;
+        uint32_t kh = 0;
+        if (ht) {
+            const unsigned char *ks = (const unsigned char *)key_val->u.str.s;
+            kh = 2166136261u;
+            for (; *ks; ks++) kh = (kh ^ *ks) * 16777619u;
+            int mask = ht_cap - 1;
+            int slot = (int)(kh & (uint32_t)mask);
+            while (ht[slot] != 0) {
+                int idx = ht[slot] - 1;
+                if (strcmp(kvs[idx].key, key_val->u.str.s) == 0) {
+                    found = idx;
+                    break;
+                }
+                slot = (slot + 1) & mask;
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                if (strcmp(kvs[i].key, key_val->u.str.s) == 0) {
+                    found = i;
+                    break;
+                }
             }
         }
         if (found >= 0) {
@@ -515,6 +536,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
                 int new_cap = cap * 2;
                 bp_dict_kv *nk = (bp_dict_kv *)malloc((size_t)new_cap * sizeof(bp_dict_kv));
                 if (!nk) {
+                    free(ht);
                     if (heap_alloc) free(kvs);
                     return NULL;
                 }
@@ -526,9 +548,53 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
             }
             kvs[count].key = key_val->u.str.s;
             kvs[count].val = val;
-            count++;
+            int new_idx = count++;
+            if (!ht && count >= 32) {
+                ht_cap = 128;
+                ht = (int *)calloc((size_t)ht_cap, sizeof(int));
+                if (ht) {
+                    int mask = ht_cap - 1;
+                    for (int i = 0; i < count; i++) {
+                        const unsigned char *ks = (const unsigned char *)kvs[i].key;
+                        uint32_t h = 2166136261u;
+                        for (; *ks; ks++) h = (h ^ *ks) * 16777619u;
+                        int slot = (int)(h & (uint32_t)mask);
+                        while (ht[slot] != 0) slot = (slot + 1) & mask;
+                        ht[slot] = i + 1;
+                    }
+                }
+            } else if (ht) {
+                if (count * 2 >= ht_cap) {
+                    int new_hcap = ht_cap * 2;
+                    int *nht = (int *)calloc((size_t)new_hcap, sizeof(int));
+                    if (nht) {
+                        int mask = new_hcap - 1;
+                        for (int i = 0; i < count; i++) {
+                            const unsigned char *ks = (const unsigned char *)kvs[i].key;
+                            uint32_t h = 2166136261u;
+                            for (; *ks; ks++) h = (h ^ *ks) * 16777619u;
+                            int slot = (int)(h & (uint32_t)mask);
+                            while (nht[slot] != 0) slot = (slot + 1) & mask;
+                            nht[slot] = i + 1;
+                        }
+                        free(ht);
+                        ht = nht;
+                        ht_cap = new_hcap;
+                    } else {
+                        free(ht);
+                        ht = NULL;
+                        ht_cap = 0;
+                    }
+                } else {
+                    int mask = ht_cap - 1;
+                    int slot = (int)(kh & (uint32_t)mask);
+                    while (ht[slot] != 0) slot = (slot + 1) & mask;
+                    ht[slot] = new_idx + 1;
+                }
+            }
         }
     }
+    free(ht);
 
     bp_val *dict_val = alloc_val(arena, BP_VAL_DICT);
     if (dict_val) {
@@ -546,8 +612,9 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
     if (heap_alloc) free(kvs);
     if (!dict_val) return NULL;
 
-    /* Check if followed by "stream" keyword (only valid on direct doc->data objects) */
-    if (doc && buf >= doc->data && buf <= doc->data + doc->data_len) {
+    /* Check if followed by "stream" keyword (only valid on direct doc->data objects;
+     * cur_obj_num == -2 means dict-only peek during xref repair). */
+    if (cur_obj_num != -2 && doc && buf >= doc->data && buf <= doc->data + doc->data_len) {
         size_t sp = *pos;
         skip_ws_comments(buf, len, &sp);
         if (sp + 6 <= len && memcmp(buf + sp, "stream", 6) == 0) {
@@ -582,11 +649,37 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
                 if (data_off + slen > doc->data_len) {
                     slen = (data_off < doc->data_len) ? (doc->data_len - data_off) : 0;
                 }
+                /* Verify that "endstream" actually appears after eol + slen; if
+                 * /Length was truncated in a malformed PDF, scan forward for it. */
+                size_t chk = eol + slen;
+                while (chk < len && (buf[chk] == '\r' || buf[chk] == '\n' ||
+                                     buf[chk] == ' '  || buf[chk] == '\t')) chk++;
+                if (!(chk + 9 <= len && memcmp(buf + chk, "endstream", 9) == 0)) {
+                    size_t scan = eol + slen;
+                    size_t scan_lim = (len - scan > 1024u * 1024u) ? (scan + 1024u * 1024u) : len;
+                    while (scan + 9 <= scan_lim) {
+                        if (memcmp(buf + scan, "endstream", 9) == 0) {
+                            size_t end_data = scan;
+                            if (end_data > eol && buf[end_data - 1] == '\n') end_data--;
+                            if (end_data > eol && buf[end_data - 1] == '\r') end_data--;
+                            slen = end_data - eol;
+                            break;
+                        }
+                        if (scan + 6 <= scan_lim && memcmp(buf + scan, "endobj", 6) == 0 &&
+                            (scan == eol || is_pdf_ws(buf[scan - 1]))) {
+                            break;
+                        }
+                        scan++;
+                    }
+                }
             } else {
-                /* Fallback scan for endstream */
+                /* Fallback scan for endstream (bounded at endobj so missing endstream is O(1)) */
                 size_t scan = eol;
-                while (scan + 9 <= len) {
+                size_t scan_lim = (len - scan > 1024u * 1024u) ? (scan + 1024u * 1024u) : len;
+                while (scan + 9 <= scan_lim) {
                     if (memcmp(buf + scan, "endstream", 9) == 0) break;
+                    if (scan + 6 <= scan_lim && memcmp(buf + scan, "endobj", 6) == 0 &&
+                        (scan == eol || is_pdf_ws(buf[scan - 1]))) break;
                     scan++;
                 }
                 size_t end_data = scan;
@@ -779,15 +872,25 @@ static void free_objstm_slot(bp_objstm_slot *s) {
     s->stm_obj_num = -1;
 }
 
+static _Thread_local int tls_objstm_active[16];
+static _Thread_local int tls_objstm_depth = 0;
+
 static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *out_slot) {
     memset(out_slot, 0, sizeof(*out_slot));
     out_slot->stm_obj_num = -1;
+
+    if (tls_objstm_depth >= 16) return false;
+    for (int i = 0; i < tls_objstm_depth; i++) {
+        if (tls_objstm_active[i] == stm_num) return false;
+    }
+    tls_objstm_active[tls_objstm_depth++] = stm_num;
 
     bp_arena tmp_arena;
     bp_arena_init(&tmp_arena, 8192);
     bp_val *stm_val = load_obj_depth(doc, &tmp_arena, stm_num, depth + 1);
     if (!stm_val || stm_val->type != BP_VAL_STREAM) {
         bp_arena_free(&tmp_arena);
+        tls_objstm_depth--;
         return false;
     }
 
@@ -797,12 +900,14 @@ static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *o
     int64_t first_off = bp_val_int(fv, -1);
     if (n_objs <= 0 || first_off < 0) {
         bp_arena_free(&tmp_arena);
+        tls_objstm_depth--;
         return false;
     }
 
     size_t dec_len = 0;
     uint8_t *dec_buf = bp_decode_stream(doc, &tmp_arena, stm_val, &dec_len);
     bp_arena_free(&tmp_arena);
+    tls_objstm_depth--;
     if (!dec_buf || (size_t)first_off > dec_len) {
         free(dec_buf);
         return false;
@@ -968,7 +1073,30 @@ static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int dep
             (pos + 6 >= doc->data_len || is_pdf_sep(doc->data[pos + 6]))) {
             return alloc_val(arena, BP_VAL_NULL);
         }
-        return parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
+        bp_val *parsed = NULL;
+        /* Tolerate single-byte corrupted dict opener like "E< /Key ... >>" */
+        if (pos + 2 < doc->data_len && doc->data[pos] != '<' && doc->data[pos + 1] == '<') {
+            size_t probe = pos + 2;
+            skip_ws_comments(doc->data, doc->data_len, &probe);
+            if (probe < doc->data_len && doc->data[probe] == '/') {
+                parsed = parse_dict_and_stream(doc, arena, doc->data, doc->data_len, &pos, depth, obj_num);
+            }
+        }
+        if (!parsed) {
+            parsed = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, depth, obj_num);
+        }
+        if (parsed && doc->encrypted && obj_num != doc->encrypt_obj_num) {
+            if (parsed->type == BP_VAL_STREAM) {
+                parsed->u.stream.gen_num = (int)ogen;
+                if (!bp_crypt_stream_exempt(doc, parsed->u.stream.dict) &&
+                    !bp_crypt_decrypt_strings(doc, arena, parsed, obj_num, (int)ogen)) {
+                    return NULL;
+                }
+            } else if (!bp_crypt_decrypt_strings(doc, arena, parsed, obj_num, (int)ogen)) {
+                return NULL;
+            }
+        }
+        return parsed;
     }
 
     if (type == 2) {
@@ -1000,25 +1128,51 @@ bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, cons
 }
 
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]) {
+    bp_arena tmp;
+    bool use_tmp = (arr && arr->type == BP_VAL_REF);
+    if (use_tmp) {
+        bp_arena_init(&tmp, 1024);
+        arena = &tmp;
+    }
     arr = bp_resolve(doc, arena, arr);
-    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 4) return false;
+    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 4) {
+        if (use_tmp) bp_arena_free(&tmp);
+        return false;
+    }
     for (int i = 0; i < 4; i++) {
         bp_val *el = bp_resolve(doc, arena, arr->u.arr.items[i]);
-        if (!el || (el->type != BP_VAL_INT && el->type != BP_VAL_REAL)) return false;
+        if (!el || (el->type != BP_VAL_INT && el->type != BP_VAL_REAL)) {
+            if (use_tmp) bp_arena_free(&tmp);
+            return false;
+        }
         out[i] = bp_val_num(el, 0.0);
     }
+    if (use_tmp) bp_arena_free(&tmp);
     return true;
 }
 
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out) {
+    bp_arena tmp;
+    bool use_tmp = (arr && arr->type == BP_VAL_REF);
+    if (use_tmp) {
+        bp_arena_init(&tmp, 1024);
+        arena = &tmp;
+    }
     arr = bp_resolve(doc, arena, arr);
-    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 6) return false;
+    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 6) {
+        if (use_tmp) bp_arena_free(&tmp);
+        return false;
+    }
     double v[6];
     for (int i = 0; i < 6; i++) {
         bp_val *el = bp_resolve(doc, arena, arr->u.arr.items[i]);
-        if (!el || (el->type != BP_VAL_INT && el->type != BP_VAL_REAL)) return false;
+        if (!el || (el->type != BP_VAL_INT && el->type != BP_VAL_REAL)) {
+            if (use_tmp) bp_arena_free(&tmp);
+            return false;
+        }
         v[i] = bp_val_num(el, 0.0);
     }
+    if (use_tmp) bp_arena_free(&tmp);
     out->a = v[0]; out->b = v[1];
     out->c = v[2]; out->d = v[3];
     out->e = v[4]; out->f = v[5];
@@ -1622,6 +1776,37 @@ static void *xref_pipe_worker(void *arg) {
 static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *prev_out,
                               bool allow_override_free, char *err_buf, size_t err_cap);
 
+/* Remember the trailer's /Encrypt reference and first /ID string. The
+ * encryption dictionary itself is never encrypted; authentication happens
+ * after load_xref() has finished and before the catalog is loaded. */
+static void capture_trailer_crypt(bp_doc *doc, bp_val *dict) {
+    if (!doc || !dict || dict->type != BP_VAL_DICT) return;
+    if (doc->encrypt_obj_num == 0) {
+        bp_val *enc = bp_dict_get(dict, "Encrypt");
+        if (enc) {
+            if (enc->type == BP_VAL_REF && enc->u.ref.num > 0)
+                doc->encrypt_obj_num = enc->u.ref.num;
+            else if (enc->type != BP_VAL_NULL)
+                doc->encrypt_obj_num = -1; /* inline/malformed: fail closed */
+        }
+    }
+    if (!doc->trailer_id0) {
+        bp_val *id = bp_dict_get(dict, "ID");
+        if (id && id->type == BP_VAL_ARRAY && id->u.arr.len > 0) {
+            bp_val *first = id->u.arr.items[0];
+            if (first && first->type == BP_VAL_STR && first->u.str.len > 0 &&
+                first->u.str.len <= 4096) {
+                uint8_t *copy = (uint8_t *)malloc(first->u.str.len);
+                if (copy) {
+                    memcpy(copy, first->u.str.s, first->u.str.len);
+                    doc->trailer_id0 = copy;
+                    doc->trailer_id0_len = first->u.str.len;
+                }
+            }
+        }
+    }
+}
+
 static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t *prev_out, char *err_buf, size_t err_cap) {
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
@@ -1644,7 +1829,7 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
             set_err(err_buf, err_cap, "Invalid classic xref subsection count");
             return false;
         }
-        if (start_obj + count > INT_MAX) {
+        if (start_obj > INT_MAX - count) {
             set_err(err_buf, err_cap, "XRef object count overflow");
             return false;
         }
@@ -1670,6 +1855,11 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
                 return false;
             }
             uint8_t flag = buf[pos++];
+            /* Tolerate off-by-one classic xref subsections ("1 N") whose first
+             * entry is the object-0 free head ("0000000000 65535 f"). */
+            if (i == 0 && start_obj == 1 && eoff == 0 && egen == 65535 && flag == 'f') {
+                start_obj = 0;
+            }
             int obj_num = (int)(start_obj + i);
             if (!xref_is_seen(st, obj_num)) {
                 xref_mark_seen(st, obj_num);
@@ -1706,6 +1896,8 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
             return false;
         }
     }
+
+    capture_trailer_crypt(doc, trailer);
 
     bp_val *root = bp_dict_get(trailer, "Root");
     if (doc->root_obj_num <= 0 && root && root->type == BP_VAL_REF) {
@@ -1763,6 +1955,8 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
         set_err(err_buf, err_cap, "Stream is not /Type /XRef");
         return false;
     }
+
+    capture_trailer_crypt(doc, dict);
 
     int64_t sz = bp_val_int(bp_dict_get(dict, "Size"), 0);
     if (sz <= 0 || sz > INT_MAX) {
@@ -1826,9 +2020,10 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
     int max_needed = (int)sz;
     int valid_pairs = 0;
     for (int p = 0; p < n_pairs; p++) {
-        if (pairs[p].first < 0 || pairs[p].cnt < 0 || pairs[p].first + pairs[p].cnt > INT_MAX) break;
-        if ((int)(pairs[p].first + pairs[p].cnt) > max_needed) {
-            max_needed = (int)(pairs[p].first + pairs[p].cnt);
+        if (pairs[p].first < 0 || pairs[p].cnt < 0 || pairs[p].first > INT_MAX - pairs[p].cnt) break;
+        int pair_end = (int)(pairs[p].first + pairs[p].cnt);
+        if (pair_end > max_needed) {
+            max_needed = pair_end;
         }
         valid_pairs++;
     }
@@ -2241,6 +2436,134 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
     return true;
 }
 
+/* Linear xref recovery fallback for malformed/hand-edited PDFs whose startxref
+ * or xref table/stream is shifted, truncated, or missing. Scans indirect object
+ * headers ("<num> <gen> obj") and trailer dictionaries (or /Type /XRef dicts),
+ * keeping the last occurrence of each object so incremental updates win. */
+static bool bp_recover_xref_scan(bp_doc *doc, char *err_buf, size_t err_cap) {
+    const uint8_t *buf = doc->data;
+    size_t len = doc->data_len;
+    if (!buf || len < 16 || len > 64u * 1024u * 1024u) return false;
+
+    /* Reset any partial xref table left by the failed primary parse */
+    free(doc->xref);
+    doc->xref = NULL;
+    free(doc->xref32);
+    doc->xref32 = NULL;
+    doc->xref_cap = 0;
+    doc->root_obj_num = 0;
+
+    xref_state st = {0};
+    int fallback_catalog = 0;
+    int found_objs = 0;
+
+    size_t i = 0;
+    while (i < len) {
+        /* Advance to start of token at line/whitespace boundary */
+        if (i > 0 && !is_pdf_ws(buf[i - 1]) && buf[i - 1] != '>' && buf[i - 1] != ']') {
+            const uint8_t *nl = (const uint8_t *)memchr(buf + i, '\n', len - i);
+            size_t cr_lim = nl ? (size_t)(nl - (buf + i)) : (len - i);
+            const uint8_t *cr = (const uint8_t *)memchr(buf + i, '\r', cr_lim);
+            if (cr) i = (size_t)(cr - buf) + 1;
+            else if (nl) i = (size_t)(nl - buf) + 1;
+            else break;
+            continue;
+        }
+        while (i < len && is_pdf_ws(buf[i])) i++;
+        if (i >= len) break;
+
+        /* Check for "trailer" */
+        if (buf[i] == 't' && i + 7 <= len && memcmp(buf + i, "trailer", 7) == 0 &&
+            (i + 7 >= len || is_pdf_sep(buf[i + 7]))) {
+            size_t tp = i + 7;
+            bp_arena tmp;
+            bp_arena_init(&tmp, 4096);
+            bp_val *tr = bp_parse_obj_at(doc, &tmp, buf, len, &tp);
+            if (tr && tr->type == BP_VAL_DICT) {
+                capture_trailer_crypt(doc, tr);
+                bp_val *root = bp_dict_get(tr, "Root");
+                if (root && root->type == BP_VAL_REF && root->u.ref.num > 0) {
+                    doc->root_obj_num = root->u.ref.num;
+                }
+            }
+            bp_arena_free(&tmp);
+            i = (tp > i) ? tp : (i + 7);
+            continue;
+        }
+
+        /* Check for "<obj_num> <gen> obj" */
+        if (buf[i] >= '1' && buf[i] <= '9') {
+            size_t obj_start = i;
+            size_t p = i;
+            int64_t onum = 0, ogen = 0;
+            if (parse_uint_token(buf, len, &p, &onum) && onum > 0 && onum <= 500000 &&
+                p < len && is_pdf_ws(buf[p])) {
+                while (p < len && is_pdf_ws(buf[p])) p++;
+                if (parse_uint_token(buf, len, &p, &ogen) && ogen >= 0 && ogen <= 65535 &&
+                    p < len && is_pdf_ws(buf[p])) {
+                    while (p < len && is_pdf_ws(buf[p])) p++;
+                    if (p + 3 <= len && memcmp(buf + p, "obj", 3) == 0 &&
+                        (p + 3 >= len || is_pdf_sep(buf[p + 3]))) {
+                        if (ensure_xref_cap(doc, &st, (int)onum + 1, false)) {
+                            /* Overwrite directly so later incremental objects win */
+                            bp_xref_set(doc, &st, (int)onum, 1, (uint64_t)obj_start, (uint64_t)ogen);
+                            found_objs++;
+                        }
+                        /* Peek at object dict to spot /Type /Catalog or /Type /XRef */
+                        size_t dp = p + 3;
+                        skip_ws_comments(buf, len, &dp);
+                        if (dp + 2 <= len && buf[dp] == '<' && buf[dp + 1] == '<') {
+                            bp_arena tmp;
+                            bp_arena_init(&tmp, 4096);
+                            size_t dpend = dp;
+                            bp_val *d = parse_obj_depth(doc, &tmp, buf, len, &dpend, 0, -2);
+                            bp_val *dict = (d && d->type == BP_VAL_STREAM) ? d->u.stream.dict : d;
+                            if (dict && dict->type == BP_VAL_DICT) {
+                                bp_val *ty = bp_dict_get(dict, "Type");
+                                if (ty && ty->type == BP_VAL_NAME) {
+                                    if (strcmp(ty->u.str.s, "Catalog") == 0) {
+                                        fallback_catalog = (int)onum;
+                                    } else if (strcmp(ty->u.str.s, "XRef") == 0) {
+                                        capture_trailer_crypt(doc, dict);
+                                        bp_val *root = bp_dict_get(dict, "Root");
+                                        if (root && root->type == BP_VAL_REF && root->u.ref.num > 0) {
+                                            doc->root_obj_num = root->u.ref.num;
+                                        }
+                                    }
+                                }
+                            }
+                            bp_arena_free(&tmp);
+                        }
+                        i = p + 3;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        /* Advance to next line */
+        const uint8_t *nl = (const uint8_t *)memchr(buf + i, '\n', len - i);
+        size_t cr_lim = nl ? (size_t)(nl - (buf + i)) : (len - i);
+        const uint8_t *cr = (const uint8_t *)memchr(buf + i, '\r', cr_lim);
+        if (cr) i = (size_t)(cr - buf) + 1;
+        else if (nl) i = (size_t)(nl - buf) + 1;
+        else break;
+    }
+
+    free(st.seen);
+    free(st.ht_keys);
+    free(st.ht_vals);
+
+    if (doc->root_obj_num <= 0 && fallback_catalog > 0) {
+        doc->root_obj_num = fallback_catalog;
+    }
+    if (found_objs > 0 && doc->root_obj_num > 0) {
+        if (err_buf && err_cap > 0) err_buf[0] = '\0';
+        return true;
+    }
+    return false;
+}
+
 static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
@@ -2258,6 +2581,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
         }
     }
     if (sx_pos == SIZE_MAX) {
+        if (bp_recover_xref_scan(doc, err_buf, err_cap)) return true;
         set_err(err_buf, err_cap, "startxref not found near EOF");
         return false;
     }
@@ -2265,6 +2589,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     skip_ws_comments(buf, len, &sx_pos);
     int64_t cur_off = 0;
     if (!parse_uint_token(buf, len, &sx_pos, &cur_off) || (size_t)cur_off >= len) {
+        if (bp_recover_xref_scan(doc, err_buf, err_cap)) return true;
         set_err(err_buf, err_cap, "Invalid startxref offset");
         return false;
     }
@@ -2285,8 +2610,13 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
         size_t p = (size_t)cur_off;
         skip_ws_comments(buf, len, &p);
         int64_t prev = -1;
-        if (p + 4 <= len && memcmp(buf + p, "xref", 4) == 0 &&
-            (p + 4 >= len || is_pdf_sep(buf[p + 4]))) {
+        bool is_classic = (p + 4 <= len && memcmp(buf + p, "xref", 4) == 0 &&
+                           (p + 4 >= len || is_pdf_sep(buf[p + 4])));
+        if (n_visited == 1) {
+            doc->last_startxref = cur_off;
+            doc->last_xref_is_stream = !is_classic;
+        }
+        if (is_classic) {
             ok = parse_classic_xref(doc, &st, p, &prev, err_buf, err_cap);
         } else {
             ok = parse_xref_stream(doc, &st, p, &prev, false, err_buf, err_cap);
@@ -2298,6 +2628,9 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     free(st.seen);
     free(st.ht_keys);
     free(st.ht_vals);
+    if (!ok || doc->root_obj_num <= 0) {
+        if (bp_recover_xref_scan(doc, err_buf, err_cap)) return true;
+    }
     return ok;
 }
 
@@ -2439,7 +2772,7 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
 
 /* ==================== Document Lifecycle ==================== */
 
-static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
+static bp_doc *open_common(bp_doc *doc, const char *password, char *err_buf, size_t err_cap) {
     /* Verify %PDF- header within first 1024 bytes */
     size_t hdr_limit = doc->data_len < 1024 ? doc->data_len : 1024;
     bool has_hdr = false;
@@ -2467,38 +2800,71 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
         bp_close(doc);
         return NULL;
     }
-    if (doc->root_obj_num <= 0) {
-        set_err(err_buf, err_cap, "Missing /Root catalog reference");
-        bp_close(doc);
-        return NULL;
-    }
 
-    bp_val *catalog = bp_load_obj(doc, &doc->meta_arena, doc->root_obj_num);
-    if (!catalog || catalog->type != BP_VAL_DICT) {
-        set_err(err_buf, err_cap, "Invalid /Root catalog object");
-        bp_close(doc);
-        return NULL;
-    }
+    bool xref_recovered = false;
+    bp_val *catalog = NULL;
+    bp_val *pages_root = NULL;
+    for (;;) {
+        if (doc->encrypt_obj_num != 0 && !doc->encrypted) {
+            if (!bp_crypt_load_setup(doc, &doc->meta_arena, password, err_buf, err_cap)) {
+                if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                    xref_recovered = true;
+                    continue;
+                }
+                bp_close(doc);
+                return NULL;
+            }
+        }
+        if (doc->root_obj_num <= 0) {
+            if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                xref_recovered = true;
+                continue;
+            }
+            set_err(err_buf, err_cap, "Missing /Root catalog reference");
+            bp_close(doc);
+            return NULL;
+        }
 
-    bp_val *pages_ref = bp_dict_get(catalog, "Pages");
-    if (!pages_ref || pages_ref->type != BP_VAL_REF) {
-        set_err(err_buf, err_cap, "Missing /Pages reference in catalog");
-        bp_close(doc);
-        return NULL;
-    }
-    doc->pages_root_obj_num = pages_ref->u.ref.num;
+        catalog = bp_load_obj(doc, &doc->meta_arena, doc->root_obj_num);
+        if (!catalog || catalog->type != BP_VAL_DICT) {
+            if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                xref_recovered = true;
+                continue;
+            }
+            set_err(err_buf, err_cap, "Invalid /Root catalog object");
+            bp_close(doc);
+            return NULL;
+        }
 
-    bp_val *outlines_ref = bp_dict_get(catalog, "Outlines");
-    if (outlines_ref && outlines_ref->type == BP_VAL_REF) {
-        doc->outlines_obj_num = outlines_ref->u.ref.num;
-    }
+        bp_val *pages_ref = bp_dict_get(catalog, "Pages");
+        if (!pages_ref || pages_ref->type != BP_VAL_REF) {
+            if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                xref_recovered = true;
+                continue;
+            }
+            set_err(err_buf, err_cap, "Missing /Pages reference in catalog");
+            bp_close(doc);
+            return NULL;
+        }
+        doc->pages_root_obj_num = pages_ref->u.ref.num;
 
-    /* Read /Count from /Pages root ONLY - O(1), no page tree traversal! */
-    bp_val *pages_root = bp_load_obj(doc, &doc->meta_arena, doc->pages_root_obj_num);
-    if (!pages_root || pages_root->type != BP_VAL_DICT) {
-        set_err(err_buf, err_cap, "Invalid /Pages root object");
-        bp_close(doc);
-        return NULL;
+        bp_val *outlines_ref = bp_dict_get(catalog, "Outlines");
+        if (outlines_ref && outlines_ref->type == BP_VAL_REF) {
+            doc->outlines_obj_num = outlines_ref->u.ref.num;
+        }
+
+        /* Read /Count from /Pages root ONLY - O(1), no page tree traversal! */
+        pages_root = bp_load_obj(doc, &doc->meta_arena, doc->pages_root_obj_num);
+        if (!pages_root || pages_root->type != BP_VAL_DICT) {
+            if (!xref_recovered && bp_recover_xref_scan(doc, err_buf, err_cap)) {
+                xref_recovered = true;
+                continue;
+            }
+            set_err(err_buf, err_cap, "Invalid /Pages root object");
+            bp_close(doc);
+            return NULL;
+        }
+        break;
     }
 
     int64_t cnt = bp_val_int(bp_dict_get_resolved(doc, &doc->meta_arena, pages_root, "Count"), -1);
@@ -2520,7 +2886,8 @@ const char *bp_version(void) {
     return KRET_PDF_ENGINE_VERSION;
 }
 
-bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
+bp_doc *bp_open_file_password(const char *path, const char *password,
+                              char *err_buf, size_t err_cap) {
     if (!path) {
         set_err(err_buf, err_cap, "NULL file path");
         return NULL;
@@ -2589,10 +2956,15 @@ bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
     doc->data_len = len;
     doc->owns_mmap = true;
     doc->fd = fd;
-    return open_common(doc, err_buf, err_cap);
+    return open_common(doc, password, err_buf, err_cap);
 }
 
-bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t err_cap) {
+bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
+    return bp_open_file_password(path, NULL, err_buf, err_cap);
+}
+
+bp_doc *bp_open_memory_password(const uint8_t *data, size_t len, const char *password,
+                                char *err_buf, size_t err_cap) {
     if (!data || len < 8) {
         set_err(err_buf, err_cap, "Invalid memory buffer");
         return NULL;
@@ -2606,7 +2978,11 @@ bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t er
     doc->data_len = len;
     doc->owns_mmap = false;
     doc->fd = -1;
-    return open_common(doc, err_buf, err_cap);
+    return open_common(doc, password, err_buf, err_cap);
+}
+
+bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t err_cap) {
+    return bp_open_memory_password(data, len, NULL, err_buf, err_cap);
 }
 
 void bp_trim_caches(bp_doc *doc) {
@@ -2620,10 +2996,23 @@ void bp_trim_caches(bp_doc *doc) {
     }
     doc->form_cache_len = 0;
     doc->form_cache_bytes = 0;
+    for (int i = 0; i < doc->aa_cache_len; i++) {
+        free(doc->aa_cache[i].rgba);
+    }
+    doc->aa_cache_len = 0;
+    doc->aa_cache_bytes = 0;
+    doc->aa_seen_len = 0;
+    doc->aa_seen_next = 0;
     for (int i = 0; i < doc->sh_cache_len; i++) {
         free(doc->sh_cache[i].rgba);
     }
     doc->sh_cache_len = 0;
+    for (int i = 0; i < 8; i++) {
+        if (doc->smask_cache[i].lum && doc->smask_cache[i].in_use == 0) {
+            free(doc->smask_cache[i].lum);
+            memset(&doc->smask_cache[i], 0, sizeof(doc->smask_cache[i]));
+        }
+    }
     if (doc->fonts) {
         bp_font_cache_trim(doc->fonts);
     }
@@ -2657,6 +3046,7 @@ void bp_close(bp_doc *doc) {
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         free_objstm_slot(&doc->objstm_cache[i]);
     }
+    bp_form_edits_destroy(doc);
     /* Free the per-document decoded font-program cache before its document
      * mutex goes away: bp_docfonts_destroy() locks doc->cache_mu. It is a
      * no-op when the cache was never created (including early bp_close() on
@@ -2686,21 +3076,31 @@ void bp_close(bp_doc *doc) {
     free(doc->tree_idx.res_pages);
     free(doc->tree_idx.res_objs);
     free(doc->tree_idx.res_node_objs);
+    free(__atomic_load_n(&doc->tree_kid_cache, __ATOMIC_RELAXED));
 
     for (int i = 0; i < doc->form_cache_len; i++) {
         free(doc->form_cache[i].rgba);
     }
     free(doc->form_cache);
 
+    for (int i = 0; i < doc->aa_cache_len; i++) {
+        free(doc->aa_cache[i].rgba);
+    }
+    free(doc->aa_cache);
+
     for (int i = 0; i < doc->sh_cache_len; i++) {
         free(doc->sh_cache[i].rgba);
     }
     free(doc->sh_cache);
+    for (int i = 0; i < 8; i++) {
+        free(doc->smask_cache[i].lum);
+    }
 
     if (doc->fonts) {
         bp_font_cache_destroy(doc->fonts);
     }
 
+    bp_crypt_clear(doc);
     bp_arena_free(&doc->meta_arena);
     free(doc->xref);
     free(doc->xref32);
@@ -3746,21 +4146,6 @@ static inline int slice_maybe_page_ex(const uint8_t *p, size_t n) {
         }
         cur += 8;
     }
-    while (cur < end) {
-        if (*cur == '#') return 2;
-        if (cur >= p + 3 && cur[-3] == '/' && cur[-2] == 'P' && cur[-1] == 'a' &&
-            cur + 1 < end && cur[1] == 'e') {
-            if (cur + 2 == end || (k_pdf_cls[cur[2]] & BP_CC_SEP)) {
-                return is_confirmed_flat_page(p, cur) ? 1 : 2;
-            }
-            if (cur[2] == 's' && (cur + 3 == end || (k_pdf_cls[cur[3]] & BP_CC_SEP))) {
-                return 2;
-            }
-        }
-        cur++;
-    }
-    return 0;
-}
 #endif
     while (cur < end) {
         if (*cur == '#') return 2;
@@ -5225,6 +5610,60 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
 
 static pthread_mutex_t g_tree_build_mu = PTHREAD_MUTEX_INITIALIZER;
 
+/* Classification of a page-tree kid: 1 = leaf /Page; value >= 2 = /Pages
+ * node whose /Count is value - 2; 0 = not classified yet. */
+#define BP_PT_KID_LEAF 1u
+#define BP_PT_KID_PAGES_BASE 2u
+
+static uint32_t *pt_kid_cache_ensure(bp_doc *doc) {
+    if (!doc) return NULL;
+    uint32_t *c = __atomic_load_n(&doc->tree_kid_cache, __ATOMIC_ACQUIRE);
+    if (c) return c;
+    /* Large page trees benefit; tiny ones and extreme object numbers do not
+     * justify a flat side table. Allocation failure just disables caching. */
+    if (doc->page_count < 16 || doc->xref_cap <= 0 || doc->xref_cap > (1 << 23)) return NULL;
+    size_t table_bytes = (size_t)doc->xref_cap * sizeof(uint32_t);
+    if (doc->mem_budget_bytes > 0 && table_bytes > doc->mem_budget_bytes / 64u) return NULL;
+    pthread_mutex_lock(&doc->cache_mu);
+    c = doc->tree_kid_cache;
+    if (!c) {
+        c = (uint32_t *)calloc((size_t)doc->xref_cap, sizeof(uint32_t));
+        if (c) __atomic_store_n(&doc->tree_kid_cache, c, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    return c;
+}
+
+static inline uint32_t pt_kid_cache_get(const uint32_t *c, int kobj) {
+    return __atomic_load_n(&c[kobj], __ATOMIC_RELAXED);
+}
+
+static inline void pt_kid_cache_set(uint32_t *c, int kobj, uint32_t v) {
+    __atomic_store_n(&c[kobj], v, __ATOMIC_RELAXED);
+}
+
+static void bp_intersect_crop_box(bp_page_resolved *out) {
+    if (!out || !out->has_crop_box) return;
+    double mx0 = out->media_box[0], my0 = out->media_box[1];
+    double mx1 = out->media_box[2], my1 = out->media_box[3];
+    if (mx0 > mx1) { double t = mx0; mx0 = mx1; mx1 = t; }
+    if (my0 > my1) { double t = my0; my0 = my1; my1 = t; }
+    double cx0 = out->crop_box[0], cy0 = out->crop_box[1];
+    double cx1 = out->crop_box[2], cy1 = out->crop_box[3];
+    if (cx0 > cx1) { double t = cx0; cx0 = cx1; cx1 = t; }
+    if (cy0 > cy1) { double t = cy0; cy0 = cy1; cy1 = t; }
+    if (cx0 < mx0) cx0 = mx0;
+    if (cy0 < my0) cy0 = my0;
+    if (cx1 > mx1) cx1 = mx1;
+    if (cy1 > my1) cy1 = my1;
+    if (cx1 <= cx0 || cy1 <= cy0) {
+        out->has_crop_box = false;
+    } else {
+        out->crop_box[0] = cx0; out->crop_box[1] = cy0;
+        out->crop_box[2] = cx1; out->crop_box[3] = cy1;
+    }
+}
+
 static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     if (page_idx < 0 || page_idx >= doc->tree_idx.count) return -1;
     int page_obj = doc->tree_idx.page_objs[page_idx];
@@ -5246,9 +5685,10 @@ static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, b
         }
     }
 
-    /* CropBox */
+    /* CropBox (ISO 32000-1 14.11.2.1: clipped to MediaBox) */
     if (bp_read_rect(doc, arena, bp_dict_get(pdict, "CropBox"), out->crop_box)) {
         out->has_crop_box = true;
+        bp_intersect_crop_box(out);
     } else {
         out->has_crop_box = false;
     }
@@ -5293,6 +5733,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
     bool has_inh_mb = false;
     int inh_rot = 0;
     bp_val *inh_res = NULL;
+    uint32_t *kid_cache = pt_kid_cache_ensure(doc);
 
     int cur_obj = doc->pages_root_obj_num;
     int target = page_idx;
@@ -5336,6 +5777,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
                 out->media_box[2] = 612.0; out->media_box[3] = 792.0;
             }
             out->has_crop_box = bp_read_rect(doc, arena, bp_dict_get(node, "CropBox"), out->crop_box);
+            bp_intersect_crop_box(out);
             out->user_unit = bp_val_num(bp_dict_get_resolved(doc, arena, node, "UserUnit"), 1.0);
             out->rotate = ((inh_rot % 360) + 360) % 360;
             return 0;
@@ -5347,12 +5789,37 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
             bp_val *kref = kids->u.arr.items[i];
             if (!kref || kref->type != BP_VAL_REF) continue;
             int kobj = kref->u.ref.num;
+            const bool cacheable = kid_cache && kobj > 0 && kobj < doc->xref_cap;
+            uint32_t cv = cacheable ? pt_kid_cache_get(kid_cache, kobj) : 0u;
+            if (cv == BP_PT_KID_LEAF) {
+                if (target != 0) {
+                    target -= 1;
+                    continue;
+                }
+                /* This kid is the target page: reload its dict below exactly
+                 * as an uncached lookup would. */
+                cv = 0u;
+            }
+            if (cv >= BP_PT_KID_PAGES_BASE) {
+                int64_t kc = (int64_t)(cv - BP_PT_KID_PAGES_BASE);
+                if (target < kc) {
+                    next_obj = kobj;
+                    next_kc = kc;
+                    break;
+                }
+                target -= (int)kc;
+                continue;
+            }
             bp_val *kdict = bp_load_obj(doc, arena, kobj);
             if (!kdict || kdict->type != BP_VAL_DICT) continue;
 
             bp_val *ktype = bp_dict_get(kdict, "Type");
             if (bp_val_is_name(ktype, "Pages") || bp_dict_get(kdict, "Kids") != NULL) {
                 int64_t kc = bp_val_int(bp_dict_get_resolved(doc, arena, kdict, "Count"), 0);
+                if (cacheable && kc >= 0 && kc <= (int64_t)(UINT32_MAX - BP_PT_KID_PAGES_BASE)) {
+                    pt_kid_cache_set(kid_cache, kobj,
+                                     (uint32_t)kc + BP_PT_KID_PAGES_BASE);
+                }
                 if (target < kc) {
                     next_obj = kobj;
                     next_kc = kc;
@@ -5360,6 +5827,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
                 }
                 target -= (int)kc;
             } else {
+                if (cacheable) pt_kid_cache_set(kid_cache, kobj, BP_PT_KID_LEAF);
                 if (target == 0) {
                     /* Found leaf /Page */
                     out->page_obj_num = kobj;
@@ -5369,6 +5837,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
                         memcpy(out->media_box, inh_mb, sizeof(inh_mb));
                     }
                     out->has_crop_box = bp_read_rect(doc, arena, bp_dict_get(kdict, "CropBox"), out->crop_box);
+                    bp_intersect_crop_box(out);
                     out->user_unit = bp_val_num(bp_dict_get_resolved(doc, arena, kdict, "UserUnit"), 1.0);
                     bp_val *prv = bp_dict_get_resolved(doc, arena, kdict, "Rotate");
                     int rot = prv ? (int)bp_val_int(prv, 0) : inh_rot;

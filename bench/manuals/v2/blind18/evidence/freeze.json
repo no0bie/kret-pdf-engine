@@ -1,0 +1,23 @@
+{
+ "suite": "blind18",
+ "frozen_at": "2026-12-21T21:38:04",
+ "note": "written and SHA-256 pinned after validation and BEFORE the first scoring run; no engine output exists yet for these pages in this session",
+ "engine_baseline": "c4a1efa (clean archive build, build log work/build_c4a1efa.log, rc=0)",
+ "sha256": {
+  "spec-ground-truth-blind18.json": "4984930f4e33c1071c337df91284c12c09d02eb303c14cfc85e6ff6a340a12d8",
+  "evidence/tables-raw.json": "466c2785fed3558653ef116f03fd22be2df2c975b0551e04a838844922ee64d3",
+  "protocol.md": "86d4a69cfd46f54bbfaf46eb75130533758e7fbd0528f58ea9c6a95414cd12a7",
+  "protocol.v1.md": "f8b2d8510c83636f9c9d155092788d474d734b8467a5f58f4dd759ea73e0c2c5",
+  "protocol.v2.md": "d48998db7bc3320f0ffecbfa6d625fde79b658e857ed705cf64ef9ab06a5158b"
+ },
+ "cases": 30,
+ "docs": [
+  "electronics/analog-devices_max30102_datasheet.pdf",
+  "electronics/espressif_esp32-c3_series_datasheet.pdf",
+  "electronics/espressif_esp32-s3_series_datasheet.pdf",
+  "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+  "electronics/texas-instruments_lm358_datasheet.pdf"
+ ],
+ "case_ids_sha256": "4984930f4e33c1071c337df91284c12c09d02eb303c14cfc85e6ff6a340a12d8",
+ "protocol_sha256_source": "86d4a69cfd46f54bbfaf46eb75130533758e7fbd0528f58ea9c6a95414cd12a7"
+}

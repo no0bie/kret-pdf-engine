@@ -1,0 +1,29 @@
+5 Electrical Characteristics
+5 Electrical Characteristics
+5.1 Absolute Maximum Ratings
+Stresses above those listed in Table 5-1 Absolute Maximum Ratings may cause permanent damage to the
+device. These are stress ratings only and normal operation of the device at these or any other conditions
+beyond those indicated in Section 5.2 Recommended Operating Conditions is not implied. Exposure to
+absolute-maximum-rated conditions for extended periods may affect device reliability.
+Table 5-1. Absolute Maximum Ratings
+Parmeter | Desciption | Min | Max | unt
+Input power pins1 Allowed input voltage
+Cumulative I0 output curient | — | 1000
+1 For more information on input power pins, see Section 2.5 Power Supply.
+2 The product proved to be fully functional after all its 10 pins were pulled high
+while being connected to ground for 24 consecutive hours at ambient tem-
+perature of 25 °C.
+5.2 Recommended Operating Conditions
+For recommended ambient temperature, see Section 1 ESP32-C3 Series Comparison.
+Table 5-2. Recommended Operating Conditions
+TParmeter [ Desorpfion | Min | Typ | Max | Unit_
+VDDA, VDD3P3, VDD3P3_RTC | Recommended input voltage
+VDD3P3_CPU - 3 Recommended input voltage
+Cwer | Comdamvemputowrent | 05| —| -] A
+Tseein conjunction with Section 2.5 Power Supply.
+2 if writing to eFuses, the voltage on VDD3P3_CPU should not exceed 3.3 V as the circuits
+responsible for burning eFuses are sensitive to higher voltages.
+3t VDD3P3_CPU is used to power VDD_SPI (see Section 2.5.2 Power Scheme), the voltage
+drop on Rgp; should be accounted for. See also Section 5.3 VDD_SPI Output Characteristics.
+Espressif Systems 55 ESP32-C3 Series Datasheet v2.5
+Submit Documentation Feedback

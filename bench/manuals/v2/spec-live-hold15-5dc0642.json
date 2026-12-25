@@ -1,0 +1,2059 @@
+{
+ "schema": "bestpdf-spec-benchmark/v1",
+ "created": "2026-12-21T19:21:42Z",
+ "ground_truth_schema": "bestpdf-spec-ground-truth/v1",
+ "metrics": {
+  "cases": 28,
+  "documents": 4,
+  "pages": 5,
+  "row_located": 28,
+  "header_located": 28,
+  "value_correct": 28,
+  "unit_correct": 28,
+  "value_unit_correct": 28,
+  "association_correct": 28,
+  "value_accuracy": 1.0,
+  "unit_accuracy": 1.0,
+  "value_unit_accuracy": 1.0,
+  "association_accuracy": 1.0,
+  "wrong_row_controls": 28,
+  "wrong_row_rejected": 28,
+  "wrong_row_false_accepts": 0,
+  "wrong_row_probe_recovered": 28,
+  "wrong_header_controls": 23,
+  "wrong_header_rejected": 23,
+  "wrong_header_false_accepts": 0,
+  "wrong_header_probe_recovered": 23,
+  "controls_ok": true
+ },
+ "by_doc": {
+  "electronics/texas-instruments_drv8825_datasheet.pdf": {
+   "cases": 9,
+   "association_correct": 9,
+   "value_unit_correct": 9,
+   "wrong_row_controls": 9,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 9,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    6
+   ]
+  },
+  "electronics/nxp_pcf8574_datasheet.pdf": {
+   "cases": 10,
+   "association_correct": 10,
+   "value_unit_correct": 10,
+   "wrong_row_controls": 10,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 7,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    16,
+    17
+   ]
+  },
+  "electronics/stmicroelectronics_lis3dh_datasheet.pdf": {
+   "cases": 5,
+   "association_correct": 5,
+   "value_unit_correct": 5,
+   "wrong_row_controls": 5,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 3,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    12
+   ]
+  },
+  "electronics/texas-instruments_ne555_datasheet.pdf": {
+   "cases": 4,
+   "association_correct": 4,
+   "value_unit_correct": 4,
+   "wrong_row_controls": 4,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 4,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    5
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "drv8825_vm_operating_supply_current_typ",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "VM operating supply current",
+   "header": "TYP",
+   "expected": {
+    "value": 5.0,
+    "unit": "mA",
+    "value_printed": "5",
+    "unit_printed": "mA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "mA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      5.0,
+      "mA"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.1703,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VM sleep mode supply current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    },
+    "wrong_header": {
+     "row": "VM operating supply current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       8.0,
+       "mA"
+      ]
+     ],
+     "cell": "8"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_vm_sleep_mode_supply_current_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "VM sleep mode supply current",
+   "header": "MAX",
+   "expected": {
+    "value": 20.0,
+    "unit": "µA",
+    "value_printed": "20",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "20",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      20.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.187,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VM operating supply current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       8.0,
+       "mA"
+      ]
+     ],
+     "cell": "8"
+    },
+    "wrong_header": {
+     "row": "VM sleep mode supply current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_input_low_voltage_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Input low voltage",
+   "header": "MAX",
+   "expected": {
+    "value": 0.7,
+    "unit": "V",
+    "value_printed": "0.7",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.7",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.7,
+      "V"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.2536,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input high voltage",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       5.25,
+       "V"
+      ]
+     ],
+     "cell": "5.25"
+    },
+    "wrong_header": {
+     "row": "Input low voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "V"
+      ]
+     ],
+     "cell": "0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_input_high_voltage_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Input high voltage",
+   "header": "MIN",
+   "expected": {
+    "value": 2.2,
+    "unit": "V",
+    "value_printed": "2.2",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "2.2",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.2,
+      "V"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.2702,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input low voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "V"
+      ]
+     ],
+     "cell": "0"
+    },
+    "wrong_header": {
+     "row": "Input high voltage",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       5.25,
+       "V"
+      ]
+     ],
+     "cell": "5.25"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_input_hysteresis_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Input hysteresis",
+   "header": "MIN",
+   "expected": {
+    "value": 0.3,
+    "unit": "V",
+    "value_printed": "0.3",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.3",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.3,
+      "V"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.2869,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input high voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.2,
+       "V"
+      ]
+     ],
+     "cell": "2.2"
+    },
+    "wrong_header": {
+     "row": "Input hysteresis",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.45,
+       "V"
+      ]
+     ],
+     "cell": "0.45"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_input_low_current_min",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Input low current",
+   "header": "MIN",
+   "expected": {
+    "value": -20.0,
+    "unit": "µA",
+    "value_printed": "−20",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "–20",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -20.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.3035,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input current",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "µA"
+      ]
+     ],
+     "cell": "–40"
+    },
+    "wrong_header": {
+     "row": "Input low current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       20.0,
+       "µA"
+      ]
+     ],
+     "cell": "20"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_thermal_shutdown_temperature_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Thermal shutdown temperature",
+   "header": "MAX",
+   "expected": {
+    "value": 180.0,
+    "unit": "°C",
+    "value_printed": "180",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "180",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      180.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.7762,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Rise time",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       200.0,
+       "ns"
+      ]
+     ],
+     "cell": "200"
+    },
+    "wrong_header": {
+     "row": "Thermal shutdown temperature",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       160.0,
+       "°C"
+      ]
+     ],
+     "cell": "160"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_rise_time_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Rise time",
+   "header": "MAX",
+   "expected": {
+    "value": 200.0,
+    "unit": "ns",
+    "value_printed": "200",
+    "unit_printed": "ns",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "200",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "ns",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      200.0,
+      "ns"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.6762,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Thermal shutdown temperature",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       180.0,
+       "°C"
+      ]
+     ],
+     "cell": "180"
+    },
+    "wrong_header": {
+     "row": "Rise time",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       30.0,
+       "ns"
+      ]
+     ],
+     "cell": "30"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "drv8825_offstate_leakage_current_max",
+   "doc": "electronics/texas-instruments_drv8825_datasheet.pdf",
+   "page": 6,
+   "row": "Off-state leakage current",
+   "header": "MAX",
+   "expected": {
+    "value": 20.0,
+    "unit": "µA",
+    "value_printed": "20",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "20",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      20.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.1366,
+    "row_y": 0.5983,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input high current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       100.0,
+       "µA"
+      ]
+     ],
+     "cell": "100"
+    },
+    "wrong_header": {
+     "row": "Off-state leakage current",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -20.0,
+       "µA"
+      ]
+     ],
+     "cell": "–20"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_supply_voltage_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "supply voltage",
+   "header": "Min",
+   "expected": {
+    "value": 2.5,
+    "unit": "V",
+    "value_printed": "2.5",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "2.5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.5,
+      "V"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2491,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "input leakage current",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -250.0,
+       "nA"
+      ]
+     ],
+     "cell": "250"
+    },
+    "wrong_header": {
+     "row": "supply voltage",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "V"
+      ]
+     ],
+     "cell": "6.0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_supply_voltage_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "supply voltage",
+   "header": "Max",
+   "expected": {
+    "value": 6.0,
+    "unit": "V",
+    "value_printed": "6.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "6.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      6.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2491,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "standby current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    },
+    "wrong_header": {
+     "row": "supply voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "V"
+      ]
+     ],
+     "cell": "2.5"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_supply_current_typ",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "supply current",
+   "header": "Typ",
+   "expected": {
+    "value": 40.0,
+    "unit": "µA",
+    "value_printed": "40",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "40",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "A",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      40.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2669,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "standby current",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "µA"
+      ]
+     ],
+     "cell": "2.5"
+    },
+    "wrong_header": {
+     "row": "supply current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       100.0,
+       "µA"
+      ]
+     ],
+     "cell": "100"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_standby_current_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "standby current",
+   "header": "Max",
+   "expected": {
+    "value": 10.0,
+    "unit": "µA",
+    "value_printed": "10",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "A",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      10.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2979,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "supply current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       100.0,
+       "µA"
+      ]
+     ],
+     "cell": "100"
+    },
+    "wrong_header": {
+     "row": "standby current",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "µA"
+      ]
+     ],
+     "cell": "2.5"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_power_on_reset_voltage_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "power-on reset voltage",
+   "header": "Max",
+   "expected": {
+    "value": 2.4,
+    "unit": "V",
+    "value_printed": "2.4",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "2.4",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.4,
+      "V"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.3288,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "supply voltage",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "V"
+      ]
+     ],
+     "cell": "6.0"
+    },
+    "wrong_header": {
+     "row": "power-on reset voltage",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.3,
+       "V"
+      ]
+     ],
+     "cell": "1.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_high_level_output_current_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "HIGH-level output current",
+   "header": "Min",
+   "expected": {
+    "value": 30.0,
+    "unit": "µA",
+    "value_printed": "30",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "30",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "A",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      30.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.5559,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "supply voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "V"
+      ]
+     ],
+     "cell": "2.5"
+    },
+    "wrong_header": {
+     "row": "HIGH-level output current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       300.0,
+       "µA"
+      ]
+     ],
+     "cell": "300"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_input_leakage_current_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "input leakage current",
+   "header": "Min",
+   "expected": {
+    "value": -250.0,
+    "unit": "nA",
+    "value_printed": "−250",
+    "unit_printed": "nA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "250",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "nA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -250.0,
+      "nA"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.747,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "supply voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "V"
+      ]
+     ],
+     "cell": "2.5"
+    },
+    "wrong_header": {
+     "row": "input leakage current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "nA"
+      ]
+     ],
+     "cell": "+250"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_output_capacitance_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 16,
+   "row": "output capacitance",
+   "header": "Max",
+   "expected": {
+    "value": 10.0,
+    "unit": "pF",
+    "value_printed": "10",
+    "unit_printed": "pF",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "pF",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      10.0,
+      "pF"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.622,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "standby current",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_scl_clock_frequency_max",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 17,
+   "row": "SCL clock frequency",
+   "header": "Max",
+   "expected": {
+    "value": 100.0,
+    "unit": "kHz",
+    "value_printed": "100",
+    "unit_printed": "kHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "100",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "kHz",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      100.0,
+      "kHz"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2491,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "data valid time",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.4,
+       "µs"
+      ]
+     ],
+     "cell": "3.4"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "pcf8574_hold_time_repeated_start_min",
+   "doc": "electronics/nxp_pcf8574_datasheet.pdf",
+   "page": 17,
+   "row": "hold time (repeated) START condition",
+   "header": "Min",
+   "expected": {
+    "value": 4.0,
+    "unit": "µs",
+    "value_printed": "4",
+    "unit_printed": "µs",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "4",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "s",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      4.0,
+      "µs"
+     ]
+    ],
+    "header_y": 0.2132,
+    "row_y": 0.2978,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "data set-up time",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "ns"
+      ]
+     ],
+     "cell": "250"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_supply_voltage_min",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Min",
+   "expected": {
+    "value": 1.71,
+    "unit": "V",
+    "value_printed": "1.71",
+    "unit_printed": "V",
+    "abs_tol": 0.005,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1.71",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.71,
+      "V"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.4417,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating temperature range",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "-40"
+    },
+    "wrong_header": {
+     "row": "Supply voltage",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.5,
+       "V"
+      ]
+     ],
+     "cell": "2.5"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_supply_voltage_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Typ",
+   "expected": {
+    "value": 2.5,
+    "unit": "V",
+    "value_printed": "2.5",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "2.5",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.5,
+      "V"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.4417,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Current consumption in low-power mode 50 Hz ODR",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       6.0,
+       "µA"
+      ]
+     ],
+     "cell": "6"
+    },
+    "wrong_header": {
+     "row": "Supply voltage",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.6,
+       "V"
+      ]
+     ],
+     "cell": "3.6"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_supply_voltage_max",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Supply voltage",
+   "header": "Max",
+   "expected": {
+    "value": 3.6,
+    "unit": "V",
+    "value_printed": "3.6",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "3.6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.6,
+      "V"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.4417,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating temperature range",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       85.0,
+       "°C"
+      ]
+     ],
+     "cell": "+85"
+    },
+    "wrong_header": {
+     "row": "Supply voltage",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.71,
+       "V"
+      ]
+     ],
+     "cell": "1.71"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_current_normal_mode_50hz_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Current consumption in normal mode 50 Hz ODR",
+   "header": "Typ",
+   "expected": {
+    "value": 11.0,
+    "unit": "µA",
+    "value_printed": "11",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "11",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      11.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.4821,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Current consumption in normal mode 1 Hz ODR",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.0,
+       "µA"
+      ]
+     ],
+     "cell": "2"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lis3dh_current_low_power_mode_50hz_typ",
+   "doc": "electronics/stmicroelectronics_lis3dh_datasheet.pdf",
+   "page": 12,
+   "row": "Current consumption in low-power mode 50 Hz ODR",
+   "header": "Typ",
+   "expected": {
+    "value": 6.0,
+    "unit": "µA",
+    "value_printed": "6",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      6.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.419,
+    "row_y": 0.5225,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Current consumption in normal mode 50 Hz ODR",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       11.0,
+       "µA"
+      ]
+     ],
+     "cell": "11"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ne555_thres_current_typ",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "page": 5,
+   "row": "THRES current",
+   "header": "TYP",
+   "expected": {
+    "value": 30.0,
+    "unit": "nA",
+    "value_printed": "30",
+    "unit_printed": "nA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "30",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "nA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      30.0,
+      "nA"
+     ]
+    ],
+    "header_y": 0.463,
+    "row_y": 0.5509,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "DISCH switch off-state current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       20.0,
+       "nA"
+      ]
+     ],
+     "cell": "20"
+    },
+    "wrong_header": {
+     "row": "THRES current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "nA"
+      ]
+     ],
+     "cell": "250"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ne555_thres_current_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "page": 5,
+   "row": "THRES current",
+   "header": "MAX",
+   "expected": {
+    "value": 250.0,
+    "unit": "nA",
+    "value_printed": "250",
+    "unit_printed": "nA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "250",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "nA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      250.0,
+      "nA"
+     ]
+    ],
+    "header_y": 0.463,
+    "row_y": 0.5509,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "DISCH switch off-state current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       100.0,
+       "nA"
+      ]
+     ],
+     "cell": "100"
+    },
+    "wrong_header": {
+     "row": "THRES current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       30.0,
+       "nA"
+      ]
+     ],
+     "cell": "30"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ne555_disch_offstate_current_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "page": 5,
+   "row": "DISCH switch off-state current",
+   "header": "MAX",
+   "expected": {
+    "value": 100.0,
+    "unit": "nA",
+    "value_printed": "100",
+    "unit_printed": "nA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "100",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "nA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      100.0,
+      "nA"
+     ]
+    ],
+    "header_y": 0.463,
+    "row_y": 0.7976,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "THRES current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "nA"
+      ]
+     ],
+     "cell": "250"
+    },
+    "wrong_header": {
+     "row": "DISCH switch off-state current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       20.0,
+       "nA"
+      ]
+     ],
+     "cell": "20"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "ne555_disch_onstate_voltage_max",
+   "doc": "electronics/texas-instruments_ne555_datasheet.pdf",
+   "page": 5,
+   "row": "DISCH switch on-state voltage",
+   "header": "MAX",
+   "expected": {
+    "value": 0.4,
+    "unit": "V",
+    "value_printed": "0.4",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.4",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.4,
+      "V"
+     ]
+    ],
+    "header_y": 0.463,
+    "row_y": 0.8155,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "THRES current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       250.0,
+       "nA"
+      ]
+     ],
+     "cell": "250"
+    },
+    "wrong_header": {
+     "row": "DISCH switch on-state voltage",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.15,
+       "V"
+      ]
+     ],
+     "cell": "0.15"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  }
+ ],
+ "failures": [],
+ "source": "live bp_extract_char_quads, libkret_pdf_engine.so",
+ "recorded_engine_commit": "working-tree"
+}

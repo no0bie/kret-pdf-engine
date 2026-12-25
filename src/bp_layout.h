@@ -36,7 +36,8 @@ extern "C" {
  *   returns:
  *     0   max_hits hits were collected (the caller's request is satisfied), or
  *         every page was scanned and every extraction succeeded
- *     -1  invalid arguments
+ *     -1  invalid arguments, or a user-password session whose /P flags
+ *         withhold copying (bit 5 and bit 2 both clear)
  *     -2  results are valid but incomplete: at least one scanned page failed
  *         text extraction before the search finished
  *     -3  allocation failure; any hits returned so far are still valid
@@ -84,7 +85,8 @@ int bp_layout_search(bp_doc *doc, const char *query, bp_search_hit **out_hits,
  *   (-1) and filled on every other return.
  * Return codes:
  *   0  search ran; inspect out_report (incomplete, stop_reason, pages_failed)
- *  -1  invalid arguments
+ *  -1  invalid arguments, or a user-password session whose /P flags withhold
+ *      copying (out_report is zeroed and no page is scanned)
  *  -3  allocation failure (out_hits/out_count still hold any valid hits found)
  * A time/page budget stop is not an error: the report says which pages were
  * left unexamined (pages_remaining, incomplete = 1).
@@ -158,9 +160,27 @@ int bp_layout_search_spans(const bp_text_span *spans, int count, const char *que
  * or allocation failure. */
 void bp_layout_order(bp_text_span *spans, int count);
 
+/* True when bp_layout_order() would split the page at a top-level gutter into
+ * two substantial columns.  Lets a caller keep content-stream order on pages
+ * that are not column layouts. */
+int bp_layout_has_columns(const bp_text_span *spans, int count);
+
+/* Sort spans line by line (top to bottom, left to right) and ignore column
+ * gutters and table blocks.  For streams that are out of reading order with no
+ * column structure to preserve. */
+void bp_layout_order_lines(bp_text_span *spans, int count);
+
+/* True when the content stream already reads as side-by-side columns: the
+ * page splits into two substantial, vertically overlapping halves that the
+ * stream visits without interleaving and without jumping back up the page.
+ * Sorting such spans line by line would interleave the columns. */
+int bp_layout_stream_is_column_major(const bp_text_span *spans, int count);
+
 /*
- * Coalesce glyph-per-span word fragments in place.  Call after
- * bp_layout_order(): the spans must already be in reading order.
+ * Coalesce glyph-per-span word fragments in place.  Call on the content
+ * stream's spans before sorting them into reading order, so the glyphs of a
+ * word are still adjacent when the merge runs; spans that are already in
+ * reading order may be merged the same way.
  *
  * Two consecutive spans are merged when
  *   - both carry visible text (NULL text and whitespace-only spans are

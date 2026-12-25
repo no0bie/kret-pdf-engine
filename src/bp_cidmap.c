@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "bp_cidmap.h"
+#include "bp_cmap.h"
+#include "bp_gb1_ucs2_data.h"
 
 /* Bounded CID encoding CMap reader.
  *
@@ -534,21 +536,24 @@ static int cm_read_file(const char *path, uint8_t **out, size_t *out_len) {
 static bool cm_parse_program(cm_build *b, const uint8_t *data, size_t len, const char *dir,
                              int depth);
 
+static const char *const cm_roots[] = {
+    "/usr/share/poppler/cMap",
+    "/usr/local/share/poppler/cMap",
+    "/opt/homebrew/share/poppler/cMap",
+    "/usr/share/fonts/cmap",
+    "/usr/local/share/fonts/cmap",
+    "/usr/share/ghostscript/Resource/CMap",
+    "/usr/share/ghostscript/shared/ghostscript/Resource/CMap",
+    NULL
+};
+static const char *const cm_subs[] = {
+    "", "Adobe-Japan1", "Adobe-Japan2", "Adobe-GB1", "Adobe-CNS1", "Adobe-Korea1", "Adobe-KR",
+    NULL
+};
+
 static bool cm_load_file(cm_build *b, const char *name, const char *rel_dir, int depth) {
-    static const char *const roots[] = {
-        "/usr/share/poppler/cMap",
-        "/usr/local/share/poppler/cMap",
-        "/opt/homebrew/share/poppler/cMap",
-        "/usr/share/fonts/cmap",
-        "/usr/local/share/fonts/cmap",
-        "/usr/share/ghostscript/Resource/CMap",
-        "/usr/share/ghostscript/shared/ghostscript/Resource/CMap",
-        NULL
-    };
-    static const char *const subs[] = {
-        "", "Adobe-Japan1", "Adobe-Japan2", "Adobe-GB1", "Adobe-CNS1", "Adobe-Korea1", "Adobe-KR",
-        NULL
-    };
+    const char *const *roots = cm_roots;
+    const char *const *subs = cm_subs;
     char path[1024];
     uint8_t *buf = NULL;
     size_t len = 0;
@@ -577,6 +582,23 @@ loaded: {
 }
 }
 
+static void cm_add_rksj(cm_build *b, bool vertical) {
+    cm_add_cs(b, 1, 0x00u, 0x7Fu);
+    cm_add_cs(b, 1, 0xA0u, 0xDFu);
+    cm_add_cs(b, 2, 0x8140u, 0x9FFCu);
+    cm_add_cs(b, 2, 0xE040u, 0xFCFCu);
+    /* 1-byte ASCII 0x20..0x7E -> Adobe-Japan1 CID 1..95 */
+    cm_add_raw(b, false, 1, 0x20u, 0x7Eu, 1u);
+    /* 2-byte Shift-JIS fullwidth digits, Latin, Hiragana, Katakana */
+    cm_add_raw(b, false, 2, 0x824Fu, 0x8258u, 771u);
+    cm_add_raw(b, false, 2, 0x8260u, 0x8279u, 781u);
+    cm_add_raw(b, false, 2, 0x8281u, 0x829Au, 807u);
+    cm_add_raw(b, false, 2, 0x829Fu, 0x82F1u, 842u);
+    cm_add_raw(b, false, 2, 0x8340u, 0x837Eu, 925u);
+    cm_add_raw(b, false, 2, 0x8380u, 0x8396u, 988u);
+    b->wmode = vertical ? 1 : 0;
+}
+
 static bool cm_load_named(cm_build *b, const char *name, size_t nlen, const char *rel_dir,
                           int depth) {
     if (b->failed || depth > CM_MAX_DEPTH) return false;
@@ -592,7 +614,16 @@ static bool cm_load_named(cm_build *b, const char *name, size_t nlen, const char
     char nm[CM_NAME_MAX + 1];
     memcpy(nm, name, nlen);
     nm[nlen] = '\0';
-    return cm_load_file(b, nm, rel_dir, depth);
+    if (cm_load_file(b, nm, rel_dir, depth)) return true;
+    if (cm_name_is(name, nlen, "90ms-RKSJ-V") || cm_name_is(name, nlen, "90msp-RKSJ-V")) {
+        cm_add_rksj(b, true);
+        return !b->failed;
+    }
+    if (cm_name_is(name, nlen, "90ms-RKSJ-H") || cm_name_is(name, nlen, "90msp-RKSJ-H")) {
+        cm_add_rksj(b, false);
+        return !b->failed;
+    }
+    return false;
 }
 
 /* Read a CMap stream: first its dictionary's /UseCMap base (name or stream),
@@ -957,4 +988,105 @@ void bp_cidmap_free(bp_cidmap *map) {
     free(map->maps);
     free(map->notdefs);
     free(map);
+}
+
+bool bp_cidmap_is_gb1(const char *registry, size_t registry_len,
+                      const char *ordering, size_t ordering_len) {
+    return registry && ordering && registry_len == 5 && ordering_len == 3 &&
+           !memcmp(registry, "Adobe", 5) && !memcmp(ordering, "GB1", 3);
+}
+
+/* ------------------------------------------------- embedded Adobe-GB1 --- */
+
+/* The run stream is stored as Base64 to keep the source small; decode one
+ * byte at a time and only the bytes a lookup walks over. */
+static unsigned gb1_b64_val(char c) {
+    if (c >= 'A' && c <= 'Z') return (unsigned)(c - 'A');
+    if (c >= 'a' && c <= 'z') return (unsigned)(c - 'a' + 26);
+    if (c >= '0' && c <= '9') return (unsigned)(c - '0' + 52);
+    return c == '+' ? 62u : 63u;
+}
+
+static uint8_t gb1_run_byte(size_t i) {
+    size_t q = (i / 3u) * 4u;
+    uint32_t v = (gb1_b64_val(gb1_runs_b64[q]) << 18) |
+                 (gb1_b64_val(gb1_runs_b64[q + 1]) << 12) |
+                 (gb1_b64_val(gb1_runs_b64[q + 2]) << 6) |
+                 gb1_b64_val(gb1_runs_b64[q + 3]);
+    return (uint8_t)(v >> (16u - 8u * (i % 3u)));
+}
+
+static uint32_t gb1_uvar(size_t *off) {
+    uint32_t v = 0;
+    unsigned shift = 0;
+    for (;;) {
+        uint8_t b = gb1_run_byte((*off)++);
+        v |= (uint32_t)(b & 0x7fu) << shift;
+        if (!(b & 0x80u) || shift >= 28) return v;
+        shift += 7;
+    }
+}
+
+static int32_t gb1_svar(size_t *off) {
+    uint32_t z = gb1_uvar(off);
+    int32_t v = (int32_t)(z >> 1);
+    return (z & 1u) ? -v - 1 : v;
+}
+
+static bool gb1_extra(unsigned cid) {
+    for (size_t i = 0; i < sizeof gb1_extra_cid / sizeof gb1_extra_cid[0]; i++)
+        if (gb1_extra_cid[i] == cid) return true;
+    return false;
+}
+
+size_t bp_cidmap_gb1_unicode(unsigned cid, uint32_t *out, size_t cap) {
+    if (!out || !cap || cid > BP_GB1_UCS2_CID_MAX) return 0;
+    const bp_gb1_page *pg = &gb1_pages[cid >> 8];
+    size_t off = pg->off;
+    uint32_t start = pg->first;
+    int32_t prev = (int32_t)pg->prev;
+    for (;;) {
+        if (off >= BP_GB1_UCS2_RUN_BYTES) return 0;
+        int32_t d = gb1_svar(&off);
+        uint32_t len = gb1_uvar(&off) + 1u;
+        uint32_t first = (uint32_t)(prev + d);
+        if (cid < start + len) {
+            out[0] = first + (cid - start);
+            if (gb1_extra(cid) && cap > 1) {
+                out[1] = 0xfe00u;
+                return 2;
+            }
+            return 1;
+        }
+        start += len;
+        prev = (int32_t)(first + len - 1u);
+    }
+}
+
+bp_cmap *bp_cidmap_collection_unicode(const char *registry, size_t registry_len,
+                                      const char *ordering, size_t ordering_len) {
+    if (!cm_name_valid(registry, registry_len) || !cm_name_valid(ordering, ordering_len))
+        return NULL;
+    if (cm_name_is(ordering, ordering_len, "Identity")) return NULL;
+    /* Adobe-GB1 is embedded (bp_cidmap_gb1_unicode); never take a system copy
+     * for it, so extraction cannot silently depend on installed CMap data. */
+    if (bp_cidmap_is_gb1(registry, registry_len, ordering, ordering_len)) return NULL;
+    char name[CM_NAME_MAX + 1];
+    int n = snprintf(name, sizeof(name), "%.*s-%.*s-UCS2", (int)registry_len, registry,
+                     (int)ordering_len, ordering);
+    if (n <= 0 || (size_t)n > CM_NAME_MAX) return NULL;
+
+    char path[1024];
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    for (size_t ri = 0; cm_roots[ri] && !buf; ri++) {
+        for (size_t si = 0; cm_subs[si] && !buf; si++) {
+            if (!cm_path_join(path, sizeof(path), cm_roots[ri], cm_subs[si], name)) continue;
+            if (cm_read_file(path, &buf, &len) > 0) break;
+        }
+    }
+    if (!buf) return NULL;
+    bp_cmap *map = bp_cmap_parse(buf, len);
+    free(buf);
+    return map;
 }

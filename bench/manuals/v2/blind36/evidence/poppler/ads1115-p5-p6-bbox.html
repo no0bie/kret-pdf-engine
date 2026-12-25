@@ -1,0 +1,2397 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<title>ADS111x Ultra-Small, Low-Power, I2 C-Compatible, 860SPS, 16-Bit ADCs with Internal Reference, Oscillator, and Programmable Comparator datasheet (Rev. E)</title>
+<meta name="Subject" content="Data Sheet"/>
+<meta name="Keywords" content="SBAS444E"/>
+<meta name="Author" content="Texas Instruments, Incorporated [SBAS444,E
+]"/>
+<meta name="Creator" content="Antenna House XSL Formatter V7.4 R1 Windows : 7.4.1.63121 (2023-12-20T11:05+09)"/>
+<meta name="Producer" content="iText 2.1.7 by 1T3XT"/>
+<meta name="CreationDate" content="2026-09-04T02:04:38-05"/>
+<meta name="ModDate" content="2026-09-04T02:04:38-05"/>
+</head>
+<body>
+<doc>
+  <page width="612.000000" height="792.000000">
+    <flow>
+      <block xMin="433.908000" yMin="44.817000" xMax="557.991000" yMax="54.861000">
+        <line xMin="433.908000" yMin="44.817000" xMax="557.991000" yMax="54.861000">
+          <word xMin="433.908000" yMin="44.817000" xMax="474.444000" yMax="54.861000">ADS1113,</word>
+          <word xMin="476.937000" yMin="44.817000" xMax="517.473000" yMax="54.861000">ADS1114,</word>
+          <word xMin="519.966000" yMin="44.817000" xMax="557.991000" yMax="54.861000">ADS1115</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="54.000000" yMin="54.434000" xMax="98.160000" yMax="63.362000">
+        <line xMin="54.000000" yMin="54.434000" xMax="98.160000" yMax="63.362000">
+          <word xMin="54.000000" yMin="54.434000" xMax="98.160000" yMax="63.362000">www.ti.com</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="385.378000" yMin="55.651000" xMax="557.991000" yMax="63.463000">
+        <line xMin="385.378000" yMin="55.651000" xMax="557.991000" yMax="63.463000">
+          <word xMin="385.378000" yMin="55.651000" xMax="420.399000" yMax="63.463000">SBAS444E</word>
+          <word xMin="422.345000" yMin="55.651000" xMax="426.237000" yMax="63.463000">–</word>
+          <word xMin="428.183000" yMin="55.651000" xMax="442.834000" yMax="63.463000">MAY</word>
+          <word xMin="444.780000" yMin="55.651000" xMax="460.348000" yMax="63.463000">2009</word>
+          <word xMin="462.294000" yMin="55.651000" xMax="466.186000" yMax="63.463000">–</word>
+          <word xMin="468.132000" yMin="55.651000" xMax="498.862000" yMax="63.463000">REVISED</word>
+          <word xMin="500.808000" yMin="55.651000" xMax="540.477000" yMax="63.463000">DECEMBER</word>
+          <word xMin="542.423000" yMin="55.651000" xMax="557.991000" yMax="63.463000">2024</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="56.693000" yMin="80.814000" xMax="206.491000" yMax="93.090000">
+        <line xMin="56.693000" yMin="80.814000" xMax="206.491000" yMax="93.090000">
+          <word xMin="56.693000" yMin="80.814000" xMax="71.983000" yMax="93.090000">5.5</word>
+          <word xMin="75.041000" yMin="80.814000" xMax="123.958000" yMax="93.090000">Electrical</word>
+          <word xMin="127.016000" yMin="80.814000" xMax="206.491000" yMax="93.090000">Characteristics</word>
+        </line>
+      </block>
+      <block xMin="56.695000" yMin="98.048000" xMax="539.275000" yMax="120.217250">
+        <line xMin="56.695000" yMin="98.048000" xMax="539.275000" yMax="108.092000">
+          <word xMin="56.695000" yMin="98.048000" xMax="64.201000" yMax="108.092000">at</word>
+          <word xMin="66.703000" yMin="98.048000" xMax="85.702000" yMax="108.092000">VDD</word>
+          <word xMin="88.204000" yMin="98.048000" xMax="93.460000" yMax="108.092000">=</word>
+          <word xMin="95.962000" yMin="98.048000" xMax="116.149000" yMax="108.092000">3.3V,</word>
+          <word xMin="118.651000" yMin="98.048000" xMax="136.165000" yMax="108.092000">data</word>
+          <word xMin="138.667000" yMin="98.048000" xMax="154.174000" yMax="108.092000">rate</word>
+          <word xMin="156.676000" yMin="98.048000" xMax="161.932000" yMax="108.092000">=</word>
+          <word xMin="164.434000" yMin="98.048000" xMax="189.949000" yMax="108.092000">8SPS,</word>
+          <word xMin="192.451000" yMin="98.048000" xMax="207.463000" yMax="108.092000">and</word>
+          <word xMin="209.965000" yMin="98.048000" xMax="245.470000" yMax="108.092000">full-scale</word>
+          <word xMin="247.972000" yMin="98.048000" xMax="267.484000" yMax="108.092000">input</word>
+          <word xMin="269.986000" yMin="98.048000" xMax="299.002000" yMax="108.092000">voltage</word>
+          <word xMin="301.504000" yMin="98.048000" xMax="324.517000" yMax="108.092000">range</word>
+          <word xMin="327.019000" yMin="98.048000" xMax="351.013000" yMax="108.092000">(FSR)</word>
+          <word xMin="353.515000" yMin="98.048000" xMax="358.771000" yMax="108.092000">=</word>
+          <word xMin="361.273000" yMin="98.048000" xMax="394.735000" yMax="108.092000">±2.048V</word>
+          <word xMin="397.237000" yMin="98.048000" xMax="426.244000" yMax="108.092000">(unless</word>
+          <word xMin="428.746000" yMin="98.048000" xMax="467.257000" yMax="108.092000">otherwise</word>
+          <word xMin="469.759000" yMin="98.048000" xMax="497.776000" yMax="108.092000">noted);</word>
+          <word xMin="500.278000" yMin="98.048000" xMax="539.275000" yMax="108.092000">maximum</word>
+        </line>
+        <line xMin="56.695000" yMin="108.848000" xMax="457.922000" yMax="120.217250">
+          <word xMin="56.695000" yMin="108.848000" xMax="71.707000" yMax="118.892000">and</word>
+          <word xMin="74.209000" yMin="108.848000" xMax="110.704000" yMax="118.892000">minimum</word>
+          <word xMin="113.206000" yMin="108.848000" xMax="167.224000" yMax="118.892000">specifications</word>
+          <word xMin="169.726000" yMin="108.848000" xMax="191.236000" yMax="118.892000">apply</word>
+          <word xMin="193.738000" yMin="108.848000" xMax="211.738000" yMax="118.892000">from</word>
+          <word xMin="214.240000" yMin="108.848000" xMax="219.739000" yMax="118.892000">T</word>
+          <word xMin="219.753000" yMin="112.684250" xMax="224.255250" yMax="120.217250">A</word>
+          <word xMin="226.757000" yMin="108.848000" xMax="232.013000" yMax="118.892000">=</word>
+          <word xMin="234.515000" yMin="108.848000" xMax="259.625000" yMax="118.892000">–40°C</word>
+          <word xMin="262.127000" yMin="108.848000" xMax="269.633000" yMax="118.892000">to</word>
+          <word xMin="272.135000" yMin="108.848000" xMax="305.003000" yMax="118.892000">+125°C;</word>
+          <word xMin="307.505000" yMin="108.848000" xMax="333.011000" yMax="118.892000">typical</word>
+          <word xMin="335.513000" yMin="108.848000" xMax="389.531000" yMax="118.892000">specifications</word>
+          <word xMin="392.033000" yMin="108.848000" xMax="405.038000" yMax="118.892000">are</word>
+          <word xMin="407.540000" yMin="108.848000" xMax="415.046000" yMax="118.892000">at</word>
+          <word xMin="417.548000" yMin="108.848000" xMax="423.047000" yMax="118.892000">T</word>
+          <word xMin="423.054000" yMin="112.684250" xMax="427.556250" yMax="120.217250">A</word>
+          <word xMin="430.058000" yMin="108.848000" xMax="435.314000" yMax="118.892000">=</word>
+          <word xMin="437.816000" yMin="108.848000" xMax="457.922000" yMax="118.892000">25°C</word>
+        </line>
+      </block>
+      <block xMin="112.684000" yMin="122.015000" xMax="162.748000" yMax="130.943000">
+        <line xMin="112.684000" yMin="122.015000" xMax="162.748000" yMax="130.943000">
+          <word xMin="112.684000" yMin="122.015000" xMax="162.748000" yMax="130.943000">PARAMETER</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="250.854000" yMin="122.015000" xMax="323.750000" yMax="130.943000">
+        <line xMin="250.854000" yMin="122.015000" xMax="323.750000" yMax="130.943000">
+          <word xMin="250.854000" yMin="122.015000" xMax="271.302000" yMax="130.943000">TEST</word>
+          <word xMin="273.526000" yMin="122.015000" xMax="323.750000" yMax="130.943000">CONDITIONS</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="389.061000" yMin="122.015000" xMax="403.725000" yMax="130.943000">
+        <line xMin="389.061000" yMin="122.015000" xMax="403.725000" yMax="130.943000">
+          <word xMin="389.061000" yMin="122.015000" xMax="403.725000" yMax="130.943000">MIN</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="438.027000" yMin="122.015000" xMax="453.587000" yMax="130.943000">
+        <line xMin="438.027000" yMin="122.015000" xMax="453.587000" yMax="130.943000">
+          <word xMin="438.027000" yMin="122.015000" xMax="453.587000" yMax="130.943000">TYP</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="485.496000" yMin="122.015000" xMax="503.272000" yMax="130.943000">
+        <line xMin="485.496000" yMin="122.015000" xMax="503.272000" yMax="130.943000">
+          <word xMin="485.496000" yMin="122.015000" xMax="503.272000" yMax="130.943000">MAX</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="521.045000" yMin="122.015000" xMax="539.709000" yMax="130.943000">
+        <line xMin="521.045000" yMin="122.015000" xMax="539.709000" yMax="130.943000">
+          <word xMin="521.045000" yMin="122.015000" xMax="539.709000" yMax="130.943000">UNIT</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="135.965000" xMax="119.756000" yMax="144.893000">
+        <line xMin="58.868000" yMin="135.965000" xMax="119.756000" yMax="144.893000">
+          <word xMin="58.868000" yMin="135.965000" xMax="93.532000" yMax="144.893000">ANALOG</word>
+          <word xMin="95.756000" yMin="135.965000" xMax="119.756000" yMax="144.893000">INPUT</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="166.040000" xMax="183.417000" yMax="184.568000">
+        <line xMin="108.729000" yMin="166.040000" xMax="183.417000" yMax="174.968000">
+          <word xMin="108.729000" yMin="166.040000" xMax="163.849000" yMax="174.968000">Common-mode</word>
+          <word xMin="166.073000" yMin="166.040000" xMax="183.417000" yMax="174.968000">input</word>
+        </line>
+        <line xMin="108.729000" yMin="175.640000" xMax="147.857000" yMax="184.568000">
+          <word xMin="108.729000" yMin="175.640000" xMax="147.857000" yMax="184.568000">impedance</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="233.615000" xMax="207.737000" yMax="242.543000">
+        <line xMin="108.729000" yMin="233.615000" xMax="207.737000" yMax="242.543000">
+          <word xMin="108.729000" yMin="233.615000" xMax="146.817000" yMax="242.543000">Differential</word>
+          <word xMin="149.041000" yMin="233.615000" xMax="166.385000" yMax="242.543000">input</word>
+          <word xMin="168.609000" yMin="233.615000" xMax="207.737000" yMax="242.543000">impedance</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="149.058000" xMax="283.114000" yMax="158.843000">
+        <line xMin="220.918000" yMin="149.058000" xMax="283.114000" yMax="158.843000">
+          <word xMin="220.918000" yMin="149.915000" xMax="236.918000" yMax="158.843000">FSR</word>
+          <word xMin="239.142000" yMin="149.915000" xMax="243.814000" yMax="158.843000">=</word>
+          <word xMin="246.038000" yMin="149.915000" xMax="275.782000" yMax="158.843000">±6.144V</word>
+          <word xMin="275.782000" yMin="149.058000" xMax="283.114000" yMax="155.754000">(1)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.683000" yMin="149.915000" xMax="453.579000" yMax="158.843000">
+        <line xMin="444.683000" yMin="149.915000" xMax="453.579000" yMax="158.843000">
+          <word xMin="444.683000" yMin="149.915000" xMax="453.579000" yMax="158.843000">10</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="163.008000" xMax="342.426000" yMax="172.793000">
+        <line xMin="220.918000" yMin="163.008000" xMax="342.426000" yMax="172.793000">
+          <word xMin="220.918000" yMin="163.865000" xMax="236.918000" yMax="172.793000">FSR</word>
+          <word xMin="239.142000" yMin="163.865000" xMax="243.814000" yMax="172.793000">=</word>
+          <word xMin="246.038000" yMin="163.865000" xMax="275.782000" yMax="172.793000">±4.096V</word>
+          <word xMin="275.782000" yMin="163.008000" xMax="283.114000" yMax="169.704000">(1)</word>
+          <word xMin="283.114000" yMin="163.865000" xMax="285.338000" yMax="172.793000">,</word>
+          <word xMin="287.562000" yMin="163.865000" xMax="303.562000" yMax="172.793000">FSR</word>
+          <word xMin="305.786000" yMin="163.865000" xMax="310.458000" yMax="172.793000">=</word>
+          <word xMin="312.682000" yMin="163.865000" xMax="342.426000" yMax="172.793000">±2.048V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="449.139000" yMin="163.865000" xMax="453.587000" yMax="172.793000">
+        <line xMin="449.139000" yMin="163.865000" xMax="453.587000" yMax="172.793000">
+          <word xMin="449.139000" yMin="163.865000" xMax="453.587000" yMax="172.793000">6</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="177.815000" xMax="275.782000" yMax="186.743000">
+        <line xMin="220.918000" yMin="177.815000" xMax="275.782000" yMax="186.743000">
+          <word xMin="220.918000" yMin="177.815000" xMax="236.918000" yMax="186.743000">FSR</word>
+          <word xMin="239.142000" yMin="177.815000" xMax="243.814000" yMax="186.743000">=</word>
+          <word xMin="246.038000" yMin="177.815000" xMax="275.782000" yMax="186.743000">±1.024V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="449.139000" yMin="177.815000" xMax="453.587000" yMax="186.743000">
+        <line xMin="449.139000" yMin="177.815000" xMax="453.587000" yMax="186.743000">
+          <word xMin="449.139000" yMin="177.815000" xMax="453.587000" yMax="186.743000">3</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="191.765000" xMax="334.358000" yMax="200.693000">
+        <line xMin="220.918000" yMin="191.765000" xMax="334.358000" yMax="200.693000">
+          <word xMin="220.918000" yMin="191.765000" xMax="236.918000" yMax="200.693000">FSR</word>
+          <word xMin="239.142000" yMin="191.765000" xMax="243.814000" yMax="200.693000">=</word>
+          <word xMin="246.038000" yMin="191.765000" xMax="277.270000" yMax="200.693000">±0.512V,</word>
+          <word xMin="279.494000" yMin="191.765000" xMax="295.494000" yMax="200.693000">FSR</word>
+          <word xMin="297.718000" yMin="191.765000" xMax="302.390000" yMax="200.693000">=</word>
+          <word xMin="304.614000" yMin="191.765000" xMax="334.358000" yMax="200.693000">±0.256V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.235000" yMin="191.765000" xMax="453.579000" yMax="200.693000">
+        <line xMin="440.235000" yMin="191.765000" xMax="453.579000" yMax="200.693000">
+          <word xMin="440.235000" yMin="191.765000" xMax="453.579000" yMax="200.693000">100</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="204.858000" xMax="283.114000" yMax="214.643000">
+        <line xMin="220.918000" yMin="204.858000" xMax="283.114000" yMax="214.643000">
+          <word xMin="220.918000" yMin="205.715000" xMax="236.918000" yMax="214.643000">FSR</word>
+          <word xMin="239.142000" yMin="205.715000" xMax="243.814000" yMax="214.643000">=</word>
+          <word xMin="246.038000" yMin="205.715000" xMax="275.782000" yMax="214.643000">±6.144V</word>
+          <word xMin="275.782000" yMin="204.858000" xMax="283.114000" yMax="211.554000">(1)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.683000" yMin="205.715000" xMax="453.579000" yMax="214.643000">
+        <line xMin="444.683000" yMin="205.715000" xMax="453.579000" yMax="214.643000">
+          <word xMin="444.683000" yMin="205.715000" xMax="453.579000" yMax="214.643000">22</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="218.808000" xMax="283.114000" yMax="228.593000">
+        <line xMin="220.918000" yMin="218.808000" xMax="283.114000" yMax="228.593000">
+          <word xMin="220.918000" yMin="219.665000" xMax="236.918000" yMax="228.593000">FSR</word>
+          <word xMin="239.142000" yMin="219.665000" xMax="243.814000" yMax="228.593000">=</word>
+          <word xMin="246.038000" yMin="219.665000" xMax="275.782000" yMax="228.593000">±4.096V</word>
+          <word xMin="275.782000" yMin="218.808000" xMax="283.114000" yMax="225.504000">(1)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.683000" yMin="219.665000" xMax="453.579000" yMax="228.593000">
+        <line xMin="444.683000" yMin="219.665000" xMax="453.579000" yMax="228.593000">
+          <word xMin="444.683000" yMin="219.665000" xMax="453.579000" yMax="228.593000">15</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="233.615000" xMax="275.782000" yMax="242.543000">
+        <line xMin="220.918000" yMin="233.615000" xMax="275.782000" yMax="242.543000">
+          <word xMin="220.918000" yMin="233.615000" xMax="236.918000" yMax="242.543000">FSR</word>
+          <word xMin="239.142000" yMin="233.615000" xMax="243.814000" yMax="242.543000">=</word>
+          <word xMin="246.038000" yMin="233.615000" xMax="275.782000" yMax="242.543000">±2.048V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="442.467000" yMin="233.615000" xMax="453.587000" yMax="242.543000">
+        <line xMin="442.467000" yMin="233.615000" xMax="453.587000" yMax="242.543000">
+          <word xMin="442.467000" yMin="233.615000" xMax="453.587000" yMax="242.543000">4.9</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="247.565000" xMax="275.782000" yMax="256.493000">
+        <line xMin="220.918000" yMin="247.565000" xMax="275.782000" yMax="256.493000">
+          <word xMin="220.918000" yMin="247.565000" xMax="236.918000" yMax="256.493000">FSR</word>
+          <word xMin="239.142000" yMin="247.565000" xMax="243.814000" yMax="256.493000">=</word>
+          <word xMin="246.038000" yMin="247.565000" xMax="275.782000" yMax="256.493000">±1.024V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="442.467000" yMin="247.565000" xMax="453.587000" yMax="256.493000">
+        <line xMin="442.467000" yMin="247.565000" xMax="453.587000" yMax="256.493000">
+          <word xMin="442.467000" yMin="247.565000" xMax="453.587000" yMax="256.493000">2.4</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="261.515000" xMax="309.238000" yMax="270.443000">
+        <line xMin="220.918000" yMin="261.515000" xMax="309.238000" yMax="270.443000">
+          <word xMin="220.918000" yMin="261.515000" xMax="236.918000" yMax="270.443000">FSR</word>
+          <word xMin="239.142000" yMin="261.515000" xMax="243.814000" yMax="270.443000">=</word>
+          <word xMin="246.038000" yMin="261.515000" xMax="277.270000" yMax="270.443000">±0.512V,</word>
+          <word xMin="279.494000" yMin="261.515000" xMax="309.238000" yMax="270.443000">±0.256V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.235000" yMin="261.515000" xMax="453.579000" yMax="270.443000">
+        <line xMin="440.235000" yMin="261.515000" xMax="453.579000" yMax="270.443000">
+          <word xMin="440.235000" yMin="261.515000" xMax="453.579000" yMax="270.443000">710</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="524.053000" yMin="170.840000" xMax="536.701000" yMax="179.768000">
+        <line xMin="524.053000" yMin="170.840000" xMax="536.701000" yMax="179.768000">
+          <word xMin="524.053000" yMin="170.840000" xMax="536.701000" yMax="179.768000">MΩ</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="524.053000" yMin="226.640000" xMax="536.701000" yMax="235.568000">
+        <line xMin="524.053000" yMin="226.640000" xMax="536.701000" yMax="235.568000">
+          <word xMin="524.053000" yMin="226.640000" xMax="536.701000" yMax="235.568000">MΩ</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="525.389000" yMin="261.515000" xMax="535.373000" yMax="270.443000">
+        <line xMin="525.389000" yMin="261.515000" xMax="535.373000" yMax="270.443000">
+          <word xMin="525.389000" yMin="261.515000" xMax="535.373000" yMax="270.443000">kΩ</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="275.465000" xMax="156.652000" yMax="284.393000">
+        <line xMin="58.868000" yMin="275.465000" xMax="156.652000" yMax="284.393000">
+          <word xMin="58.868000" yMin="275.465000" xMax="91.764000" yMax="284.393000">SYSTEM</word>
+          <word xMin="93.988000" yMin="275.465000" xMax="156.652000" yMax="284.393000">PERFORMANCE</word>
+        </line>
+      </block>
+      <block xMin="108.729000" yMin="289.415000" xMax="215.873000" yMax="298.343000">
+        <line xMin="108.729000" yMin="289.415000" xMax="215.873000" yMax="298.343000">
+          <word xMin="108.729000" yMin="289.415000" xMax="146.521000" yMax="298.343000">Resolution</word>
+          <word xMin="148.745000" yMin="289.415000" xMax="160.305000" yMax="298.343000">(no</word>
+          <word xMin="162.529000" yMin="289.415000" xMax="189.641000" yMax="298.343000">missing</word>
+          <word xMin="191.865000" yMin="289.415000" xMax="215.873000" yMax="298.343000">codes)</word>
+        </line>
+      </block>
+      <block xMin="58.868000" yMin="303.365000" xMax="70.420000" yMax="312.293000">
+        <line xMin="58.868000" yMin="303.365000" xMax="70.420000" yMax="312.293000">
+          <word xMin="58.868000" yMin="303.365000" xMax="70.420000" yMax="312.293000">DR</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="394.821000" yMin="289.415000" xMax="403.717000" yMax="298.343000">
+        <line xMin="394.821000" yMin="289.415000" xMax="403.717000" yMax="298.343000">
+          <word xMin="394.821000" yMin="289.415000" xMax="403.717000" yMax="298.343000">16</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="303.365000" xMax="141.633000" yMax="312.293000">
+        <line xMin="108.729000" yMin="303.365000" xMax="141.633000" yMax="312.293000">
+          <word xMin="108.729000" yMin="303.365000" xMax="125.625000" yMax="312.293000">Data</word>
+          <word xMin="127.849000" yMin="303.365000" xMax="141.633000" yMax="312.293000">rate</word>
+        </line>
+      </block>
+      <block xMin="108.729000" yMin="317.315000" xMax="174.089000" yMax="326.243000">
+        <line xMin="108.729000" yMin="317.315000" xMax="174.089000" yMax="326.243000">
+          <word xMin="108.729000" yMin="317.315000" xMax="125.625000" yMax="326.243000">Data</word>
+          <word xMin="127.849000" yMin="317.315000" xMax="141.633000" yMax="326.243000">rate</word>
+          <word xMin="143.857000" yMin="317.315000" xMax="174.089000" yMax="326.243000">variation</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="317.315000" xMax="267.606000" yMax="326.243000">
+        <line xMin="220.918000" yMin="317.315000" xMax="267.606000" yMax="326.243000">
+          <word xMin="220.918000" yMin="317.315000" xMax="229.806000" yMax="326.243000">All</word>
+          <word xMin="232.030000" yMin="317.315000" xMax="247.598000" yMax="326.243000">data</word>
+          <word xMin="249.822000" yMin="317.315000" xMax="267.606000" yMax="326.243000">rates</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="331.265000" xMax="154.089000" yMax="340.193000">
+        <line xMin="108.729000" yMin="331.265000" xMax="154.089000" yMax="340.193000">
+          <word xMin="108.729000" yMin="331.265000" xMax="132.745000" yMax="340.193000">Output</word>
+          <word xMin="134.969000" yMin="331.265000" xMax="154.089000" yMax="340.193000">noise</word>
+        </line>
+      </block>
+      <block xMin="58.868000" yMin="345.215000" xMax="71.316000" yMax="354.143000">
+        <line xMin="58.868000" yMin="345.215000" xMax="71.316000" yMax="354.143000">
+          <word xMin="58.868000" yMin="345.215000" xMax="71.316000" yMax="354.143000">INL</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="345.215000" xMax="178.537000" yMax="354.143000">
+        <line xMin="108.729000" yMin="345.215000" xMax="178.537000" yMax="354.143000">
+          <word xMin="108.729000" yMin="345.215000" xMax="135.409000" yMax="354.143000">Integral</word>
+          <word xMin="137.633000" yMin="345.215000" xMax="178.537000" yMax="354.143000">nonlinearity</word>
+        </line>
+      </block>
+      <block xMin="108.729000" yMin="366.140000" xMax="149.041000" yMax="375.068000">
+        <line xMin="108.729000" yMin="366.140000" xMax="149.041000" yMax="375.068000">
+          <word xMin="108.729000" yMin="366.140000" xMax="129.929000" yMax="375.068000">Offset</word>
+          <word xMin="132.153000" yMin="366.140000" xMax="149.041000" yMax="375.068000">error</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="383.261000" yMin="317.315000" xMax="403.717000" yMax="326.243000">
+        <line xMin="383.261000" yMin="317.315000" xMax="403.717000" yMax="326.243000">
+          <word xMin="383.261000" yMin="317.315000" xMax="403.717000" yMax="326.243000">–10%</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="522.373000" yMin="303.365000" xMax="538.381000" yMax="312.293000">
+        <line xMin="522.373000" yMin="303.365000" xMax="538.381000" yMax="312.293000">
+          <word xMin="522.373000" yMin="303.365000" xMax="538.381000" yMax="312.293000">SPS</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="487.256000" yMin="317.315000" xMax="503.264000" yMax="326.243000">
+        <line xMin="487.256000" yMin="317.315000" xMax="503.264000" yMax="326.243000">
+          <word xMin="487.256000" yMin="317.315000" xMax="503.264000" yMax="326.243000">10%</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="374.405000" yMin="331.265000" xMax="486.901000" yMax="340.193000">
+        <line xMin="374.405000" yMin="331.265000" xMax="486.901000" yMax="340.193000">
+          <word xMin="374.405000" yMin="331.265000" xMax="388.637000" yMax="340.193000">See</word>
+          <word xMin="390.861000" yMin="331.265000" xMax="411.309000" yMax="340.193000">Noise</word>
+          <word xMin="413.533000" yMin="331.265000" xMax="459.325000" yMax="340.193000">Performance</word>
+          <word xMin="461.557000" yMin="331.265000" xMax="486.901000" yMax="340.193000">section</word>
+        </line>
+      </block>
+      <block xMin="220.918000" yMin="344.358000" xMax="328.690000" yMax="354.143000">
+        <line xMin="220.918000" yMin="344.358000" xMax="328.690000" yMax="354.143000">
+          <word xMin="220.918000" yMin="345.215000" xMax="232.470000" yMax="354.143000">DR</word>
+          <word xMin="234.694000" yMin="345.215000" xMax="239.366000" yMax="354.143000">=</word>
+          <word xMin="241.590000" yMin="345.215000" xMax="264.270000" yMax="354.143000">8SPS,</word>
+          <word xMin="266.494000" yMin="345.215000" xMax="282.494000" yMax="354.143000">FSR</word>
+          <word xMin="284.718000" yMin="345.215000" xMax="289.390000" yMax="354.143000">=</word>
+          <word xMin="291.614000" yMin="345.215000" xMax="321.358000" yMax="354.143000">±2.048V</word>
+          <word xMin="321.358000" yMin="344.358000" xMax="328.690000" yMax="351.054000">(2)</word>
+        </line>
+      </block>
+      <block xMin="220.918000" yMin="359.165000" xMax="339.822000" yMax="368.093000">
+        <line xMin="220.918000" yMin="359.165000" xMax="339.822000" yMax="368.093000">
+          <word xMin="220.918000" yMin="359.165000" xMax="236.918000" yMax="368.093000">FSR</word>
+          <word xMin="239.142000" yMin="359.165000" xMax="243.814000" yMax="368.093000">=</word>
+          <word xMin="246.038000" yMin="359.165000" xMax="277.270000" yMax="368.093000">±2.048V,</word>
+          <word xMin="279.494000" yMin="359.165000" xMax="316.254000" yMax="368.093000">differential</word>
+          <word xMin="318.478000" yMin="359.165000" xMax="339.822000" yMax="368.093000">inputs</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="498.824000" yMin="345.215000" xMax="503.272000" yMax="354.143000">
+        <line xMin="498.824000" yMin="345.215000" xMax="503.272000" yMax="354.143000">
+          <word xMin="498.824000" yMin="345.215000" xMax="503.272000" yMax="354.143000">1</word>
+        </line>
+      </block>
+      <block xMin="394.821000" yMin="359.165000" xMax="403.717000" yMax="368.093000">
+        <line xMin="394.821000" yMin="359.165000" xMax="403.717000" yMax="368.093000">
+          <word xMin="394.821000" yMin="359.165000" xMax="403.717000" yMax="368.093000">–3</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="373.115000" xMax="348.862000" yMax="382.043000">
+        <line xMin="220.918000" yMin="373.115000" xMax="348.862000" yMax="382.043000">
+          <word xMin="220.918000" yMin="373.115000" xMax="236.918000" yMax="382.043000">FSR</word>
+          <word xMin="239.142000" yMin="373.115000" xMax="243.814000" yMax="382.043000">=</word>
+          <word xMin="246.038000" yMin="373.115000" xMax="277.270000" yMax="382.043000">±2.048V,</word>
+          <word xMin="279.494000" yMin="373.115000" xMax="325.294000" yMax="382.043000">single-ended</word>
+          <word xMin="327.518000" yMin="373.115000" xMax="348.862000" yMax="382.043000">inputs</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="387.065000" xMax="208.625000" yMax="395.993000">
+        <line xMin="108.729000" yMin="387.065000" xMax="208.625000" yMax="395.993000">
+          <word xMin="108.729000" yMin="387.065000" xMax="129.929000" yMax="395.993000">Offset</word>
+          <word xMin="132.153000" yMin="387.065000" xMax="145.489000" yMax="395.993000">drift</word>
+          <word xMin="147.713000" yMin="387.065000" xMax="163.273000" yMax="395.993000">over</word>
+          <word xMin="165.497000" yMin="387.065000" xMax="208.625000" yMax="395.993000">temperature</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="387.065000" xMax="275.782000" yMax="395.993000">
+        <line xMin="220.918000" yMin="387.065000" xMax="275.782000" yMax="395.993000">
+          <word xMin="220.918000" yMin="387.065000" xMax="236.918000" yMax="395.993000">FSR</word>
+          <word xMin="239.142000" yMin="387.065000" xMax="243.814000" yMax="395.993000">=</word>
+          <word xMin="246.038000" yMin="387.065000" xMax="275.782000" yMax="395.993000">±2.048V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="405.815000" xMax="184.169000" yMax="414.743000">
+        <line xMin="108.729000" yMin="405.815000" xMax="184.169000" yMax="414.743000">
+          <word xMin="108.729000" yMin="405.815000" xMax="145.185000" yMax="414.743000">Long-term</word>
+          <word xMin="147.409000" yMin="405.815000" xMax="168.609000" yMax="414.743000">Offset</word>
+          <word xMin="170.833000" yMin="405.815000" xMax="184.169000" yMax="414.743000">drift</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.747000" yMin="359.165000" xMax="453.587000" yMax="368.093000">
+        <line xMin="444.747000" yMin="359.165000" xMax="453.587000" yMax="368.093000">
+          <word xMin="444.747000" yMin="359.165000" xMax="453.587000" yMax="368.093000">±1</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="498.824000" yMin="359.165000" xMax="503.272000" yMax="368.093000">
+        <line xMin="498.824000" yMin="359.165000" xMax="503.272000" yMax="368.093000">
+          <word xMin="498.824000" yMin="359.165000" xMax="503.272000" yMax="368.093000">3</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.747000" yMin="373.115000" xMax="453.587000" yMax="382.043000">
+        <line xMin="444.747000" yMin="373.115000" xMax="453.587000" yMax="382.043000">
+          <word xMin="444.747000" yMin="373.115000" xMax="453.587000" yMax="382.043000">±3</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="522.813000" yMin="345.215000" xMax="537.933000" yMax="354.143000">
+        <line xMin="522.813000" yMin="345.215000" xMax="537.933000" yMax="354.143000">
+          <word xMin="522.813000" yMin="345.215000" xMax="537.933000" yMax="354.143000">LSB</word>
+        </line>
+      </block>
+      <block xMin="522.813000" yMin="366.140000" xMax="537.933000" yMax="375.068000">
+        <line xMin="522.813000" yMin="366.140000" xMax="537.933000" yMax="375.068000">
+          <word xMin="522.813000" yMin="366.140000" xMax="537.933000" yMax="375.068000">LSB</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="433.563000" yMin="387.065000" xMax="453.579000" yMax="395.993000">
+        <line xMin="433.563000" yMin="387.065000" xMax="453.579000" yMax="395.993000">
+          <word xMin="433.563000" yMin="387.065000" xMax="453.579000" yMax="395.993000">0.005</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="517.213000" yMin="387.065000" xMax="543.533000" yMax="395.993000">
+        <line xMin="517.213000" yMin="387.065000" xMax="543.533000" yMax="395.993000">
+          <word xMin="517.213000" yMin="387.065000" xMax="543.533000" yMax="395.993000">LSB/°C</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.914000" yMin="401.015000" xMax="322.042000" yMax="419.543000">
+        <line xMin="220.918000" yMin="401.015000" xMax="322.042000" yMax="411.121000">
+          <word xMin="220.918000" yMin="401.015000" xMax="236.918000" yMax="409.943000">FSR</word>
+          <word xMin="239.142000" yMin="401.015000" xMax="243.814000" yMax="409.943000">=</word>
+          <word xMin="246.038000" yMin="401.015000" xMax="277.270000" yMax="409.943000">±2.048V,</word>
+          <word xMin="279.494000" yMin="401.015000" xMax="284.382000" yMax="409.943000">T</word>
+          <word xMin="284.376000" yMin="404.425000" xMax="288.378000" yMax="411.121000">A</word>
+          <word xMin="290.602000" yMin="401.015000" xMax="295.274000" yMax="409.943000">=</word>
+          <word xMin="297.498000" yMin="401.015000" xMax="322.042000" yMax="409.943000">125°C,</word>
+        </line>
+        <line xMin="220.914000" yMin="410.615000" xMax="260.938000" yMax="419.543000">
+          <word xMin="220.914000" yMin="410.615000" xMax="238.706000" yMax="419.543000">1000</word>
+          <word xMin="240.930000" yMin="410.615000" xMax="260.938000" yMax="419.543000">hours</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.747000" yMin="405.815000" xMax="453.587000" yMax="414.743000">
+        <line xMin="444.747000" yMin="405.815000" xMax="453.587000" yMax="414.743000">
+          <word xMin="444.747000" yMin="405.815000" xMax="453.587000" yMax="414.743000">±1</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="522.813000" yMin="405.815000" xMax="537.933000" yMax="414.743000">
+        <line xMin="522.813000" yMin="405.815000" xMax="537.933000" yMax="414.743000">
+          <word xMin="522.813000" yMin="405.815000" xMax="537.933000" yMax="414.743000">LSB</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="424.565000" xMax="212.177000" yMax="433.493000">
+        <line xMin="108.729000" yMin="424.565000" xMax="212.177000" yMax="433.493000">
+          <word xMin="108.729000" yMin="424.565000" xMax="129.929000" yMax="433.493000">Offset</word>
+          <word xMin="132.153000" yMin="424.565000" xMax="179.721000" yMax="433.493000">power-supply</word>
+          <word xMin="181.945000" yMin="424.565000" xMax="212.177000" yMax="433.493000">rejection</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="424.565000" xMax="348.846000" yMax="433.493000">
+        <line xMin="220.918000" yMin="424.565000" xMax="348.846000" yMax="433.493000">
+          <word xMin="220.918000" yMin="424.565000" xMax="236.918000" yMax="433.493000">FSR</word>
+          <word xMin="239.142000" yMin="424.565000" xMax="243.814000" yMax="433.493000">=</word>
+          <word xMin="246.038000" yMin="424.565000" xMax="277.270000" yMax="433.493000">±2.048V,</word>
+          <word xMin="279.494000" yMin="424.565000" xMax="291.046000" yMax="433.493000">DC</word>
+          <word xMin="293.270000" yMin="424.565000" xMax="316.390000" yMax="433.493000">supply</word>
+          <word xMin="318.614000" yMin="424.565000" xMax="348.846000" yMax="433.493000">variation</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="449.139000" yMin="424.565000" xMax="453.587000" yMax="433.493000">
+        <line xMin="449.139000" yMin="424.565000" xMax="453.587000" yMax="433.493000">
+          <word xMin="449.139000" yMin="424.565000" xMax="453.587000" yMax="433.493000">1</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="519.037000" yMin="424.565000" xMax="541.717000" yMax="433.493000">
+        <line xMin="519.037000" yMin="424.565000" xMax="541.717000" yMax="433.493000">
+          <word xMin="519.037000" yMin="424.565000" xMax="541.717000" yMax="433.493000">LSB/V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="438.515000" xMax="184.177000" yMax="447.443000">
+        <line xMin="108.729000" yMin="438.515000" xMax="184.177000" yMax="447.443000">
+          <word xMin="108.729000" yMin="438.515000" xMax="129.929000" yMax="447.443000">Offset</word>
+          <word xMin="132.153000" yMin="438.515000" xMax="160.169000" yMax="447.443000">channel</word>
+          <word xMin="162.393000" yMin="438.515000" xMax="184.177000" yMax="447.443000">match</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="438.515000" xMax="328.526000" yMax="447.443000">
+        <line xMin="220.918000" yMin="438.515000" xMax="328.526000" yMax="447.443000">
+          <word xMin="220.918000" yMin="438.515000" xMax="242.702000" yMax="447.443000">Match</word>
+          <word xMin="244.926000" yMin="438.515000" xMax="275.166000" yMax="447.443000">between</word>
+          <word xMin="277.390000" yMin="438.515000" xMax="290.286000" yMax="447.443000">any</word>
+          <word xMin="292.510000" yMin="438.515000" xMax="304.958000" yMax="447.443000">two</word>
+          <word xMin="307.182000" yMin="438.515000" xMax="328.526000" yMax="447.443000">inputs</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="451.608000" xMax="152.075000" yMax="461.393000">
+        <line xMin="108.729000" yMin="451.608000" xMax="152.075000" yMax="461.393000">
+          <word xMin="108.729000" yMin="452.465000" xMax="125.625000" yMax="461.393000">Gain</word>
+          <word xMin="127.849000" yMin="452.465000" xMax="144.737000" yMax="461.393000">error</word>
+          <word xMin="144.743000" yMin="451.608000" xMax="152.075000" yMax="458.304000">(3)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="452.465000" xMax="315.370000" yMax="462.571000">
+        <line xMin="220.918000" yMin="452.465000" xMax="315.370000" yMax="462.571000">
+          <word xMin="220.918000" yMin="452.465000" xMax="236.918000" yMax="461.393000">FSR</word>
+          <word xMin="239.142000" yMin="452.465000" xMax="243.814000" yMax="461.393000">=</word>
+          <word xMin="246.038000" yMin="452.465000" xMax="277.270000" yMax="461.393000">±2.048V,</word>
+          <word xMin="279.494000" yMin="452.465000" xMax="284.382000" yMax="461.393000">T</word>
+          <word xMin="284.376000" yMin="455.875000" xMax="288.378000" yMax="462.571000">A</word>
+          <word xMin="290.602000" yMin="452.465000" xMax="295.274000" yMax="461.393000">=</word>
+          <word xMin="297.498000" yMin="452.465000" xMax="315.370000" yMax="461.393000">25°C</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="479.508000" xMax="211.659000" yMax="489.293000">
+        <line xMin="108.729000" yMin="479.508000" xMax="211.659000" yMax="489.293000">
+          <word xMin="108.729000" yMin="480.365000" xMax="125.625000" yMax="489.293000">Gain</word>
+          <word xMin="127.849000" yMin="480.365000" xMax="141.185000" yMax="489.293000">drift</word>
+          <word xMin="143.409000" yMin="480.365000" xMax="158.969000" yMax="489.293000">over</word>
+          <word xMin="161.193000" yMin="480.365000" xMax="204.321000" yMax="489.293000">temperature</word>
+          <word xMin="204.327000" yMin="479.508000" xMax="211.659000" yMax="486.204000">(3)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="512.208000" xMax="185.427000" yMax="521.993000">
+        <line xMin="108.729000" yMin="512.208000" xMax="185.427000" yMax="521.993000">
+          <word xMin="108.729000" yMin="513.065000" xMax="145.185000" yMax="521.993000">Long-term</word>
+          <word xMin="147.409000" yMin="513.065000" xMax="162.529000" yMax="521.993000">gain</word>
+          <word xMin="164.753000" yMin="513.065000" xMax="178.089000" yMax="521.993000">drift</word>
+          <word xMin="178.095000" yMin="512.208000" xMax="185.427000" yMax="518.904000">(3)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="449.139000" yMin="438.515000" xMax="453.587000" yMax="447.443000">
+        <line xMin="449.139000" yMin="438.515000" xMax="453.587000" yMax="447.443000">
+          <word xMin="449.139000" yMin="438.515000" xMax="453.587000" yMax="447.443000">3</word>
+        </line>
+      </block>
+      <block xMin="430.899000" yMin="452.465000" xMax="453.579000" yMax="461.393000">
+        <line xMin="430.899000" yMin="452.465000" xMax="453.579000" yMax="461.393000">
+          <word xMin="430.899000" yMin="452.465000" xMax="453.579000" yMax="461.393000">0.01%</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="466.415000" xMax="275.782000" yMax="475.343000">
+        <line xMin="220.918000" yMin="466.415000" xMax="275.782000" yMax="475.343000">
+          <word xMin="220.918000" yMin="466.415000" xMax="236.918000" yMax="475.343000">FSR</word>
+          <word xMin="239.142000" yMin="466.415000" xMax="243.814000" yMax="475.343000">=</word>
+          <word xMin="246.038000" yMin="466.415000" xMax="275.782000" yMax="475.343000">±0.256V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="449.139000" yMin="466.415000" xMax="453.587000" yMax="475.343000">
+        <line xMin="449.139000" yMin="466.415000" xMax="453.587000" yMax="475.343000">
+          <word xMin="449.139000" yMin="466.415000" xMax="453.587000" yMax="475.343000">7</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="480.365000" xMax="275.782000" yMax="489.293000">
+        <line xMin="220.918000" yMin="480.365000" xMax="275.782000" yMax="489.293000">
+          <word xMin="220.918000" yMin="480.365000" xMax="236.918000" yMax="489.293000">FSR</word>
+          <word xMin="239.142000" yMin="480.365000" xMax="243.814000" yMax="489.293000">=</word>
+          <word xMin="246.038000" yMin="480.365000" xMax="275.782000" yMax="489.293000">±2.048V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="449.139000" yMin="480.365000" xMax="453.587000" yMax="489.293000">
+        <line xMin="449.139000" yMin="480.365000" xMax="453.587000" yMax="489.293000">
+          <word xMin="449.139000" yMin="480.365000" xMax="453.587000" yMax="489.293000">5</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="493.458000" xMax="283.114000" yMax="503.243000">
+        <line xMin="220.918000" yMin="493.458000" xMax="283.114000" yMax="503.243000">
+          <word xMin="220.918000" yMin="494.315000" xMax="236.918000" yMax="503.243000">FSR</word>
+          <word xMin="239.142000" yMin="494.315000" xMax="243.814000" yMax="503.243000">=</word>
+          <word xMin="246.038000" yMin="494.315000" xMax="275.782000" yMax="503.243000">±6.144V</word>
+          <word xMin="275.782000" yMin="493.458000" xMax="283.114000" yMax="500.154000">(1)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="449.139000" yMin="494.315000" xMax="453.587000" yMax="503.243000">
+        <line xMin="449.139000" yMin="494.315000" xMax="453.587000" yMax="503.243000">
+          <word xMin="449.139000" yMin="494.315000" xMax="453.587000" yMax="503.243000">5</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.914000" yMin="508.265000" xMax="322.042000" yMax="526.793000">
+        <line xMin="220.918000" yMin="508.265000" xMax="322.042000" yMax="518.371000">
+          <word xMin="220.918000" yMin="508.265000" xMax="236.918000" yMax="517.193000">FSR</word>
+          <word xMin="239.142000" yMin="508.265000" xMax="243.814000" yMax="517.193000">=</word>
+          <word xMin="246.038000" yMin="508.265000" xMax="277.270000" yMax="517.193000">±2.048V,</word>
+          <word xMin="279.494000" yMin="508.265000" xMax="284.382000" yMax="517.193000">T</word>
+          <word xMin="284.376000" yMin="511.675000" xMax="288.378000" yMax="518.371000">A</word>
+          <word xMin="290.602000" yMin="508.265000" xMax="295.274000" yMax="517.193000">=</word>
+          <word xMin="297.498000" yMin="508.265000" xMax="322.042000" yMax="517.193000">125°C,</word>
+        </line>
+        <line xMin="220.914000" yMin="517.865000" xMax="260.938000" yMax="526.793000">
+          <word xMin="220.914000" yMin="517.865000" xMax="238.706000" yMax="526.793000">1000</word>
+          <word xMin="240.930000" yMin="517.865000" xMax="260.938000" yMax="526.793000">hours</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="522.813000" yMin="438.515000" xMax="537.933000" yMax="447.443000">
+        <line xMin="522.813000" yMin="438.515000" xMax="537.933000" yMax="447.443000">
+          <word xMin="522.813000" yMin="438.515000" xMax="537.933000" yMax="447.443000">LSB</word>
+        </line>
+      </block>
+      <block xMin="480.584000" yMin="452.465000" xMax="503.264000" yMax="461.393000">
+        <line xMin="480.584000" yMin="452.465000" xMax="503.264000" yMax="461.393000">
+          <word xMin="480.584000" yMin="452.465000" xMax="503.264000" yMax="461.393000">0.15%</word>
+        </line>
+      </block>
+      <block xMin="494.368000" yMin="480.365000" xMax="503.264000" yMax="489.293000">
+        <line xMin="494.368000" yMin="480.365000" xMax="503.264000" yMax="489.293000">
+          <word xMin="494.368000" yMin="480.365000" xMax="503.264000" yMax="489.293000">40</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.683000" yMin="531.815000" xMax="453.579000" yMax="540.743000">
+        <line xMin="444.683000" yMin="531.815000" xMax="453.579000" yMax="540.743000">
+          <word xMin="444.683000" yMin="531.815000" xMax="453.579000" yMax="540.743000">80</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="518.813000" yMin="531.815000" xMax="541.933000" yMax="540.743000">
+        <line xMin="518.813000" yMin="531.815000" xMax="541.933000" yMax="540.743000">
+          <word xMin="518.813000" yMin="531.815000" xMax="541.933000" yMax="540.743000">ppm/V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="544.908000" xMax="156.965000" yMax="554.693000">
+        <line xMin="108.729000" yMin="544.908000" xMax="156.965000" yMax="554.693000">
+          <word xMin="108.729000" yMin="545.765000" xMax="125.625000" yMax="554.693000">Gain</word>
+          <word xMin="127.849000" yMin="545.765000" xMax="149.633000" yMax="554.693000">match</word>
+          <word xMin="149.633000" yMin="544.908000" xMax="156.965000" yMax="551.604000">(3)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="545.765000" xMax="326.302000" yMax="554.693000">
+        <line xMin="220.918000" yMin="545.765000" xMax="326.302000" yMax="554.693000">
+          <word xMin="220.918000" yMin="545.765000" xMax="242.702000" yMax="554.693000">Match</word>
+          <word xMin="244.926000" yMin="545.765000" xMax="275.166000" yMax="554.693000">between</word>
+          <word xMin="277.390000" yMin="545.765000" xMax="290.286000" yMax="554.693000">any</word>
+          <word xMin="292.510000" yMin="545.765000" xMax="304.958000" yMax="554.693000">two</word>
+          <word xMin="307.182000" yMin="545.765000" xMax="326.302000" yMax="554.693000">gains</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="430.899000" yMin="545.765000" xMax="453.579000" yMax="554.693000">
+        <line xMin="430.899000" yMin="545.765000" xMax="453.579000" yMax="554.693000">
+          <word xMin="430.899000" yMin="545.765000" xMax="453.579000" yMax="554.693000">0.02%</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="485.040000" yMin="545.765000" xMax="503.272000" yMax="554.693000">
+        <line xMin="485.040000" yMin="545.765000" xMax="503.272000" yMax="554.693000">
+          <word xMin="485.040000" yMin="545.765000" xMax="503.272000" yMax="554.693000">0.1%</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="559.715000" xMax="179.873000" yMax="568.643000">
+        <line xMin="108.729000" yMin="559.715000" xMax="179.873000" yMax="568.643000">
+          <word xMin="108.729000" yMin="559.715000" xMax="125.625000" yMax="568.643000">Gain</word>
+          <word xMin="127.849000" yMin="559.715000" xMax="155.865000" yMax="568.643000">channel</word>
+          <word xMin="158.089000" yMin="559.715000" xMax="179.873000" yMax="568.643000">match</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="559.715000" xMax="328.526000" yMax="568.643000">
+        <line xMin="220.918000" yMin="559.715000" xMax="328.526000" yMax="568.643000">
+          <word xMin="220.918000" yMin="559.715000" xMax="242.702000" yMax="568.643000">Match</word>
+          <word xMin="244.926000" yMin="559.715000" xMax="275.166000" yMax="568.643000">between</word>
+          <word xMin="277.390000" yMin="559.715000" xMax="290.286000" yMax="568.643000">any</word>
+          <word xMin="292.510000" yMin="559.715000" xMax="304.958000" yMax="568.643000">two</word>
+          <word xMin="307.182000" yMin="559.715000" xMax="328.526000" yMax="568.643000">inputs</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="430.899000" yMin="559.715000" xMax="453.579000" yMax="568.643000">
+        <line xMin="430.899000" yMin="559.715000" xMax="453.579000" yMax="568.643000">
+          <word xMin="430.899000" yMin="559.715000" xMax="453.579000" yMax="568.643000">0.05%</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="485.040000" yMin="559.715000" xMax="503.272000" yMax="568.643000">
+        <line xMin="485.040000" yMin="559.715000" xMax="503.272000" yMax="568.643000">
+          <word xMin="485.040000" yMin="559.715000" xMax="503.272000" yMax="568.643000">0.1%</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="601.565000" xMax="214.089000" yMax="610.493000">
+        <line xMin="108.729000" yMin="601.565000" xMax="214.089000" yMax="610.493000">
+          <word xMin="108.729000" yMin="601.565000" xMax="163.849000" yMax="610.493000">Common-mode</word>
+          <word xMin="166.073000" yMin="601.565000" xMax="196.305000" yMax="610.493000">rejection</word>
+          <word xMin="198.529000" yMin="601.565000" xMax="214.089000" yMax="610.493000">ratio</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="516.997000" yMin="480.365000" xMax="543.757000" yMax="489.293000">
+        <line xMin="516.997000" yMin="480.365000" xMax="543.757000" yMax="489.293000">
+          <word xMin="516.997000" yMin="480.365000" xMax="543.757000" yMax="489.293000">ppm/°C</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="426.507000" yMin="513.065000" xMax="453.579000" yMax="521.993000">
+        <line xMin="426.507000" yMin="513.065000" xMax="453.579000" yMax="521.993000">
+          <word xMin="426.507000" yMin="513.065000" xMax="453.579000" yMax="521.993000">±0.05%</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="531.815000" xMax="207.873000" yMax="540.743000">
+        <line xMin="108.729000" yMin="531.815000" xMax="207.873000" yMax="540.743000">
+          <word xMin="108.729000" yMin="531.815000" xMax="125.625000" yMax="540.743000">Gain</word>
+          <word xMin="127.849000" yMin="531.815000" xMax="175.417000" yMax="540.743000">power-supply</word>
+          <word xMin="177.641000" yMin="531.815000" xMax="207.873000" yMax="540.743000">rejection</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="601.565000" xMax="82.860000" yMax="610.493000">
+        <line xMin="58.868000" yMin="601.565000" xMax="82.860000" yMax="610.493000">
+          <word xMin="58.868000" yMin="601.565000" xMax="82.860000" yMax="610.493000">CMRR</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="523.709000" yMin="289.415000" xMax="537.045000" yMax="298.343000">
+        <line xMin="523.709000" yMin="289.415000" xMax="537.045000" yMax="298.343000">
+          <word xMin="523.709000" yMin="289.415000" xMax="537.045000" yMax="298.343000">Bits</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="372.829000" yMin="303.365000" xMax="488.477000" yMax="312.293000">
+        <line xMin="372.829000" yMin="303.365000" xMax="488.477000" yMax="312.293000">
+          <word xMin="372.829000" yMin="303.365000" xMax="379.501000" yMax="312.293000">8,</word>
+          <word xMin="381.725000" yMin="303.365000" xMax="392.845000" yMax="312.293000">16,</word>
+          <word xMin="395.069000" yMin="303.365000" xMax="406.189000" yMax="312.293000">32,</word>
+          <word xMin="408.413000" yMin="303.365000" xMax="419.533000" yMax="312.293000">64,</word>
+          <word xMin="421.757000" yMin="303.365000" xMax="437.325000" yMax="312.293000">128,</word>
+          <word xMin="439.549000" yMin="303.365000" xMax="455.117000" yMax="312.293000">250,</word>
+          <word xMin="457.341000" yMin="303.365000" xMax="472.909000" yMax="312.293000">475,</word>
+          <word xMin="475.133000" yMin="303.365000" xMax="488.477000" yMax="312.293000">860</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="573.665000" xMax="301.566000" yMax="582.593000">
+        <line xMin="220.918000" yMin="573.665000" xMax="301.566000" yMax="582.593000">
+          <word xMin="220.918000" yMin="573.665000" xMax="228.478000" yMax="582.593000">At</word>
+          <word xMin="230.702000" yMin="573.665000" xMax="244.478000" yMax="582.593000">DC,</word>
+          <word xMin="246.702000" yMin="573.665000" xMax="262.702000" yMax="582.593000">FSR</word>
+          <word xMin="264.926000" yMin="573.665000" xMax="269.598000" yMax="582.593000">=</word>
+          <word xMin="271.822000" yMin="573.665000" xMax="301.566000" yMax="582.593000">±0.256V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.235000" yMin="573.665000" xMax="453.579000" yMax="582.593000">
+        <line xMin="440.235000" yMin="573.665000" xMax="453.579000" yMax="582.593000">
+          <word xMin="440.235000" yMin="573.665000" xMax="453.579000" yMax="582.593000">105</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="587.615000" xMax="301.566000" yMax="596.543000">
+        <line xMin="220.918000" yMin="587.615000" xMax="301.566000" yMax="596.543000">
+          <word xMin="220.918000" yMin="587.615000" xMax="228.478000" yMax="596.543000">At</word>
+          <word xMin="230.702000" yMin="587.615000" xMax="244.478000" yMax="596.543000">DC,</word>
+          <word xMin="246.702000" yMin="587.615000" xMax="262.702000" yMax="596.543000">FSR</word>
+          <word xMin="264.926000" yMin="587.615000" xMax="269.598000" yMax="596.543000">=</word>
+          <word xMin="271.822000" yMin="587.615000" xMax="301.566000" yMax="596.543000">±2.048V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.235000" yMin="587.615000" xMax="453.579000" yMax="596.543000">
+        <line xMin="440.235000" yMin="587.615000" xMax="453.579000" yMax="596.543000">
+          <word xMin="440.235000" yMin="587.615000" xMax="453.579000" yMax="596.543000">100</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="600.708000" xMax="308.892000" yMax="610.493000">
+        <line xMin="220.918000" yMin="600.708000" xMax="308.892000" yMax="610.493000">
+          <word xMin="220.918000" yMin="601.565000" xMax="228.478000" yMax="610.493000">At</word>
+          <word xMin="230.702000" yMin="601.565000" xMax="244.478000" yMax="610.493000">DC,</word>
+          <word xMin="246.702000" yMin="601.565000" xMax="262.702000" yMax="610.493000">FSR</word>
+          <word xMin="264.926000" yMin="601.565000" xMax="269.598000" yMax="610.493000">=</word>
+          <word xMin="271.822000" yMin="601.565000" xMax="301.566000" yMax="610.493000">±6.144V</word>
+          <word xMin="301.560000" yMin="600.708000" xMax="308.892000" yMax="607.404000">(1)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.683000" yMin="601.565000" xMax="453.579000" yMax="610.493000">
+        <line xMin="444.683000" yMin="601.565000" xMax="453.579000" yMax="610.493000">
+          <word xMin="444.683000" yMin="601.565000" xMax="453.579000" yMax="610.493000">90</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="615.515000" xMax="305.840000" yMax="625.621000">
+        <line xMin="220.918000" yMin="615.515000" xMax="305.840000" yMax="625.621000">
+          <word xMin="220.918000" yMin="615.515000" xMax="223.142000" yMax="624.443000">f</word>
+          <word xMin="223.142000" yMin="618.925000" xMax="232.472000" yMax="625.621000">CM</word>
+          <word xMin="234.696000" yMin="615.515000" xMax="239.368000" yMax="624.443000">=</word>
+          <word xMin="241.592000" yMin="615.515000" xMax="262.488000" yMax="624.443000">60Hz,</word>
+          <word xMin="264.712000" yMin="615.515000" xMax="276.264000" yMax="624.443000">DR</word>
+          <word xMin="278.488000" yMin="615.515000" xMax="283.160000" yMax="624.443000">=</word>
+          <word xMin="285.384000" yMin="615.515000" xMax="305.840000" yMax="624.443000">8SPS</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.235000" yMin="615.515000" xMax="453.579000" yMax="624.443000">
+        <line xMin="440.235000" yMin="615.515000" xMax="453.579000" yMax="624.443000">
+          <word xMin="440.235000" yMin="615.515000" xMax="453.579000" yMax="624.443000">105</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="629.465000" xMax="305.840000" yMax="639.571000">
+        <line xMin="220.918000" yMin="629.465000" xMax="305.840000" yMax="639.571000">
+          <word xMin="220.918000" yMin="629.465000" xMax="223.142000" yMax="638.393000">f</word>
+          <word xMin="223.142000" yMin="632.875000" xMax="232.472000" yMax="639.571000">CM</word>
+          <word xMin="234.696000" yMin="629.465000" xMax="239.368000" yMax="638.393000">=</word>
+          <word xMin="241.592000" yMin="629.465000" xMax="262.488000" yMax="638.393000">50Hz,</word>
+          <word xMin="264.712000" yMin="629.465000" xMax="276.264000" yMax="638.393000">DR</word>
+          <word xMin="278.488000" yMin="629.465000" xMax="283.160000" yMax="638.393000">=</word>
+          <word xMin="285.384000" yMin="629.465000" xMax="305.840000" yMax="638.393000">8SPS</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.235000" yMin="629.465000" xMax="453.579000" yMax="638.393000">
+        <line xMin="440.235000" yMin="629.465000" xMax="453.579000" yMax="638.393000">
+          <word xMin="440.235000" yMin="629.465000" xMax="453.579000" yMax="638.393000">105</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="525.485000" yMin="601.565000" xMax="535.269000" yMax="610.493000">
+        <line xMin="525.485000" yMin="601.565000" xMax="535.269000" yMax="610.493000">
+          <word xMin="525.485000" yMin="601.565000" xMax="535.269000" yMax="610.493000">dB</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="643.415000" xMax="151.612000" yMax="652.343000">
+        <line xMin="58.868000" yMin="643.415000" xMax="151.612000" yMax="652.343000">
+          <word xMin="58.868000" yMin="643.415000" xMax="90.276000" yMax="652.343000">DIGITAL</word>
+          <word xMin="92.500000" yMin="643.415000" xMax="151.612000" yMax="652.343000">INPUT/OUTPUT</word>
+        </line>
+      </block>
+      <block xMin="58.868000" yMin="657.365000" xMax="70.204000" yMax="667.471000">
+        <line xMin="58.868000" yMin="657.365000" xMax="70.204000" yMax="667.471000">
+          <word xMin="58.868000" yMin="657.365000" xMax="64.204000" yMax="666.293000">V</word>
+          <word xMin="64.204000" yMin="660.775000" xMax="70.204000" yMax="667.471000">IH</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="657.365000" xMax="191.873000" yMax="666.293000">
+        <line xMin="108.729000" yMin="657.365000" xMax="191.873000" yMax="666.293000">
+          <word xMin="108.729000" yMin="657.365000" xMax="144.289000" yMax="666.293000">High-level</word>
+          <word xMin="146.513000" yMin="657.365000" xMax="163.857000" yMax="666.293000">input</word>
+          <word xMin="166.081000" yMin="657.365000" xMax="191.873000" yMax="666.293000">voltage</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="373.493000" yMin="657.365000" xMax="403.725000" yMax="666.293000">
+        <line xMin="373.493000" yMin="657.365000" xMax="403.725000" yMax="666.293000">
+          <word xMin="373.493000" yMin="657.365000" xMax="384.613000" yMax="666.293000">0.7</word>
+          <word xMin="386.837000" yMin="657.365000" xMax="403.725000" yMax="666.293000">VDD</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="492.152000" yMin="657.365000" xMax="503.272000" yMax="666.293000">
+        <line xMin="492.152000" yMin="657.365000" xMax="503.272000" yMax="666.293000">
+          <word xMin="492.152000" yMin="657.365000" xMax="503.272000" yMax="666.293000">5.5</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="527.709000" yMin="657.365000" xMax="533.045000" yMax="666.293000">
+        <line xMin="527.709000" yMin="657.365000" xMax="533.045000" yMax="666.293000">
+          <word xMin="527.709000" yMin="657.365000" xMax="533.045000" yMax="666.293000">V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="671.315000" xMax="69.208000" yMax="681.421000">
+        <line xMin="58.868000" yMin="671.315000" xMax="69.208000" yMax="681.421000">
+          <word xMin="58.868000" yMin="671.315000" xMax="64.204000" yMax="680.243000">V</word>
+          <word xMin="64.204000" yMin="674.725000" xMax="69.208000" yMax="681.421000">IL</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="671.315000" xMax="190.097000" yMax="680.243000">
+        <line xMin="108.729000" yMin="671.315000" xMax="190.097000" yMax="680.243000">
+          <word xMin="108.729000" yMin="671.315000" xMax="142.513000" yMax="680.243000">Low-level</word>
+          <word xMin="144.737000" yMin="671.315000" xMax="162.081000" yMax="680.243000">input</word>
+          <word xMin="164.305000" yMin="671.315000" xMax="190.097000" yMax="680.243000">voltage</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="385.949000" yMin="671.315000" xMax="403.725000" yMax="680.243000">
+        <line xMin="385.949000" yMin="671.315000" xMax="403.725000" yMax="680.243000">
+          <word xMin="385.949000" yMin="671.315000" xMax="403.725000" yMax="680.243000">GND</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="473.040000" yMin="671.315000" xMax="503.272000" yMax="680.243000">
+        <line xMin="473.040000" yMin="671.315000" xMax="503.272000" yMax="680.243000">
+          <word xMin="473.040000" yMin="671.315000" xMax="484.160000" yMax="680.243000">0.3</word>
+          <word xMin="486.384000" yMin="671.315000" xMax="503.272000" yMax="680.243000">VDD</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="527.709000" yMin="671.315000" xMax="533.045000" yMax="680.243000">
+        <line xMin="527.709000" yMin="671.315000" xMax="533.045000" yMax="680.243000">
+          <word xMin="527.709000" yMin="671.315000" xMax="533.045000" yMax="680.243000">V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="685.265000" xMax="72.208000" yMax="695.371000">
+        <line xMin="58.868000" yMin="685.265000" xMax="72.208000" yMax="695.371000">
+          <word xMin="58.868000" yMin="685.265000" xMax="64.204000" yMax="694.193000">V</word>
+          <word xMin="64.204000" yMin="688.675000" xMax="72.208000" yMax="695.371000">OL</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="685.265000" xMax="194.993000" yMax="694.193000">
+        <line xMin="108.729000" yMin="685.265000" xMax="194.993000" yMax="694.193000">
+          <word xMin="108.729000" yMin="685.265000" xMax="142.513000" yMax="694.193000">Low-level</word>
+          <word xMin="144.737000" yMin="685.265000" xMax="166.977000" yMax="694.193000">output</word>
+          <word xMin="169.201000" yMin="685.265000" xMax="194.993000" yMax="694.193000">voltage</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="685.265000" xMax="256.714000" yMax="695.371000">
+        <line xMin="220.918000" yMin="685.265000" xMax="256.714000" yMax="695.371000">
+          <word xMin="220.918000" yMin="685.265000" xMax="223.142000" yMax="694.193000">I</word>
+          <word xMin="223.142000" yMin="688.675000" xMax="231.146000" yMax="695.371000">OL</word>
+          <word xMin="233.370000" yMin="685.265000" xMax="238.042000" yMax="694.193000">=</word>
+          <word xMin="240.266000" yMin="685.265000" xMax="256.714000" yMax="694.193000">3mA</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="385.949000" yMin="685.265000" xMax="403.725000" yMax="694.193000">
+        <line xMin="385.949000" yMin="685.265000" xMax="403.725000" yMax="694.193000">
+          <word xMin="385.949000" yMin="685.265000" xMax="403.725000" yMax="694.193000">GND</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="699.215000" xMax="183.881000" yMax="708.143000">
+        <line xMin="108.729000" yMin="699.215000" xMax="183.881000" yMax="708.143000">
+          <word xMin="108.729000" yMin="699.215000" xMax="126.521000" yMax="708.143000">Input</word>
+          <word xMin="128.745000" yMin="699.215000" xMax="156.761000" yMax="708.143000">leakage</word>
+          <word xMin="158.985000" yMin="699.215000" xMax="183.881000" yMax="708.143000">current</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="699.215000" xMax="289.826000" yMax="709.321000">
+        <line xMin="220.918000" yMin="699.215000" xMax="289.826000" yMax="709.321000">
+          <word xMin="220.918000" yMin="699.215000" xMax="238.694000" yMax="708.143000">GND</word>
+          <word xMin="240.918000" yMin="699.215000" xMax="245.590000" yMax="708.143000">&lt;</word>
+          <word xMin="247.814000" yMin="699.215000" xMax="253.150000" yMax="708.143000">V</word>
+          <word xMin="253.150000" yMin="702.625000" xMax="263.818000" yMax="709.321000">DIG</word>
+          <word xMin="266.042000" yMin="699.215000" xMax="270.714000" yMax="708.143000">&lt;</word>
+          <word xMin="272.938000" yMin="699.215000" xMax="289.826000" yMax="708.143000">VDD</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="390.373000" yMin="699.215000" xMax="403.717000" yMax="708.143000">
+        <line xMin="390.373000" yMin="699.215000" xMax="403.717000" yMax="708.143000">
+          <word xMin="390.373000" yMin="699.215000" xMax="403.717000" yMax="708.143000">–10</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="438.011000" yMin="685.265000" xMax="453.579000" yMax="694.193000">
+        <line xMin="438.011000" yMin="685.265000" xMax="453.579000" yMax="694.193000">
+          <word xMin="438.011000" yMin="685.265000" xMax="453.579000" yMax="694.193000">0.15</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="492.152000" yMin="685.265000" xMax="503.272000" yMax="694.193000">
+        <line xMin="492.152000" yMin="685.265000" xMax="503.272000" yMax="694.193000">
+          <word xMin="492.152000" yMin="685.265000" xMax="503.272000" yMax="694.193000">0.4</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="527.709000" yMin="685.265000" xMax="533.045000" yMax="694.193000">
+        <line xMin="527.709000" yMin="685.265000" xMax="533.045000" yMax="694.193000">
+          <word xMin="527.709000" yMin="685.265000" xMax="533.045000" yMax="694.193000">V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="494.368000" yMin="699.215000" xMax="503.264000" yMax="708.143000">
+        <line xMin="494.368000" yMin="699.215000" xMax="503.264000" yMax="708.143000">
+          <word xMin="494.368000" yMin="699.215000" xMax="503.264000" yMax="708.143000">10</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="525.405000" yMin="699.215000" xMax="535.349000" yMax="708.143000">
+        <line xMin="525.405000" yMin="699.215000" xMax="535.349000" yMax="708.143000">
+          <word xMin="525.405000" yMin="699.215000" xMax="535.349000" yMax="708.143000">µA</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="431.864000" yMin="741.757000" xMax="532.792000" yMax="750.685000">
+        <line xMin="431.864000" yMin="741.757000" xMax="532.792000" yMax="750.685000">
+          <word xMin="431.864000" yMin="741.757000" xMax="456.760000" yMax="750.685000">Submit</word>
+          <word xMin="458.984000" yMin="741.757000" xMax="495.440000" yMax="750.685000">Document</word>
+          <word xMin="497.664000" yMin="741.757000" xMax="532.792000" yMax="750.685000">Feedback</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="54.000000" yMin="741.774000" xMax="208.560000" yMax="749.586000">
+        <line xMin="54.000000" yMin="741.774000" xMax="208.560000" yMax="749.586000">
+          <word xMin="54.000000" yMin="741.774000" xMax="83.953000" yMax="749.586000">Copyright</word>
+          <word xMin="85.906000" yMin="741.774000" xMax="91.065000" yMax="749.586000">©</word>
+          <word xMin="93.004000" yMin="741.774000" xMax="108.572000" yMax="749.586000">2024</word>
+          <word xMin="110.518000" yMin="741.774000" xMax="128.802000" yMax="749.586000">Texas</word>
+          <word xMin="130.748000" yMin="741.774000" xMax="167.316000" yMax="749.586000">Instruments</word>
+          <word xMin="169.262000" yMin="741.774000" xMax="208.560000" yMax="749.586000">Incorporated</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="215.280000" yMin="755.357000" xMax="396.712000" yMax="764.285000">
+        <line xMin="215.280000" yMin="755.357000" xMax="396.712000" yMax="764.285000">
+          <word xMin="215.280000" yMin="755.357000" xMax="242.848000" yMax="764.285000">Product</word>
+          <word xMin="245.072000" yMin="755.357000" xMax="267.744000" yMax="764.285000">Folder</word>
+          <word xMin="269.968000" yMin="755.357000" xMax="290.864000" yMax="764.285000">Links:</word>
+          <word xMin="293.096000" yMin="755.357000" xMax="326.152000" yMax="764.285000">ADS1113</word>
+          <word xMin="328.376000" yMin="755.357000" xMax="361.432000" yMax="764.285000">ADS1114</word>
+          <word xMin="363.656000" yMin="755.357000" xMax="396.712000" yMax="764.285000">ADS1115</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="553.552000" yMin="741.657000" xMax="558.000000" yMax="750.585000">
+        <line xMin="553.552000" yMin="741.657000" xMax="558.000000" yMax="750.585000">
+          <word xMin="553.552000" yMin="741.657000" xMax="558.000000" yMax="750.585000">5</word>
+        </line>
+      </block>
+    </flow>
+  </page>
+  <page width="612.000000" height="792.000000">
+    <flow>
+      <block xMin="54.000000" yMin="44.817000" xMax="178.083000" yMax="54.861000">
+        <line xMin="54.000000" yMin="44.817000" xMax="178.083000" yMax="54.861000">
+          <word xMin="54.000000" yMin="44.817000" xMax="94.536000" yMax="54.861000">ADS1113,</word>
+          <word xMin="97.029000" yMin="44.817000" xMax="137.565000" yMax="54.861000">ADS1114,</word>
+          <word xMin="140.067000" yMin="44.817000" xMax="178.083000" yMax="54.861000">ADS1115</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="513.848000" yMin="54.434000" xMax="558.008000" yMax="63.362000">
+        <line xMin="513.848000" yMin="54.434000" xMax="558.008000" yMax="63.362000">
+          <word xMin="513.848000" yMin="54.434000" xMax="558.008000" yMax="63.362000">www.ti.com</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="54.000000" yMin="55.651000" xMax="226.613000" yMax="63.463000">
+        <line xMin="54.000000" yMin="55.651000" xMax="226.613000" yMax="63.463000">
+          <word xMin="54.000000" yMin="55.651000" xMax="89.021000" yMax="63.463000">SBAS444E</word>
+          <word xMin="90.967000" yMin="55.651000" xMax="94.859000" yMax="63.463000">–</word>
+          <word xMin="96.805000" yMin="55.651000" xMax="111.456000" yMax="63.463000">MAY</word>
+          <word xMin="113.402000" yMin="55.651000" xMax="128.970000" yMax="63.463000">2009</word>
+          <word xMin="130.916000" yMin="55.651000" xMax="134.808000" yMax="63.463000">–</word>
+          <word xMin="136.754000" yMin="55.651000" xMax="167.484000" yMax="63.463000">REVISED</word>
+          <word xMin="169.430000" yMin="55.651000" xMax="209.099000" yMax="63.463000">DECEMBER</word>
+          <word xMin="211.045000" yMin="55.651000" xMax="226.613000" yMax="63.463000">2024</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="56.693000" yMin="71.814000" xMax="269.444000" yMax="84.090000">
+        <line xMin="56.693000" yMin="71.814000" xMax="269.444000" yMax="84.090000">
+          <word xMin="56.693000" yMin="71.814000" xMax="71.983000" yMax="84.090000">5.5</word>
+          <word xMin="75.041000" yMin="71.814000" xMax="123.958000" yMax="84.090000">Electrical</word>
+          <word xMin="127.016000" yMin="71.814000" xMax="206.491000" yMax="84.090000">Characteristics</word>
+          <word xMin="209.560000" yMin="71.814000" xMax="269.444000" yMax="84.090000">(continued)</word>
+        </line>
+      </block>
+      <block xMin="56.693000" yMin="89.048000" xMax="539.273000" yMax="111.217250">
+        <line xMin="56.693000" yMin="89.048000" xMax="539.273000" yMax="99.092000">
+          <word xMin="56.693000" yMin="89.048000" xMax="64.199000" yMax="99.092000">at</word>
+          <word xMin="66.701000" yMin="89.048000" xMax="85.700000" yMax="99.092000">VDD</word>
+          <word xMin="88.202000" yMin="89.048000" xMax="93.458000" yMax="99.092000">=</word>
+          <word xMin="95.960000" yMin="89.048000" xMax="116.147000" yMax="99.092000">3.3V,</word>
+          <word xMin="118.649000" yMin="89.048000" xMax="136.163000" yMax="99.092000">data</word>
+          <word xMin="138.665000" yMin="89.048000" xMax="154.172000" yMax="99.092000">rate</word>
+          <word xMin="156.674000" yMin="89.048000" xMax="161.930000" yMax="99.092000">=</word>
+          <word xMin="164.432000" yMin="89.048000" xMax="189.947000" yMax="99.092000">8SPS,</word>
+          <word xMin="192.449000" yMin="89.048000" xMax="207.461000" yMax="99.092000">and</word>
+          <word xMin="209.963000" yMin="89.048000" xMax="245.468000" yMax="99.092000">full-scale</word>
+          <word xMin="247.970000" yMin="89.048000" xMax="267.482000" yMax="99.092000">input</word>
+          <word xMin="269.984000" yMin="89.048000" xMax="299.000000" yMax="99.092000">voltage</word>
+          <word xMin="301.502000" yMin="89.048000" xMax="324.515000" yMax="99.092000">range</word>
+          <word xMin="327.017000" yMin="89.048000" xMax="351.011000" yMax="99.092000">(FSR)</word>
+          <word xMin="353.513000" yMin="89.048000" xMax="358.769000" yMax="99.092000">=</word>
+          <word xMin="361.271000" yMin="89.048000" xMax="394.733000" yMax="99.092000">±2.048V</word>
+          <word xMin="397.235000" yMin="89.048000" xMax="426.242000" yMax="99.092000">(unless</word>
+          <word xMin="428.744000" yMin="89.048000" xMax="467.255000" yMax="99.092000">otherwise</word>
+          <word xMin="469.757000" yMin="89.048000" xMax="497.774000" yMax="99.092000">noted);</word>
+          <word xMin="500.276000" yMin="89.048000" xMax="539.273000" yMax="99.092000">maximum</word>
+        </line>
+        <line xMin="56.693000" yMin="99.848000" xMax="457.920000" yMax="111.217250">
+          <word xMin="56.693000" yMin="99.848000" xMax="71.705000" yMax="109.892000">and</word>
+          <word xMin="74.207000" yMin="99.848000" xMax="110.702000" yMax="109.892000">minimum</word>
+          <word xMin="113.204000" yMin="99.848000" xMax="167.222000" yMax="109.892000">specifications</word>
+          <word xMin="169.724000" yMin="99.848000" xMax="191.234000" yMax="109.892000">apply</word>
+          <word xMin="193.736000" yMin="99.848000" xMax="211.736000" yMax="109.892000">from</word>
+          <word xMin="214.238000" yMin="99.848000" xMax="219.737000" yMax="109.892000">T</word>
+          <word xMin="219.751000" yMin="103.684250" xMax="224.253250" yMax="111.217250">A</word>
+          <word xMin="226.755000" yMin="99.848000" xMax="232.011000" yMax="109.892000">=</word>
+          <word xMin="234.513000" yMin="99.848000" xMax="259.623000" yMax="109.892000">–40°C</word>
+          <word xMin="262.125000" yMin="99.848000" xMax="269.631000" yMax="109.892000">to</word>
+          <word xMin="272.133000" yMin="99.848000" xMax="305.001000" yMax="109.892000">+125°C;</word>
+          <word xMin="307.503000" yMin="99.848000" xMax="333.009000" yMax="109.892000">typical</word>
+          <word xMin="335.511000" yMin="99.848000" xMax="389.529000" yMax="109.892000">specifications</word>
+          <word xMin="392.031000" yMin="99.848000" xMax="405.036000" yMax="109.892000">are</word>
+          <word xMin="407.538000" yMin="99.848000" xMax="415.044000" yMax="109.892000">at</word>
+          <word xMin="417.546000" yMin="99.848000" xMax="423.045000" yMax="109.892000">T</word>
+          <word xMin="423.052000" yMin="103.684250" xMax="427.554250" yMax="111.217250">A</word>
+          <word xMin="430.056000" yMin="99.848000" xMax="435.312000" yMax="109.892000">=</word>
+          <word xMin="437.814000" yMin="99.848000" xMax="457.920000" yMax="109.892000">25°C</word>
+        </line>
+      </block>
+      <block xMin="112.684000" yMin="113.015000" xMax="162.748000" yMax="121.943000">
+        <line xMin="112.684000" yMin="113.015000" xMax="162.748000" yMax="121.943000">
+          <word xMin="112.684000" yMin="113.015000" xMax="162.748000" yMax="121.943000">PARAMETER</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="250.854000" yMin="113.015000" xMax="323.750000" yMax="121.943000">
+        <line xMin="250.854000" yMin="113.015000" xMax="323.750000" yMax="121.943000">
+          <word xMin="250.854000" yMin="113.015000" xMax="271.302000" yMax="121.943000">TEST</word>
+          <word xMin="273.526000" yMin="113.015000" xMax="323.750000" yMax="121.943000">CONDITIONS</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="389.061000" yMin="113.015000" xMax="403.725000" yMax="121.943000">
+        <line xMin="389.061000" yMin="113.015000" xMax="403.725000" yMax="121.943000">
+          <word xMin="389.061000" yMin="113.015000" xMax="403.725000" yMax="121.943000">MIN</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="438.027000" yMin="113.015000" xMax="453.587000" yMax="121.943000">
+        <line xMin="438.027000" yMin="113.015000" xMax="453.587000" yMax="121.943000">
+          <word xMin="438.027000" yMin="113.015000" xMax="453.587000" yMax="121.943000">TYP</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="485.496000" yMin="113.015000" xMax="503.272000" yMax="121.943000">
+        <line xMin="485.496000" yMin="113.015000" xMax="503.272000" yMax="121.943000">
+          <word xMin="485.496000" yMin="113.015000" xMax="503.272000" yMax="121.943000">MAX</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="442.467000" yMin="140.915000" xMax="453.587000" yMax="149.843000">
+        <line xMin="442.467000" yMin="140.915000" xMax="453.587000" yMax="149.843000">
+          <word xMin="442.467000" yMin="140.915000" xMax="453.587000" yMax="149.843000">0.5</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="498.824000" yMin="140.915000" xMax="503.272000" yMax="149.843000">
+        <line xMin="498.824000" yMin="140.915000" xMax="503.272000" yMax="149.843000">
+          <word xMin="498.824000" yMin="140.915000" xMax="503.272000" yMax="149.843000">2</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="521.045000" yMin="113.015000" xMax="539.709000" yMax="121.943000">
+        <line xMin="521.045000" yMin="113.015000" xMax="539.709000" yMax="121.943000">
+          <word xMin="521.045000" yMin="113.015000" xMax="539.709000" yMax="121.943000">UNIT</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="126.965000" xMax="123.028000" yMax="135.893000">
+        <line xMin="58.868000" yMin="126.965000" xMax="123.028000" yMax="135.893000">
+          <word xMin="58.868000" yMin="126.965000" xMax="123.028000" yMax="135.893000">POWER-SUPPLY</word>
+        </line>
+      </block>
+      <block xMin="295.710000" yMin="140.915000" xMax="331.592000" yMax="151.021000">
+        <line xMin="295.710000" yMin="140.915000" xMax="331.592000" yMax="151.021000">
+          <word xMin="295.710000" yMin="140.915000" xMax="300.598000" yMax="149.843000">T</word>
+          <word xMin="300.598000" yMin="144.325000" xMax="304.600000" yMax="151.021000">A</word>
+          <word xMin="306.824000" yMin="140.915000" xMax="311.496000" yMax="149.843000">=</word>
+          <word xMin="313.720000" yMin="140.915000" xMax="331.592000" yMax="149.843000">25°C</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="147.890000" xMax="265.374000" yMax="156.818000">
+        <line xMin="220.918000" yMin="147.890000" xMax="265.374000" yMax="156.818000">
+          <word xMin="220.918000" yMin="147.890000" xMax="265.374000" yMax="156.818000">Power-down</word>
+        </line>
+      </block>
+      <block xMin="58.868000" yMin="161.840000" xMax="73.758000" yMax="171.946000">
+        <line xMin="58.868000" yMin="161.840000" xMax="73.758000" yMax="171.946000">
+          <word xMin="58.868000" yMin="161.840000" xMax="61.092000" yMax="170.768000">I</word>
+          <word xMin="61.092000" yMin="165.250000" xMax="73.758000" yMax="171.946000">VDD</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="498.824000" yMin="154.865000" xMax="503.272000" yMax="163.793000">
+        <line xMin="498.824000" yMin="154.865000" xMax="503.272000" yMax="163.793000">
+          <word xMin="498.824000" yMin="154.865000" xMax="503.272000" yMax="163.793000">5</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="161.840000" xMax="160.305000" yMax="170.768000">
+        <line xMin="108.729000" yMin="161.840000" xMax="160.305000" yMax="170.768000">
+          <word xMin="108.729000" yMin="161.840000" xMax="133.185000" yMax="170.768000">Supply</word>
+          <word xMin="135.409000" yMin="161.840000" xMax="160.305000" yMax="170.768000">current</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="295.710000" yMin="168.815000" xMax="331.592000" yMax="178.921000">
+        <line xMin="295.710000" yMin="168.815000" xMax="331.592000" yMax="178.921000">
+          <word xMin="295.710000" yMin="168.815000" xMax="300.598000" yMax="177.743000">T</word>
+          <word xMin="300.598000" yMin="172.225000" xMax="304.600000" yMax="178.921000">A</word>
+          <word xMin="306.824000" yMin="168.815000" xMax="311.496000" yMax="177.743000">=</word>
+          <word xMin="313.720000" yMin="168.815000" xMax="331.592000" yMax="177.743000">25°C</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="175.790000" xMax="256.046000" yMax="184.718000">
+        <line xMin="220.918000" yMin="175.790000" xMax="256.046000" yMax="184.718000">
+          <word xMin="220.918000" yMin="175.790000" xMax="256.046000" yMax="184.718000">Operating</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="210.665000" xMax="68.536000" yMax="220.771000">
+        <line xMin="58.868000" yMin="210.665000" xMax="68.536000" yMax="220.771000">
+          <word xMin="58.868000" yMin="210.665000" xMax="64.204000" yMax="219.593000">P</word>
+          <word xMin="64.204000" yMin="214.075000" xMax="68.536000" yMax="220.771000">D</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="56.693000" yMin="243.890000" xMax="66.469000" yMax="252.818000">
+        <line xMin="56.693000" yMin="243.890000" xMax="66.469000" yMax="252.818000">
+          <word xMin="56.693000" yMin="243.890000" xMax="66.469000" yMax="252.818000">(1)</word>
+        </line>
+      </block>
+      <block xMin="56.693000" yMin="263.090000" xMax="66.469000" yMax="281.618000">
+        <line xMin="56.693000" yMin="263.090000" xMax="66.469000" yMax="272.018000">
+          <word xMin="56.693000" yMin="263.090000" xMax="66.469000" yMax="272.018000">(2)</word>
+        </line>
+        <line xMin="56.693000" yMin="272.690000" xMax="66.469000" yMax="281.618000">
+          <word xMin="56.693000" yMin="272.690000" xMax="66.469000" yMax="281.618000">(3)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="210.665000" xMax="171.417000" yMax="219.593000">
+        <line xMin="108.729000" yMin="210.665000" xMax="171.417000" yMax="219.593000">
+          <word xMin="108.729000" yMin="210.665000" xMax="131.401000" yMax="219.593000">Power</word>
+          <word xMin="133.625000" yMin="210.665000" xMax="171.417000" yMax="219.593000">dissipation</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.235000" yMin="168.815000" xMax="453.579000" yMax="177.743000">
+        <line xMin="440.235000" yMin="168.815000" xMax="453.579000" yMax="177.743000">
+          <word xMin="440.235000" yMin="168.815000" xMax="453.579000" yMax="177.743000">150</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="489.920000" yMin="168.815000" xMax="503.264000" yMax="177.743000">
+        <line xMin="489.920000" yMin="168.815000" xMax="503.264000" yMax="177.743000">
+          <word xMin="489.920000" yMin="168.815000" xMax="503.264000" yMax="177.743000">200</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="525.405000" yMin="161.840000" xMax="535.349000" yMax="170.768000">
+        <line xMin="525.405000" yMin="161.840000" xMax="535.349000" yMax="170.768000">
+          <word xMin="525.405000" yMin="161.840000" xMax="535.349000" yMax="170.768000">µA</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="489.920000" yMin="182.765000" xMax="503.264000" yMax="191.693000">
+        <line xMin="489.920000" yMin="182.765000" xMax="503.264000" yMax="191.693000">
+          <word xMin="489.920000" yMin="182.765000" xMax="503.264000" yMax="191.693000">300</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="196.715000" xMax="263.382000" yMax="205.643000">
+        <line xMin="220.918000" yMin="196.715000" xMax="263.382000" yMax="205.643000">
+          <word xMin="220.918000" yMin="196.715000" xMax="237.806000" yMax="205.643000">VDD</word>
+          <word xMin="240.030000" yMin="196.715000" xMax="244.702000" yMax="205.643000">=</word>
+          <word xMin="246.926000" yMin="196.715000" xMax="263.382000" yMax="205.643000">5.0V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="442.467000" yMin="196.715000" xMax="453.587000" yMax="205.643000">
+        <line xMin="442.467000" yMin="196.715000" xMax="453.587000" yMax="205.643000">
+          <word xMin="442.467000" yMin="196.715000" xMax="453.587000" yMax="205.643000">0.9</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="210.665000" xMax="265.606000" yMax="219.593000">
+        <line xMin="220.918000" yMin="210.665000" xMax="265.606000" yMax="219.593000">
+          <word xMin="220.918000" yMin="210.665000" xMax="237.806000" yMax="219.593000">VDD</word>
+          <word xMin="240.030000" yMin="210.665000" xMax="244.702000" yMax="219.593000">=</word>
+          <word xMin="246.926000" yMin="210.665000" xMax="258.046000" yMax="219.593000">3.3</word>
+          <word xMin="260.270000" yMin="210.665000" xMax="265.606000" yMax="219.593000">V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="442.467000" yMin="210.665000" xMax="453.587000" yMax="219.593000">
+        <line xMin="442.467000" yMin="210.665000" xMax="453.587000" yMax="219.593000">
+          <word xMin="442.467000" yMin="210.665000" xMax="453.587000" yMax="219.593000">0.5</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="220.918000" yMin="224.615000" xMax="263.382000" yMax="233.543000">
+        <line xMin="220.918000" yMin="224.615000" xMax="263.382000" yMax="233.543000">
+          <word xMin="220.918000" yMin="224.615000" xMax="237.806000" yMax="233.543000">VDD</word>
+          <word xMin="240.030000" yMin="224.615000" xMax="244.702000" yMax="233.543000">=</word>
+          <word xMin="246.926000" yMin="224.615000" xMax="263.382000" yMax="233.543000">2.0V</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="442.467000" yMin="224.615000" xMax="453.587000" yMax="233.543000">
+        <line xMin="442.467000" yMin="224.615000" xMax="453.587000" yMax="233.543000">
+          <word xMin="442.467000" yMin="224.615000" xMax="453.587000" yMax="233.543000">0.3</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="523.269000" yMin="210.665000" xMax="537.485000" yMax="219.593000">
+        <line xMin="523.269000" yMin="210.665000" xMax="537.485000" yMax="219.593000">
+          <word xMin="523.269000" yMin="210.665000" xMax="537.485000" yMax="219.593000">mW</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="77.949000" yMin="243.890000" xMax="545.941000" yMax="281.618000">
+        <line xMin="77.949000" yMin="243.890000" xMax="545.941000" yMax="252.818000">
+          <word xMin="77.949000" yMin="243.890000" xMax="93.061000" yMax="252.818000">This</word>
+          <word xMin="95.285000" yMin="243.890000" xMax="131.741000" yMax="252.818000">parameter</word>
+          <word xMin="133.965000" yMin="243.890000" xMax="170.421000" yMax="252.818000">expresses</word>
+          <word xMin="172.645000" yMin="243.890000" xMax="183.765000" yMax="252.818000">the</word>
+          <word xMin="185.989000" yMin="243.890000" xMax="217.549000" yMax="252.818000">full-scale</word>
+          <word xMin="219.773000" yMin="243.890000" xMax="240.229000" yMax="252.818000">range</word>
+          <word xMin="242.453000" yMin="243.890000" xMax="249.125000" yMax="252.818000">of</word>
+          <word xMin="251.349000" yMin="243.890000" xMax="262.469000" yMax="252.818000">the</word>
+          <word xMin="264.693000" yMin="243.890000" xMax="281.581000" yMax="252.818000">ADC</word>
+          <word xMin="283.805000" yMin="243.890000" xMax="310.925000" yMax="252.818000">scaling.</word>
+          <word xMin="313.149000" yMin="243.890000" xMax="323.373000" yMax="252.818000">No</word>
+          <word xMin="325.597000" yMin="243.890000" xMax="343.821000" yMax="252.818000">more</word>
+          <word xMin="346.045000" yMin="243.890000" xMax="361.613000" yMax="252.818000">than</word>
+          <word xMin="363.837000" yMin="243.890000" xMax="380.725000" yMax="252.818000">VDD</word>
+          <word xMin="382.949000" yMin="243.890000" xMax="387.621000" yMax="252.818000">+</word>
+          <word xMin="389.845000" yMin="243.890000" xMax="406.301000" yMax="252.818000">0.3V</word>
+          <word xMin="408.525000" yMin="243.890000" xMax="425.861000" yMax="252.818000">must</word>
+          <word xMin="428.085000" yMin="243.890000" xMax="436.981000" yMax="252.818000">be</word>
+          <word xMin="439.205000" yMin="243.890000" xMax="464.997000" yMax="252.818000">applied</word>
+          <word xMin="467.221000" yMin="243.890000" xMax="473.893000" yMax="252.818000">to</word>
+          <word xMin="476.117000" yMin="243.890000" xMax="487.237000" yMax="252.818000">the</word>
+          <word xMin="489.461000" yMin="243.890000" xMax="513.477000" yMax="252.818000">analog</word>
+          <word xMin="515.701000" yMin="243.890000" xMax="537.045000" yMax="252.818000">inputs</word>
+          <word xMin="539.269000" yMin="243.890000" xMax="545.941000" yMax="252.818000">of</word>
+        </line>
+        <line xMin="77.949000" yMin="253.490000" xMax="244.253000" yMax="262.418000">
+          <word xMin="77.949000" yMin="253.490000" xMax="89.069000" yMax="262.418000">the</word>
+          <word xMin="91.293000" yMin="253.490000" xMax="116.637000" yMax="262.418000">device.</word>
+          <word xMin="118.861000" yMin="253.490000" xMax="133.093000" yMax="262.418000">See</word>
+          <word xMin="135.325000" yMin="253.490000" xMax="154.445000" yMax="262.418000">Table</word>
+          <word xMin="156.669000" yMin="253.490000" xMax="168.229000" yMax="262.418000">7-1</word>
+          <word xMin="170.453000" yMin="253.490000" xMax="179.789000" yMax="262.418000">for</word>
+          <word xMin="182.013000" yMin="253.490000" xMax="200.237000" yMax="262.418000">more</word>
+          <word xMin="202.461000" yMin="253.490000" xMax="244.253000" yMax="262.418000">information.</word>
+        </line>
+        <line xMin="77.949000" yMin="263.090000" xMax="206.437000" yMax="272.018000">
+          <word xMin="77.949000" yMin="263.090000" xMax="102.845000" yMax="272.018000">Best-fit</word>
+          <word xMin="105.069000" yMin="263.090000" xMax="119.741000" yMax="272.018000">INL;</word>
+          <word xMin="121.965000" yMin="263.090000" xMax="145.525000" yMax="272.018000">covers</word>
+          <word xMin="147.749000" yMin="263.090000" xMax="163.757000" yMax="272.018000">99%</word>
+          <word xMin="165.981000" yMin="263.090000" xMax="172.653000" yMax="272.018000">of</word>
+          <word xMin="174.877000" yMin="263.090000" xMax="206.437000" yMax="272.018000">full-scale</word>
+        </line>
+        <line xMin="77.949000" yMin="272.690000" xMax="289.597000" yMax="281.618000">
+          <word xMin="77.949000" yMin="272.690000" xMax="107.741000" yMax="281.618000">Includes</word>
+          <word xMin="109.965000" yMin="272.690000" xMax="117.965000" yMax="281.618000">all</word>
+          <word xMin="120.189000" yMin="272.690000" xMax="141.077000" yMax="281.618000">errors</word>
+          <word xMin="143.301000" yMin="272.690000" xMax="159.301000" yMax="281.618000">from</word>
+          <word xMin="161.525000" yMin="272.690000" xMax="190.877000" yMax="281.618000">onboard</word>
+          <word xMin="193.101000" yMin="272.690000" xMax="209.997000" yMax="281.618000">PGA</word>
+          <word xMin="212.221000" yMin="272.690000" xMax="225.565000" yMax="281.618000">and</word>
+          <word xMin="227.789000" yMin="272.690000" xMax="253.581000" yMax="281.618000">voltage</word>
+          <word xMin="255.805000" yMin="272.690000" xMax="289.597000" yMax="281.618000">reference</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="56.693000" yMin="290.060750" xMax="209.607000" yMax="303.515000">
+        <line xMin="56.693000" yMin="290.060750" xMax="209.607000" yMax="303.515000">
+          <word xMin="56.693000" yMin="291.239000" xMax="71.983000" yMax="303.515000">5.6</word>
+          <word xMin="75.041000" yMin="291.239000" xMax="110.901000" yMax="303.515000">Timing</word>
+          <word xMin="113.959000" yMin="291.239000" xMax="190.970000" yMax="303.515000">Requirements:</word>
+          <word xMin="194.028000" yMin="291.239000" xMax="197.086000" yMax="303.515000">I</word>
+          <word xMin="197.078000" yMin="290.060750" xMax="201.665000" yMax="299.267750">2</word>
+          <word xMin="201.665000" yMin="291.239000" xMax="209.607000" yMax="303.515000">C</word>
+        </line>
+      </block>
+      <block xMin="56.697000" yMin="308.473000" xMax="424.626000" yMax="318.517000">
+        <line xMin="56.697000" yMin="308.473000" xMax="424.626000" yMax="318.517000">
+          <word xMin="56.697000" yMin="308.473000" xMax="74.202000" yMax="318.517000">over</word>
+          <word xMin="76.704000" yMin="308.473000" xMax="114.225000" yMax="318.517000">operating</word>
+          <word xMin="116.727000" yMin="308.473000" xMax="148.740000" yMax="318.517000">ambient</word>
+          <word xMin="151.242000" yMin="308.473000" xMax="199.761000" yMax="318.517000">temperature</word>
+          <word xMin="202.263000" yMin="308.473000" xMax="225.276000" yMax="318.517000">range</word>
+          <word xMin="227.778000" yMin="308.473000" xMax="242.790000" yMax="318.517000">and</word>
+          <word xMin="245.292000" yMin="308.473000" xMax="264.291000" yMax="318.517000">VDD</word>
+          <word xMin="266.793000" yMin="308.473000" xMax="272.049000" yMax="318.517000">=</word>
+          <word xMin="274.551000" yMin="308.473000" xMax="293.064000" yMax="318.517000">2.0V</word>
+          <word xMin="295.566000" yMin="308.473000" xMax="303.072000" yMax="318.517000">to</word>
+          <word xMin="305.574000" yMin="308.473000" xMax="324.087000" yMax="318.517000">5.5V</word>
+          <word xMin="326.589000" yMin="308.473000" xMax="355.596000" yMax="318.517000">(unless</word>
+          <word xMin="358.098000" yMin="308.473000" xMax="396.609000" yMax="318.517000">otherwise</word>
+          <word xMin="399.111000" yMin="308.473000" xMax="424.626000" yMax="318.517000">noted)</word>
+        </line>
+      </block>
+      <block xMin="332.527000" yMin="321.640000" xMax="379.199000" yMax="330.568000">
+        <line xMin="332.527000" yMin="321.640000" xMax="379.199000" yMax="330.568000">
+          <word xMin="332.527000" yMin="321.640000" xMax="352.975000" yMax="330.568000">FAST</word>
+          <word xMin="355.199000" yMin="321.640000" xMax="379.199000" yMax="330.568000">MODE</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="417.578000" yMin="321.640000" xMax="493.586000" yMax="330.568000">
+        <line xMin="417.578000" yMin="321.640000" xMax="493.586000" yMax="330.568000">
+          <word xMin="417.578000" yMin="321.640000" xMax="467.362000" yMax="330.568000">HIGH-SPEED</word>
+          <word xMin="469.586000" yMin="321.640000" xMax="493.586000" yMax="330.568000">MODE</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="339.199000" yMin="335.590000" xMax="353.863000" yMax="344.518000">
+        <line xMin="339.199000" yMin="335.590000" xMax="353.863000" yMax="344.518000">
+          <word xMin="339.199000" yMin="335.590000" xMax="353.863000" yMax="344.518000">MIN</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="385.773000" yMin="335.590000" xMax="403.549000" yMax="344.518000">
+        <line xMin="385.773000" yMin="335.590000" xMax="403.549000" yMax="344.518000">
+          <word xMin="385.773000" yMin="335.590000" xMax="403.549000" yMax="344.518000">MAX</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="438.922000" yMin="335.590000" xMax="453.586000" yMax="344.518000">
+        <line xMin="438.922000" yMin="335.590000" xMax="453.586000" yMax="344.518000">
+          <word xMin="438.922000" yMin="335.590000" xMax="453.586000" yMax="344.518000">MIN</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="485.496000" yMin="335.590000" xMax="503.272000" yMax="344.518000">
+        <line xMin="485.496000" yMin="335.590000" xMax="503.272000" yMax="344.518000">
+          <word xMin="485.496000" yMin="335.590000" xMax="503.272000" yMax="344.518000">MAX</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="521.045000" yMin="335.590000" xMax="539.709000" yMax="344.518000">
+        <line xMin="521.045000" yMin="335.590000" xMax="539.709000" yMax="344.518000">
+          <word xMin="521.045000" yMin="335.590000" xMax="539.709000" yMax="344.518000">UNIT</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="392.429000" yMin="349.540000" xMax="403.549000" yMax="358.468000">
+        <line xMin="392.429000" yMin="349.540000" xMax="403.549000" yMax="358.468000">
+          <word xMin="392.429000" yMin="349.540000" xMax="403.549000" yMax="358.468000">0.4</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="438.018000" yMin="349.540000" xMax="453.586000" yMax="358.468000">
+        <line xMin="438.018000" yMin="349.540000" xMax="453.586000" yMax="358.468000">
+          <word xMin="438.018000" yMin="349.540000" xMax="453.586000" yMax="358.468000">0.01</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="492.152000" yMin="349.540000" xMax="503.272000" yMax="358.468000">
+        <line xMin="492.152000" yMin="349.540000" xMax="503.272000" yMax="358.468000">
+          <word xMin="492.152000" yMin="349.540000" xMax="503.272000" yMax="358.468000">3.4</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="522.157000" yMin="349.540000" xMax="538.597000" yMax="358.468000">
+        <line xMin="522.157000" yMin="349.540000" xMax="538.597000" yMax="358.468000">
+          <word xMin="522.157000" yMin="349.540000" xMax="538.597000" yMax="358.468000">MHz</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="349.540000" xMax="72.762000" yMax="359.646000">
+        <line xMin="58.868000" yMin="349.540000" xMax="72.762000" yMax="359.646000">
+          <word xMin="58.868000" yMin="349.540000" xMax="61.092000" yMax="358.468000">f</word>
+          <word xMin="61.092000" yMin="352.950000" xMax="72.762000" yMax="359.646000">SCL</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="349.540000" xMax="182.089000" yMax="358.468000">
+        <line xMin="108.729000" yMin="349.540000" xMax="182.089000" yMax="358.468000">
+          <word xMin="108.729000" yMin="349.540000" xMax="124.289000" yMax="358.468000">SCL</word>
+          <word xMin="126.513000" yMin="349.540000" xMax="144.737000" yMax="358.468000">clock</word>
+          <word xMin="146.961000" yMin="349.540000" xMax="182.089000" yMax="358.468000">frequency</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="338.295000" yMin="349.540000" xMax="353.863000" yMax="358.468000">
+        <line xMin="338.295000" yMin="349.540000" xMax="353.863000" yMax="358.468000">
+          <word xMin="338.295000" yMin="349.540000" xMax="353.863000" yMax="358.468000">0.01</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="363.490000" xMax="73.092000" yMax="373.596000">
+        <line xMin="58.868000" yMin="363.490000" xMax="73.092000" yMax="373.596000">
+          <word xMin="58.868000" yMin="363.490000" xMax="61.092000" yMax="372.418000">t</word>
+          <word xMin="61.092000" yMin="366.900000" xMax="73.092000" yMax="373.596000">BUF</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="363.490000" xMax="289.705000" yMax="372.418000">
+        <line xMin="108.729000" yMin="363.490000" xMax="289.705000" yMax="372.418000">
+          <word xMin="108.729000" yMin="363.490000" xMax="122.513000" yMax="372.418000">Bus</word>
+          <word xMin="124.737000" yMin="363.490000" xMax="138.521000" yMax="372.418000">free</word>
+          <word xMin="140.745000" yMin="363.490000" xMax="155.857000" yMax="372.418000">time</word>
+          <word xMin="158.081000" yMin="363.490000" xMax="188.321000" yMax="372.418000">between</word>
+          <word xMin="190.545000" yMin="363.490000" xMax="216.033000" yMax="372.418000">START</word>
+          <word xMin="218.257000" yMin="363.490000" xMax="231.601000" yMax="372.418000">and</word>
+          <word xMin="233.825000" yMin="363.490000" xMax="255.465000" yMax="372.418000">STOP</word>
+          <word xMin="257.689000" yMin="363.490000" xMax="289.705000" yMax="372.418000">condition</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="340.511000" yMin="363.490000" xMax="353.855000" yMax="372.418000">
+        <line xMin="340.511000" yMin="363.490000" xMax="353.855000" yMax="372.418000">
+          <word xMin="340.511000" yMin="363.490000" xMax="353.855000" yMax="372.418000">600</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.234000" yMin="363.490000" xMax="453.578000" yMax="372.418000">
+        <line xMin="440.234000" yMin="363.490000" xMax="453.578000" yMax="372.418000">
+          <word xMin="440.234000" yMin="363.490000" xMax="453.578000" yMax="372.418000">160</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="363.490000" xMax="534.597000" yMax="372.418000">
+        <line xMin="526.149000" yMin="363.490000" xMax="534.597000" yMax="372.418000">
+          <word xMin="526.149000" yMin="363.490000" xMax="534.597000" yMax="372.418000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="382.240000" xMax="80.982000" yMax="392.346000">
+        <line xMin="58.868000" yMin="382.240000" xMax="80.982000" yMax="392.346000">
+          <word xMin="58.868000" yMin="382.240000" xMax="61.092000" yMax="391.168000">t</word>
+          <word xMin="61.092000" yMin="385.650000" xMax="80.982000" yMax="392.346000">HDSTA</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="377.440000" xMax="264.353000" yMax="395.968000">
+        <line xMin="108.729000" yMin="377.440000" xMax="258.721000" yMax="386.368000">
+          <word xMin="108.729000" yMin="377.440000" xMax="125.177000" yMax="386.368000">Hold</word>
+          <word xMin="127.401000" yMin="377.440000" xMax="142.513000" yMax="386.368000">time</word>
+          <word xMin="144.737000" yMin="377.440000" xMax="160.745000" yMax="386.368000">after</word>
+          <word xMin="162.969000" yMin="377.440000" xMax="194.545000" yMax="386.368000">repeated</word>
+          <word xMin="196.769000" yMin="377.440000" xMax="222.257000" yMax="386.368000">START</word>
+          <word xMin="224.481000" yMin="377.440000" xMax="258.721000" yMax="386.368000">condition.</word>
+        </line>
+        <line xMin="108.729000" yMin="387.040000" xMax="264.353000" yMax="395.968000">
+          <word xMin="108.729000" yMin="387.040000" xMax="125.625000" yMax="395.968000">After</word>
+          <word xMin="127.849000" yMin="387.040000" xMax="140.297000" yMax="395.968000">this</word>
+          <word xMin="142.521000" yMin="387.040000" xMax="166.977000" yMax="395.968000">period,</word>
+          <word xMin="169.201000" yMin="387.040000" xMax="180.321000" yMax="395.968000">the</word>
+          <word xMin="182.545000" yMin="387.040000" xMax="195.433000" yMax="395.968000">first</word>
+          <word xMin="197.657000" yMin="387.040000" xMax="215.881000" yMax="395.968000">clock</word>
+          <word xMin="218.105000" yMin="387.040000" xMax="223.881000" yMax="395.968000">is</word>
+          <word xMin="226.105000" yMin="387.040000" xMax="264.353000" yMax="395.968000">generated.</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="340.511000" yMin="382.240000" xMax="353.855000" yMax="391.168000">
+        <line xMin="340.511000" yMin="382.240000" xMax="353.855000" yMax="391.168000">
+          <word xMin="340.511000" yMin="382.240000" xMax="353.855000" yMax="391.168000">600</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.234000" yMin="382.240000" xMax="453.578000" yMax="391.168000">
+        <line xMin="440.234000" yMin="382.240000" xMax="453.578000" yMax="391.168000">
+          <word xMin="440.234000" yMin="382.240000" xMax="453.578000" yMax="391.168000">160</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="382.240000" xMax="534.597000" yMax="391.168000">
+        <line xMin="526.149000" yMin="382.240000" xMax="534.597000" yMax="391.168000">
+          <word xMin="526.149000" yMin="382.240000" xMax="534.597000" yMax="391.168000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="400.990000" xMax="80.652000" yMax="411.096000">
+        <line xMin="58.868000" yMin="400.990000" xMax="80.652000" yMax="411.096000">
+          <word xMin="58.868000" yMin="400.990000" xMax="61.092000" yMax="409.918000">t</word>
+          <word xMin="61.092000" yMin="404.400000" xMax="80.652000" yMax="411.096000">SUSTA</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="400.990000" xMax="260.953000" yMax="409.918000">
+        <line xMin="108.729000" yMin="400.990000" xMax="260.953000" yMax="409.918000">
+          <word xMin="108.729000" yMin="400.990000" xMax="129.633000" yMax="409.918000">Setup</word>
+          <word xMin="131.857000" yMin="400.990000" xMax="146.969000" yMax="409.918000">time</word>
+          <word xMin="149.193000" yMin="400.990000" xMax="158.529000" yMax="409.918000">for</word>
+          <word xMin="160.753000" yMin="400.990000" xMax="165.201000" yMax="409.918000">a</word>
+          <word xMin="167.425000" yMin="400.990000" xMax="199.001000" yMax="409.918000">repeated</word>
+          <word xMin="201.225000" yMin="400.990000" xMax="226.713000" yMax="409.918000">START</word>
+          <word xMin="228.937000" yMin="400.990000" xMax="260.953000" yMax="409.918000">condition</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="340.511000" yMin="400.990000" xMax="353.855000" yMax="409.918000">
+        <line xMin="340.511000" yMin="400.990000" xMax="353.855000" yMax="409.918000">
+          <word xMin="340.511000" yMin="400.990000" xMax="353.855000" yMax="409.918000">600</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.234000" yMin="400.990000" xMax="453.578000" yMax="409.918000">
+        <line xMin="440.234000" yMin="400.990000" xMax="453.578000" yMax="409.918000">
+          <word xMin="440.234000" yMin="400.990000" xMax="453.578000" yMax="409.918000">160</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="400.990000" xMax="534.597000" yMax="409.918000">
+        <line xMin="526.149000" yMin="400.990000" xMax="534.597000" yMax="409.918000">
+          <word xMin="526.149000" yMin="400.990000" xMax="534.597000" yMax="409.918000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="414.940000" xMax="81.654000" yMax="425.046000">
+        <line xMin="58.868000" yMin="414.940000" xMax="81.654000" yMax="425.046000">
+          <word xMin="58.868000" yMin="414.940000" xMax="61.092000" yMax="423.868000">t</word>
+          <word xMin="61.092000" yMin="418.350000" xMax="81.654000" yMax="425.046000">SUSTO</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="414.940000" xMax="216.633000" yMax="423.868000">
+        <line xMin="108.729000" yMin="414.940000" xMax="216.633000" yMax="423.868000">
+          <word xMin="108.729000" yMin="414.940000" xMax="129.633000" yMax="423.868000">Setup</word>
+          <word xMin="131.857000" yMin="414.940000" xMax="146.969000" yMax="423.868000">time</word>
+          <word xMin="149.193000" yMin="414.940000" xMax="158.529000" yMax="423.868000">for</word>
+          <word xMin="160.753000" yMin="414.940000" xMax="182.393000" yMax="423.868000">STOP</word>
+          <word xMin="184.617000" yMin="414.940000" xMax="216.633000" yMax="423.868000">condition</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="340.511000" yMin="414.940000" xMax="353.855000" yMax="423.868000">
+        <line xMin="340.511000" yMin="414.940000" xMax="353.855000" yMax="423.868000">
+          <word xMin="340.511000" yMin="414.940000" xMax="353.855000" yMax="423.868000">600</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.234000" yMin="414.940000" xMax="453.578000" yMax="423.868000">
+        <line xMin="440.234000" yMin="414.940000" xMax="453.578000" yMax="423.868000">
+          <word xMin="440.234000" yMin="414.940000" xMax="453.578000" yMax="423.868000">160</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="414.940000" xMax="534.597000" yMax="423.868000">
+        <line xMin="526.149000" yMin="414.940000" xMax="534.597000" yMax="423.868000">
+          <word xMin="526.149000" yMin="414.940000" xMax="534.597000" yMax="423.868000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="428.890000" xMax="81.312000" yMax="438.996000">
+        <line xMin="58.868000" yMin="428.890000" xMax="81.312000" yMax="438.996000">
+          <word xMin="58.868000" yMin="428.890000" xMax="61.092000" yMax="437.818000">t</word>
+          <word xMin="61.092000" yMin="432.300000" xMax="81.312000" yMax="438.996000">HDDAT</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="428.890000" xMax="160.305000" yMax="437.818000">
+        <line xMin="108.729000" yMin="428.890000" xMax="160.305000" yMax="437.818000">
+          <word xMin="108.729000" yMin="428.890000" xMax="125.625000" yMax="437.818000">Data</word>
+          <word xMin="127.849000" yMin="428.890000" xMax="142.969000" yMax="437.818000">hold</word>
+          <word xMin="145.193000" yMin="428.890000" xMax="160.305000" yMax="437.818000">time</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="349.415000" yMin="428.890000" xMax="353.863000" yMax="437.818000">
+        <line xMin="349.415000" yMin="428.890000" xMax="353.863000" yMax="437.818000">
+          <word xMin="349.415000" yMin="428.890000" xMax="353.863000" yMax="437.818000">0</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="449.138000" yMin="428.890000" xMax="453.586000" yMax="437.818000">
+        <line xMin="449.138000" yMin="428.890000" xMax="453.586000" yMax="437.818000">
+          <word xMin="449.138000" yMin="428.890000" xMax="453.586000" yMax="437.818000">0</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="428.890000" xMax="534.597000" yMax="437.818000">
+        <line xMin="526.149000" yMin="428.890000" xMax="534.597000" yMax="437.818000">
+          <word xMin="526.149000" yMin="428.890000" xMax="534.597000" yMax="437.818000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="442.840000" xMax="80.982000" yMax="452.946000">
+        <line xMin="58.868000" yMin="442.840000" xMax="80.982000" yMax="452.946000">
+          <word xMin="58.868000" yMin="442.840000" xMax="61.092000" yMax="451.768000">t</word>
+          <word xMin="61.092000" yMin="446.250000" xMax="80.982000" yMax="452.946000">SUDAT</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="442.840000" xMax="164.753000" yMax="451.768000">
+        <line xMin="108.729000" yMin="442.840000" xMax="164.753000" yMax="451.768000">
+          <word xMin="108.729000" yMin="442.840000" xMax="125.625000" yMax="451.768000">Data</word>
+          <word xMin="127.849000" yMin="442.840000" xMax="147.417000" yMax="451.768000">setup</word>
+          <word xMin="149.641000" yMin="442.840000" xMax="164.753000" yMax="451.768000">time</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="340.511000" yMin="442.840000" xMax="353.855000" yMax="451.768000">
+        <line xMin="340.511000" yMin="442.840000" xMax="353.855000" yMax="451.768000">
+          <word xMin="340.511000" yMin="442.840000" xMax="353.855000" yMax="451.768000">100</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.682000" yMin="442.840000" xMax="453.578000" yMax="451.768000">
+        <line xMin="444.682000" yMin="442.840000" xMax="453.578000" yMax="451.768000">
+          <word xMin="444.682000" yMin="442.840000" xMax="453.578000" yMax="451.768000">10</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="442.840000" xMax="534.597000" yMax="451.768000">
+        <line xMin="526.149000" yMin="442.840000" xMax="534.597000" yMax="451.768000">
+          <word xMin="526.149000" yMin="442.840000" xMax="534.597000" yMax="451.768000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="456.790000" xMax="74.760000" yMax="466.896000">
+        <line xMin="58.868000" yMin="456.790000" xMax="74.760000" yMax="466.896000">
+          <word xMin="58.868000" yMin="456.790000" xMax="61.092000" yMax="465.718000">t</word>
+          <word xMin="61.092000" yMin="460.200000" xMax="74.760000" yMax="466.896000">LOW</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="456.790000" xMax="221.225000" yMax="465.718000">
+        <line xMin="108.729000" yMin="456.790000" xMax="221.225000" yMax="465.718000">
+          <word xMin="108.729000" yMin="456.790000" xMax="123.401000" yMax="465.718000">Low</word>
+          <word xMin="125.625000" yMin="456.790000" xMax="147.857000" yMax="465.718000">period</word>
+          <word xMin="150.081000" yMin="456.790000" xMax="156.753000" yMax="465.718000">of</word>
+          <word xMin="158.977000" yMin="456.790000" xMax="170.097000" yMax="465.718000">the</word>
+          <word xMin="172.321000" yMin="456.790000" xMax="187.881000" yMax="465.718000">SCL</word>
+          <word xMin="190.105000" yMin="456.790000" xMax="208.329000" yMax="465.718000">clock</word>
+          <word xMin="210.553000" yMin="456.790000" xMax="221.225000" yMax="465.718000">pin</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="336.063000" yMin="456.790000" xMax="353.855000" yMax="465.718000">
+        <line xMin="336.063000" yMin="456.790000" xMax="353.855000" yMax="465.718000">
+          <word xMin="336.063000" yMin="456.790000" xMax="353.855000" yMax="465.718000">1300</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="440.234000" yMin="456.790000" xMax="453.578000" yMax="465.718000">
+        <line xMin="440.234000" yMin="456.790000" xMax="453.578000" yMax="465.718000">
+          <word xMin="440.234000" yMin="456.790000" xMax="453.578000" yMax="465.718000">160</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="456.790000" xMax="534.597000" yMax="465.718000">
+        <line xMin="526.149000" yMin="456.790000" xMax="534.597000" yMax="465.718000">
+          <word xMin="526.149000" yMin="456.790000" xMax="534.597000" yMax="465.718000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="470.740000" xMax="76.092000" yMax="480.846000">
+        <line xMin="58.868000" yMin="470.740000" xMax="76.092000" yMax="480.846000">
+          <word xMin="58.868000" yMin="470.740000" xMax="61.092000" yMax="479.668000">t</word>
+          <word xMin="61.092000" yMin="474.150000" xMax="76.092000" yMax="480.846000">HIGH</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="470.740000" xMax="225.665000" yMax="479.668000">
+        <line xMin="108.729000" yMin="470.740000" xMax="225.665000" yMax="479.668000">
+          <word xMin="108.729000" yMin="470.740000" xMax="125.177000" yMax="479.668000">High</word>
+          <word xMin="127.401000" yMin="470.740000" xMax="149.633000" yMax="479.668000">period</word>
+          <word xMin="151.857000" yMin="470.740000" xMax="161.193000" yMax="479.668000">for</word>
+          <word xMin="163.417000" yMin="470.740000" xMax="174.537000" yMax="479.668000">the</word>
+          <word xMin="176.761000" yMin="470.740000" xMax="192.321000" yMax="479.668000">SCL</word>
+          <word xMin="194.545000" yMin="470.740000" xMax="212.769000" yMax="479.668000">clock</word>
+          <word xMin="214.993000" yMin="470.740000" xMax="225.665000" yMax="479.668000">pin</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="340.511000" yMin="470.740000" xMax="353.855000" yMax="479.668000">
+        <line xMin="340.511000" yMin="470.740000" xMax="353.855000" yMax="479.668000">
+          <word xMin="340.511000" yMin="470.740000" xMax="353.855000" yMax="479.668000">600</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="444.682000" yMin="470.740000" xMax="453.578000" yMax="479.668000">
+        <line xMin="444.682000" yMin="470.740000" xMax="453.578000" yMax="479.668000">
+          <word xMin="444.682000" yMin="470.740000" xMax="453.578000" yMax="479.668000">60</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="484.690000" xMax="64.758000" yMax="494.796000">
+        <line xMin="58.868000" yMin="484.690000" xMax="64.758000" yMax="494.796000">
+          <word xMin="58.868000" yMin="484.690000" xMax="61.092000" yMax="493.618000">t</word>
+          <word xMin="61.092000" yMin="488.100000" xMax="64.758000" yMax="494.796000">F</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="483.833000" xMax="254.793000" yMax="493.618000">
+        <line xMin="108.729000" yMin="483.833000" xMax="254.793000" yMax="493.618000">
+          <word xMin="108.729000" yMin="484.690000" xMax="121.617000" yMax="493.618000">Fall</word>
+          <word xMin="123.841000" yMin="484.690000" xMax="138.953000" yMax="493.618000">time</word>
+          <word xMin="141.177000" yMin="484.690000" xMax="150.513000" yMax="493.618000">for</word>
+          <word xMin="152.737000" yMin="484.690000" xMax="168.305000" yMax="493.618000">both</word>
+          <word xMin="170.529000" yMin="484.690000" xMax="186.977000" yMax="493.618000">SDA</word>
+          <word xMin="189.201000" yMin="484.690000" xMax="202.545000" yMax="493.618000">and</word>
+          <word xMin="204.769000" yMin="484.690000" xMax="220.329000" yMax="493.618000">SCL</word>
+          <word xMin="222.553000" yMin="484.690000" xMax="247.449000" yMax="493.618000">signals</word>
+          <word xMin="247.461000" yMin="483.833000" xMax="254.793000" yMax="490.529000">(1)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="390.197000" yMin="484.690000" xMax="403.541000" yMax="493.618000">
+        <line xMin="390.197000" yMin="484.690000" xMax="403.541000" yMax="493.618000">
+          <word xMin="390.197000" yMin="484.690000" xMax="403.541000" yMax="493.618000">300</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="489.920000" yMin="484.690000" xMax="503.264000" yMax="493.618000">
+        <line xMin="489.920000" yMin="484.690000" xMax="503.264000" yMax="493.618000">
+          <word xMin="489.920000" yMin="484.690000" xMax="503.264000" yMax="493.618000">160</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="484.690000" xMax="534.597000" yMax="493.618000">
+        <line xMin="526.149000" yMin="484.690000" xMax="534.597000" yMax="493.618000">
+          <word xMin="526.149000" yMin="484.690000" xMax="534.597000" yMax="493.618000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="58.868000" yMin="498.640000" xMax="65.424000" yMax="508.746000">
+        <line xMin="58.868000" yMin="498.640000" xMax="65.424000" yMax="508.746000">
+          <word xMin="58.868000" yMin="498.640000" xMax="61.092000" yMax="507.568000">t</word>
+          <word xMin="61.092000" yMin="502.050000" xMax="65.424000" yMax="508.746000">R</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="108.729000" yMin="497.783000" xMax="257.905000" yMax="507.568000">
+        <line xMin="108.729000" yMin="497.783000" xMax="257.905000" yMax="507.568000">
+          <word xMin="108.729000" yMin="498.640000" xMax="124.729000" yMax="507.568000">Rise</word>
+          <word xMin="126.953000" yMin="498.640000" xMax="142.065000" yMax="507.568000">time</word>
+          <word xMin="144.289000" yMin="498.640000" xMax="153.625000" yMax="507.568000">for</word>
+          <word xMin="155.849000" yMin="498.640000" xMax="171.417000" yMax="507.568000">both</word>
+          <word xMin="173.641000" yMin="498.640000" xMax="190.089000" yMax="507.568000">SDA</word>
+          <word xMin="192.313000" yMin="498.640000" xMax="205.657000" yMax="507.568000">and</word>
+          <word xMin="207.881000" yMin="498.640000" xMax="223.441000" yMax="507.568000">SCL</word>
+          <word xMin="225.665000" yMin="498.640000" xMax="250.561000" yMax="507.568000">signals</word>
+          <word xMin="250.573000" yMin="497.783000" xMax="257.905000" yMax="504.479000">(1)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="390.197000" yMin="498.640000" xMax="403.541000" yMax="507.568000">
+        <line xMin="390.197000" yMin="498.640000" xMax="403.541000" yMax="507.568000">
+          <word xMin="390.197000" yMin="498.640000" xMax="403.541000" yMax="507.568000">300</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="489.920000" yMin="498.640000" xMax="503.264000" yMax="507.568000">
+        <line xMin="489.920000" yMin="498.640000" xMax="503.264000" yMax="507.568000">
+          <word xMin="489.920000" yMin="498.640000" xMax="503.264000" yMax="507.568000">160</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="498.640000" xMax="534.597000" yMax="507.568000">
+        <line xMin="526.149000" yMin="498.640000" xMax="534.597000" yMax="507.568000">
+          <word xMin="526.149000" yMin="498.640000" xMax="534.597000" yMax="507.568000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="56.693000" yMin="517.915000" xMax="66.469000" yMax="526.843000">
+        <line xMin="56.693000" yMin="517.915000" xMax="66.469000" yMax="526.843000">
+          <word xMin="56.693000" yMin="517.915000" xMax="66.469000" yMax="526.843000">(1)</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="526.149000" yMin="470.740000" xMax="534.597000" yMax="479.668000">
+        <line xMin="526.149000" yMin="470.740000" xMax="534.597000" yMax="479.668000">
+          <word xMin="526.149000" yMin="470.740000" xMax="534.597000" yMax="479.668000">ns</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="77.949000" yMin="517.915000" xMax="428.341000" yMax="526.843000">
+        <line xMin="77.949000" yMin="517.915000" xMax="428.341000" yMax="526.843000">
+          <word xMin="77.949000" yMin="517.915000" xMax="89.949000" yMax="526.843000">For</word>
+          <word xMin="92.173000" yMin="517.915000" xMax="131.749000" yMax="526.843000">high-speed</word>
+          <word xMin="133.973000" yMin="517.915000" xMax="153.981000" yMax="526.843000">mode</word>
+          <word xMin="156.205000" yMin="517.915000" xMax="190.869000" yMax="526.843000">maximum</word>
+          <word xMin="193.093000" yMin="517.915000" xMax="218.437000" yMax="526.843000">values,</word>
+          <word xMin="220.661000" yMin="517.915000" xMax="231.781000" yMax="526.843000">the</word>
+          <word xMin="234.005000" yMin="517.915000" xMax="269.573000" yMax="526.843000">capacitive</word>
+          <word xMin="271.797000" yMin="517.915000" xMax="286.917000" yMax="526.843000">load</word>
+          <word xMin="289.141000" yMin="517.915000" xMax="298.037000" yMax="526.843000">on</word>
+          <word xMin="300.261000" yMin="517.915000" xMax="311.381000" yMax="526.843000">the</word>
+          <word xMin="313.605000" yMin="517.915000" xMax="326.501000" yMax="526.843000">bus</word>
+          <word xMin="328.725000" yMin="517.915000" xMax="341.173000" yMax="526.843000">line</word>
+          <word xMin="343.397000" yMin="517.915000" xMax="360.733000" yMax="526.843000">must</word>
+          <word xMin="362.957000" yMin="517.915000" xMax="374.077000" yMax="526.843000">not</word>
+          <word xMin="376.301000" yMin="517.915000" xMax="402.093000" yMax="526.843000">exceed</word>
+          <word xMin="404.317000" yMin="517.915000" xMax="428.341000" yMax="526.843000">400pF.</word>
+        </line>
+      </block>
+      <block xMin="175.379404" yMin="540.116673" xMax="189.145703" yMax="547.413078">
+        <line xMin="175.379404" yMin="540.116673" xMax="189.145703" yMax="547.413078">
+          <word xMin="175.379404" yMin="540.116673" xMax="177.323266" yMax="545.458962">t</word>
+          <word xMin="177.768474" yMin="543.597261" xMax="189.145703" yMax="547.413078">LOW</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="214.400620" yMin="547.116918" xMax="219.816333" yMax="554.403163">
+        <line xMin="214.400620" yMin="547.116918" xMax="219.816333" yMax="554.403163">
+          <word xMin="214.400620" yMin="547.116918" xMax="216.344482" yMax="552.459207">t</word>
+          <word xMin="216.210397" yMin="550.587346" xMax="219.816333" yMax="554.403163">R</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="281.440758" yMin="547.116918" xMax="286.252485" yMax="554.403163">
+        <line xMin="281.440758" yMin="547.116918" xMax="286.252485" yMax="554.403163">
+          <word xMin="281.440758" yMin="547.116918" xMax="283.384620" yMax="552.459207">t</word>
+          <word xMin="283.200925" yMin="550.587346" xMax="286.252485" yMax="554.403163">F</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="382.501323" yMin="547.116918" xMax="402.228303" yMax="554.403163">
+        <line xMin="382.501323" yMin="547.116918" xMax="402.228303" yMax="554.403163">
+          <word xMin="382.501323" yMin="547.116918" xMax="384.445184" yMax="552.459207">t</word>
+          <word xMin="385.301334" yMin="550.587346" xMax="402.228303" yMax="554.403163">HDSTA</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="81.200096" yMin="570.088822" xMax="94.801321" yMax="575.431111">
+        <line xMin="81.200096" yMin="570.088822" xMax="94.801321" yMax="575.431111">
+          <word xMin="81.200096" yMin="570.088822" xMax="94.801321" yMax="575.431111">SCL</word>
+        </line>
+      </block>
+      <block xMin="275.440874" yMin="588.069022" xMax="290.396046" yMax="595.363476">
+        <line xMin="275.440874" yMin="588.069022" xMax="290.396046" yMax="595.363476">
+          <word xMin="275.440874" yMin="588.069022" xMax="277.384736" yMax="593.411311">t</word>
+          <word xMin="277.910804" yMin="591.547660" xMax="290.396046" yMax="595.363476">HIGH</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="178.380506" yMin="588.069092" xMax="198.118063" yMax="595.363546">
+        <line xMin="178.380506" yMin="588.069092" xMax="198.118063" yMax="595.363546">
+          <word xMin="178.380506" yMin="588.069092" xMax="180.324368" yMax="593.411381">t</word>
+          <word xMin="181.190287" yMin="591.547730" xMax="198.118063" yMax="595.363546">HDSTA</word>
+        </line>
+      </block>
+      <block xMin="247.420652" yMin="600.055841" xMax="267.453942" yMax="607.349906">
+        <line xMin="247.420652" yMin="600.055841" xMax="267.453942" yMax="607.349906">
+          <word xMin="247.420652" yMin="600.055841" xMax="249.364514" yMax="605.398130">t</word>
+          <word xMin="250.250744" yMin="603.534089" xMax="267.453942" yMax="607.349906">HDDAT</word>
+        </line>
+      </block>
+      <block xMin="80.257124" yMin="618.036200" xMax="94.634494" yMax="623.378489">
+        <line xMin="80.257124" yMin="618.036200" xMax="94.634494" yMax="623.378489">
+          <word xMin="80.257124" yMin="618.036200" xMax="94.634494" yMax="623.378489">SDA</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="511.572019" yMin="586.071302" xMax="531.597897" yMax="593.365367">
+        <line xMin="511.572019" yMin="586.071302" xMax="531.597897" yMax="593.365367">
+          <word xMin="511.572019" yMin="586.071302" xMax="513.515880" yMax="591.413591">t</word>
+          <word xMin="514.391950" yMin="589.549550" xMax="531.597897" yMax="593.365367">SUSTO</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="300.451094" yMin="588.069022" xMax="319.883147" yMax="595.363476">
+        <line xMin="300.451094" yMin="588.069022" xMax="319.883147" yMax="595.363476">
+          <word xMin="300.451094" yMin="588.069022" xMax="302.394956" yMax="593.411311">t</word>
+          <word xMin="303.231186" yMin="591.547660" xMax="319.883147" yMax="595.363476">SUSTA</word>
+        </line>
+      </block>
+      <block xMin="309.451140" yMin="600.055781" xMax="329.188697" yMax="607.349846">
+        <line xMin="309.451140" yMin="600.055781" xMax="329.188697" yMax="607.349846">
+          <word xMin="309.451140" yMin="600.055781" xMax="311.395002" yMax="605.398070">t</word>
+          <word xMin="312.260922" yMin="603.534029" xMax="329.188697" yMax="607.349846">SUDAT</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="125.351244" yMin="623.031605" xMax="137.626282" yMax="630.324890">
+        <line xMin="125.351244" yMin="623.031605" xMax="137.626282" yMax="630.324890">
+          <word xMin="125.351244" yMin="623.031605" xMax="127.295106" yMax="628.373894">t</word>
+          <word xMin="127.636413" yMin="626.509073" xMax="137.626282" yMax="630.324890">BUF</word>
+        </line>
+      </block>
+      <block xMin="113.548347" yMin="646.005859" xMax="118.212216" yMax="651.348148">
+        <line xMin="113.548347" yMin="646.005859" xMax="118.212216" yMax="651.348148">
+          <word xMin="113.548347" yMin="646.005859" xMax="118.212216" yMax="651.348148">P</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="147.567184" yMin="646.005859" xMax="152.231053" yMax="651.348148">
+        <line xMin="147.567184" yMin="646.005859" xMax="152.231053" yMax="651.348148">
+          <word xMin="147.567184" yMin="646.005859" xMax="152.231053" yMax="651.348148">S</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="350.681295" yMin="646.005859" xMax="355.345165" yMax="651.348148">
+        <line xMin="350.681295" yMin="646.005859" xMax="355.345165" yMax="651.348148">
+          <word xMin="350.681295" yMin="646.005859" xMax="355.345165" yMax="651.348148">S</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="489.761852" yMin="646.005859" xMax="494.425721" yMax="651.348148">
+        <line xMin="489.761852" yMin="646.005859" xMax="494.425721" yMax="651.348148">
+          <word xMin="489.761852" yMin="646.005859" xMax="494.425721" yMax="651.348148">P</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="232.323000" yMin="662.633500" xMax="379.675000" yMax="674.864000">
+        <line xMin="232.323000" yMin="662.633500" xMax="379.675000" yMax="674.864000">
+          <word xMin="232.323000" yMin="663.704000" xMax="262.883000" yMax="674.864000">Figure</word>
+          <word xMin="265.663000" yMin="663.704000" xMax="282.893000" yMax="674.864000">5-1.</word>
+          <word xMin="285.673000" yMin="663.704000" xMax="288.453000" yMax="674.864000">I</word>
+          <word xMin="288.445000" yMin="662.633500" xMax="292.615000" yMax="671.003500">2</word>
+          <word xMin="292.615000" yMin="663.704000" xMax="299.835000" yMax="674.864000">C</word>
+          <word xMin="302.615000" yMin="663.704000" xMax="344.295000" yMax="674.864000">Interface</word>
+          <word xMin="347.075000" yMin="663.704000" xMax="379.675000" yMax="674.864000">Timing</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="54.000000" yMin="741.757000" xMax="58.448000" yMax="750.685000">
+        <line xMin="54.000000" yMin="741.757000" xMax="58.448000" yMax="750.685000">
+          <word xMin="54.000000" yMin="741.757000" xMax="58.448000" yMax="750.685000">6</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="79.200000" yMin="741.757000" xMax="180.128000" yMax="750.685000">
+        <line xMin="79.200000" yMin="741.757000" xMax="180.128000" yMax="750.685000">
+          <word xMin="79.200000" yMin="741.757000" xMax="104.096000" yMax="750.685000">Submit</word>
+          <word xMin="106.320000" yMin="741.757000" xMax="142.776000" yMax="750.685000">Document</word>
+          <word xMin="145.000000" yMin="741.757000" xMax="180.128000" yMax="750.685000">Feedback</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="403.429000" yMin="741.774000" xMax="557.989000" yMax="749.586000">
+        <line xMin="403.429000" yMin="741.774000" xMax="557.989000" yMax="749.586000">
+          <word xMin="403.429000" yMin="741.774000" xMax="433.382000" yMax="749.586000">Copyright</word>
+          <word xMin="435.335000" yMin="741.774000" xMax="440.494000" yMax="749.586000">©</word>
+          <word xMin="442.433000" yMin="741.774000" xMax="458.001000" yMax="749.586000">2024</word>
+          <word xMin="459.947000" yMin="741.774000" xMax="478.231000" yMax="749.586000">Texas</word>
+          <word xMin="480.177000" yMin="741.774000" xMax="516.745000" yMax="749.586000">Instruments</word>
+          <word xMin="518.691000" yMin="741.774000" xMax="557.989000" yMax="749.586000">Incorporated</word>
+        </line>
+      </block>
+    </flow>
+    <flow>
+      <block xMin="215.280000" yMin="755.357000" xMax="396.712000" yMax="764.285000">
+        <line xMin="215.280000" yMin="755.357000" xMax="396.712000" yMax="764.285000">
+          <word xMin="215.280000" yMin="755.357000" xMax="242.848000" yMax="764.285000">Product</word>
+          <word xMin="245.072000" yMin="755.357000" xMax="267.744000" yMax="764.285000">Folder</word>
+          <word xMin="269.968000" yMin="755.357000" xMax="290.864000" yMax="764.285000">Links:</word>
+          <word xMin="293.096000" yMin="755.357000" xMax="326.152000" yMax="764.285000">ADS1113</word>
+          <word xMin="328.376000" yMin="755.357000" xMax="361.432000" yMax="764.285000">ADS1114</word>
+          <word xMin="363.656000" yMin="755.357000" xMax="396.712000" yMax="764.285000">ADS1115</word>
+        </line>
+      </block>
+    </flow>
+  </page>
+</doc>
+</body>
+</html>

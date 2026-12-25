@@ -7,9 +7,11 @@ build/
 *.dll
 *.exe
 
-# Local workspace / scratch / benchmark directories
+# Local workspace / scratch / benchmark directories.
 arena/
-bench/
+bench/*
+!bench/manuals/
+bench/manuals/*
 engine/
 web/
 android/

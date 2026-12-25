@@ -1,0 +1,2291 @@
+{
+ "schema": "bestpdf-spec-benchmark/v1",
+ "created": "2026-12-21T20:38:09Z",
+ "ground_truth_schema": "bestpdf-spec-ground-truth/v1",
+ "metrics": {
+  "cases": 30,
+  "documents": 5,
+  "pages": 5,
+  "row_located": 26,
+  "header_located": 26,
+  "value_correct": 22,
+  "unit_correct": 21,
+  "value_unit_correct": 21,
+  "association_correct": 19,
+  "value_accuracy": 0.733333,
+  "unit_accuracy": 0.7,
+  "value_unit_accuracy": 0.7,
+  "association_accuracy": 0.633333,
+  "wrong_row_controls": 30,
+  "wrong_row_rejected": 30,
+  "wrong_row_false_accepts": 0,
+  "wrong_row_probe_recovered": 15,
+  "wrong_header_controls": 30,
+  "wrong_header_rejected": 30,
+  "wrong_header_false_accepts": 0,
+  "wrong_header_probe_recovered": 21,
+  "controls_ok": true
+ },
+ "by_doc": {
+  "electronics/espressif_esp32-c3_series_datasheet.pdf": {
+   "cases": 7,
+   "association_correct": 4,
+   "value_unit_correct": 5,
+   "wrong_row_controls": 7,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 7,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    55
+   ]
+  },
+  "electronics/stmicroelectronics_vl53l0x_datasheet.pdf": {
+   "cases": 5,
+   "association_correct": 4,
+   "value_unit_correct": 4,
+   "wrong_row_controls": 5,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 5,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    17
+   ]
+  },
+  "electronics/texas-instruments_lm358_datasheet.pdf": {
+   "cases": 2,
+   "association_correct": 2,
+   "value_unit_correct": 2,
+   "wrong_row_controls": 2,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 2,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    4
+   ]
+  },
+  "electronics/analog-devices_max30102_datasheet.pdf": {
+   "cases": 8,
+   "association_correct": 5,
+   "value_unit_correct": 5,
+   "wrong_row_controls": 8,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 8,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    2
+   ]
+  },
+  "electronics/espressif_esp32-s3_series_datasheet.pdf": {
+   "cases": 8,
+   "association_correct": 4,
+   "value_unit_correct": 5,
+   "wrong_row_controls": 8,
+   "wrong_row_false_accepts": 0,
+   "wrong_header_controls": 8,
+   "wrong_header_false_accepts": 0,
+   "pages": [
+    64
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "esp32c3_input_power_pins_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "Input power pins",
+   "header": "Min",
+   "expected": {
+    "value": -0.3,
+    "unit": "V",
+    "value_printed": "−0.3",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": false,
+    "header_unique": true,
+    "cell": "⚶0.3",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": 0.2729,
+    "row_y": 0.2914,
+    "reasons": [
+     "row anchor 'Input power pins' matches 2 rows with content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "TSTORE",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": "⚶40"
+    },
+    "wrong_header": {
+     "row": "Input power pins",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.6,
+       "V"
+      ]
+     ],
+     "cell": "3.6"
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Input power pins' matches 2 rows with content in that column",
+    "no number parsed from cell '⚶0.3'"
+   ]
+  },
+  {
+   "id": "esp32c3_input_power_pins_max",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "Input power pins",
+   "header": "Max",
+   "expected": {
+    "value": 3.6,
+    "unit": "V",
+    "value_printed": "3.6",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "3.6",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.6,
+      "V"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.2914,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ioutput",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1000.0,
+       "mA"
+      ]
+     ],
+     "cell": "1000"
+    },
+    "wrong_header": {
+     "row": "Input power pins",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": "⚶0.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_tstore_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "TSTORE",
+   "header": "Min",
+   "expected": {
+    "value": -40.0,
+    "unit": "°C",
+    "value_printed": "−40",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "⚶40",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": 0.2729,
+    "row_y": 0.3301,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input power pins",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": "⚶0.3"
+    },
+    "wrong_header": {
+     "row": "TSTORE",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "150"
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "no number parsed from cell '⚶40'"
+   ]
+  },
+  {
+   "id": "esp32c3_tstore_max",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "TSTORE",
+   "header": "Max",
+   "expected": {
+    "value": 150.0,
+    "unit": "°C",
+    "value_printed": "150",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "150",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      150.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.3301,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ioutput",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1000.0,
+       "mA"
+      ]
+     ],
+     "cell": "1000"
+    },
+    "wrong_header": {
+     "row": "TSTORE",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": "⚶40"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_vdda_vdd3p3_vdd3p3_rtc_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "VDDA, VDD3P3, VDD3P3_RTC",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.5668,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "IVDD",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.5,
+       "A"
+      ]
+     ],
+     "cell": "current 0.5"
+    },
+    "wrong_header": {
+     "row": "VDDA, VDD3P3, VDD3P3_RTC",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32c3_vdd3p3_cpu_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "VDD3P3_CPU",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": false,
+    "header_unique": true,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.5848,
+    "reasons": [
+     "row anchor 'VDD3P3_CPU' matches 2 rows with content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "IVDD",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.5,
+       "A"
+      ]
+     ],
+     "cell": "current 0.5"
+    },
+    "wrong_header": {
+     "row": "VDD3P3_CPU",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "row anchor 'VDD3P3_CPU' matches 2 rows with content in that column"
+   ]
+  },
+  {
+   "id": "esp32c3_vdd_spi_as_input_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "row": "VDD_SPI (as input)",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.6046,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "IVDD",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.5,
+       "A"
+      ]
+     ],
+     "cell": "current 0.5"
+    },
+    "wrong_header": {
+     "row": "VDD_SPI (as input)",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_fi2c_minimum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "FI2C",
+   "header": "Minimum",
+   "expected": {
+    "value": 0.0,
+    "unit": "kHz",
+    "value_printed": "0",
+    "unit_printed": "kHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "kHz",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.0,
+      "kHz"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.4651,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "tLOW",
+     "header": "Minimum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.6,
+       "µs"
+      ]
+     ],
+     "cell": "1.6"
+    },
+    "wrong_header": {
+     "row": "FI2C",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       400.0,
+       "kHz"
+      ],
+      [
+       1.0,
+       "kHz"
+      ]
+     ],
+     "cell": "400 (1)"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_fi2c_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "FI2C",
+   "header": "Maximum",
+   "expected": {
+    "value": 400.0,
+    "unit": "kHz",
+    "value_printed": "400",
+    "unit_printed": "kHz",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "400 (1)",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "kHz",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      400.0,
+      "kHz"
+     ],
+     [
+      1.0,
+      "kHz"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.4651,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "tSP",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       50.0,
+       "ns"
+      ]
+     ],
+     "cell": "50"
+    },
+    "wrong_header": {
+     "row": "FI2C",
+     "header": "Minimum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "kHz"
+      ]
+     ],
+     "cell": "0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_thd_dat_minimum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "tHD.DAT",
+   "header": "Minimum",
+   "expected": {
+    "value": 0.0,
+    "unit": "µs",
+    "value_printed": "0",
+    "unit_printed": "µs",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μs",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.0,
+      "µs"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.6325,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "tSU.DAT",
+     "header": "Minimum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       50.0,
+       "ns"
+      ]
+     ],
+     "cell": "50"
+    },
+    "wrong_header": {
+     "row": "tHD.DAT",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.9,
+       "µs"
+      ]
+     ],
+     "cell": "0.9"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_thd_dat_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "tHD.DAT",
+   "header": "Maximum",
+   "expected": {
+    "value": 0.9,
+    "unit": "µs",
+    "value_printed": "0.9",
+    "unit_printed": "µs",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.9",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "μs",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      0.9,
+      "µs"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.6325,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "tR",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       120.0,
+       "ns"
+      ]
+     ],
+     "cell": "120"
+    },
+    "wrong_header": {
+     "row": "tHD.DAT",
+     "header": "Minimum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.0,
+       "µs"
+      ]
+     ],
+     "cell": "0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "vl53l0x_cl_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "row": "CL",
+   "header": "Maximum",
+   "expected": {
+    "value": 400.0,
+    "unit": "pF",
+    "value_printed": "400",
+    "unit_printed": "pF",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "400",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "Refer",
+    "unit_from_merged_cell": true,
+    "pairs": [
+     [
+      400.0,
+      "Refer"
+     ]
+    ],
+    "header_y": 0.4401,
+    "row_y": 0.7718,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Cin",
+     "header": "Maximum",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       4.0,
+       "pF"
+      ]
+     ],
+     "cell": "4"
+    },
+    "wrong_header": {
+     "row": "CL",
+     "header": "Typical",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [
+      [
+       125.0,
+       "Refer"
+      ]
+     ],
+     "cell": "125"
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "cell '400': pairs [[400.0, 'Refer']] do not hold 400.0 pF (abs_tol 0.5, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "lm358_storage_temperature_tstg_min",
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "page": 4,
+   "row": "Storage temperature, Tstg",
+   "header": "MIN",
+   "expected": {
+    "value": -65.0,
+    "unit": "°C",
+    "value_printed": "−65",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "Storage temperature, Tstg –65",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      -65.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1632,
+    "row_y": 0.5787,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating ambient temperature, TA",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [
+      [
+       -40.0,
+       "°C"
+      ]
+     ],
+     "cell": "Operating ambient temperature, TA LM358B, LM358BA –40"
+    },
+    "wrong_header": {
+     "row": "Storage temperature, Tstg",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "150"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "lm358_storage_temperature_tstg_max",
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "page": 4,
+   "row": "Storage temperature, Tstg",
+   "header": "MAX",
+   "expected": {
+    "value": 150.0,
+    "unit": "°C",
+    "value_printed": "150",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "150",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      150.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.1632,
+    "row_y": 0.5787,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Operating ambient temperature, TA",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [
+      [
+       85.0,
+       "°C"
+      ]
+     ],
+     "cell": "85"
+    },
+    "wrong_header": {
+     "row": "Storage temperature, Tstg",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       -65.0,
+       "°C"
+      ]
+     ],
+     "cell": "Storage temperature, Tstg –65"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_power_supply_voltage_min",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "MIN",
+   "expected": {
+    "value": 1.7,
+    "unit": "V",
+    "value_printed": "1.7",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1.7",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.7,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7334,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Power-Supply Voltage",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_power_supply_voltage_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "TYP",
+   "expected": {
+    "value": 1.8,
+    "unit": "V",
+    "value_printed": "1.8",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1.8",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.8,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7334,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Power-Supply Voltage",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       2.0,
+       "V"
+      ]
+     ],
+     "cell": "2.0"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_power_supply_voltage_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Power-Supply Voltage",
+   "header": "MAX",
+   "expected": {
+    "value": 2.0,
+    "unit": "V",
+    "value_printed": "2.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "2.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.7334,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Power-Supply Voltage",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_min",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "MIN",
+   "expected": {
+    "value": 3.1,
+    "unit": "V",
+    "value_printed": "3.1",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "reasons": [
+     "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MIN' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Power-Supply Voltage",
+     "header": "MIN",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.7,
+       "V"
+      ]
+     ],
+     "cell": "1.7"
+    },
+    "wrong_header": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MIN' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "TYP",
+   "expected": {
+    "value": 3.3,
+    "unit": "V",
+    "value_printed": "3.3",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "reasons": [
+     "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'TYP' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Supply Current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'TYP' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "LED Supply Voltage VLED+ to PGND",
+   "header": "MAX",
+   "expected": {
+    "value": 5.0,
+    "unit": "V",
+    "value_printed": "5.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "reasons": [
+     "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MAX' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Supply Current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "LED Supply Voltage VLED+ to PGND",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MAX' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "max30102_supply_current_in_shutdown_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Supply Current in Shutdown",
+   "header": "TYP",
+   "expected": {
+    "value": 0.7,
+    "unit": "µA",
+    "value_printed": "0.7",
+    "unit_printed": "µA",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "0.7",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "µA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      0.7,
+      "µA"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.8685,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Supply Current",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Supply Current in Shutdown",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       10.0,
+       "µA"
+      ]
+     ],
+     "cell": "10"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "max30102_supply_current_in_shutdown_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "row": "Supply Current in Shutdown",
+   "header": "MAX",
+   "expected": {
+    "value": 10.0,
+    "unit": "µA",
+    "value_printed": "10",
+    "unit_printed": "µA",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "10",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "µA",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      10.0,
+      "µA"
+     ]
+    ],
+    "header_y": 0.6915,
+    "row_y": 0.8685,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Supply Current",
+     "header": "MAX",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Supply Current in Shutdown",
+     "header": "TYP",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.7,
+       "µA"
+      ]
+     ],
+     "cell": "0.7"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_input_power_pins_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "Input power pins",
+   "header": "Min",
+   "expected": {
+    "value": -0.3,
+    "unit": "V",
+    "value_printed": "−0.3",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "pins, see Section 2.5.1",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "Pins.",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      2.5,
+      null
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.3538,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "TSTORE",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": "⚶40"
+    },
+    "wrong_header": {
+     "row": "Input power pins",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "cell 'pins, see Section 2.5.1': pairs [[2.5, None]] do not hold -0.3 V (abs_tol 0.05, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "esp32s3_input_power_pins_max",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "Input power pins",
+   "header": "Max",
+   "expected": {
+    "value": 3.6,
+    "unit": "V",
+    "value_printed": "3.6",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": false,
+    "header_located": false,
+    "row_unique": false,
+    "header_unique": false,
+    "cell": "",
+    "cell_kind": "none",
+    "dash_cell": false,
+    "unit_cell": "",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": null,
+    "row_y": null,
+    "reasons": [
+     "row anchor 'Input power pins' not found below header 'Max' with numeric or dash content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ioutput",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "Input power pins",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [
+      [
+       2.5,
+       null
+      ]
+     ],
+     "cell": "pins, see Section 2.5.1"
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "row anchor 'Input power pins' not found below header 'Max' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "esp32s3_tstore_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "TSTORE",
+   "header": "Min",
+   "expected": {
+    "value": -40.0,
+    "unit": "°C",
+    "value_printed": "−40",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "⚶40",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [],
+    "header_y": 0.2729,
+    "row_y": 0.3301,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": false,
+    "unit_correct": false,
+    "value_unit_correct": false,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Input power pins",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [
+      [
+       2.5,
+       null
+      ]
+     ],
+     "cell": "pins, see Section 2.5.1"
+    },
+    "wrong_header": {
+     "row": "TSTORE",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       150.0,
+       "°C"
+      ]
+     ],
+     "cell": "150"
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "no number parsed from cell '⚶40'"
+   ]
+  },
+  {
+   "id": "esp32s3_tstore_max",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "TSTORE",
+   "header": "Max",
+   "expected": {
+    "value": 150.0,
+    "unit": "°C",
+    "value_printed": "150",
+    "unit_printed": "°C",
+    "abs_tol": 0.5,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "150",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "°C",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      150.0,
+      "°C"
+     ]
+    ],
+    "header_y": 0.2729,
+    "row_y": 0.3301,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "Ioutput",
+     "header": "Max",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": ""
+    },
+    "wrong_header": {
+     "row": "TSTORE",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": false,
+     "pairs": [],
+     "cell": "⚶40"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_vdda_vdd3p3_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "VDDA, VDD3P3",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.5668,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VDD_SPI (as input)",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    },
+    "wrong_header": {
+     "row": "VDDA, VDD3P3",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_vdd3p3_rtc_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "VDD3P3_RTC",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.5852,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VDD_SPI (as input)",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       1.8,
+       "V"
+      ]
+     ],
+     "cell": "1.8"
+    },
+    "wrong_header": {
+     "row": "VDD3P3_RTC",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_vdd_spi_as_input_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "VDD_SPI (as input)",
+   "header": "Min",
+   "expected": {
+    "value": 1.8,
+    "unit": "V",
+    "value_printed": "1.8",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": true,
+    "header_unique": true,
+    "cell": "1.8",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      1.8,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.6046,
+    "reasons": []
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": true
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "VDD3P3_CPU",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.0,
+       "V"
+      ]
+     ],
+     "cell": "voltage 3.0"
+    },
+    "wrong_header": {
+     "row": "VDD_SPI (as input)",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "pass",
+   "reasons": []
+  },
+  {
+   "id": "esp32s3_vdd3p3_cpu_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "row": "VDD3P3_CPU",
+   "header": "Min",
+   "expected": {
+    "value": 3.0,
+    "unit": "V",
+    "value_printed": "3.0",
+    "unit_printed": "V",
+    "abs_tol": 0.05,
+    "rel_tol": 0.0
+   },
+   "extraction": {
+    "row_located": true,
+    "header_located": true,
+    "row_unique": false,
+    "header_unique": true,
+    "cell": "voltage 3.0",
+    "cell_kind": "value",
+    "dash_cell": false,
+    "unit_cell": "V",
+    "unit_from_merged_cell": false,
+    "pairs": [
+     [
+      3.0,
+      "V"
+     ]
+    ],
+    "header_y": 0.5472,
+    "row_y": 0.6231,
+    "reasons": [
+     "row anchor 'VDD3P3_CPU' matches 2 rows with content in that column"
+    ]
+   },
+   "checks": {
+    "value_correct": true,
+    "unit_correct": true,
+    "value_unit_correct": true,
+    "association_correct": false
+   },
+   "controls": {
+    "wrong_row": {
+     "row": "IVDD",
+     "header": "Min",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       0.5,
+       "A"
+      ]
+     ],
+     "cell": "current 0.5"
+    },
+    "wrong_header": {
+     "row": "VDD3P3_CPU",
+     "header": "Typ",
+     "rejected": true,
+     "false_accept": false,
+     "probe_recovered": true,
+     "pairs": [
+      [
+       3.3,
+       "V"
+      ]
+     ],
+     "cell": "3.3"
+    }
+   },
+   "status": "fail",
+   "reasons": [
+    "row anchor 'VDD3P3_CPU' matches 2 rows with content in that column"
+   ]
+  }
+ ],
+ "failures": [
+  {
+   "id": "esp32c3_input_power_pins_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "reasons": [
+    "row anchor 'Input power pins' matches 2 rows with content in that column",
+    "no number parsed from cell '⚶0.3'"
+   ]
+  },
+  {
+   "id": "esp32c3_tstore_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "reasons": [
+    "no number parsed from cell '⚶40'"
+   ]
+  },
+  {
+   "id": "esp32c3_vdd3p3_cpu_min",
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "reasons": [
+    "row anchor 'VDD3P3_CPU' matches 2 rows with content in that column"
+   ]
+  },
+  {
+   "id": "vl53l0x_cl_maximum",
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "reasons": [
+    "cell '400': pairs [[400.0, 'Refer']] do not hold 400.0 pF (abs_tol 0.5, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_min",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "reasons": [
+    "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MIN' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_typ",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "reasons": [
+    "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'TYP' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "max30102_led_supply_voltage_vled_to_pgnd_max",
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "reasons": [
+    "row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MAX' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "esp32s3_input_power_pins_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "reasons": [
+    "cell 'pins, see Section 2.5.1': pairs [[2.5, None]] do not hold -0.3 V (abs_tol 0.05, rel_tol 0.0)"
+   ]
+  },
+  {
+   "id": "esp32s3_input_power_pins_max",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "reasons": [
+    "row anchor 'Input power pins' not found below header 'Max' with numeric or dash content in that column"
+   ]
+  },
+  {
+   "id": "esp32s3_tstore_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "reasons": [
+    "no number parsed from cell '⚶40'"
+   ]
+  },
+  {
+   "id": "esp32s3_vdd3p3_cpu_min",
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "reasons": [
+    "row anchor 'VDD3P3_CPU' matches 2 rows with content in that column"
+   ]
+  }
+ ],
+ "source": "live bp_extract_char_quads, libkret_pdf_engine.so",
+ "recorded_engine_commit": "c4a1efa"
+}

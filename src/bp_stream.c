@@ -3,7 +3,11 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "bp_internal.h"
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include "bp_par_flate.h"
+#include "bp_pool.h"
 #include "bp_jpx.h"
 #include "bp_fax.h"
 #include "bp_jbig2.h"
@@ -11,6 +15,91 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
+#ifdef BP_HAVE_LIBJPEG
+#include <setjmp.h>
+#include <jpeglib.h>
+
+typedef struct bp_jpeg_err_mgr {
+    struct jpeg_error_mgr pub;
+    jmp_buf jmp;
+} bp_jpeg_err_mgr;
+
+static void bp_jpeg_err_exit(j_common_ptr cinfo) {
+    bp_jpeg_err_mgr *em = (bp_jpeg_err_mgr *)cinfo->err;
+    longjmp(em->jmp, 1);
+}
+
+static void bp_jpeg_emit_msg(j_common_ptr cinfo, int msg_level) {
+    (void)cinfo;
+    (void)msg_level;
+}
+
+static uint8_t *bp_jpeg_decode_rgb_fast(const uint8_t *src, size_t src_len,
+                                        int target_w, int target_h,
+                                        int *out_w, int *out_h) {
+    struct jpeg_decompress_struct cinfo;
+    bp_jpeg_err_mgr jerr;
+    uint8_t *volatile out = NULL;
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = bp_jpeg_err_exit;
+    jerr.pub.emit_message = bp_jpeg_emit_msg;
+    if (setjmp(jerr.jmp)) {
+        jpeg_destroy_decompress(&cinfo);
+        free(out);
+        return NULL;
+    }
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, src, (unsigned long)src_len);
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+        jpeg_destroy_decompress(&cinfo);
+        return NULL;
+    }
+    if (cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK) {
+        jpeg_destroy_decompress(&cinfo);
+        return NULL;
+    }
+    cinfo.out_color_space = JCS_RGB;
+    cinfo.dct_method = JDCT_ISLOW;
+    if (target_w > 0 && target_h > 0) {
+        /* Downscale in IDCT while preserving >= 2x oversampling for box filtering. */
+        if ((int)cinfo.image_width >= target_w * 8 && (int)cinfo.image_height >= target_h * 8) {
+            cinfo.scale_num = 1; cinfo.scale_denom = 4;
+        } else if ((int)cinfo.image_width >= target_w * 4 && (int)cinfo.image_height >= target_h * 4) {
+            cinfo.scale_num = 1; cinfo.scale_denom = 2;
+        }
+    }
+    jpeg_start_decompress(&cinfo);
+    int w = (int)cinfo.output_width;
+    int h = (int)cinfo.output_height;
+    if (w <= 0 || h <= 0 || cinfo.output_components != 3 ||
+        (uint64_t)w * (uint64_t)h > (uint64_t)128 * 1024 * 1024) {
+        jpeg_destroy_decompress(&cinfo);
+        return NULL;
+    }
+    size_t row_stride = (size_t)w * 3u;
+    out = (uint8_t *)malloc(row_stride * (size_t)h);
+    if (!out) {
+        jpeg_destroy_decompress(&cinfo);
+        return NULL;
+    }
+    JSAMPROW rows[16];
+    while ((int)cinfo.output_scanline < h) {
+        int cur = (int)cinfo.output_scanline;
+        int n = h - cur;
+        if (n > 16) n = 16;
+        for (int i = 0; i < n; i++) rows[i] = out + (size_t)(cur + i) * row_stride;
+        jpeg_read_scanlines(&cinfo, rows, (JDIMENSION)n);
+    }
+    jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    *out_w = w;
+    *out_h = h;
+    return out;
+}
+#endif
 
 #ifdef BP_USE_ZLIB_NG
 #include <zlib-ng.h>
@@ -599,8 +688,39 @@ static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
             break;
         case 1: /* Sub */
             if (bpp == 3 && row_bytes >= 3) {
-                uint8_t r = 0, g = 0, b = 0;
                 size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                if (row_bytes >= 16 && (dst >= src || dst + 16 <= src)) {
+                    const uint8x16_t vzero = vdupq_n_u8(0);
+#if defined(__aarch64__)
+                    static const uint8_t s_b9[16] = {9,10,11, 9,10,11, 9,10,11, 9,10,11, 15,15,15,15};
+                    const uint8x16_t vb9 = vld1q_u8(s_b9);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t s = vld1q_u8(src + i);
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 13));
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 10));
+                        uint8x16_t v = vaddq_u8(s, carry);
+                        carry = vaddq_u8(carry, vqtbl1q_u8(s, vb9));
+                        vst1q_u8(dst + i, v);
+                    }
+#else
+                    static const uint8_t s_m3[16] = {0xFF,0xFF,0xFF,0,0,0,0,0,0,0,0,0,0,0,0,0};
+                    const uint8x16_t vm3 = vld1q_u8(s_m3);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t v = vaddq_u8(vld1q_u8(src + i), carry);
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 13));
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 10));
+                        vst1q_u8(dst + i, v);
+                        carry = vandq_u8(vextq_u8(v, vzero, 9), vm3);
+                    }
+#endif
+                }
+#endif
+                uint8_t r = (i >= 3) ? dst[i - 3] : 0;
+                uint8_t g = (i >= 3) ? dst[i - 2] : 0;
+                uint8_t b = (i >= 3) ? dst[i - 1] : 0;
                 for (; i + 3 <= row_bytes; i += 3) {
                     r = (uint8_t)(r + src[i]);
                     g = (uint8_t)(g + src[i + 1]);
@@ -635,24 +755,612 @@ static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
             if (!prev) {
                 if (dst != src) memmove(dst, src, row_bytes);
             } else {
-                for (size_t i = 0; i < row_bytes; i++) {
+                size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                if (dst >= src || dst + 16 <= src) {
+                    for (; i + 16 <= row_bytes; i += 16) {
+                        vst1q_u8(dst + i, vaddq_u8(vld1q_u8(src + i), vld1q_u8(prev + i)));
+                    }
+                }
+#endif
+                for (; i < row_bytes; i++) {
                     dst[i] = (uint8_t)(src[i] + prev[i]);
                 }
             }
             break;
         case 3: /* Average */
-            for (size_t i = 0; i < row_bytes; i++) {
-                uint8_t a = (i >= bpp) ? dst[i - bpp] : 0;
-                uint8_t b = prev ? prev[i] : 0;
-                dst[i] = (uint8_t)(src[i] + (((int)a + (int)b) >> 1));
+            if (bpp == 3 && prev && row_bytes >= 3) {
+                uint8_t r = (uint8_t)(src[0] + (prev[0] >> 1));
+                uint8_t g = (uint8_t)(src[1] + (prev[1] >> 1));
+                uint8_t b = (uint8_t)(src[2] + (prev[2] >> 1));
+                dst[0] = r; dst[1] = g; dst[2] = b;
+                size_t i = 3;
+                for (; i + 3 <= row_bytes; i += 3) {
+                    r = (uint8_t)(src[i]     + (((unsigned)r + (unsigned)prev[i])     >> 1));
+                    g = (uint8_t)(src[i + 1] + (((unsigned)g + (unsigned)prev[i + 1]) >> 1));
+                    b = (uint8_t)(src[i + 2] + (((unsigned)b + (unsigned)prev[i + 2]) >> 1));
+                    dst[i] = r; dst[i + 1] = g; dst[i + 2] = b;
+                }
+                for (; i < row_bytes; i++) {
+                    dst[i] = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
+                }
+            } else {
+                for (size_t i = 0; i < row_bytes; i++) {
+                    uint8_t a = (i >= bpp) ? dst[i - bpp] : 0;
+                    uint8_t b = prev ? prev[i] : 0;
+                    dst[i] = (uint8_t)(src[i] + (((int)a + (int)b) >> 1));
+                }
             }
             break;
         case 4: /* Paeth */
+            if (bpp == 3 && prev && row_bytes >= 6) {
+                int ar = (int)(uint8_t)(src[0] + prev[0]);
+                int ag = (int)(uint8_t)(src[1] + prev[1]);
+                int ab = (int)(uint8_t)(src[2] + prev[2]);
+                int cr = prev[0], cg = prev[1], cb = prev[2];
+                dst[0] = (uint8_t)ar; dst[1] = (uint8_t)ag; dst[2] = (uint8_t)ab;
+                size_t i = 3;
+                for (; i + 3 <= row_bytes; i += 3) {
+                    int br = prev[i],     bg = prev[i + 1], bb = prev[i + 2];
+                    int sr = src[i],      sg = src[i + 1],  sb = src[i + 2];
+
+                    int dbr = br - cr, dar = ar - cr;
+                    int par = dbr < 0 ? -dbr : dbr;
+                    int pbr = dar < 0 ? -dar : dar;
+                    int dcr = dbr + dar;
+                    int pcr = dcr < 0 ? -dcr : dcr;
+                    int prr = (par <= pbr && par <= pcr) ? ar : (pbr <= pcr ? br : cr);
+                    ar = (sr + prr) & 0xFF;
+                    cr = br;
+
+                    int dbg = bg - cg, dag = ag - cg;
+                    int pag = dbg < 0 ? -dbg : dbg;
+                    int pbg = dag < 0 ? -dag : dag;
+                    int dcg = dbg + dag;
+                    int pcg = dcg < 0 ? -dcg : dcg;
+                    int prg = (pag <= pbg && pag <= pcg) ? ag : (pbg <= pcg ? bg : cg);
+                    ag = (sg + prg) & 0xFF;
+                    cg = bg;
+
+                    int dbb = bb - cb, dab = ab - cb;
+                    int pab = dbb < 0 ? -dbb : dbb;
+                    int pbb = dab < 0 ? -dab : dab;
+                    int dcb = dbb + dab;
+                    int pcb = dcb < 0 ? -dcb : dcb;
+                    int prb = (pab <= pbb && pab <= pcb) ? ab : (pbb <= pcb ? bb : cb);
+                    ab = (sb + prb) & 0xFF;
+                    cb = bb;
+
+                    dst[i]     = (uint8_t)ar;
+                    dst[i + 1] = (uint8_t)ag;
+                    dst[i + 2] = (uint8_t)ab;
+                }
+                for (; i < row_bytes; i++) {
+                    dst[i] = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
+                }
+                break;
+            }
             for (size_t i = 0; i < row_bytes; i++) {
                 uint8_t a = (i >= bpp) ? dst[i - bpp] : 0;
                 uint8_t b = prev ? prev[i] : 0;
                 uint8_t c = (i >= bpp && prev) ? prev[i - bpp] : 0;
                 dst[i] = (uint8_t)(src[i] + bp_paeth(a, b, c));
+            }
+            break;
+    }
+}
+
+/* Disjoint fast path (src, prev, dst never alias): lets the compiler keep
+ * loads/stores in registers without reload stalls on Average and Paeth. */
+static void bp_unfilter_png_row_disjoint(uint8_t ftype, const uint8_t * restrict src,
+                                         const uint8_t * restrict prev, uint8_t * restrict dst,
+                                         size_t row_bytes, size_t bpp) {
+    switch (ftype) {
+        default:
+        case 0: /* None */
+            memcpy(dst, src, row_bytes);
+            break;
+        case 1: /* Sub */
+            if (bpp == 3 && row_bytes >= 3) {
+                size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                if (row_bytes >= 16) {
+                    const uint8x16_t vzero = vdupq_n_u8(0);
+#if defined(__aarch64__)
+                    static const uint8_t s_b9[16] = {9,10,11, 9,10,11, 9,10,11, 9,10,11, 15,15,15,15};
+                    const uint8x16_t vb9 = vld1q_u8(s_b9);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t s = vld1q_u8(src + i);
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 13));
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 10));
+                        uint8x16_t v = vaddq_u8(s, carry);
+                        carry = vaddq_u8(carry, vqtbl1q_u8(s, vb9));
+                        vst1q_u8(dst + i, v);
+                    }
+#else
+                    static const uint8_t s_m3[16] = {0xFF,0xFF,0xFF,0,0,0,0,0,0,0,0,0,0,0,0,0};
+                    const uint8x16_t vm3 = vld1q_u8(s_m3);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t v = vaddq_u8(vld1q_u8(src + i), carry);
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 13));
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 10));
+                        vst1q_u8(dst + i, v);
+                        carry = vandq_u8(vextq_u8(v, vzero, 9), vm3);
+                    }
+#endif
+                }
+#endif
+                uint8_t r = (i >= 3) ? dst[i - 3] : 0;
+                uint8_t g = (i >= 3) ? dst[i - 2] : 0;
+                uint8_t b = (i >= 3) ? dst[i - 1] : 0;
+                for (; i + 3 <= row_bytes; i += 3) {
+                    r = (uint8_t)(r + src[i]);
+                    g = (uint8_t)(g + src[i + 1]);
+                    b = (uint8_t)(b + src[i + 2]);
+                    dst[i] = r; dst[i + 1] = g; dst[i + 2] = b;
+                }
+                for (; i < row_bytes; i++) dst[i] = (uint8_t)(src[i] + dst[i - 3]);
+            } else {
+                bp_unfilter_png_row(ftype, src, prev, dst, row_bytes, bpp);
+            }
+            break;
+        case 2: /* Up */
+            if (!prev) {
+                memcpy(dst, src, row_bytes);
+            } else {
+                size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                for (; i + 32 <= row_bytes; i += 32) {
+                    vst1q_u8(dst + i,      vaddq_u8(vld1q_u8(src + i),      vld1q_u8(prev + i)));
+                    vst1q_u8(dst + i + 16, vaddq_u8(vld1q_u8(src + i + 16), vld1q_u8(prev + i + 16)));
+                }
+                for (; i + 16 <= row_bytes; i += 16) {
+                    vst1q_u8(dst + i, vaddq_u8(vld1q_u8(src + i), vld1q_u8(prev + i)));
+                }
+#endif
+                for (; i < row_bytes; i++) dst[i] = (uint8_t)(src[i] + prev[i]);
+            }
+            break;
+        case 3: /* Average */
+            if (bpp == 3 && prev && row_bytes >= 6) {
+                unsigned r = (uint8_t)(src[0] + (prev[0] >> 1));
+                unsigned g = (uint8_t)(src[1] + (prev[1] >> 1));
+                unsigned b = (uint8_t)(src[2] + (prev[2] >> 1));
+                dst[0] = (uint8_t)r; dst[1] = (uint8_t)g; dst[2] = (uint8_t)b;
+                size_t i = 3;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                {
+                    uint32_t a32 = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16);
+                    uint8x8_t av = vreinterpret_u8_u32(vdup_n_u32(a32));
+                    const uint32x2_t z32 = vdup_n_u32(0);
+                    for (; i + 4 <= row_bytes; i += 3) {
+                        uint8x8_t bv = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(prev + i), z32, 0));
+                        uint8x8_t sv = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(src + i), z32, 0));
+                        av = vadd_u8(sv, vhadd_u8(av, bv));
+                        vst1_lane_u32((uint32_t *)(dst + i), vreinterpret_u32_u8(av), 0);
+                    }
+                }
+#else
+                for (; i + 6 <= row_bytes; i += 6) {
+                    r = (src[i]     + ((r + prev[i])     >> 1)) & 0xFFu;
+                    g = (src[i + 1] + ((g + prev[i + 1]) >> 1)) & 0xFFu;
+                    b = (src[i + 2] + ((b + prev[i + 2]) >> 1)) & 0xFFu;
+                    dst[i] = (uint8_t)r; dst[i + 1] = (uint8_t)g; dst[i + 2] = (uint8_t)b;
+                    r = (src[i + 3] + ((r + prev[i + 3]) >> 1)) & 0xFFu;
+                    g = (src[i + 4] + ((g + prev[i + 4]) >> 1)) & 0xFFu;
+                    b = (src[i + 5] + ((b + prev[i + 5]) >> 1)) & 0xFFu;
+                    dst[i + 3] = (uint8_t)r; dst[i + 4] = (uint8_t)g; dst[i + 5] = (uint8_t)b;
+                }
+                for (; i + 3 <= row_bytes; i += 3) {
+                    r = (src[i]     + ((r + prev[i])     >> 1)) & 0xFFu;
+                    g = (src[i + 1] + ((g + prev[i + 1]) >> 1)) & 0xFFu;
+                    b = (src[i + 2] + ((b + prev[i + 2]) >> 1)) & 0xFFu;
+                    dst[i] = (uint8_t)r; dst[i + 1] = (uint8_t)g; dst[i + 2] = (uint8_t)b;
+                }
+#endif
+                for (; i < row_bytes; i++) {
+                    dst[i] = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
+                }
+            } else {
+                bp_unfilter_png_row(ftype, src, prev, dst, row_bytes, bpp);
+            }
+            break;
+        case 4: /* Paeth */
+            if (bpp == 3 && prev && row_bytes >= 6) {
+                int ar = (int)(uint8_t)(src[0] + prev[0]);
+                int ag = (int)(uint8_t)(src[1] + prev[1]);
+                int ab = (int)(uint8_t)(src[2] + prev[2]);
+                dst[0] = (uint8_t)ar; dst[1] = (uint8_t)ag; dst[2] = (uint8_t)ab;
+                size_t i = 3;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                {
+                    int16_t a_init[4] = { (int16_t)ar, (int16_t)ag, (int16_t)ab, 0 };
+                    int16x4_t av = vld1_s16(a_init);
+                    const int16x8_t mask255q = vdupq_n_s16(255);
+                    const int16x4_t mask255 = vdup_n_s16(255);
+                    static const uint8_t s_sh0[16] = {0,1,2,15, 3,4,5,15, 6,7,8,15, 9,10,11,15};
+                    static const uint8_t s_pack12[16] = {0,1,2, 4,5,6, 8,9,10, 12,13,14, 15,15,15,15};
+                    const uint8x16_t sh0 = vld1q_u8(s_sh0);
+                    const uint8x16_t pack12 = vld1q_u8(s_pack12);
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
+                        uint8x16_t pc = vqtbl1q_u8(vld1q_u8(prev + i - 3), sh0);
+                        uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
+                        int16x8_t bv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pb)));
+                        int16x8_t cv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pc)));
+                        int16x8_t sv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(ps)));
+                        int16x8_t e01 = vsubq_s16(cv01, bv01);
+                        int16x8_t l01 = vaddq_s16(cv01, vaddq_s16(e01, e01));
+                        int16x8_t ge01 = vreinterpretq_s16_u16(vcgeq_s16(bv01, cv01));
+                        int16x8_t mid01 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv01, cv01), e01), ge01), 1);
+                        int16x8_t dlo01 = vminq_s16(bv01, l01), dhi01 = vmaxq_s16(bv01, l01);
+                        int16x8_t clo01 = vandq_s16(vaddq_s16(vminq_s16(bv01, cv01), sv01), mask255q);
+                        int16x8_t chi01 = vandq_s16(vaddq_s16(vmaxq_s16(bv01, cv01), sv01), mask255q);
+
+                        int16x8_t bv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pb)));
+                        int16x8_t cv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pc)));
+                        int16x8_t sv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(ps)));
+                        int16x8_t e23 = vsubq_s16(cv23, bv23);
+                        int16x8_t l23 = vaddq_s16(cv23, vaddq_s16(e23, e23));
+                        int16x8_t ge23 = vreinterpretq_s16_u16(vcgeq_s16(bv23, cv23));
+                        int16x8_t mid23 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv23, cv23), e23), ge23), 1);
+                        int16x8_t dlo23 = vminq_s16(bv23, l23), dhi23 = vmaxq_s16(bv23, l23);
+                        int16x8_t clo23 = vandq_s16(vaddq_s16(vminq_s16(bv23, cv23), sv23), mask255q);
+                        int16x8_t chi23 = vandq_s16(vaddq_s16(vmaxq_s16(bv23, cv23), sv23), mask255q);
+
+                        #define BP_PSTEP4(SV, DLO, DHI, MID, CLO, CHI, OUT) do { \
+                            uint16x4_t in_r = vand_u16(vcgt_s16(av, (DLO)), vclt_s16(av, (DHI))); \
+                            int16x4_t bc_s = vbsl_s16(vcle_s16(av, (MID)), (CLO), (CHI)); \
+                            int16x4_t a_s = vand_s16(vadd_s16(av, (SV)), mask255); \
+                            av = vbsl_s16(in_r, bc_s, a_s); \
+                            (OUT) = av; \
+                        } while (0)
+                        int16x4_t a0, a1, a2, a3;
+                        BP_PSTEP4(vget_low_s16(sv01),  vget_low_s16(dlo01),  vget_low_s16(dhi01),  vget_low_s16(mid01),  vget_low_s16(clo01),  vget_low_s16(chi01),  a0);
+                        BP_PSTEP4(vget_high_s16(sv01), vget_high_s16(dlo01), vget_high_s16(dhi01), vget_high_s16(mid01), vget_high_s16(clo01), vget_high_s16(chi01), a1);
+                        BP_PSTEP4(vget_low_s16(sv23),  vget_low_s16(dlo23),  vget_low_s16(dhi23),  vget_low_s16(mid23),  vget_low_s16(clo23),  vget_low_s16(chi23),  a2);
+                        BP_PSTEP4(vget_high_s16(sv23), vget_high_s16(dlo23), vget_high_s16(dhi23), vget_high_s16(mid23), vget_high_s16(clo23), vget_high_s16(chi23), a3);
+                        #undef BP_PSTEP4
+                        uint8x16_t out_rgba = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a0, a1))),
+                                                          vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a2, a3))));
+                        vst1q_u8(dst + i, vqtbl1q_u8(out_rgba, pack12));
+                    }
+                }
+#else
+                int cr = prev[0], cg = prev[1], cb = prev[2];
+                for (; i + 3 <= row_bytes; i += 3) {
+                    int br = prev[i],     bg = prev[i + 1], bb = prev[i + 2];
+                    int sr = src[i],      sg = src[i + 1],  sb = src[i + 2];
+
+                    int dbr = br - cr, dar = ar - cr;
+                    int par = dbr < 0 ? -dbr : dbr;
+                    int pbr = dar < 0 ? -dar : dar;
+                    int dcr = dbr + dar;
+                    int pcr = dcr < 0 ? -dcr : dcr;
+                    int prr = (par <= pbr && par <= pcr) ? ar : (pbr <= pcr ? br : cr);
+                    ar = (sr + prr) & 0xFF;
+                    cr = br;
+
+                    int dbg = bg - cg, dag = ag - cg;
+                    int pag = dbg < 0 ? -dbg : dbg;
+                    int pbg = dag < 0 ? -dag : dag;
+                    int dcg = dbg + dag;
+                    int pcg = dcg < 0 ? -dcg : dcg;
+                    int prg = (pag <= pbg && pag <= pcg) ? ag : (pbg <= pcg ? bg : cg);
+                    ag = (sg + prg) & 0xFF;
+                    cg = bg;
+
+                    int dbb = bb - cb, dab = ab - cb;
+                    int pab = dbb < 0 ? -dbb : dbb;
+                    int pbb = dab < 0 ? -dab : dab;
+                    int dcb = dbb + dab;
+                    int pcb = dcb < 0 ? -dcb : dcb;
+                    int prb = (pab <= pbb && pab <= pcb) ? ab : (pbb <= pcb ? bb : cb);
+                    ab = (sb + prb) & 0xFF;
+                    cb = bb;
+
+                    dst[i]     = (uint8_t)ar;
+                    dst[i + 1] = (uint8_t)ag;
+                    dst[i + 2] = (uint8_t)ab;
+                }
+#endif
+                for (; i < row_bytes; i++) {
+                    dst[i] = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
+                }
+            } else {
+                bp_unfilter_png_row(ftype, src, prev, dst, row_bytes, bpp);
+            }
+            break;
+    }
+}
+
+/* Fused PNG unfilter + u16 vertical accumulator update (single pass over row_bytes). */
+static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * restrict src,
+                                              const uint8_t * restrict prev, uint8_t * restrict dst,
+                                              uint16_t * restrict acc, size_t row_bytes, size_t bpp) {
+    switch (ftype) {
+        default:
+        case 0: /* None */
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        {
+            size_t i = 0;
+            for (; i + 32 <= row_bytes; i += 32) {
+                uint8x16_t v0 = vld1q_u8(src + i);
+                uint8x16_t v1 = vld1q_u8(src + i + 16u);
+                vst1q_u8(dst + i, v0);
+                vst1q_u8(dst + i + 16u, v1);
+                vst1q_u16(acc + i,       vaddw_u8(vld1q_u16(acc + i),       vget_low_u8(v0)));
+                vst1q_u16(acc + i + 8u,  vaddw_u8(vld1q_u16(acc + i + 8u),  vget_high_u8(v0)));
+                vst1q_u16(acc + i + 16u, vaddw_u8(vld1q_u16(acc + i + 16u), vget_low_u8(v1)));
+                vst1q_u16(acc + i + 24u, vaddw_u8(vld1q_u16(acc + i + 24u), vget_high_u8(v1)));
+            }
+            for (; i + 16 <= row_bytes; i += 16) {
+                uint8x16_t v = vld1q_u8(src + i);
+                vst1q_u8(dst + i, v);
+                vst1q_u16(acc + i,      vaddw_u8(vld1q_u16(acc + i),      vget_low_u8(v)));
+                vst1q_u16(acc + i + 8u, vaddw_u8(vld1q_u16(acc + i + 8u), vget_high_u8(v)));
+            }
+            for (; i < row_bytes; i++) { uint8_t v = src[i]; dst[i] = v; acc[i] = (uint16_t)(acc[i] + v); }
+            break;
+        }
+#else
+            memcpy(dst, src, row_bytes);
+            for (size_t i = 0; i < row_bytes; i++) acc[i] = (uint16_t)(acc[i] + src[i]);
+            break;
+#endif
+        case 1: /* Sub */
+            if (bpp == 3 && row_bytes >= 3) {
+                size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                if (row_bytes >= 16) {
+                    const uint8x16_t vzero = vdupq_n_u8(0);
+#if defined(__aarch64__)
+                    static const uint8_t s_b9[16] = {9,10,11, 9,10,11, 9,10,11, 9,10,11, 15,15,15,15};
+                    const uint8x16_t vb9 = vld1q_u8(s_b9);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t s = vld1q_u8(src + i);
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 13));
+                        s = vaddq_u8(s, vextq_u8(vzero, s, 10));
+                        uint8x16_t v = vaddq_u8(s, carry);
+                        carry = vaddq_u8(carry, vqtbl1q_u8(s, vb9));
+                        vst1q_u8(dst + i, v);
+                        vst1q_u16(acc + i, vaddw_u8(vld1q_u16(acc + i), vget_low_u8(v)));
+                        uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(v)));
+                        vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
+                    }
+#else
+                    static const uint8_t s_m3[16] = {0xFF,0xFF,0xFF,0,0,0,0,0,0,0,0,0,0,0,0,0};
+                    const uint8x16_t vm3 = vld1q_u8(s_m3);
+                    uint8x16_t carry = vzero;
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t v = vaddq_u8(vld1q_u8(src + i), carry);
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 13));
+                        v = vaddq_u8(v, vextq_u8(vzero, v, 10));
+                        vst1q_u8(dst + i, v);
+                        carry = vandq_u8(vextq_u8(v, vzero, 9), vm3);
+                        vst1q_u16(acc + i, vaddw_u8(vld1q_u16(acc + i), vget_low_u8(v)));
+                        uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(v)));
+                        vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
+                    }
+#endif
+                }
+#endif
+                uint8_t r = (i >= 3) ? dst[i - 3] : 0;
+                uint8_t g = (i >= 3) ? dst[i - 2] : 0;
+                uint8_t b = (i >= 3) ? dst[i - 1] : 0;
+                for (; i + 3 <= row_bytes; i += 3) {
+                    r = (uint8_t)(r + src[i]);
+                    g = (uint8_t)(g + src[i + 1]);
+                    b = (uint8_t)(b + src[i + 2]);
+                    dst[i] = r; dst[i + 1] = g; dst[i + 2] = b;
+                    acc[i]     = (uint16_t)(acc[i]     + r);
+                    acc[i + 1] = (uint16_t)(acc[i + 1] + g);
+                    acc[i + 2] = (uint16_t)(acc[i + 2] + b);
+                }
+                for (; i < row_bytes; i++) {
+                    uint8_t v = (uint8_t)(src[i] + dst[i - 3]);
+                    dst[i] = v; acc[i] = (uint16_t)(acc[i] + v);
+                }
+            } else {
+                bp_unfilter_png_row_disjoint(ftype, src, prev, dst, row_bytes, bpp);
+                for (size_t i = 0; i < row_bytes; i++) acc[i] = (uint16_t)(acc[i] + dst[i]);
+            }
+            break;
+        case 2: /* Up */
+            if (!prev) {
+                bp_unfilter_png_row_disjoint_vacc(0, src, NULL, dst, acc, row_bytes, bpp);
+            } else {
+                size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                for (; i + 32 <= row_bytes; i += 32) {
+                    uint8x16_t v0 = vaddq_u8(vld1q_u8(src + i), vld1q_u8(prev + i));
+                    uint8x16_t v1 = vaddq_u8(vld1q_u8(src + i + 16u), vld1q_u8(prev + i + 16u));
+                    vst1q_u8(dst + i, v0);
+                    vst1q_u8(dst + i + 16u, v1);
+                    vst1q_u16(acc + i,       vaddw_u8(vld1q_u16(acc + i),       vget_low_u8(v0)));
+                    vst1q_u16(acc + i + 8u,  vaddw_u8(vld1q_u16(acc + i + 8u),  vget_high_u8(v0)));
+                    vst1q_u16(acc + i + 16u, vaddw_u8(vld1q_u16(acc + i + 16u), vget_low_u8(v1)));
+                    vst1q_u16(acc + i + 24u, vaddw_u8(vld1q_u16(acc + i + 24u), vget_high_u8(v1)));
+                }
+                for (; i + 16 <= row_bytes; i += 16) {
+                    uint8x16_t v = vaddq_u8(vld1q_u8(src + i), vld1q_u8(prev + i));
+                    vst1q_u8(dst + i, v);
+                    vst1q_u16(acc + i,      vaddw_u8(vld1q_u16(acc + i),      vget_low_u8(v)));
+                    vst1q_u16(acc + i + 8u, vaddw_u8(vld1q_u16(acc + i + 8u), vget_high_u8(v)));
+                }
+#endif
+                for (; i < row_bytes; i++) {
+                    uint8_t v = (uint8_t)(src[i] + prev[i]);
+                    dst[i] = v; acc[i] = (uint16_t)(acc[i] + v);
+                }
+            }
+            break;
+        case 3: /* Average */
+            if (bpp == 3 && prev && row_bytes >= 6) {
+                unsigned r = (uint8_t)(src[0] + (prev[0] >> 1));
+                unsigned g = (uint8_t)(src[1] + (prev[1] >> 1));
+                unsigned b = (uint8_t)(src[2] + (prev[2] >> 1));
+                dst[0] = (uint8_t)r; dst[1] = (uint8_t)g; dst[2] = (uint8_t)b;
+                size_t i = 3;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                {
+                    uint32_t a32 = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16);
+                    uint8x8_t av = vreinterpret_u8_u32(vdup_n_u32(a32));
+                    static const uint8_t s_avg_sh0[16] = {0,1,2,15, 3,4,5,15, 6,7,8,15, 9,10,11,15};
+                    static const uint8_t s_avg_pack12[16] = {0,1,2, 4,5,6, 8,9,10, 12,13,14, 15,15,15,15};
+                    const uint8x16_t sh0 = vld1q_u8(s_avg_sh0);
+                    const uint8x16_t pack12 = vld1q_u8(s_avg_pack12);
+                    acc[0] = (uint16_t)(acc[0] + dst[0]);
+                    acc[1] = (uint16_t)(acc[1] + dst[1]);
+                    acc[2] = (uint16_t)(acc[2] + dst[2]);
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
+                        uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
+                        uint8x8_t b0 = vget_low_u8(pb),  b1 = vext_u8(b0, b0, 4);
+                        uint8x8_t b2 = vget_high_u8(pb), b3 = vext_u8(b2, b2, 4);
+                        uint8x8_t s0 = vget_low_u8(ps),  s1 = vext_u8(s0, s0, 4);
+                        uint8x8_t s2 = vget_high_u8(ps), s3 = vext_u8(s2, s2, 4);
+                        uint8x8_t a0 = vadd_u8(s0, vhadd_u8(av, b0));
+                        uint8x8_t a1 = vadd_u8(s1, vhadd_u8(a0, b1));
+                        uint8x8_t a2 = vadd_u8(s2, vhadd_u8(a1, b2));
+                        uint8x8_t a3 = vadd_u8(s3, vhadd_u8(a2, b3));
+                        av = a3;
+                        uint8x8_t a01 = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(a0), vreinterpret_u32_u8(a1)));
+                        uint8x8_t a23 = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(a2), vreinterpret_u32_u8(a3)));
+                        uint8x16_t out12 = vqtbl1q_u8(vcombine_u8(a01, a23), pack12);
+                        vst1q_u8(dst + i, out12);
+                        vst1q_u16(acc + i, vaddw_u8(vld1q_u16(acc + i), vget_low_u8(out12)));
+                        uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(out12)));
+                        vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
+                    }
+                    for (; i < row_bytes; i++) {
+                        uint8_t v = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
+                        dst[i] = v; acc[i] = (uint16_t)(acc[i] + v);
+                    }
+                }
+#else
+                for (; i + 3 <= row_bytes; i += 3) {
+                    r = (src[i]     + ((r + prev[i])     >> 1)) & 0xFFu;
+                    g = (src[i + 1] + ((g + prev[i + 1]) >> 1)) & 0xFFu;
+                    b = (src[i + 2] + ((b + prev[i + 2]) >> 1)) & 0xFFu;
+                    dst[i] = (uint8_t)r; dst[i + 1] = (uint8_t)g; dst[i + 2] = (uint8_t)b;
+                }
+                for (; i < row_bytes; i++) {
+                    dst[i] = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
+                }
+                for (size_t j = 0; j < row_bytes; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
+#endif
+            } else {
+                bp_unfilter_png_row_disjoint(ftype, src, prev, dst, row_bytes, bpp);
+                for (size_t i = 0; i < row_bytes; i++) acc[i] = (uint16_t)(acc[i] + dst[i]);
+            }
+            break;
+        case 4: /* Paeth */
+            if (bpp == 3 && prev && row_bytes >= 6) {
+                int ar = (int)(uint8_t)(src[0] + prev[0]);
+                int ag = (int)(uint8_t)(src[1] + prev[1]);
+                int ab = (int)(uint8_t)(src[2] + prev[2]);
+                int cr = prev[0], cg = prev[1], cb = prev[2];
+                dst[0] = (uint8_t)ar; dst[1] = (uint8_t)ag; dst[2] = (uint8_t)ab;
+                size_t i = 3;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                {
+                    (void)cr; (void)cg; (void)cb;
+                    int16_t a_init[4] = { (int16_t)ar, (int16_t)ag, (int16_t)ab, 0 };
+                    int16x4_t av = vld1_s16(a_init);
+                    const int16x8_t mask255q = vdupq_n_s16(255);
+                    const int16x4_t mask255 = vdup_n_s16(255);
+                    static const uint8_t s_sh0[16] = {0,1,2,15, 3,4,5,15, 6,7,8,15, 9,10,11,15};
+                    static const uint8_t s_pack12[16] = {0,1,2, 4,5,6, 8,9,10, 12,13,14, 15,15,15,15};
+                    const uint8x16_t sh0 = vld1q_u8(s_sh0);
+                    const uint8x16_t pack12 = vld1q_u8(s_pack12);
+                    acc[0] = (uint16_t)(acc[0] + dst[0]);
+                    acc[1] = (uint16_t)(acc[1] + dst[1]);
+                    acc[2] = (uint16_t)(acc[2] + dst[2]);
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
+                        uint8x16_t pc = vqtbl1q_u8(vld1q_u8(prev + i - 3), sh0);
+                        uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
+                        int16x8_t bv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pb)));
+                        int16x8_t cv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pc)));
+                        int16x8_t sv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(ps)));
+                        int16x8_t e01 = vsubq_s16(cv01, bv01);
+                        int16x8_t l01 = vaddq_s16(cv01, vaddq_s16(e01, e01));
+                        int16x8_t ge01 = vreinterpretq_s16_u16(vcgeq_s16(bv01, cv01));
+                        int16x8_t mid01 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv01, cv01), e01), ge01), 1);
+                        int16x8_t dlo01 = vminq_s16(bv01, l01), dhi01 = vmaxq_s16(bv01, l01);
+                        int16x8_t clo01 = vandq_s16(vaddq_s16(vminq_s16(bv01, cv01), sv01), mask255q);
+                        int16x8_t chi01 = vandq_s16(vaddq_s16(vmaxq_s16(bv01, cv01), sv01), mask255q);
+
+                        int16x8_t bv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pb)));
+                        int16x8_t cv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pc)));
+                        int16x8_t sv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(ps)));
+                        int16x8_t e23 = vsubq_s16(cv23, bv23);
+                        int16x8_t l23 = vaddq_s16(cv23, vaddq_s16(e23, e23));
+                        int16x8_t ge23 = vreinterpretq_s16_u16(vcgeq_s16(bv23, cv23));
+                        int16x8_t mid23 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv23, cv23), e23), ge23), 1);
+                        int16x8_t dlo23 = vminq_s16(bv23, l23), dhi23 = vmaxq_s16(bv23, l23);
+                        int16x8_t clo23 = vandq_s16(vaddq_s16(vminq_s16(bv23, cv23), sv23), mask255q);
+                        int16x8_t chi23 = vandq_s16(vaddq_s16(vmaxq_s16(bv23, cv23), sv23), mask255q);
+
+                        #define BP_PSTEP4V(SV, DLO, DHI, MID, CLO, CHI, OUT) do { \
+                            uint16x4_t in_r = vand_u16(vcgt_s16(av, (DLO)), vclt_s16(av, (DHI))); \
+                            int16x4_t bc_s = vbsl_s16(vcle_s16(av, (MID)), (CLO), (CHI)); \
+                            int16x4_t a_s = vand_s16(vadd_s16(av, (SV)), mask255); \
+                            av = vbsl_s16(in_r, bc_s, a_s); \
+                            (OUT) = av; \
+                        } while (0)
+                        int16x4_t a0, a1, a2, a3;
+                        BP_PSTEP4V(vget_low_s16(sv01),  vget_low_s16(dlo01),  vget_low_s16(dhi01),  vget_low_s16(mid01),  vget_low_s16(clo01),  vget_low_s16(chi01),  a0);
+                        BP_PSTEP4V(vget_high_s16(sv01), vget_high_s16(dlo01), vget_high_s16(dhi01), vget_high_s16(mid01), vget_high_s16(clo01), vget_high_s16(chi01), a1);
+                        BP_PSTEP4V(vget_low_s16(sv23),  vget_low_s16(dlo23),  vget_low_s16(dhi23),  vget_low_s16(mid23),  vget_low_s16(clo23),  vget_low_s16(chi23),  a2);
+                        BP_PSTEP4V(vget_high_s16(sv23), vget_high_s16(dlo23), vget_high_s16(dhi23), vget_high_s16(mid23), vget_high_s16(clo23), vget_high_s16(chi23), a3);
+                        #undef BP_PSTEP4V
+                        uint8x16_t out_rgba = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a0, a1))),
+                                                          vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a2, a3))));
+                        uint8x16_t out12 = vqtbl1q_u8(out_rgba, pack12);
+                        vst1q_u8(dst + i, out12);
+                        vst1q_u16(acc + i, vaddw_u8(vld1q_u16(acc + i), vget_low_u8(out12)));
+                        uint16x4_t hi4 = vget_low_u16(vmovl_u8(vget_high_u8(out12)));
+                        vst1_u16(acc + i + 8u, vadd_u16(vld1_u16(acc + i + 8u), hi4));
+                    }
+                    for (; i < row_bytes; i++) {
+                        uint8_t v = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
+                        dst[i] = v; acc[i] = (uint16_t)(acc[i] + v);
+                    }
+                }
+#else
+                for (; i + 3 <= row_bytes; i += 3) {
+                    int br = prev[i], bg = prev[i + 1], bb = prev[i + 2];
+                    int sr = src[i],  sg = src[i + 1],  sb = src[i + 2];
+                    int dbr = br - cr, dar = ar - cr;
+                    int par = dbr < 0 ? -dbr : dbr, pbr = dar < 0 ? -dar : dar;
+                    int dcr = dbr + dar, pcr = dcr < 0 ? -dcr : dcr;
+                    int prr = (par <= pbr && par <= pcr) ? ar : (pbr <= pcr ? br : cr);
+                    ar = (sr + prr) & 0xFF; cr = br;
+                    int dbg = bg - cg, dag = ag - cg;
+                    int pag = dbg < 0 ? -dbg : dbg, pbg = dag < 0 ? -dag : dag;
+                    int dcg = dbg + dag, pcg = dcg < 0 ? -dcg : dcg;
+                    int prg = (pag <= pbg && pag <= pcg) ? ag : (pbg <= pcg ? bg : cg);
+                    ag = (sg + prg) & 0xFF; cg = bg;
+                    int dbb = bb - cb, dab = ab - cb;
+                    int pab = dbb < 0 ? -dbb : dbb, pbb = dab < 0 ? -dab : dab;
+                    int dcb = dbb + dab, pcb = dcb < 0 ? -dcb : dcb;
+                    int prb = (pab <= pbb && pab <= pcb) ? ab : (pbb <= pcb ? bb : cb);
+                    ab = (sb + prb) & 0xFF; cb = bb;
+                    dst[i] = (uint8_t)ar; dst[i + 1] = (uint8_t)ag; dst[i + 2] = (uint8_t)ab;
+                }
+                for (; i < row_bytes; i++) {
+                    dst[i] = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
+                }
+                for (size_t j = 0; j < row_bytes; j++) acc[j] = (uint16_t)(acc[j] + dst[j]);
+#endif
+            } else {
+                bp_unfilter_png_row_disjoint(ftype, src, prev, dst, row_bytes, bpp);
+                for (size_t i = 0; i < row_bytes; i++) acc[i] = (uint16_t)(acc[i] + dst[i]);
             }
             break;
     }
@@ -871,6 +1579,15 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
     }
     size_t cur_len = len;
 
+    /* Encrypted payloads are decrypted before their PDF filters run. This
+     * happens on a private copy, so the mapped file and caller memory are
+     * never modified and no plaintext temporary file is created. */
+    if (doc->encrypted &&
+        !bp_crypt_decrypt_stream_data(doc, arena, stm_val, &cur, &cur_len)) {
+        free(cur);
+        return NULL;
+    }
+
     for (int i = 0; i < n_filters; i++) {
         const bp_val *f = filters[i];
         const bp_val *p = parms[i];
@@ -957,13 +1674,9 @@ static uint8_t *bp_decode_stream_depth(bp_doc *doc, bp_arena *arena, const bp_va
             int jh = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0);
             int comps = 0;
             int ow = jw, oh = jh;
-            uint8_t *out;
-            if (jpx_target_max > 0) {
-                out = bp_jpx_decode_target(cur, cur_len, jw, jh, jpx_target_max,
-                                           &ow, &oh, &comps);
-            } else {
-                out = bp_jpx_decode(cur, cur_len, jw, jh, &comps);
-            }
+            int target_lim = jpx_target_max > 0 ? jpx_target_max : (jw > jh ? jw : jh);
+            uint8_t *out = bp_jpx_decode_target(cur, cur_len, jw, jh, target_lim,
+                                                &ow, &oh, &comps);
             free(cur);
             if (!out) return NULL;
             if (jw <= 0 || jh <= 0 || ow <= 0 || oh <= 0 || comps <= 0 || comps > 16 ||
@@ -1002,7 +1715,8 @@ typedef enum bp_cs_type {
     BP_CS_RGB,
     BP_CS_CMYK,
     BP_CS_LAB,
-    BP_CS_INDEXED
+    BP_CS_INDEXED,
+    BP_CS_CALRGB
 } bp_cs_type;
 
 typedef struct bp_image_info {
@@ -1017,9 +1731,14 @@ typedef struct bp_image_info {
     uint8_t palette[256 * 3];
     double dmin[4];
     double dmax[4];
+    double lab_range[4];
+    double cal_gamma[3];
+    double cal_mat[9];
+    double cal_wp[3];
     bool is_default_decode;
     bool cs_missing;
     bool is_icc;       /* ColorSpace is ICCBased; cs_type is the /Alternate or N fallback */
+    bool is_tint_cs;   /* ColorSpace is Separation or DeviceN (tint transform to alternate) */
 
     bool is_dct;
     bool is_flate;
@@ -1034,9 +1753,30 @@ typedef struct bp_image_info {
 } bp_image_info;
 
 static void bp_cmyk_to_rgb(float c, float m, float y, float k, float *r, float *g, float *b) {
-    *r = bp_clampf((1.0f - c) * (1.0f - k), 0.0f, 1.0f);
-    *g = bp_clampf((1.0f - m) * (1.0f - k), 0.0f, 1.0f);
-    *b = bp_clampf((1.0f - y) * (1.0f - k), 0.0f, 1.0f);
+    c = bp_clampf(c, 0.0f, 1.0f);
+    m = bp_clampf(m, 0.0f, 1.0f);
+    y = bp_clampf(y, 0.0f, 1.0f);
+    k = bp_clampf(k, 0.0f, 1.0f);
+    float c1 = 1.0f - c, m1 = 1.0f - m, y1 = 1.0f - y, k1 = 1.0f - k;
+    float rr, gg, bb, x;
+    x = c1 * m1 * y1 * k1; rr = x; gg = x; bb = x;
+    x = c1 * m1 * y1 * k;  rr += 0.1373f * x; gg += 0.1216f * x; bb += 0.1255f * x;
+    x = c1 * m1 * y  * k1; rr += x;           gg += 0.9490f * x;
+    x = c1 * m1 * y  * k;  rr += 0.1098f * x; gg += 0.1020f * x;
+    x = c1 * m  * y1 * k1; rr += 0.9255f * x;                    bb += 0.5490f * x;
+    x = c1 * m  * y1 * k;  rr += 0.1412f * x;
+    x = c1 * m  * y  * k1; rr += 0.9294f * x; gg += 0.1098f * x; bb += 0.1412f * x;
+    x = c1 * m  * y  * k;  rr += 0.1333f * x;
+    x = c  * m1 * y1 * k1;                    gg += 0.6784f * x; bb += 0.9373f * x;
+    x = c  * m1 * y1 * k;                     gg += 0.0588f * x; bb += 0.1412f * x;
+    x = c  * m1 * y  * k1;                    gg += 0.6510f * x; bb += 0.3137f * x;
+    x = c  * m1 * y  * k;                     gg += 0.0745f * x;
+    x = c  * m  * y1 * k1; rr += 0.1804f * x; gg += 0.1922f * x; bb += 0.5725f * x;
+    x = c  * m  * y1 * k;                                        bb += 0.0078f * x;
+    x = c  * m  * y  * k1; rr += 0.2118f * x; gg += 0.2119f * x; bb += 0.2235f * x;
+    *r = bp_clampf(rr, 0.0f, 1.0f);
+    *g = bp_clampf(gg, 0.0f, 1.0f);
+    *b = bp_clampf(bb, 0.0f, 1.0f);
 }
 
 static void bp_lab_to_rgb(float L, float a, float b_ch, float *r, float *g, float *b) {
@@ -1343,8 +2083,8 @@ static void bp_image_set_decode(bp_doc *doc, bp_arena *arena, const bp_val *dict
             info->dmax[c] = (double)((1u << info->bpc) - 1u);
         } else if (info->cs_type == BP_CS_LAB && !info->is_icc) {
             info->dmin[0] = 0.0; info->dmax[0] = 100.0;
-            info->dmin[1] = -128.0; info->dmax[1] = 127.0;
-            info->dmin[2] = -128.0; info->dmax[2] = 127.0;
+            info->dmin[1] = info->lab_range[0]; info->dmax[1] = info->lab_range[1];
+            info->dmin[2] = info->lab_range[2]; info->dmax[2] = info->lab_range[3];
         }
     }
     info->is_default_decode = true;
@@ -1418,6 +2158,8 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
         return false;
     }
 
+    info->lab_range[0] = -100.0; info->lab_range[1] = 100.0;
+    info->lab_range[2] = -100.0; info->lab_range[3] = 100.0;
     if (info->is_mask) {
         info->cs_type = BP_CS_GRAY;
         info->comps = 1;
@@ -1428,9 +2170,62 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
             bp_val *head = bp_resolve(doc, arena, cs->u.arr.items[0]);
             if (bp_name_eq(head, "Indexed", "I")) {
                 bp_parse_indexed_cs(doc, arena, cs, info);
+            } else if (bp_name_eq(head, "Separation", NULL) || bp_name_eq(head, "DeviceN", NULL)) {
+                bp_pal_cs tcs;
+                if (bp_pal_cs_parse(doc, arena, cs, &tcs, 0) && tcs.comps > 0 && tcs.comps <= BP_PAL_MAX_COMPS) {
+                    info->is_tint_cs = true;
+                    info->comps = tcs.comps;
+                    info->cs_type = BP_CS_RGB;
+                    bp_pal_cs_destroy(&tcs);
+                } else {
+                    bp_pal_cs_destroy(&tcs);
+                    bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
+                }
             } else {
                 bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
-                if (bp_name_eq(head, "ICCBased", NULL) && cs->u.arr.len >= 2) {
+                if (bp_name_eq(head, "Lab", NULL) && cs->u.arr.len >= 2) {
+                    bp_val *ld = bp_resolve(doc, arena, cs->u.arr.items[1]);
+                    if (ld && ld->type == BP_VAL_DICT) {
+                        bp_val *rv = bp_dict_get_resolved(doc, arena, ld, "Range");
+                        if (rv && rv->type == BP_VAL_ARRAY && rv->u.arr.len >= 4) {
+                            for (int i = 0; i < 4; i++) {
+                                info->lab_range[i] = bp_val_num(bp_resolve(doc, arena, rv->u.arr.items[i]), info->lab_range[i]);
+                            }
+                        }
+                    }
+                } else if (bp_name_eq(head, "CalRGB", NULL) && cs->u.arr.len >= 2) {
+                    bp_val *cd = bp_resolve(doc, arena, cs->u.arr.items[1]);
+                    if (cd && cd->type == BP_VAL_DICT) {
+                        info->cal_gamma[0] = info->cal_gamma[1] = info->cal_gamma[2] = 1.0;
+                        info->cal_mat[0] = 1.0; info->cal_mat[1] = 0.0; info->cal_mat[2] = 0.0;
+                        info->cal_mat[3] = 0.0; info->cal_mat[4] = 1.0; info->cal_mat[5] = 0.0;
+                        info->cal_mat[6] = 0.0; info->cal_mat[7] = 0.0; info->cal_mat[8] = 1.0;
+                        info->cal_wp[0] = 0.9505; info->cal_wp[1] = 1.0; info->cal_wp[2] = 1.0890;
+                        bp_val *gv = bp_dict_get_resolved(doc, arena, cd, "Gamma");
+                        if (gv && gv->type == BP_VAL_ARRAY && gv->u.arr.len >= 3) {
+                            for (int i = 0; i < 3; i++) {
+                                double v = bp_val_num(bp_resolve(doc, arena, gv->u.arr.items[i]), 1.0);
+                                if (v > 0.0 && isfinite(v)) info->cal_gamma[i] = v;
+                            }
+                        }
+                        bp_val *mv = bp_dict_get_resolved(doc, arena, cd, "Matrix");
+                        if (mv && mv->type == BP_VAL_ARRAY && mv->u.arr.len >= 9) {
+                            for (int i = 0; i < 9; i++) {
+                                double v = bp_val_num(bp_resolve(doc, arena, mv->u.arr.items[i]), info->cal_mat[i]);
+                                if (isfinite(v)) info->cal_mat[i] = v;
+                            }
+                        }
+                        bp_val *wv = bp_dict_get_resolved(doc, arena, cd, "WhitePoint");
+                        if (wv && wv->type == BP_VAL_ARRAY && wv->u.arr.len >= 3) {
+                            for (int i = 0; i < 3; i++) {
+                                double v = bp_val_num(bp_resolve(doc, arena, wv->u.arr.items[i]), info->cal_wp[i]);
+                                if (v > 1e-6 && isfinite(v)) info->cal_wp[i] = v;
+                            }
+                        }
+                        info->cs_type = BP_CS_CALRGB;
+                        info->comps = 3;
+                    }
+                } else if (bp_name_eq(head, "ICCBased", NULL) && cs->u.arr.len >= 2) {
                     bp_val *icc_v = bp_resolve(doc, arena, cs->u.arr.items[1]);
                     if (icc_v && icc_v->type == BP_VAL_STREAM) {
                         info->is_icc = true;
@@ -2212,6 +3007,8 @@ static void bp_compute_axis_spans(int64_t img_len, double scale, double trans,
 
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -2376,11 +3173,14 @@ static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, 
         }
     } else if (cs == BP_CS_CMYK) {
         const uint8_t * restrict p = row_ptr + (size_t)sx0 * 4u;
+        const float inv255 = 1.0f / 255.0f;
         for (int sx = 0; sx < n; sx++, p += 4) {
-            uint32_t ik = 255u - p[3];
-            sr64 += ((255u - p[0]) * ik + 127u) / 255u;
-            sg64 += ((255u - p[1]) * ik + 127u) / 255u;
-            sb64 += ((255u - p[2]) * ik + 127u) / 255u;
+            float rr, gg, bb;
+            bp_cmyk_to_rgb((float)p[0] * inv255, (float)p[1] * inv255,
+                           (float)p[2] * inv255, (float)p[3] * inv255, &rr, &gg, &bb);
+            sr64 += (uint64_t)(rr * 255.0f + 0.5f);
+            sg64 += (uint64_t)(gg * 255.0f + 0.5f);
+            sb64 += (uint64_t)(bb * 255.0f + 0.5f);
         }
     } else if (cs == BP_CS_INDEXED) {
         const uint8_t * restrict p = row_ptr + (size_t)sx0;
@@ -2453,6 +3253,11 @@ typedef struct bp_par_row_frag {
     uint8_t *buf;
 } bp_par_row_frag;
 
+typedef struct bp_par_png_pend {
+    int64_t  row_idx;
+    uint8_t *enc;
+} bp_par_png_pend;
+
 typedef struct bp_par_render_ctx {
     const bp_image_info *info;
     bp_mat        ctm;
@@ -2461,6 +3266,9 @@ typedef struct bp_par_render_ctx {
     bp_surface   *surf;
     int           dx0, dy0, dst_w, dst_h;
     size_t        row_bytes;
+    size_t        enc_row_bytes;
+    bool          png_pred;
+    size_t        png_bpp;
     uint64_t      total_img_bytes;
     bool          axis_aligned;
     bool          transposed;
@@ -2502,6 +3310,20 @@ typedef struct bp_par_render_ctx {
     int              frag_free_count;
     int              frag_free_cap;
     pthread_mutex_t  frag_mu;
+
+    /* Parallel PNG predictor state (Predictor 10..15) */
+    uint8_t         *png_tbuf[32][2];
+    int              png_tcur[32];
+    int64_t          png_tprev_row[32];
+    uint8_t         *png_wave_row;
+    int64_t          png_wave_idx;
+    uint8_t         *png_res_buf[2];
+    bp_par_png_pend *png_pend;
+    int              png_pend_len;
+    int              png_pend_cap;
+    bp_par_png_pend *png_tails;
+    int              png_tails_len;
+    int              png_tails_cap;
 } bp_par_render_ctx;
 
 static void bp_par_flush_local_row(bp_par_render_ctx *c, int dy, const uint64_t *local_acc) {
@@ -2584,6 +3406,11 @@ static BP_NOINLINE void bp_accum_row_rgb8(const uint8_t * restrict row_ptr,
     const __m128i h1 = _mm_setr_epi8(2, 5, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     const __m128i h2 = _mm_setr_epi8(0, 3, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     const __m128i h3 = _mm_setr_epi8(1, 4, 7, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+#elif defined(__SSE2__)
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i mask0 = _mm_setr_epi8(-1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1);
+    const __m128i mask1 = _mm_setr_epi8(0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0);
+    const __m128i mask2 = _mm_setr_epi8(0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0);
 #endif
     for (int dx = 0; dx < dst_w; dx++) {
         int sx0 = span_s[dx];
@@ -2631,16 +3458,40 @@ static BP_NOINLINE void bp_accum_row_rgb8(const uint8_t * restrict row_ptr,
                 acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c2, m2), zero));
                 sx += 16; p += 48;
             }
-            if (sx + 8 <= n) {
+            sr64 = (uint64_t)_mm_cvtsi128_si64(acc_r) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc_r, acc_r));
+            sg64 = (uint64_t)_mm_cvtsi128_si64(acc_g) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc_g, acc_g));
+            sb64 = (uint64_t)_mm_cvtsi128_si64(acc_b) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc_b, acc_b));
+        }
+        if (sx + 8 <= n) {
+            __m128i c0 = _mm_loadu_si128((const __m128i *)(p + 0));
+            __m128i c1 = _mm_loadl_epi64((const __m128i *)(p + 16));
+            __m128i r8 = _mm_add_epi64(_mm_sad_epu8(_mm_shuffle_epi8(c0, m0), zero),
+                                       _mm_sad_epu8(_mm_shuffle_epi8(c1, h1), zero));
+            __m128i g8 = _mm_add_epi64(_mm_sad_epu8(_mm_shuffle_epi8(c0, m1), zero),
+                                       _mm_sad_epu8(_mm_shuffle_epi8(c1, h2), zero));
+            __m128i b8 = _mm_add_epi64(_mm_sad_epu8(_mm_shuffle_epi8(c0, m2), zero),
+                                       _mm_sad_epu8(_mm_shuffle_epi8(c1, h3), zero));
+            sr64 += (uint64_t)_mm_cvtsi128_si64(r8) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(r8, r8));
+            sg64 += (uint64_t)_mm_cvtsi128_si64(g8) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(g8, g8));
+            sb64 += (uint64_t)_mm_cvtsi128_si64(b8) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(b8, b8));
+            sx += 8; p += 24;
+        }
+#elif defined(__SSE2__)
+        if (n >= 16) {
+            __m128i acc_r = zero, acc_g = zero, acc_b = zero;
+            for (; sx + 16 <= n; sx += 16, p += 48) {
                 __m128i c0 = _mm_loadu_si128((const __m128i *)(p + 0));
-                __m128i c1 = _mm_loadl_epi64((const __m128i *)(p + 16));
-                acc_r = _mm_add_epi64(acc_r, _mm_sad_epu8(_mm_shuffle_epi8(c0, m0), zero));
-                acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c0, m1), zero));
-                acc_b = _mm_add_epi64(acc_b, _mm_sad_epu8(_mm_shuffle_epi8(c0, m2), zero));
-                acc_r = _mm_add_epi64(acc_r, _mm_sad_epu8(_mm_shuffle_epi8(c1, h1), zero));
-                acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c1, h2), zero));
-                acc_b = _mm_add_epi64(acc_b, _mm_sad_epu8(_mm_shuffle_epi8(c1, h3), zero));
-                sx += 8; p += 24;
+                __m128i c1 = _mm_loadu_si128((const __m128i *)(p + 16));
+                __m128i c2 = _mm_loadu_si128((const __m128i *)(p + 32));
+                __m128i rr = _mm_or_si128(_mm_or_si128(_mm_and_si128(c0, mask0), _mm_and_si128(c1, mask2)),
+                                          _mm_and_si128(c2, mask1));
+                __m128i gg = _mm_or_si128(_mm_or_si128(_mm_and_si128(c0, mask1), _mm_and_si128(c1, mask0)),
+                                          _mm_and_si128(c2, mask2));
+                __m128i bb = _mm_or_si128(_mm_or_si128(_mm_and_si128(c0, mask2), _mm_and_si128(c1, mask1)),
+                                          _mm_and_si128(c2, mask0));
+                acc_r = _mm_add_epi64(acc_r, _mm_sad_epu8(rr, zero));
+                acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(gg, zero));
+                acc_b = _mm_add_epi64(acc_b, _mm_sad_epu8(bb, zero));
             }
             sr64 = (uint64_t)_mm_cvtsi128_si64(acc_r) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc_r, acc_r));
             sg64 = (uint64_t)_mm_cvtsi128_si64(acc_g) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc_g, acc_g));
@@ -2934,10 +3785,12 @@ static void bp_par_process_row(bp_par_render_ctx *c, int t, int64_t r, const uin
                     r0 = g0 = b0 = row_ptr[col];
                 } else if (c->info->cs_type == BP_CS_CMYK) {
                     const uint8_t *p = row_ptr + (size_t)col * 4u;
-                    uint32_t ik = 255u - p[3];
-                    r0 = ((255u - p[0]) * ik + 127u) / 255u;
-                    g0 = ((255u - p[1]) * ik + 127u) / 255u;
-                    b0 = ((255u - p[2]) * ik + 127u) / 255u;
+                    float rr, gg, bb;
+                    bp_cmyk_to_rgb((float)p[0] / 255.0f, (float)p[1] / 255.0f,
+                                   (float)p[2] / 255.0f, (float)p[3] / 255.0f, &rr, &gg, &bb);
+                    r0 = (uint64_t)(rr * 255.0f + 0.5f);
+                    g0 = (uint64_t)(gg * 255.0f + 0.5f);
+                    b0 = (uint64_t)(bb * 255.0f + 0.5f);
                 } else if (c->info->cs_type == BP_CS_INDEXED) {
                     const uint8_t *rgb = c->info->palette + (size_t)row_ptr[col] * 3u;
                     r0 = rgb[0]; g0 = rgb[1]; b0 = rgb[2];
@@ -2991,7 +3844,7 @@ static int bp_par_submit_frag(bp_par_render_ctx *c, int64_t row_idx, size_t off_
             if (c->frag_free_count > 0) {
                 s->buf = c->frag_free[--c->frag_free_count];
             } else {
-                s->buf = (uint8_t *)malloc(c->row_bytes);
+                s->buf = (uint8_t *)malloc(c->enc_row_bytes);
                 if (!s->buf) {
                     s->active = false;
                     pthread_mutex_unlock(&c->frag_mu);
@@ -3004,7 +3857,7 @@ static int bp_par_submit_frag(bp_par_render_ctx *c, int64_t row_idx, size_t off_
     bp_par_row_frag *s = &c->frags[slot_idx];
     memcpy(s->buf + off_in_row, src, frag_len);
     s->filled += frag_len;
-    if (s->filled == c->row_bytes) {
+    if (s->filled == c->enc_row_bytes) {
         *completed_out = s->buf;
         s->buf = NULL;
         s->active = false;
@@ -3018,17 +3871,440 @@ static int bp_par_submit_frag(bp_par_render_ctx *c, int64_t row_idx, size_t off_
 static void bp_par_recycle_frag_buf(bp_par_render_ctx *c, uint8_t *buf) {
     if (!buf) return;
     pthread_mutex_lock(&c->frag_mu);
-    if (c->frag_free_count >= c->frag_free_cap) {
-        int ncap = c->frag_free_cap ? c->frag_free_cap * 2 : 16;
-        uint8_t **nf = (uint8_t **)realloc(c->frag_free, (size_t)ncap * sizeof(uint8_t *));
-        if (nf) { c->frag_free = nf; c->frag_free_cap = ncap; }
-    }
-    if (c->frag_free_count < c->frag_free_cap) {
-        c->frag_free[c->frag_free_count++] = buf;
-    } else {
-        free(buf);
+    if (c->frag_free_count < 32) {
+        if (c->frag_free_count >= c->frag_free_cap) {
+            int ncap = c->frag_free_cap ? c->frag_free_cap * 2 : 16;
+            if (ncap > 32) ncap = 32;
+            uint8_t **nf = (uint8_t **)realloc(c->frag_free, (size_t)ncap * sizeof(uint8_t *));
+            if (nf) { c->frag_free = nf; c->frag_free_cap = ncap; }
+        }
+        if (c->frag_free_count < c->frag_free_cap) {
+            c->frag_free[c->frag_free_count++] = buf;
+            pthread_mutex_unlock(&c->frag_mu);
+            return;
+        }
     }
     pthread_mutex_unlock(&c->frag_mu);
+    free(buf);
+}
+
+static int bp_par_png_push_pend(bp_par_render_ctx *c, int64_t row_idx, const uint8_t *enc) {
+    pthread_mutex_lock(&c->frag_mu);
+    uint8_t *buf = NULL;
+    if (c->frag_free_count > 0) {
+        buf = c->frag_free[--c->frag_free_count];
+    } else {
+        buf = (uint8_t *)malloc(c->enc_row_bytes);
+    }
+    if (!buf) {
+        pthread_mutex_unlock(&c->frag_mu);
+        return -1;
+    }
+    memcpy(buf, enc, c->enc_row_bytes);
+    if (c->png_pend_len >= c->png_pend_cap) {
+        int ncap = c->png_pend_cap ? c->png_pend_cap * 2 : 64;
+        bp_par_png_pend *np = (bp_par_png_pend *)realloc(c->png_pend, (size_t)ncap * sizeof(*np));
+        if (!np) {
+            free(buf);
+            pthread_mutex_unlock(&c->frag_mu);
+            return -1;
+        }
+        c->png_pend = np;
+        c->png_pend_cap = ncap;
+    }
+    c->png_pend[c->png_pend_len++] = (bp_par_png_pend){ row_idx, buf };
+    pthread_mutex_unlock(&c->frag_mu);
+    return 0;
+}
+
+static int bp_par_png_push_tail(bp_par_render_ctx *c, int64_t row_idx, const uint8_t *unfiltered) {
+    pthread_mutex_lock(&c->frag_mu);
+    uint8_t *buf = NULL;
+    if (c->frag_free_count > 0) {
+        buf = c->frag_free[--c->frag_free_count];
+    } else {
+        buf = (uint8_t *)malloc(c->enc_row_bytes);
+    }
+    if (!buf) {
+        pthread_mutex_unlock(&c->frag_mu);
+        return -1;
+    }
+    memcpy(buf, unfiltered, c->row_bytes);
+    if (c->png_tails_len >= c->png_tails_cap) {
+        int ncap = c->png_tails_cap ? c->png_tails_cap * 2 : 32;
+        bp_par_png_pend *nt = (bp_par_png_pend *)realloc(c->png_tails, (size_t)ncap * sizeof(*nt));
+        if (!nt) {
+            free(buf);
+            pthread_mutex_unlock(&c->frag_mu);
+            return -1;
+        }
+        c->png_tails = nt;
+        c->png_tails_cap = ncap;
+    }
+    c->png_tails[c->png_tails_len++] = (bp_par_png_pend){ row_idx, buf };
+    pthread_mutex_unlock(&c->frag_mu);
+    return 0;
+}
+
+static inline void bp_par_png_unfilter_emit(bp_par_render_ctx *c, int thread_idx, int64_t r,
+                                            uint8_t ftype, const uint8_t *rp,
+                                            int *cur_dy, bool *row_has_data,
+                                            uint64_t *local_row_acc) {
+    int prev_slot = c->png_tcur[thread_idx];
+    int cur_slot = prev_slot ^ 1;
+    const uint8_t *prev = (r == 0 || ftype == 0 || ftype == 1)
+                        ? NULL : c->png_tbuf[thread_idx][prev_slot];
+    uint8_t *dst = c->png_tbuf[thread_idx][cur_slot];
+    if (r >= c->r_vis_min && r < c->r_vis_max && c->single_row_accum && c->use_vacc &&
+        c->vx0 == 0 && (size_t)c->vx1 * 3u == c->row_bytes) {
+        double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
+        int dy = (int)floor(c->ctm.d * v + c->ctm.f) - c->dy0;
+        if (dy != *cur_dy) {
+            if (*cur_dy >= 0 && *row_has_data) {
+                bp_vacc_flush(c, thread_idx, local_row_acc);
+                bp_par_flush_local_row(c, *cur_dy, local_row_acc);
+                memset(local_row_acc, 0, (size_t)c->dst_w * 4u * sizeof(uint64_t));
+                *row_has_data = false;
+            }
+            *cur_dy = (dy >= 0 && dy < c->dst_h) ? dy : -1;
+        }
+        if (*cur_dy >= 0) {
+            *row_has_data = true;
+            if (c->thread_vrows[thread_idx] >= 257) bp_vacc_flush(c, thread_idx, local_row_acc);
+            bp_unfilter_png_row_disjoint_vacc(ftype, rp + 1, prev, dst, c->thread_vacc[thread_idx],
+                                              c->row_bytes, c->png_bpp);
+            c->thread_vrows[thread_idx]++;
+            c->png_tcur[thread_idx] = cur_slot;
+            c->png_tprev_row[thread_idx] = r;
+            return;
+        }
+    }
+    bp_unfilter_png_row_disjoint(ftype, rp + 1, prev, dst, c->row_bytes, c->png_bpp);
+    c->png_tcur[thread_idx] = cur_slot;
+    c->png_tprev_row[thread_idx] = r;
+    if (r >= c->r_vis_min && r < c->r_vis_max) {
+        bp_par_process_row(c, thread_idx, r, dst, cur_dy, row_has_data, local_row_acc);
+    }
+}
+
+static inline int bp_par_png_handle_row(bp_par_render_ctx *c, int thread_idx, int64_t r,
+                                        const uint8_t *rp, int *cur_dy, bool *row_has_data,
+                                        uint64_t *local_row_acc) {
+    uint8_t ftype = rp[0];
+    int64_t tprev = c->png_tprev_row[thread_idx];
+    if (tprev >= 0 && r != tprev + 1) {
+        /* Eagerly drain any out-of-order pending rows in png_pend that directly
+         * follow tprev (e.g. from chunk z+1 finishing before chunk z), keeping
+         * png_pend tiny and recycling buffers immediately in parallel. */
+        bool drained_any = false;
+        for (;;) {
+            uint8_t *pbuf = NULL;
+            pthread_mutex_lock(&c->frag_mu);
+            for (int k = c->png_pend_len - 1; k >= 0; k--) {
+                if (c->png_pend[k].row_idx == tprev + 1) {
+                    pbuf = c->png_pend[k].enc;
+                    c->png_pend[k] = c->png_pend[--c->png_pend_len];
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&c->frag_mu);
+            if (!pbuf) break;
+            tprev++;
+            bp_par_png_unfilter_emit(c, thread_idx, tprev, pbuf[0], pbuf,
+                                     cur_dy, row_has_data, local_row_acc);
+            bp_par_recycle_frag_buf(c, pbuf);
+            drained_any = true;
+        }
+        /* Preserve tail row for any future chunk that hasn't arrived yet. */
+        if (!drained_any || tprev + 1 < (int64_t)c->info->img_h) {
+            if (bp_par_png_push_tail(c, tprev, c->png_tbuf[thread_idx][c->png_tcur[thread_idx]]) != 0)
+                return -1;
+        }
+        c->png_tprev_row[thread_idx] = -1;
+        tprev = -1;
+    }
+    if (ftype >= 2 && r > 0 && tprev != r - 1) {
+        /* Eagerly resolve against png_tails when row r - 1 is already finished
+         * (the common case in monotonic ring-buffer streaming): avoids holding
+         * hundreds of MB of pending seam rows and recycles the tail buffer now. */
+        uint8_t *tbuf = NULL;
+        pthread_mutex_lock(&c->frag_mu);
+        for (int k = c->png_tails_len - 1; k >= 0; k--) {
+            if (c->png_tails[k].row_idx == r - 1) {
+                tbuf = c->png_tails[k].enc;
+                c->png_tails[k] = c->png_tails[--c->png_tails_len];
+                break;
+            }
+        }
+        pthread_mutex_unlock(&c->frag_mu);
+        if (tbuf) {
+            int prev_slot = c->png_tcur[thread_idx];
+            memcpy(c->png_tbuf[thread_idx][prev_slot], tbuf, c->row_bytes);
+            bp_par_recycle_frag_buf(c, tbuf);
+            tprev = r - 1;
+        }
+    }
+    if (ftype == 0 || ftype == 1 || r == 0 || tprev == r - 1) {
+        bp_par_png_unfilter_emit(c, thread_idx, r, ftype, rp,
+                                 cur_dy, row_has_data, local_row_acc);
+        return 0;
+    }
+    return bp_par_png_push_pend(c, r, rp);
+}
+
+static int bp_par_png_cmp(const void *a, const void *b) {
+    int64_t ra = ((const bp_par_png_pend *)a)->row_idx;
+    int64_t rb = ((const bp_par_png_pend *)b)->row_idx;
+    return (ra < rb) ? -1 : ((ra > rb) ? 1 : 0);
+}
+
+typedef struct {
+    int start, end;
+    const uint8_t *init_prev;
+    bool resolved;
+} bp_png_run_t;
+
+typedef struct {
+    bp_par_render_ctx *c;
+    bp_png_run_t *runs;
+    int n_runs;
+    int *next_run;
+    int t;
+    uint8_t *last_row_out;
+    int64_t last_row_idx;
+} bp_png_resolve_job_t;
+
+static void *bp_png_resolve_worker(void *arg) {
+    bp_png_resolve_job_t *j = (bp_png_resolve_job_t *)arg;
+    bp_par_render_ctx *c = j->c;
+    int t = j->t;
+    uint8_t *buf0 = (uint8_t *)malloc(c->row_bytes);
+    uint8_t *buf1 = (uint8_t *)malloc(c->row_bytes);
+    if (!buf0 || !buf1) { free(buf0); free(buf1); return NULL; }
+    uint8_t *bufs[2] = { buf0, buf1 };
+    uint64_t *local_row_acc = c->thread_row_acc[t];
+    int cur_dy = c->single_row_accum ? c->thread_cur_dy[t] : -1;
+    bool row_has_data = c->single_row_accum ? c->thread_row_has_data[t] : false;
+
+    for (;;) {
+        int ridx = __atomic_fetch_add(j->next_run, 1, __ATOMIC_RELAXED);
+        if (ridx >= j->n_runs) break;
+        bp_png_run_t *run = &j->runs[ridx];
+        const uint8_t *prev = run->init_prev;
+        int slot = 0;
+        for (int i = run->start; i < run->end; i++) {
+            int64_t r = c->png_pend[i].row_idx;
+            uint8_t *dst = bufs[slot];
+            bool fused = false;
+            if (r >= c->r_vis_min && r < c->r_vis_max && c->single_row_accum && c->use_vacc &&
+                c->vx0 == 0 && (size_t)c->vx1 * 3u == c->row_bytes) {
+                double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
+                int dy = (int)floor(c->ctm.d * v + c->ctm.f) - c->dy0;
+                if (dy != cur_dy) {
+                    if (cur_dy >= 0 && row_has_data) {
+                        bp_vacc_flush(c, t, local_row_acc);
+                        bp_par_flush_local_row(c, cur_dy, local_row_acc);
+                        memset(local_row_acc, 0, (size_t)c->dst_w * 4u * sizeof(uint64_t));
+                        row_has_data = false;
+                    }
+                    cur_dy = (dy >= 0 && dy < c->dst_h) ? dy : -1;
+                }
+                if (cur_dy >= 0) {
+                    row_has_data = true;
+                    if (c->thread_vrows[t] >= 257) bp_vacc_flush(c, t, local_row_acc);
+                    bp_unfilter_png_row_disjoint_vacc(c->png_pend[i].enc[0], c->png_pend[i].enc + 1,
+                                                      prev, dst, c->thread_vacc[t],
+                                                      c->row_bytes, c->png_bpp);
+                    c->thread_vrows[t]++;
+                    fused = true;
+                }
+            }
+            if (!fused) {
+                bp_unfilter_png_row_disjoint(c->png_pend[i].enc[0], c->png_pend[i].enc + 1,
+                                             prev, dst, c->row_bytes, c->png_bpp);
+                if (r >= c->r_vis_min && r < c->r_vis_max) {
+                    bp_par_process_row(c, t, r, dst, &cur_dy, &row_has_data, local_row_acc);
+                }
+            }
+            if (r == j->last_row_idx && j->last_row_out) {
+                memcpy(j->last_row_out, dst, c->row_bytes);
+            }
+            prev = dst;
+            slot ^= 1;
+        }
+        run->resolved = true;
+    }
+    if (c->single_row_accum) {
+        c->thread_cur_dy[t] = cur_dy;
+        c->thread_row_has_data[t] = row_has_data;
+    }
+    free(buf0);
+    free(buf1);
+    return NULL;
+}
+
+static void bp_par_png_resolve_wave(bp_par_render_ctx *c) {
+    if (!c->png_pred) return;
+    typedef struct { int64_t row; const uint8_t *buf; } known_t;
+    known_t known[34];
+    int nk = 0;
+    if (c->png_wave_idx >= 0 && c->png_wave_row) {
+        known[nk++] = (known_t){ c->png_wave_idx, c->png_wave_row };
+    }
+    int64_t max_t_row = -1;
+    const uint8_t *max_t_buf = NULL;
+    for (int t = 0; t < c->nthreads; t++) {
+        if (c->png_tprev_row[t] >= 0) {
+            known[nk++] = (known_t){ c->png_tprev_row[t], c->png_tbuf[t][c->png_tcur[t]] };
+            if (c->png_tprev_row[t] > max_t_row) {
+                max_t_row = c->png_tprev_row[t];
+                max_t_buf = c->png_tbuf[t][c->png_tcur[t]];
+            }
+        }
+    }
+    for (int i = 0; i < c->png_tails_len; i++) {
+        if (c->png_tails[i].row_idx > max_t_row) {
+            max_t_row = c->png_tails[i].row_idx;
+            max_t_buf = c->png_tails[i].enc;
+        }
+    }
+
+    int64_t last_res_row = -1;
+    int res_slot = 0;
+    if (c->png_pend_len > 0) {
+        if (c->png_pend_len > 1) {
+            qsort(c->png_pend, (size_t)c->png_pend_len, sizeof(c->png_pend[0]), bp_par_png_cmp);
+        }
+        /* Group into independent contiguous row runs whose first row's prev is already known. */
+        bp_png_run_t runs_stack[64];
+        bp_png_run_t *runs = runs_stack;
+        int runs_cap = 64, n_runs = 0;
+        bool can_mt = (c->nthreads > 1 && c->png_pend_len >= 4);
+        if (can_mt) {
+            int i = 0;
+            while (i < c->png_pend_len) {
+                int64_t r0 = c->png_pend[i].row_idx;
+                int j = i + 1;
+                while (j < c->png_pend_len && c->png_pend[j].row_idx == c->png_pend[j - 1].row_idx + 1) j++;
+                const uint8_t *prev = NULL;
+                if (r0 > 0) {
+                    for (int k = 0; k < nk; k++) {
+                        if (known[k].row == r0 - 1) { prev = known[k].buf; break; }
+                    }
+                    if (!prev) {
+                        for (int k = 0; k < c->png_tails_len; k++) {
+                            if (c->png_tails[k].row_idx == r0 - 1) { prev = c->png_tails[k].enc; break; }
+                        }
+                    }
+                }
+                if (r0 == 0 || prev) {
+                    if (n_runs >= runs_cap) {
+                        int ncap = runs_cap * 2;
+                        bp_png_run_t *nr = (bp_png_run_t *)malloc((size_t)ncap * sizeof(*nr));
+                        if (!nr) { can_mt = false; break; }
+                        memcpy(nr, runs, (size_t)n_runs * sizeof(*nr));
+                        if (runs != runs_stack) free(runs);
+                        runs = nr; runs_cap = ncap;
+                    }
+                    runs[n_runs++] = (bp_png_run_t){ i, j, prev, false };
+                }
+                i = j;
+            }
+        }
+        if (can_mt && n_runs >= 2) {
+            int64_t max_run_row = -1;
+            for (int ri = 0; ri < n_runs; ri++) {
+                int64_t r_end = c->png_pend[runs[ri].end - 1].row_idx;
+                if (r_end > max_run_row) max_run_row = r_end;
+            }
+            int nt = c->nthreads < n_runs ? c->nthreads : n_runs;
+            if (nt > BP_POOL_MAX_WORKERS + 1) nt = BP_POOL_MAX_WORKERS + 1;
+            int next_run = 0;
+            bp_png_resolve_job_t jobs[BP_POOL_MAX_WORKERS + 1];
+            for (int t = 0; t < nt; t++) {
+                jobs[t] = (bp_png_resolve_job_t){
+                    c, runs, n_runs, &next_run, t,
+                    (max_run_row >= max_t_row && max_run_row > c->png_wave_idx) ? c->png_res_buf[0] : NULL,
+                    max_run_row
+                };
+            }
+            bp_pool_run_range(nt, bp_png_resolve_worker, jobs, sizeof(jobs[0]));
+            int keep = 0;
+            int ri = 0;
+            for (int i = 0; i < c->png_pend_len; i++) {
+                while (ri < n_runs && i >= runs[ri].end) ri++;
+                if (ri < n_runs && i >= runs[ri].start && runs[ri].resolved) {
+                    bp_par_recycle_frag_buf(c, c->png_pend[i].enc);
+                } else {
+                    c->png_pend[keep++] = c->png_pend[i];
+                }
+            }
+            c->png_pend_len = keep;
+            last_res_row = max_run_row;
+            res_slot = 0;
+            if (runs != runs_stack) free(runs);
+        } else {
+            if (runs != runs_stack) free(runs);
+            uint64_t *local_row_acc = c->thread_row_acc[0];
+            int cur_dy = c->single_row_accum ? c->thread_cur_dy[0] : -1;
+            bool row_has_data = c->single_row_accum ? c->thread_row_has_data[0] : false;
+            int keep = 0;
+            for (int i = 0; i < c->png_pend_len; i++) {
+                int64_t r = c->png_pend[i].row_idx;
+                const uint8_t *prev = NULL;
+                if (r > 0) {
+                    if (last_res_row == r - 1) {
+                        prev = c->png_res_buf[res_slot];
+                    } else {
+                        for (int k = 0; k < nk; k++) {
+                            if (known[k].row == r - 1) { prev = known[k].buf; break; }
+                        }
+                        if (!prev) {
+                            for (int k = 0; k < c->png_tails_len; k++) {
+                                if (c->png_tails[k].row_idx == r - 1) { prev = c->png_tails[k].enc; break; }
+                            }
+                        }
+                    }
+                    if (!prev) {
+                        /* Previous row not completed yet (split across wave boundary): keep for next wave */
+                        c->png_pend[keep++] = c->png_pend[i];
+                        continue;
+                    }
+                }
+                int next_slot = res_slot ^ 1;
+                uint8_t *dst = c->png_res_buf[next_slot];
+                bp_unfilter_png_row_disjoint(c->png_pend[i].enc[0], c->png_pend[i].enc + 1, prev, dst,
+                                             c->row_bytes, c->png_bpp);
+                bp_par_recycle_frag_buf(c, c->png_pend[i].enc);
+                res_slot = next_slot;
+                last_res_row = r;
+                if (r >= c->r_vis_min && r < c->r_vis_max) {
+                    bp_par_process_row(c, 0, r, dst, &cur_dy, &row_has_data, local_row_acc);
+                }
+            }
+            c->png_pend_len = keep;
+            if (c->single_row_accum) {
+                c->thread_cur_dy[0] = cur_dy;
+                c->thread_row_has_data[0] = row_has_data;
+            }
+        }
+    }
+
+    /* Carry the highest unfiltered row of this wave into c->png_wave_row for the next wave. */
+    if (last_res_row >= max_t_row && last_res_row > c->png_wave_idx) {
+        memcpy(c->png_wave_row, c->png_res_buf[res_slot], c->row_bytes);
+        c->png_wave_idx = last_res_row;
+    } else if (max_t_buf && max_t_row > c->png_wave_idx) {
+        memcpy(c->png_wave_row, max_t_buf, c->row_bytes);
+        c->png_wave_idx = max_t_row;
+    }
+    for (int i = 0; i < c->png_tails_len; i++) {
+        bp_par_recycle_frag_buf(c, c->png_tails[i].enc);
+    }
+    c->png_tails_len = 0;
+    for (int t = 0; t < c->nthreads; t++) {
+        c->png_tprev_row[t] = -1;
+    }
 }
 
 static int bp_par_on_chunk(int thread_idx, uint64_t global_off,
@@ -3038,8 +4314,9 @@ static int bp_par_on_chunk(int thread_idx, uint64_t global_off,
     uint64_t rem_img = c->total_img_bytes - global_off;
     if ((uint64_t)len > rem_img) len = (size_t)rem_img;
 
-    if (c->axis_aligned) {
-        uint64_t min_byte = (uint64_t)c->r_vis_min * (uint64_t)c->row_bytes;
+    size_t enc_row_bytes = c->enc_row_bytes;
+    if (c->axis_aligned && !c->png_pred) {
+        uint64_t min_byte = (uint64_t)c->r_vis_min * (uint64_t)enc_row_bytes;
         uint64_t max_byte = c->stop_out_bytes;
         if (global_off + (uint64_t)len <= min_byte || global_off >= max_byte) {
             return 0;
@@ -3050,18 +4327,25 @@ static int bp_par_on_chunk(int thread_idx, uint64_t global_off,
     int cur_dy = c->single_row_accum ? c->thread_cur_dy[thread_idx] : -1;
     bool row_has_data = c->single_row_accum ? c->thread_row_has_data[thread_idx] : false;
 
-    size_t row_bytes = c->row_bytes;
     size_t pos = 0;
 
-    size_t mod = (size_t)(global_off % (uint64_t)row_bytes);
+    size_t mod = (size_t)(global_off % (uint64_t)enc_row_bytes);
     if (mod != 0) {
-        int64_t lead_row = (int64_t)(global_off / (uint64_t)row_bytes);
-        size_t need = row_bytes - mod;
+        int64_t lead_row = (int64_t)(global_off / (uint64_t)enc_row_bytes);
+        size_t need = enc_row_bytes - mod;
         size_t take = len < need ? len : need;
         uint8_t *full_row = NULL;
         if (bp_par_submit_frag(c, lead_row, mod, data, take, &full_row) != 0) return -1;
         if (full_row) {
-            bp_par_process_row(c, thread_idx, lead_row, full_row, &cur_dy, &row_has_data, local_row_acc);
+            if (c->png_pred) {
+                if (bp_par_png_handle_row(c, thread_idx, lead_row, full_row,
+                                          &cur_dy, &row_has_data, local_row_acc) != 0) {
+                    bp_par_recycle_frag_buf(c, full_row);
+                    return -1;
+                }
+            } else {
+                bp_par_process_row(c, thread_idx, lead_row, full_row, &cur_dy, &row_has_data, local_row_acc);
+            }
             bp_par_recycle_frag_buf(c, full_row);
         }
         pos += take;
@@ -3069,20 +4353,35 @@ static int bp_par_on_chunk(int thread_idx, uint64_t global_off,
     }
 
     size_t rem = len - pos;
-    size_t full_rows = rem / row_bytes;
-    int64_t r = (int64_t)(global_off / (uint64_t)row_bytes);
+    size_t full_rows = rem / enc_row_bytes;
+    int64_t r = (int64_t)(global_off / (uint64_t)enc_row_bytes);
     const uint8_t *rp = data + pos;
 
-    for (size_t i = 0; i < full_rows; i++, r++, rp += row_bytes) {
-        bp_par_process_row(c, thread_idx, r, rp, &cur_dy, &row_has_data, local_row_acc);
+    if (c->png_pred) {
+        for (size_t i = 0; i < full_rows; i++, r++, rp += enc_row_bytes) {
+            if (bp_par_png_handle_row(c, thread_idx, r, rp,
+                                      &cur_dy, &row_has_data, local_row_acc) != 0) return -1;
+        }
+    } else {
+        for (size_t i = 0; i < full_rows; i++, r++, rp += enc_row_bytes) {
+            bp_par_process_row(c, thread_idx, r, rp, &cur_dy, &row_has_data, local_row_acc);
+        }
     }
 
-    size_t tail = rem % row_bytes;
+    size_t tail = rem % enc_row_bytes;
     if (tail > 0) {
         uint8_t *full_row = NULL;
         if (bp_par_submit_frag(c, r, 0, rp, tail, &full_row) != 0) return -1;
         if (full_row) {
-            bp_par_process_row(c, thread_idx, r, full_row, &cur_dy, &row_has_data, local_row_acc);
+            if (c->png_pred) {
+                if (bp_par_png_handle_row(c, thread_idx, r, full_row,
+                                          &cur_dy, &row_has_data, local_row_acc) != 0) {
+                    bp_par_recycle_frag_buf(c, full_row);
+                    return -1;
+                }
+            } else {
+                bp_par_process_row(c, thread_idx, r, full_row, &cur_dy, &row_has_data, local_row_acc);
+            }
             bp_par_recycle_frag_buf(c, full_row);
         }
     }
@@ -3109,9 +4408,10 @@ static void bp_par_flush_all_threads(bp_par_render_ctx *c) {
 
 static int bp_par_on_wave(uint64_t total_out_so_far, void *user_ctx) {
     bp_par_render_ctx *c = (bp_par_render_ctx *)user_ctx;
+    if (c->png_pred) bp_par_png_resolve_wave(c);
     bp_par_flush_all_threads(c);
     if (c->single_row_accum && total_out_so_far < c->total_img_bytes) {
-        int64_t next_full_row = (int64_t)(total_out_so_far / (uint64_t)c->row_bytes);
+        int64_t next_full_row = (int64_t)(total_out_so_far / (uint64_t)c->enc_row_bytes);
         if (next_full_row > 0 && next_full_row < c->info->img_h) {
             double v = 1.0 - ((double)next_full_row + 0.5) / (double)c->info->img_h;
             int dy_bound = (int)floor(c->ctm.d * v + c->ctm.f) - c->dy0;
@@ -3177,8 +4477,14 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     ctx.dy0 = dy0;
     ctx.dst_w = dst_w;
     ctx.dst_h = dst_h;
+    bool png_pred = (info->predictor >= 10 && info->predictor <= 15 && info->bpc == 8);
+    size_t enc_row_bytes = png_pred ? (row_bytes + 1u) : row_bytes;
     ctx.row_bytes = row_bytes;
-    ctx.total_img_bytes = (uint64_t)info->img_h * (uint64_t)row_bytes;
+    ctx.enc_row_bytes = enc_row_bytes;
+    ctx.png_pred = png_pred;
+    ctx.png_bpp = (size_t)info->comps;
+    ctx.png_wave_idx = -1;
+    ctx.total_img_bytes = (uint64_t)info->img_h * (uint64_t)enc_row_bytes;
     ctx.axis_aligned = axis_aligned;
     ctx.transposed = transposed;
     ctx.single_row_accum = single_row_accum;
@@ -3201,7 +4507,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         if (rmin >= rmax) return 0;
         ctx.r_vis_min = rmin;
         ctx.r_vis_max = rmax;
-        ctx.stop_out_bytes = (uint64_t)rmax * (uint64_t)row_bytes;
+        ctx.stop_out_bytes = (uint64_t)rmax * (uint64_t)enc_row_bytes;
     } else {
         ctx.r_vis_min = 0;
         ctx.r_vis_max = info->img_h;
@@ -3240,7 +4546,19 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         ctx.thread_row_acc[t] = (uint64_t *)calloc((size_t)dst_w * 4u, sizeof(uint64_t));
         ctx.thread_cur_dy[t] = -1;
         ctx.thread_row_has_data[t] = false;
+        ctx.png_tprev_row[t] = -1;
         if (!ctx.thread_row_acc[t]) goto oom;
+        if (png_pred) {
+            ctx.png_tbuf[t][0] = (uint8_t *)malloc(row_bytes);
+            ctx.png_tbuf[t][1] = (uint8_t *)malloc(row_bytes);
+            if (!ctx.png_tbuf[t][0] || !ctx.png_tbuf[t][1]) goto oom;
+        }
+    }
+    if (png_pred) {
+        ctx.png_wave_row = (uint8_t *)malloc(row_bytes);
+        ctx.png_res_buf[0] = (uint8_t *)malloc(row_bytes);
+        ctx.png_res_buf[1] = (uint8_t *)malloc(row_bytes);
+        if (!ctx.png_wave_row || !ctx.png_res_buf[0] || !ctx.png_res_buf[1]) goto oom;
     }
 
     /* Vertical pre-accumulation pays off when several source rows land on each destination row */
@@ -3254,7 +4572,9 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
             }
         }
         size_t vbytes = (hi > lo) ? (size_t)(hi - lo) * 3u * sizeof(uint16_t) : 0u;
-        if (vbytes > 0 && vbytes <= (size_t)96u * 1024u) {
+        size_t vacc_cap = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 128u * 1024u * 1024u)
+                        ? (96u * 1024u) : (512u * 1024u);
+        if (vbytes > 0 && vbytes <= vacc_cap) {
             bool ok = true;
             for (int t = 0; t < nthreads; t++) {
                 ctx.thread_vacc[t] = (uint16_t *)calloc(vbytes, 1);
@@ -3267,16 +4587,30 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         }
     }
 
+    /* Always prefer pread when fd is available: pf_ring_run streams through
+     * reusable per-slot buffers (~110 MiB RSS instead of faulting a multi-GB
+     * mmap across 8 threads on Darwin/Linux VM locks). */
     bool use_pread = (doc->owns_mmap && doc->fd >= 0);
 #ifdef POSIX_FADV_SEQUENTIAL
     if (use_pread && src_len > 1024u * 1024u) {
         (void)posix_fadvise(doc->fd, (off_t)off, (off_t)src_len, POSIX_FADV_SEQUENTIAL);
     }
 #endif
+#if defined(POSIX_MADV_SEQUENTIAL) && !defined(_WIN32)
+    if (!use_pread && doc->owns_mmap && doc->data && src_len > 1024u * 1024u) {
+        (void)posix_madvise((void *)(doc->data + off), src_len, POSIX_MADV_SEQUENTIAL);
+    }
+#endif
 
     size_t par_chunk = 512u * 1024u;
-    if (src_len >= 64u * 1024u * 1024u && doc->mem_budget_bytes >= (size_t)2u * 1024u * 1024u * 1024u) {
-        par_chunk = (nthreads <= 8) ? (1536u * 1024u) : (448u * 1024u);
+    if (src_len >= 64u * 1024u * 1024u &&
+        (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= (size_t)2u * 1024u * 1024u * 1024u)) {
+        if (src_len >= 256u * 1024u * 1024u && nthreads <= 8 &&
+            (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= (size_t)2u * 1024u * 1024u * 1024u)) {
+            par_chunk = 4096u * 1024u;
+        } else {
+            par_chunk = (nthreads <= 8) ? (2048u * 1024u) : (1024u * 1024u);
+        }
     }
 
     bp_par_flate_opts pf_opts = {
@@ -3288,14 +4622,15 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         .work_steal = true,
         .num_threads = nthreads,
         .chunk_comp_bytes = par_chunk,
-        .stream_slice_align = row_bytes,
+        .stream_slice_align = enc_row_bytes,
         .on_chunk = bp_par_on_chunk,
-        .on_wave = (single_row_accum || upscaled_axis) ? bp_par_on_wave : NULL,
+        .on_wave = (single_row_accum || upscaled_axis || png_pred) ? bp_par_on_wave : NULL,
         .ctx = &ctx
     };
 
     uint64_t total_out = 0;
     int rc = bp_par_flate_run(&pf_opts, &total_out);
+    if (png_pred) bp_par_png_resolve_wave(&ctx);
     bp_par_flush_all_threads(&ctx);
 
     if (rc == 0) {
@@ -3318,7 +4653,19 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         }
     }
 
-    for (int t = 0; t < nthreads; t++) { free(ctx.thread_row_acc[t]); free(ctx.thread_vacc[t]); }
+    for (int t = 0; t < nthreads; t++) {
+        free(ctx.thread_row_acc[t]);
+        free(ctx.thread_vacc[t]);
+        free(ctx.png_tbuf[t][0]);
+        free(ctx.png_tbuf[t][1]);
+    }
+    free(ctx.png_wave_row);
+    free(ctx.png_res_buf[0]);
+    free(ctx.png_res_buf[1]);
+    for (int i = 0; i < ctx.png_pend_len; i++) free(ctx.png_pend[i].enc);
+    free(ctx.png_pend);
+    for (int i = 0; i < ctx.png_tails_len; i++) free(ctx.png_tails[i].enc);
+    free(ctx.png_tails);
     if (ctx.dy_rows) {
         for (int dy = 0; dy < dst_h; dy++) free(ctx.dy_rows[dy]);
         free(ctx.dy_rows);
@@ -3338,7 +4685,19 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     return rc;
 
 oom:
-    for (int t = 0; t < nthreads; t++) { free(ctx.thread_row_acc[t]); free(ctx.thread_vacc[t]); }
+    for (int t = 0; t < nthreads; t++) {
+        free(ctx.thread_row_acc[t]);
+        free(ctx.thread_vacc[t]);
+        free(ctx.png_tbuf[t][0]);
+        free(ctx.png_tbuf[t][1]);
+    }
+    free(ctx.png_wave_row);
+    free(ctx.png_res_buf[0]);
+    free(ctx.png_res_buf[1]);
+    for (int i = 0; i < ctx.png_pend_len; i++) free(ctx.png_pend[i].enc);
+    free(ctx.png_pend);
+    for (int i = 0; i < ctx.png_tails_len; i++) free(ctx.png_tails[i].enc);
+    free(ctx.png_tails);
     free(ctx.dy_rows);
     free(ctx.accum);
     free(span_s);
@@ -3357,7 +4716,8 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     size_t src_len = img_stm->u.stream.data_len;
     if (off > doc->data_len || src_len > doc->data_len - off) return -1;
 
-    if (!icc_active && info->is_flate && info->predictor <= 1 &&
+    if (!icc_active && info->is_flate &&
+        (info->predictor <= 1 || (info->predictor >= 10 && info->predictor <= 15 && info->bpc == 8)) &&
         src_len >= 16u * 1024u * 1024u && num_threads >= 2) {
         int prc = bp_render_giant_par_flate(doc, off, src_len, info, ctm, alpha, bm,
                                             surf, dx0, dy0, dx1, dy1, num_threads);
@@ -3659,10 +5019,12 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                                 cell[0] += g; cell[1] += g; cell[2] += g; cell[3] += 1;
                             } else if (rinfo->cs_type == BP_CS_CMYK) {
                                 const uint8_t *p = row_ptr + (size_t)col * 4u;
-                                uint32_t ik = 255u - p[3];
-                                cell[0] += ((255u - p[0]) * ik + 127u) / 255u;
-                                cell[1] += ((255u - p[1]) * ik + 127u) / 255u;
-                                cell[2] += ((255u - p[2]) * ik + 127u) / 255u;
+                                float rr, gg, bb;
+                                bp_cmyk_to_rgb((float)p[0] / 255.0f, (float)p[1] / 255.0f,
+                                               (float)p[2] / 255.0f, (float)p[3] / 255.0f, &rr, &gg, &bb);
+                                cell[0] += (uint64_t)(rr * 255.0f + 0.5f);
+                                cell[1] += (uint64_t)(gg * 255.0f + 0.5f);
+                                cell[2] += (uint64_t)(bb * 255.0f + 0.5f);
                                 cell[3] += 1;
                             } else if (rinfo->cs_type == BP_CS_INDEXED) {
                                 const uint8_t *rgb = rinfo->palette + (size_t)row_ptr[col] * 3u;
@@ -3800,6 +5162,28 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
         case BP_CS_LAB:
             bp_lab_to_rgb((float)vals[0], (float)vals[1], (float)vals[2], out_r, out_g, out_b);
             break;
+        case BP_CS_CALRGB: {
+            double ca = vals[0] < 0.0 ? 0.0 : (vals[0] > 1.0 ? 1.0 : vals[0]);
+            double cb = vals[1] < 0.0 ? 0.0 : (vals[1] > 1.0 ? 1.0 : vals[1]);
+            double cc = vals[2] < 0.0 ? 0.0 : (vals[2] > 1.0 ? 1.0 : vals[2]);
+            double ag = (info->cal_gamma[0] == 1.0) ? ca : pow(ca, info->cal_gamma[0]);
+            double bg = (info->cal_gamma[1] == 1.0) ? cb : pow(cb, info->cal_gamma[1]);
+            double cg = (info->cal_gamma[2] == 1.0) ? cc : pow(cc, info->cal_gamma[2]);
+            const double *m = info->cal_mat;
+            double X = m[0] * ag + m[3] * bg + m[6] * cg;
+            double Y = m[1] * ag + m[4] * bg + m[7] * cg;
+            double Z = m[2] * ag + m[5] * bg + m[8] * cg;
+            X *= 0.9505 / info->cal_wp[0];
+            Y *= 1.0000 / info->cal_wp[1];
+            Z *= 1.0890 / info->cal_wp[2];
+            double rl =  3.2406 * X - 1.5372 * Y - 0.4986 * Z;
+            double gl = -0.9689 * X + 1.8758 * Y + 0.0415 * Z;
+            double bl =  0.0557 * X - 0.2040 * Y + 1.0570 * Z;
+            *out_r = bp_clampf(rl <= 0.0031308 ? (float)(12.92 * rl) : (float)(1.055 * pow(rl > 0 ? rl : 0, 1.0 / 2.4) - 0.055), 0.0f, 1.0f);
+            *out_g = bp_clampf(gl <= 0.0031308 ? (float)(12.92 * gl) : (float)(1.055 * pow(gl > 0 ? gl : 0, 1.0 / 2.4) - 0.055), 0.0f, 1.0f);
+            *out_b = bp_clampf(bl <= 0.0031308 ? (float)(12.92 * bl) : (float)(1.055 * pow(bl > 0 ? bl : 0, 1.0 / 2.4) - 0.055), 0.0f, 1.0f);
+            break;
+        }
         case BP_CS_INDEXED: {
             int idx = (int)floor(vals[0] + 0.5);
             if (idx < 0) idx = 0;
@@ -3891,6 +5275,50 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
     return true;
 }
 
+static inline float bp_smask_alpha_uv(const bp_image_mask *mask,
+                                      double u, double v,
+                                      double mstep_x, double mstep_y) {
+    if (!mask || !mask->raw || !mask->info.img_w || !mask->info.img_h) return 1.0f;
+    int64_t mw = mask->info.img_w;
+    int64_t mh = mask->info.img_h;
+    double sx = u * (double)mw;
+    double sy = (1.0 - v) * (double)mh;
+    if (mstep_x > 1.5 || mstep_y > 1.5) {
+        int64_t x0 = (int64_t)floor(sx - 0.5 * mstep_x);
+        int64_t x1 = (int64_t)ceil(sx + 0.5 * mstep_x);
+        int64_t y0 = (int64_t)floor(sy - 0.5 * mstep_y);
+        int64_t y1 = (int64_t)ceil(sy + 0.5 * mstep_y);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > mw) x1 = mw;
+        if (y1 > mh) y1 = mh;
+        if (x0 >= x1) x1 = (x0 + 1 <= mw) ? x0 + 1 : x0;
+        if (y0 >= y1) y1 = (y0 + 1 <= mh) ? y0 + 1 : y0;
+        int64_t stx = (x1 - x0 > 8) ? (x1 - x0) / 8 : 1;
+        int64_t sty = (y1 - y0 > 8) ? (y1 - y0) / 8 : 1;
+        float sum = 0.0f;
+        int cnt = 0;
+        for (int64_t my = y0; my < y1; my += sty) {
+            for (int64_t mx = x0; mx < x1; mx += stx) {
+                float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+                bp_sample_decoded_pixel(mask->raw, mask->raw_len, mask->row_bytes,
+                                        &mask->info, mx, my, &r, &g, &b, &a);
+                sum += bp_clampf(mask->stencil ? a : r, 0.0f, 1.0f);
+                cnt++;
+            }
+        }
+        return cnt > 0 ? (sum / (float)cnt) : 0.0f;
+    }
+    int64_t mx = (int64_t)floor(sx);
+    int64_t my = (int64_t)floor(sy);
+    if (mx < 0) mx = 0; else if (mx >= mw) mx = mw - 1;
+    if (my < 0) my = 0; else if (my >= mh) my = mh - 1;
+    float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+    bp_sample_decoded_pixel(mask->raw, mask->raw_len, mask->row_bytes,
+                            &mask->info, mx, my, &r, &g, &b, &a);
+    return bp_clampf(mask->stencil ? a : r, 0.0f, 1.0f);
+}
+
 static inline float bp_smask_alpha(const bp_image_mask *mask,
                                    int64_t main_w, int64_t main_h,
                                    int64_t ix, int64_t iy) {
@@ -3906,6 +5334,18 @@ static inline float bp_smask_alpha(const bp_image_mask *mask,
     }
     if (mask->info.img_h != main_h) {
         my = (int64_t)floor(((double)iy + 0.5) * (double)mask->info.img_h / (double)main_h);
+    }
+    if (!mask->stencil && mask->info.bpc == 8 && mask->info.comps == 1 &&
+        mask->info.cs_type == BP_CS_GRAY && !mask->info.is_mask &&
+        mask->info.dmin[0] == 0.0 && mask->info.dmax[0] == 1.0) {
+        /* Direct 8-bit gray soft mask with identity /Decode: skip the generic
+         * sample decoder's range mapping and colour switch for every tap. */
+        size_t row_off = (size_t)my * mask->row_bytes;
+        if (row_off >= mask->raw_len) return 0.0f;
+        size_t p = (size_t)mx;
+        double v = (p < mask->raw_len - row_off) ? (double)mask->raw[row_off + p] : 0.0;
+        float r = bp_clampf((float)(v / 255.0), 0.0f, 1.0f);
+        return bp_clampf(r, 0.0f, 1.0f);
     }
     float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
     bp_sample_decoded_pixel(mask->raw, mask->raw_len, mask->row_bytes, &mask->info,
@@ -3980,6 +5420,7 @@ typedef struct bp_norm_worker_args {
     const bp_image_info *ck_info;
     float stencil_fill[3];      /* current nonstroking fill for /ImageMask XObjects */
     bp_mat inv_ctm;
+    double ctm_e, ctm_f;        /* image CTM translation: inverse applied to p - t */
     float alpha;
     bp_blend_mode bm;
     bp_surface *surf;
@@ -4039,19 +5480,516 @@ static inline void bp_sample_native_color(const bp_norm_worker_args *w,
     *a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
 }
 
-static void *bp_render_normal_worker(void *arg) {
-    bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
+/* ---- Fast path for packed 1-bit scans (CCITT/JBIG2 and other bilevel images) ----
+ * A 1-bit, single-component DeviceGray or ImageMask scan with the identity
+ * /Decode has only two sample values (0 and 1).  Sampling it through the
+ * generic decoder path repeats double-precision range mapping, bounds checks
+ * and clamp code for every source tap (up to hundreds per output pixel when
+ * downsampling a 300/600 dpi page).  This worker reads the packed bits
+ * directly and keeps the exact arithmetic shape of the generic path so the
+ * rendered output pixels are unchanged. */
+static inline unsigned bp_bilevel_bit_clamped(const uint8_t *raw, size_t rb,
+                                               int64_t w, int64_t h, int64_t x, int64_t y) {
+    if (x < 0) x = 0;
+    else if (x >= w) x = w - 1;
+    if (y < 0) y = 0;
+    else if (y >= h) y = h - 1;
+    return (unsigned)((raw[(size_t)y * rb + ((size_t)x >> 3)] >> (7 - ((int)x & 7))) & 1);
+}
+
+/* Keep a bilevel sample as an opaque float so the compiler schedules the
+ * interpolation exactly like the generic four-sample expression. */
+static inline float bp_bilevel_hold_f(float v) {
+#if defined(__x86_64__) || defined(__i386__)
+    __asm__("" : "+x"(v));
+#elif defined(__aarch64__)
+    __asm__("" : "+w"(v));
+#else
+    volatile float t = v;
+    v = t;
+#endif
+    return v;
+}
+
+/* Bilinear four-tap interpolation, shared out of line by the generic and
+ * direct-8 samplers.  Inlining the same expression into two different loops
+ * lets the compiler reassociate or contract it differently in each, which
+ * changes the last bit of a pixel. */
+typedef struct {
+    float r00, g00, b00, a00;
+    float r10, g10, b10, a10;
+    float r01, g01, b01, a01;
+    float r11, g11, b11, a11;
+} bp_bilinear_taps;
+
+static __attribute__((noinline)) void bp_bilinear_interp(const bp_bilinear_taps *t,
+                                                         float tx, float ty,
+                                                         float *r, float *g,
+                                                         float *b, float *a) {
+    float w00 = (1.0f - tx) * (1.0f - ty);
+    float w10 = tx * (1.0f - ty);
+    float w01 = (1.0f - tx) * ty;
+    float w11 = tx * ty;
+    *r = t->r00 * w00 + t->r10 * w10 + t->r01 * w01 + t->r11 * w11;
+    *g = t->g00 * w00 + t->g10 * w10 + t->g01 * w01 + t->g11 * w11;
+    *b = t->b00 * w00 + t->b10 * w10 + t->b01 * w01 + t->b11 * w11;
+    *a = t->a00 * w00 + t->a10 * w10 + t->a01 * w01 + t->a11 * w11;
+}
+
+/* Box-filter average, shared out of line by both samplers for the same reason. */
+static __attribute__((noinline)) void bp_box_finish(float sr, float sg, float sb, float sa,
+                                                   int cnt,
+                                                   float *r, float *g, float *b, float *a) {
+    if (cnt > 0 && sa > 0.0f) {
+        float inv_c = 1.0f / (float)cnt;
+        *a = sa * inv_c;
+        *r = sr / sa;
+        *g = sg / sa;
+        *b = sb / sa;
+    }
+}
+
+/* One box-filter tap, shared by both samplers.  The hold after each rounded
+ * operation pins the multiply/add sequence so fast-math builds cannot
+ * reassociate or fuse the accumulation differently in the two loops. */
+static inline void bp_box_add(float *sr, float *sg, float *sb, float *sa,
+                              float pr, float pg, float pb, float pa, float ma) {
+    float wr = bp_bilevel_hold_f(pr * pa);
+    float wg = bp_bilevel_hold_f(pg * pa);
+    float wb = bp_bilevel_hold_f(pb * pa);
+    float wa = bp_bilevel_hold_f(pa * ma);
+    wr = bp_bilevel_hold_f(wr * ma);
+    wg = bp_bilevel_hold_f(wg * ma);
+    wb = bp_bilevel_hold_f(wb * ma);
+    *sr = bp_bilevel_hold_f(*sr + wr);
+    *sg = bp_bilevel_hold_f(*sg + wg);
+    *sb = bp_bilevel_hold_f(*sb + wb);
+    *sa = bp_bilevel_hold_f(*sa + wa);
+}
+
+/* Inline copy of the common direct-RGBA8 NORMAL composite cases from
+ * composite_straight_px_u8(); returns false for an uncommon state so the
+ * caller can fall back to bp_composite_pixel(). */
+static inline bool bp_bilevel_comp_u8_fast(uint8_t *dst, float sr, float sg, float sb, float sa) {
+    if (sa <= 1e-7f) return true;
+    if (sa > 1.0f) sa = 1.0f;
+    if (sa >= 0.9999f) {
+        dst[0] = bp_f32_to_u8(sr);
+        dst[1] = bp_f32_to_u8(sg);
+        dst[2] = bp_f32_to_u8(sb);
+        dst[3] = 255u;
+        return true;
+    }
+    uint8_t ba8 = dst[3];
+    if (ba8 == 255u) {
+        float inv = 1.0f - sa;
+        float sa255 = sa * 255.0f;
+        float r = sr * sa255 + (float)dst[0] * inv + 0.5f;
+        float g = sg * sa255 + (float)dst[1] * inv + 0.5f;
+        float b = sb * sa255 + (float)dst[2] * inv + 0.5f;
+        dst[0] = r <= 0.0f ? 0u : (r >= 255.0f ? 255u : (uint8_t)r);
+        dst[1] = g <= 0.0f ? 0u : (g >= 255.0f ? 255u : (uint8_t)g);
+        dst[2] = b <= 0.0f ? 0u : (b >= 255.0f ? 255u : (uint8_t)b);
+        return true;
+    }
+    if (ba8 == 0u) {
+        dst[0] = bp_f32_to_u8(sr);
+        dst[1] = bp_f32_to_u8(sg);
+        dst[2] = bp_f32_to_u8(sb);
+        dst[3] = bp_f32_to_u8(sa);
+        return true;
+    }
+    return false;
+}
+
+static bool bp_bilevel_fast_ok(const bp_norm_worker_args *w) {
     const bp_image_info *info = w->info;
-    bp_mat inv = w->inv_ctm;
-    bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED);
-    bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    if (!info || !w->raw || w->smask || w->colorkey) return false;
+    if (info->bpc != 1 || info->comps != 1) return false;
+    if (!info->is_mask && info->cs_type != BP_CS_GRAY) return false;
+    if (info->dmin[0] != 0.0 || info->dmax[0] != 1.0) return false;
+    if (w->native_w != info->img_w || w->native_h != info->img_h) return false;
+    if (info->img_w <= 0 || info->img_h <= 0) return false;
+    size_t rb = ((size_t)info->img_w + 7u) >> 3;
+    if (w->row_bytes != rb || rb == 0) return false;
+    if ((size_t)info->img_h > w->raw_len / rb) return false;
+    return true;
+}
+
+static void bp_render_bilevel_rows(const bp_norm_worker_args *w) {
+    const bp_image_info *info = w->info;
+    const uint8_t *raw = w->raw;
+    const size_t rb = w->row_bytes;
+    const int64_t nw = w->native_w, nh = w->native_h;
+    const bp_mat inv = w->inv_ctm;
+    const bool is_mask = info->is_mask;
+    const bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    const bool use_nearest = is_mask;
+    const float fill_r = w->stencil_fill[0], fill_g = w->stencil_fill[1], fill_b = w->stencil_fill[2];
+    bp_surface *surf = w->surf;
+    const bool fast_u8 = surf->rgba8_direct && !surf->rgba && !surf->rgba16 &&
+                         !surf->premul && !surf->sbatch && w->bm == BP_BM_NORMAL;
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
         double py = (double)dy + 0.5;
         for (int dx = w->dx0; dx < w->dx1; dx++) {
             double px = (double)dx + 0.5;
             double u, v;
-            bp_mat_apply(inv, px, py, &u, &v);
+            /* Keep c33e76f precision: apply the inverse linear part to p - t. */
+            double qx = px - w->ctm_e, qy = py - w->ctm_f;
+            u = inv.a * qx + inv.c * qy;
+            v = inv.b * qx + inv.d * qy;
+            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+
+            double sx = u * (double)nw;
+            double sy = (1.0 - v) * (double)nh;
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+
+            if (downsample) {
+                int64_t ix0 = (int64_t)llround(sx - 0.5 * w->step_x);
+                int64_t ix1 = (int64_t)llround(sx + 0.5 * w->step_x);
+                int64_t iy0 = (int64_t)llround(sy - 0.5 * w->step_y);
+                int64_t iy1 = (int64_t)llround(sy + 0.5 * w->step_y);
+                if (ix0 < 0) ix0 = 0;
+                if (iy0 < 0) iy0 = 0;
+                if (ix1 > nw) ix1 = nw;
+                if (iy1 > nh) iy1 = nh;
+                if (ix0 >= ix1) ix1 = ix0 + 1 <= nw ? ix0 + 1 : ix0;
+                if (iy0 >= iy1) iy1 = iy0 + 1 <= nh ? iy0 + 1 : iy0;
+
+                int64_t stepx = (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1;
+                int64_t stepy = (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1;
+                unsigned bits = 0;
+                int cnt = 0;
+                if (stepx == 1) {
+                    /* Contiguous span per row: count packed bits a byte at a time. */
+                    int cols = (int)(ix1 - ix0);
+                    for (int64_t iy = iy0; iy < iy1; iy += stepy) {
+                        const uint8_t *row = raw + (size_t)iy * rb;
+                        size_t b0 = (size_t)ix0 >> 3;
+                        size_t b1 = (size_t)(ix1 - 1) >> 3;
+                        unsigned fb = (unsigned)ix0 & 7u;
+                        unsigned lb = (unsigned)(ix1 - 1) & 7u;
+                        unsigned rb0 = bp_popcnt16((unsigned)(row[b0] & (0xFFu >> fb)));
+                        if (b0 == b1) {
+                            unsigned mask = (0xFFu >> fb) & (0xFFu << (7u - lb)) & 0xFFu;
+                            rb0 = bp_popcnt16((unsigned)(row[b0] & mask));
+                        } else {
+                            unsigned rb1 = bp_popcnt16((unsigned)(row[b1] & ((0xFFu << (7u - lb)) & 0xFFu)));
+                            rb0 += rb1;
+                            for (size_t b = b0 + 1; b < b1; b++) rb0 += bp_popcnt16((unsigned)row[b]);
+                        }
+                        bits += rb0;
+                        cnt += cols;
+                    }
+                } else {
+                    for (int64_t iy = iy0; iy < iy1; iy += stepy) {
+                        const uint8_t *row = raw + (size_t)iy * rb;
+                        for (int64_t ix = ix0; ix < ix1; ix += stepx) {
+                            bits += (unsigned)((row[(size_t)ix >> 3] >> (7 - ((int)ix & 7))) & 1);
+                            cnt++;
+                        }
+                    }
+                }
+                if (!is_mask) {
+                    /* Generic path: pr = pg = pb = bit, pa = ma = 1; sr = sum(bits), sa = cnt.
+                     * The expressions mirror how the generic loop's float arithmetic is
+                     * evaluated so coverage is rounded identically. */
+                    if (cnt > 0) {
+#if defined(__FAST_MATH__) || defined(__RECIPROCAL_MATH__)
+                        /* Under -ffast-math/reciprocal-math the generic loop's shared sr/sa,
+                         * sg/sa and sb/sa divisions compile to one reciprocal
+                         * (1.0f/sa) plus multiplies, and sa/cnt simplifies to
+                         * 1.0f for a non-mask scan.  Hold the reciprocal so it
+                         * is not folded back into a true division. */
+                        float inv_sa = bp_bilevel_hold_f(1.0f / (float)cnt);
+                        a = 1.0f;
+                        r = g = b = (float)bits * inv_sa;
+#else
+                        /* Portable build (no reciprocal-math): the generic
+                         * path uses a true sr/sa division and sa * (1.0f/cnt)
+                         * coverage.  Mirror those expressions exactly. */
+                        float sr_b = (float)bits;
+                        float sa_b = (float)cnt;
+                        float inv_c = 1.0f / (float)cnt;
+                        a = sa_b * inv_c;
+                        r = g = b = sr_b / sa_b;
+#endif
+                    }
+                } else {
+                    /* ImageMask stencil: pa = 1 - bit, sr = 0, sa = sum(1 - bit). */
+                    if (cnt > 0 && bits < (unsigned)cnt) {
+                        float sa_b = (float)((unsigned)cnt - bits);
+                        float inv_c = 1.0f / (float)cnt;
+                        a = sa_b * inv_c;
+                    }
+                }
+            } else if (use_nearest) {
+                int64_t ix = (int64_t)floor(sx);
+                int64_t iy = (int64_t)floor(sy);
+                unsigned bit = bp_bilevel_bit_clamped(raw, rb, nw, nh, ix, iy);
+                a = 1.0f - (float)bit;
+            } else {
+                double fx = sx - 0.5;
+                double fy = sy - 0.5;
+                int64_t x0 = (int64_t)floor(fx);
+                int64_t y0 = (int64_t)floor(fy);
+                float tx = (float)(fx - (double)x0);
+                float ty = (float)(fy - (double)y0);
+                unsigned b00 = bp_bilevel_bit_clamped(raw, rb, nw, nh, x0,     y0);
+                unsigned b10 = bp_bilevel_bit_clamped(raw, rb, nw, nh, x0 + 1, y0);
+                unsigned b01 = bp_bilevel_bit_clamped(raw, rb, nw, nh, x0,     y0 + 1);
+                unsigned b11 = bp_bilevel_bit_clamped(raw, rb, nw, nh, x0 + 1, y0 + 1);
+                float w00 = (1.0f - tx) * (1.0f - ty);
+                float w10 = tx * (1.0f - ty);
+                float w01 = (1.0f - tx) * ty;
+                float w11 = tx * ty;
+                if (!is_mask) {
+                    float r00 = bp_bilevel_hold_f(b00 ? 1.0f : 0.0f);
+                    float r10 = bp_bilevel_hold_f(b10 ? 1.0f : 0.0f);
+                    float r01 = bp_bilevel_hold_f(b01 ? 1.0f : 0.0f);
+                    float r11 = bp_bilevel_hold_f(b11 ? 1.0f : 0.0f);
+                    float a00 = bp_bilevel_hold_f(1.0f), a10 = bp_bilevel_hold_f(1.0f);
+                    float a01 = bp_bilevel_hold_f(1.0f), a11 = bp_bilevel_hold_f(1.0f);
+                    r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                    g = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                    b = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                } else {
+                    float a00 = bp_bilevel_hold_f(b00 ? 0.0f : 1.0f);
+                    float a10 = bp_bilevel_hold_f(b10 ? 0.0f : 1.0f);
+                    float a01 = bp_bilevel_hold_f(b01 ? 0.0f : 1.0f);
+                    float a11 = bp_bilevel_hold_f(b11 ? 0.0f : 1.0f);
+                    r = 0.0f * w00 + 0.0f * w10 + 0.0f * w01 + 0.0f * w11;
+                    g = r;
+                    b = r;
+                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                }
+            }
+
+            if (is_mask) {
+                r = fill_r;
+                g = fill_g;
+                b = fill_b;
+            }
+            float sa = a * w->alpha;
+            if (sa > 0.0f) {
+                size_t idx = (size_t)dy * (size_t)surf->w + (size_t)dx;
+                if (fast_u8 && bp_bilevel_comp_u8_fast(surf->rgba8_direct + idx * 4u, r, g, b, sa)) {
+                    /* composited inline */
+                } else {
+                    bp_composite_pixel(surf, dy * surf->w + dx, r, g, b, sa, w->bm);
+                }
+            }
+        }
+    }
+}
+
+/* ---- Fast path for direct 8-bit Gray/RGB scans with identity /Decode and no
+ * soft mask or colour key.  Manuals and datasheets are mostly such images.
+ * The generic sampler repeats bounds checks, double-precision range mapping
+ * and a colour-space switch for every tap; this path reads the decoded bytes
+ * directly while keeping the same interpolation and averaging expressions so
+ * output pixels stay identical. */
+static bool bp_direct8_fast_ok(const bp_norm_worker_args *w) {
+    const bp_image_info *info = w->info;
+    if (!info || !w->raw || w->smask || w->colorkey || info->is_mask) return false;
+    if (info->bpc != 8) return false;
+    if (!((info->cs_type == BP_CS_RGB && info->comps == 3) ||
+          (info->cs_type == BP_CS_GRAY && info->comps == 1))) return false;
+    for (int c = 0; c < info->comps; c++) {
+        if (info->dmin[c] != 0.0 || info->dmax[c] != 1.0) return false;
+    }
+    if (info->img_w <= 0 || info->img_h <= 0) return false;
+    size_t rb = (size_t)info->img_w * (size_t)info->comps;
+    if (w->row_bytes != rb || rb == 0) return false;
+    if ((size_t)info->img_h > w->raw_len / rb) return false;
+    return true;
+}
+
+static void bp_render_direct8_rows(const bp_norm_worker_args *w) {
+    const bp_image_info *info = w->info;
+    const uint8_t *raw = w->raw;
+    const size_t rb = w->row_bytes;
+    const int64_t nw = info->img_w, nh = info->img_h;
+    const bp_mat inv = w->inv_ctm;
+    const bool gray = (info->cs_type == BP_CS_GRAY);
+    const int comps = info->comps;
+    const double eff_step_x = (w->native_w > 0 && w->native_w != nw)
+                              ? (w->step_x * (double)nw / (double)w->native_w) : w->step_x;
+    const double eff_step_y = (w->native_h > 0 && w->native_h != nh)
+                              ? (w->step_y * (double)nh / (double)w->native_h) : w->step_y;
+    const bool downsample = (eff_step_x > 1.5 || eff_step_y > 1.5);
+    bp_surface *surf = w->surf;
+    const bool fast_u8 = surf->rgba8_direct && !surf->rgba && !surf->rgba16 &&
+                         !surf->premul && !surf->sbatch && w->bm == BP_BM_NORMAL;
+    const bool opaque_u8 = fast_u8 && (w->alpha >= 0.9999f);
+    const double half_sx = 0.5 * eff_step_x;
+    const double half_sy = 0.5 * eff_step_y;
+    const float inv255 = 1.0f / 255.0f;
+
+    for (int dy = w->y_start; dy < w->y_end; dy++) {
+        double py = (double)dy + 0.5;
+        double qy = py - w->ctm_f;
+        double qx0 = ((double)w->dx0 + 0.5) - w->ctm_e;
+        double u = inv.a * qx0 + inv.c * qy;
+        double v = inv.b * qx0 + inv.d * qy;
+        uint8_t *dst_row = fast_u8 ? (surf->rgba8_direct + (size_t)dy * (size_t)surf->w * 4u) : NULL;
+
+        for (int dx = w->dx0; dx < w->dx1; dx++, u += inv.a, v += inv.b) {
+            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+
+            double sx = u * (double)nw;
+            double sy = (1.0 - v) * (double)nh;
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
+
+            if (downsample) {
+                int64_t ix0 = (int64_t)floor(sx - half_sx);
+                int64_t ix1 = (int64_t)ceil(sx + half_sx);
+                int64_t iy0 = (int64_t)floor(sy - half_sy);
+                int64_t iy1 = (int64_t)ceil(sy + half_sy);
+                if (ix0 < 0) ix0 = 0;
+                if (iy0 < 0) iy0 = 0;
+                if (ix1 > nw) ix1 = nw;
+                if (iy1 > nh) iy1 = nh;
+                if (ix0 >= ix1) ix1 = ix0 + 1 <= nw ? ix0 + 1 : ix0;
+                if (iy0 >= iy1) iy1 = iy0 + 1 <= nh ? iy0 + 1 : iy0;
+
+                int64_t stepx = (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1;
+                int64_t stepy = (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1;
+                uint32_t sr = 0, sg = 0, sb = 0, cnt = 0;
+                if (gray) {
+                    for (int64_t iy = iy0; iy < iy1; iy += stepy) {
+                        const uint8_t *row_p = raw + (size_t)iy * rb;
+                        for (int64_t ix = ix0; ix < ix1; ix += stepx) {
+                            sr += row_p[ix];
+                            cnt++;
+                        }
+                    }
+                    if (cnt == 0) continue;
+                    if (opaque_u8) {
+                        uint8_t gv = (uint8_t)((sr + (cnt >> 1)) / cnt);
+                        uint8_t *dp = dst_row + (size_t)dx * 4u;
+                        dp[0] = gv; dp[1] = gv; dp[2] = gv; dp[3] = 255u;
+                        continue;
+                    }
+                    r = g = b = (float)sr / ((float)cnt * 255.0f);
+                } else {
+                    for (int64_t iy = iy0; iy < iy1; iy += stepy) {
+                        const uint8_t *row_p = raw + (size_t)iy * rb;
+                        for (int64_t ix = ix0; ix < ix1; ix += stepx) {
+                            const uint8_t *p = row_p + (size_t)ix * 3u;
+                            sr += p[0]; sg += p[1]; sb += p[2];
+                            cnt++;
+                        }
+                    }
+                    if (cnt == 0) continue;
+                    if (opaque_u8) {
+                        uint32_t half = cnt >> 1;
+                        uint8_t *dp = dst_row + (size_t)dx * 4u;
+                        dp[0] = (uint8_t)((sr + half) / cnt);
+                        dp[1] = (uint8_t)((sg + half) / cnt);
+                        dp[2] = (uint8_t)((sb + half) / cnt);
+                        dp[3] = 255u;
+                        continue;
+                    }
+                    float inv_c = 1.0f / ((float)cnt * 255.0f);
+                    r = (float)sr * inv_c;
+                    g = (float)sg * inv_c;
+                    b = (float)sb * inv_c;
+                }
+            } else {
+                double fx = sx - 0.5;
+                double fy = sy - 0.5;
+                int64_t x0 = (int64_t)floor(fx);
+                int64_t y0 = (int64_t)floor(fy);
+                float tx = (float)(fx - (double)x0);
+                float ty = (float)(fy - (double)y0);
+                int64_t cx0 = x0 < 0 ? 0 : (x0 >= nw ? nw - 1 : x0);
+                int64_t cx1 = (x0 + 1) < 0 ? 0 : ((x0 + 1) >= nw ? nw - 1 : (x0 + 1));
+                int64_t cy0 = y0 < 0 ? 0 : (y0 >= nh ? nh - 1 : y0);
+                int64_t cy1 = (y0 + 1) < 0 ? 0 : ((y0 + 1) >= nh ? nh - 1 : (y0 + 1));
+                float wx0 = 1.0f - tx, wy0 = 1.0f - ty;
+                float w00 = wx0 * wy0, w10 = tx * wy0, w01 = wx0 * ty, w11 = tx * ty;
+                const uint8_t *r0 = raw + (size_t)cy0 * rb;
+                const uint8_t *r1 = raw + (size_t)cy1 * rb;
+                if (gray) {
+                    float v0 = (float)r0[cx0] * w00 + (float)r0[cx1] * w10 +
+                               (float)r1[cx0] * w01 + (float)r1[cx1] * w11;
+                    if (opaque_u8) {
+                        uint8_t gv = (uint8_t)(v0 + 0.5f);
+                        uint8_t *dp = dst_row + (size_t)dx * 4u;
+                        dp[0] = gv; dp[1] = gv; dp[2] = gv; dp[3] = 255u;
+                        continue;
+                    }
+                    r = g = b = v0 * inv255;
+                } else {
+                    const uint8_t *p00 = r0 + (size_t)cx0 * (size_t)comps;
+                    const uint8_t *p10 = r0 + (size_t)cx1 * (size_t)comps;
+                    const uint8_t *p01 = r1 + (size_t)cx0 * (size_t)comps;
+                    const uint8_t *p11 = r1 + (size_t)cx1 * (size_t)comps;
+                    float vr = (float)p00[0] * w00 + (float)p10[0] * w10 + (float)p01[0] * w01 + (float)p11[0] * w11;
+                    float vg = (float)p00[1] * w00 + (float)p10[1] * w10 + (float)p01[1] * w01 + (float)p11[1] * w11;
+                    float vb = (float)p00[2] * w00 + (float)p10[2] * w10 + (float)p01[2] * w01 + (float)p11[2] * w11;
+                    if (opaque_u8) {
+                        uint8_t *dp = dst_row + (size_t)dx * 4u;
+                        dp[0] = (uint8_t)(vr + 0.5f);
+                        dp[1] = (uint8_t)(vg + 0.5f);
+                        dp[2] = (uint8_t)(vb + 0.5f);
+                        dp[3] = 255u;
+                        continue;
+                    }
+                    r = vr * inv255;
+                    g = vg * inv255;
+                    b = vb * inv255;
+                }
+            }
+
+            float sa = a * w->alpha;
+            if (sa > 0.0f) {
+                size_t idx = (size_t)dy * (size_t)surf->w + (size_t)dx;
+                if (fast_u8 && bp_bilevel_comp_u8_fast(surf->rgba8_direct + idx * 4u, r, g, b, sa)) {
+                    /* composited inline */
+                } else {
+                    bp_composite_pixel(surf, dy * surf->w + dx, r, g, b, sa, w->bm);
+                }
+            }
+        }
+    }
+}
+
+static void *bp_render_normal_worker(void *arg) {
+    bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
+    if (bp_bilevel_fast_ok(w)) {
+        bp_render_bilevel_rows(w);
+        return NULL;
+    }
+    if (bp_direct8_fast_ok(w)) {
+        bp_render_direct8_rows(w);
+        return NULL;
+    }
+    const bp_image_info *info = w->info;
+    bp_mat inv = w->inv_ctm;
+    bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED || w->colorkey != NULL);
+    bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    bool highres_mask = (w->smask && w->smask->raw &&
+                         ((w->smask->info.img_w > w->native_w * 2 && w->smask->info.img_w >= 64) ||
+                          (w->smask->info.img_h > w->native_h * 2 && w->smask->info.img_h >= 64)));
+    double mstep_x = highres_mask ? (w->step_x * (double)w->smask->info.img_w / (double)w->native_w) : 0.0;
+    double mstep_y = highres_mask ? (w->step_y * (double)w->smask->info.img_h / (double)w->native_h) : 0.0;
+
+    for (int dy = w->y_start; dy < w->y_end; dy++) {
+        double py = (double)dy + 0.5;
+        for (int dx = w->dx0; dx < w->dx1; dx++) {
+            double px = (double)dx + 0.5;
+            double u, v;
+            /* Apply the inverse linear part to the offset from the image
+             * origin.  Folding the translation into the inverse matrix and
+             * adding it back loses low bits through cancellation, which moves
+             * pixel centres lying on a sample boundary to the wrong sample. */
+            double qx = px - w->ctm_e, qy = py - w->ctm_f;
+            u = inv.a * qx + inv.c * qy;
+            v = inv.b * qx + inv.d * qy;
             if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
 
             double sx = u * (double)w->native_w;
@@ -4076,34 +6014,31 @@ static void *bp_render_normal_worker(void *arg) {
                 int cnt = 0;
                 for (int64_t iy = iy0; iy < iy1; iy += stepy) {
                     for (int64_t ix = ix0; ix < ix1; ix += stepx) {
-                        float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
-                        bp_sample_native_color(w, ix, iy, &pr, &pg, &pb, &pa);
                         float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                        if (ma <= 0.0f) { cnt++; continue; }
                         if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
                                                               w->ck_row_bytes, w->ck_info,
-                                                              w->colorkey, ix, iy)) ma = 0.0f;
-                        sr += pr * pa * ma;
-                        sg += pg * pa * ma;
-                        sb += pb * pa * ma;
-                        sa += pa * ma;
+                                                              w->colorkey, ix, iy)) { cnt++; continue; }
+                        float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+                        bp_sample_native_color(w, ix, iy, &pr, &pg, &pb, &pa);
+                        bp_box_add(&sr, &sg, &sb, &sa, pr, pg, pb, pa, ma);
                         cnt++;
                     }
                 }
-                if (cnt > 0 && sa > 0.0f) {
-                    float inv_c = 1.0f / (float)cnt;
-                    a = sa * inv_c;
-                    r = sr / sa;
-                    g = sg / sa;
-                    b = sb / sa;
-                }
+                if (sa <= 0.0f) continue;
+                bp_box_finish(sr, sg, sb, sa, cnt, &r, &g, &b, &a);
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
-                bp_sample_native_color(w, ix, iy, &r, &g, &b, &a);
-                a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                float ma = highres_mask
+                    ? bp_smask_alpha_uv(w->smask, u, v, mstep_x, mstep_y)
+                    : bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                if (ma <= 0.0f) continue;
                 if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
                                                       w->ck_row_bytes, w->ck_info,
-                                                      w->colorkey, ix, iy)) a = 0.0f;
+                                                      w->colorkey, ix, iy)) continue;
+                bp_sample_native_color(w, ix, iy, &r, &g, &b, &a);
+                a *= ma;
             } else {
                 double fx = sx - 0.5;
                 double fy = sy - 0.5;
@@ -4112,33 +6047,30 @@ static void *bp_render_normal_worker(void *arg) {
                 float tx = (float)(fx - (double)x0);
                 float ty = (float)(fy - (double)y0);
 
-                float r00, g00, b00, a00, r10, g10, b10, a10;
-                float r01, g01, b01, a01, r11, g11, b11, a11;
-                bp_sample_native_color(w, x0,     y0,     &r00, &g00, &b00, &a00);
-                bp_sample_native_color(w, x0 + 1, y0,     &r10, &g10, &b10, &a10);
-                bp_sample_native_color(w, x0,     y0 + 1, &r01, &g01, &b01, &a01);
-                bp_sample_native_color(w, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
-                if (w->smask && w->smask->raw) {
-                    a00 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
-                    a10 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
-                    a01 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
-                    a11 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
+                float ma00 = 1.0f, ma10 = 1.0f, ma01 = 1.0f, ma11 = 1.0f;
+                float hr_ma = 1.0f;
+                if (highres_mask) {
+                    hr_ma = bp_smask_alpha_uv(w->smask, u, v, mstep_x, mstep_y);
+                    if (hr_ma <= 0.0f) continue;
+                } else if (w->smask && w->smask->raw) {
+                    ma00 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
+                    ma10 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
+                    ma01 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
+                    ma11 = bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
+                    if (ma00 + ma10 + ma01 + ma11 <= 0.0f) continue;
                 }
+                bp_bilinear_taps taps = {0};
+                if (ma00 > 0.0f) { bp_sample_native_color(w, x0,     y0,     &taps.r00, &taps.g00, &taps.b00, &taps.a00); taps.a00 *= ma00 * hr_ma; }
+                if (ma10 > 0.0f) { bp_sample_native_color(w, x0 + 1, y0,     &taps.r10, &taps.g10, &taps.b10, &taps.a10); taps.a10 *= ma10 * hr_ma; }
+                if (ma01 > 0.0f) { bp_sample_native_color(w, x0,     y0 + 1, &taps.r01, &taps.g01, &taps.b01, &taps.a01); taps.a01 *= ma01 * hr_ma; }
+                if (ma11 > 0.0f) { bp_sample_native_color(w, x0 + 1, y0 + 1, &taps.r11, &taps.g11, &taps.b11, &taps.a11); taps.a11 *= ma11 * hr_ma; }
                 if (w->colorkey) {
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     a00 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     a10 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0 + 1)) a01 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0 + 1)) a11 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     taps.a00 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     taps.a10 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0 + 1)) taps.a01 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0 + 1)) taps.a11 = 0.0f;
                 }
-
-                float w00 = (1.0f - tx) * (1.0f - ty);
-                float w10 = tx * (1.0f - ty);
-                float w01 = (1.0f - tx) * ty;
-                float w11 = tx * ty;
-                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
-                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
-                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
-                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                bp_bilinear_interp(&taps, tx, ty, &r, &g, &b, &a);
             }
 
             if (info->is_mask) {
@@ -4265,8 +6197,9 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     info.pred_colors == info.comps &&
                     info.pred_bpc == 8);
 
-    if ((info.is_flate || info.is_raw) && info.bpc == 8 && !has_smask && !has_colorkey &&
-        !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
+    if (!doc->encrypted &&
+        (info.is_flate || info.is_raw) && info.bpc == 8 && !has_smask && !has_colorkey &&
+        !info.is_mask && !info.is_tint_cs && info.cs_type != BP_CS_LAB && info.cs_type != BP_CS_CALRGB && pred_ok &&
         !img_stm->u.stream.mem_data &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
         bp_icc_transform *gicc = NULL;
@@ -4299,8 +6232,34 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
      * /Mask); only colour samples come from the smaller decoded grid.  A
      * colour-key /Mask compares raw samples, so it keeps the full decode. */
     int jpx_target = 0;
-    if (info.is_jpx && !has_colorkey && !info.is_mask)
+    if (info.is_jpx && !has_colorkey && !info.is_mask) {
         jpx_target = bp_jpx_projected_target(info.img_w, info.img_h, ctm);
+        /* Under tight memory budgets (<= 256 MiB), OpenJPEG's full-resolution
+         * 32-bit component buffers (~16 bytes/pixel) can OOM on 300-400 DPI
+         * scanned books. Allow a small 1.15x tolerance toward native 2^r
+         * wavelet reduction and cap peak JPX pixel count to fit the cgroup. */
+        if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 256u * 1024u * 1024u) {
+            int max_side = info.img_w > info.img_h ? info.img_w : info.img_h;
+            if (jpx_target > 0) {
+                int relaxed = (int)((double)jpx_target * 0.86);
+                if (relaxed < 1) relaxed = 1;
+                jpx_target = relaxed;
+            }
+            /* OpenJPEG needs ~16 bytes/pixel across 3-4 int32 component planes;
+             * keep JPX working set within ~1/3 of the container budget.
+             * bp_jpx_decode_target() picks r such that decoded_max >= target,
+             * so pass half of the max allowed side to ensure decoded pixels <= max_pix. */
+            uint64_t npix = (uint64_t)info.img_w * (uint64_t)info.img_h;
+            uint64_t max_pix = (uint64_t)(doc->mem_budget_bytes / 48u);
+            if (max_pix < 500000u) max_pix = 500000u;
+            if (npix > max_pix) {
+                double ratio = sqrt((double)max_pix / (double)npix);
+                int cap_dim = (int)((double)max_side * ratio * 0.52);
+                if (cap_dim < 256) cap_dim = 256;
+                if (jpx_target == 0 || jpx_target > cap_dim) jpx_target = cap_dim;
+            }
+        }
+    }
     uint8_t *decoded = bp_decode_stream_depth(doc, arena, img_stm, &decoded_len, 0,
                                               &jpx_comps, jpx_target, &jpx_w, &jpx_h);
     if (!decoded) {
@@ -4314,25 +6273,68 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
     size_t pixels_len = decoded_len;
     bool free_stbi = false;
 
-    if (info.is_dct) {
+    if (info.is_dct && info.cs_type == BP_CS_CMYK && !info.is_mask) {
+        /* DeviceCMYK DCTDecode (Adobe CMYK / YCCK JPEG): keep four samples per
+         * pixel.  The codec must not invert the inks or composite them to RGB:
+         * it returns CMYK samples as stored (YCCK converted to C=255-R etc.),
+         * and the PDF /Decode array supplies any inversion (e.g. [1 0 ...]). */
         int jw = 0, jh = 0, jch = 0;
-        stbi_uc *jpeg_rgb = stbi_load_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch, 3);
+        stbi_uc *jpeg_cmyk = stbi_load_cmyk_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch);
         free(decoded);
-        if (!jpeg_rgb || jw <= 0 || jh <= 0) {
-            if (jpeg_rgb) stbi_image_free(jpeg_rgb);
+        if (!jpeg_cmyk || jw <= 0 || jh <= 0 || jch != 4) {
+            if (jpeg_cmyk) stbi_image_free(jpeg_cmyk);
             return -1;
         }
         info.img_w = jw;
         info.img_h = jh;
         info.bpc = 8;
+        info.comps = 4;
+        info.cs_type = BP_CS_CMYK;
+        pixels = jpeg_cmyk;
+        pixels_len = (size_t)jw * (size_t)jh * 4u;
+        free_stbi = true;
+    } else if (info.is_dct) {
+        int jw = 0, jh = 0, jch = 0;
+        uint8_t *jpeg_rgb = NULL;
+#ifdef BP_HAVE_LIBJPEG
+        int tw_est = (!has_colorkey && !info.is_mask) ? (dx1 - dx0) : 0;
+        int th_est = (!has_colorkey && !info.is_mask) ? (dy1 - dy0) : 0;
+        jpeg_rgb = bp_jpeg_decode_rgb_fast(decoded, decoded_len, tw_est, th_est, &jw, &jh);
+#endif
+        if (jpeg_rgb && jw > 0 && jh > 0) {
+            free(decoded);
+            free_stbi = false;
+        } else {
+            free(jpeg_rgb);
+            jpeg_rgb = stbi_load_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch, 3);
+            free(decoded);
+            if (!jpeg_rgb || jw <= 0 || jh <= 0) {
+                if (jpeg_rgb) stbi_image_free(jpeg_rgb);
+                return -1;
+            }
+            free_stbi = true;
+        }
+        bool had_custom_dec = !info.is_default_decode;
+        int orig_comps = info.comps;
+        bool orig_icc = info.is_icc && (orig_comps == 3);
+        info.img_w = jw;
+        info.img_h = jh;
+        info.bpc = 8;
         info.comps = 3;
         info.cs_type = BP_CS_RGB;
-        for (int c = 0; c < 3; c++) { info.dmin[c] = 0.0; info.dmax[c] = 1.0; }
-        info.is_default_decode = true;
-        info.is_icc = false;
+        if (had_custom_dec && orig_comps == 1) {
+            info.dmin[1] = info.dmin[2] = info.dmin[0];
+            info.dmax[1] = info.dmax[2] = info.dmax[0];
+            info.is_default_decode = false;
+        } else if (had_custom_dec && orig_comps == 3) {
+            info.is_default_decode = false;
+        } else {
+            for (int c = 0; c < 3; c++) { info.dmin[c] = 0.0; info.dmax[c] = 1.0; }
+            info.is_default_decode = true;
+        }
+        info.is_icc = orig_icc;
         pixels = jpeg_rgb;
         pixels_len = (size_t)jw * (size_t)jh * 3u;
-        free_stbi = true;
     }
 
     if (info.is_jpx) {
@@ -4343,8 +6345,7 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
             free(decoded);
             return -1;
         }
-        bool infer_cs = info.cs_missing ||
-                        (info.cs_type != BP_CS_INDEXED && info.comps != jpx_comps);
+        bool infer_cs = info.cs_missing || (info.comps != jpx_comps);
         info.bpc = 8;
         info.comps = jpx_comps;
         if (jpx_w > 0 && jpx_h > 0) {
@@ -4443,6 +6444,70 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
                 bp_icc_close(xform);
             }
         }
+    } else if (info.is_tint_cs && !info.is_mask && !free_stbi &&
+               info.comps > 0 && info.comps <= BP_PAL_MAX_COMPS &&
+               (uint64_t)info.img_w <= UINT64_MAX / (uint64_t)info.img_h) {
+        uint64_t tpx = (uint64_t)info.img_w * (uint64_t)info.img_h;
+        if (tpx > 0 && tpx <= BP_ICC_MAX_PIXELS) {
+            bp_val *cs_v = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "ColorSpace");
+            bp_pal_cs tcs;
+            if (bp_pal_cs_parse(doc, arena, cs_v, &tcs, 0) && tcs.comps == info.comps) {
+                size_t out_bytes = (size_t)tpx * 3u;
+                icc_rgb_buf = (uint8_t *)malloc(out_bytes);
+                if (icc_rgb_buf) {
+                    const double max_s = (double)((1u << info.bpc) - 1u);
+                    const double inv_s = (max_s > 0.0) ? (1.0 / max_s) : 1.0;
+                    const int nc = info.comps;
+                    const int bpc = info.bpc;
+                    for (int64_t y = 0; y < info.img_h; y++) {
+                        size_t roff = (size_t)y * row_bytes;
+                        uint8_t *dst = icc_rgb_buf + (size_t)y * (size_t)info.img_w * 3u;
+                        for (int64_t x = 0; x < info.img_w; x++) {
+                            double vals[BP_PAL_MAX_COMPS];
+                            for (int c = 0; c < nc; c++) {
+                                double s = 0.0;
+                                if (bpc == 8) {
+                                    size_t idx = roff + (size_t)x * (size_t)nc + (size_t)c;
+                                    if (idx < pixels_len) s = (double)pixels[idx];
+                                } else if (bpc == 16) {
+                                    size_t idx = roff + ((size_t)x * (size_t)nc + (size_t)c) * 2u;
+                                    if (idx + 1 < pixels_len)
+                                        s = (double)(((unsigned)pixels[idx] << 8) | pixels[idx + 1]);
+                                } else {
+                                    size_t bit = ((size_t)x * (size_t)nc + (size_t)c) * (size_t)bpc;
+                                    size_t byte_i = roff + (bit >> 3);
+                                    if (byte_i < pixels_len) {
+                                        unsigned shift = (unsigned)(8 - bpc - (bit & 7u));
+                                        unsigned mask = (1u << bpc) - 1u;
+                                        s = (double)((pixels[byte_i] >> shift) & mask);
+                                    }
+                                }
+                                double d0 = (c < 4) ? info.dmin[c] : 0.0;
+                                double d1 = (c < 4) ? info.dmax[c] : 1.0;
+                                vals[c] = d0 + (s * inv_s) * (d1 - d0);
+                            }
+                            bp_pal_to_rgb(&tcs, vals, nc, dst + (size_t)x * 3u, 0);
+                        }
+                    }
+                    icc_info = info;
+                    icc_info.cs_type = BP_CS_RGB;
+                    icc_info.base_cs = BP_CS_RGB;
+                    icc_info.comps = 3;
+                    icc_info.bpc = 8;
+                    for (int c = 0; c < 4; c++) {
+                        icc_info.dmin[c] = 0.0;
+                        icc_info.dmax[c] = 1.0;
+                    }
+                    icc_info.is_default_decode = true;
+                    icc_info.is_tint_cs = false;
+                    render_raw = icc_rgb_buf;
+                    render_raw_len = out_bytes;
+                    row_bytes = (size_t)info.img_w * 3u;
+                    render_info = &icc_info;
+                }
+            }
+            bp_pal_cs_destroy(&tcs);
+        }
     }
     double step_x = hypot(inv_ctm.a, inv_ctm.c) * (double)native_w;
     double step_y = hypot(inv_ctm.b, inv_ctm.d) * (double)native_h;
@@ -4462,14 +6527,13 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
             .colorkey = has_colorkey ? colorkey_vals : NULL,
             .ck_raw = ck_raw, .ck_raw_len = ck_raw_len, .ck_row_bytes = ck_row_bytes,
             .ck_info = ck_info, .stencil_fill = { fill_r, fill_g, fill_b },
-            .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
+            .inv_ctm = inv_ctm, .ctm_e = ctm.e, .ctm_f = ctm.f,
+            .alpha = alpha, .bm = bm,
             .surf = surf, .dx0 = dx0, .dx1 = dx1, .y_start = dy0, .y_end = dy1,
             .step_x = step_x, .step_y = step_y
         };
         bp_render_normal_worker(&args);
     } else {
-        pthread_t tids[32];
-        bool tok[32] = {0};
         bp_norm_worker_args wargs[32];
         int rows_per = dst_h / nthreads;
         int rem = dst_h % nthreads;
@@ -4483,23 +6547,30 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
                 .colorkey = has_colorkey ? colorkey_vals : NULL,
                 .ck_raw = ck_raw, .ck_raw_len = ck_raw_len, .ck_row_bytes = ck_row_bytes,
                 .ck_info = ck_info, .stencil_fill = { fill_r, fill_g, fill_b },
-                .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
+                .inv_ctm = inv_ctm, .ctm_e = ctm.e, .ctm_f = ctm.f,
+                .alpha = alpha, .bm = bm,
                 .surf = surf, .dx0 = dx0, .dx1 = dx1,
                 .y_start = cur_y, .y_end = cur_y + span,
                 .step_x = step_x, .step_y = step_y
             };
             cur_y += span;
-            if (t > 0) {
+        }
+        if (nthreads <= BP_POOL_MAX_WORKERS + 1 && !bp_pool_is_busy()) {
+            bp_pool_run_range(nthreads, bp_render_normal_worker, wargs, sizeof(wargs[0]));
+        } else {
+            pthread_t tids[32];
+            bool tok[32] = {0};
+            for (int t = 1; t < nthreads; t++) {
                 if (bp_pthread_create_small(&tids[t], bp_render_normal_worker, &wargs[t]) == 0) {
                     tok[t] = true;
                 } else {
                     bp_render_normal_worker(&wargs[t]);
                 }
             }
-        }
-        bp_render_normal_worker(&wargs[0]);
-        for (int t = 1; t < nthreads; t++) {
-            if (tok[t]) pthread_join(tids[t], NULL);
+            bp_render_normal_worker(&wargs[0]);
+            for (int t = 1; t < nthreads; t++) {
+                if (tok[t]) pthread_join(tids[t], NULL);
+            }
         }
     }
 
@@ -4507,6 +6578,12 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
     if (free_stbi) stbi_image_free(pixels);
     else free(pixels);
     if (smask_on) bp_free_image_mask(&smask);
+#if defined(__linux__) && defined(__GLIBC__)
+    if (info.is_jpx && doc->mem_budget_bytes > 0 &&
+        doc->mem_budget_bytes <= 256u * 1024u * 1024u) {
+        (void)malloc_trim(0);
+    }
+#endif
 
     return 0;
 }
@@ -4525,6 +6602,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int num_threads,
                                  float fill_r, float fill_g, float fill_b) {
+    bp_surface_ensure_bg(surf);
     return bp_render_image_xobject_impl(doc, arena, img_stm, ctm, alpha, bm, surf,
                                          num_threads, fill_r, fill_g, fill_b);
 }

@@ -1,0 +1,247 @@
+[
+  {
+    "filename": "texas-instruments_ne555_datasheet.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/ne555.pdf",
+    "sha256": "888b3cd9613bbd6335a1d436c68cfead52bcf6337b31f5ae9f517d3e8ccab54c",
+    "pages": 39,
+    "title": "NE555 Precision Timers datasheet (Texas Instruments)"
+  },
+  {
+    "filename": "texas-instruments_lm358_datasheet.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/lm358.pdf",
+    "sha256": "6f3118606d0a0da321221384c1882bf01979fd3da40045f760728b65cdfa842a",
+    "pages": 68,
+    "title": "LM358 Industry-Standard Dual Operational Amplifiers datasheet (Texas Instruments)"
+  },
+  {
+    "filename": "texas-instruments_ads1115_datasheet.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/ads1115.pdf",
+    "sha256": "eefff4d412ce2dcd7e659f47238edc9b2fa02e5971f2625af730502033701834",
+    "pages": 57,
+    "title": "ADS111x Ultra-Small, Low-Power, 16-Bit ADCs with Internal Reference datasheet (Texas Instruments)"
+  },
+  {
+    "filename": "texas-instruments_ina219_datasheet.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/ina219.pdf",
+    "sha256": "58004eda854d07478e6fc6f4398c114f60a3bcf18d4877471c7c1a306d1fa1cb",
+    "pages": 38,
+    "title": "INA219 Zero-Drift, Bidirectional Current/Power Monitor With I2C Interface datasheet (Texas Instruments)"
+  },
+  {
+    "filename": "texas-instruments_msp430g2553_datasheet.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/msp430g2553.pdf",
+    "sha256": "a9eaa2a79e39d64962190079491bfd3c0f3a2898f1a781d8ffc5962add767ac0",
+    "pages": 87,
+    "title": "MSP430G2x53, MSP430G2x13 Mixed-Signal Microcontroller datasheet (Texas Instruments)"
+  },
+  {
+    "filename": "texas-instruments_drv8825_datasheet.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/drv8825.pdf",
+    "sha256": "89082db6394fb0bc8115bfc7f2842c6cea83b2cd92fa297cfcefbda5da8d4179",
+    "pages": 36,
+    "title": "DRV8825 Stepper Motor Controller IC datasheet (Texas Instruments)"
+  },
+  {
+    "filename": "texas-instruments_sn65hvd230_datasheet.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/sn65hvd230.pdf",
+    "sha256": "e98fc0c59168c035d7958111924dae7e21e46ab45bdfd6400aef048299d6d716",
+    "pages": 43,
+    "title": "SN65HVD23x 3.3-V CAN Bus Transceivers datasheet (Texas Instruments)"
+  },
+  {
+    "filename": "texas-instruments_ads1299_datasheet.pdf",
+    "url": "https://www.ti.com/lit/ds/symlink/ads1299.pdf",
+    "sha256": "9ef667389897f02dae8d94e8c3daecbe8cbd2ab45f4d62e1db1c474544180075",
+    "pages": 84,
+    "title": "ADS1299-x Low-Noise, 4-, 6-, 8-Channel, 24-Bit ADC for EEG and Biopotential Measurements datasheet (Texas Instruments)"
+  },
+  {
+    "filename": "texas-instruments_msp430x2xx_family_users_guide.pdf",
+    "url": "https://www.ti.com/lit/ug/slau144j/slau144j.pdf",
+    "sha256": "841493836042c4dc2979ebe9a7b42f4e6f373a01edc34ee6d26445ae38a2f7b2",
+    "pages": 703,
+    "title": "MSP430F2xx, MSP430G2xx Family User's Guide (Texas Instruments, SLAU144J)"
+  },
+  {
+    "filename": "analog-devices_adxl345_datasheet.pdf",
+    "url": "https://www.analog.com/media/en/technical-documentation/data-sheets/ADXL345.pdf",
+    "sha256": "87ae2212498c35a6759d8732adee0ec9b9d8d60fa95688bc5904f1f07ceb8ff6",
+    "pages": 36,
+    "title": "ADXL345 3-Axis, Digital Accelerometer datasheet (Analog Devices)"
+  },
+  {
+    "filename": "analog-devices_ad8232_datasheet.pdf",
+    "url": "https://www.analog.com/media/en/technical-documentation/data-sheets/AD8232.pdf",
+    "sha256": "6160edfd6c3da86e29673073659bed4af0b87015a1b0d1ad025e1ea5510d4597",
+    "pages": 32,
+    "title": "AD8232 Single-Lead, Heart Rate Monitor Front End datasheet (Analog Devices)"
+  },
+  {
+    "filename": "analog-devices_ad8226_datasheet.pdf",
+    "url": "https://www.analog.com/media/en/technical-documentation/data-sheets/AD8226.pdf",
+    "sha256": "12947a71ac6458aa8a4890b3c63ae63bce1c0164e7b6bd2739d99ee07614e011",
+    "pages": 28,
+    "title": "AD8226 Wide Supply Range, Rail-to-Rail Output Instrumentation Amplifier datasheet (Analog Devices)"
+  },
+  {
+    "filename": "analog-devices_ad7190_datasheet.pdf",
+    "url": "https://www.analog.com/media/en/technical-documentation/data-sheets/AD7190.pdf",
+    "sha256": "178e899437f4cfdd0a3c5a623544c143536b4cb1b5cfbee323b1c3413017311e",
+    "pages": 40,
+    "title": "AD7190 4.8 kHz, Ultralow Noise, 24-Bit Sigma-Delta ADC with PGA datasheet (Analog Devices)"
+  },
+  {
+    "filename": "analog-devices_max30102_datasheet.pdf",
+    "url": "https://www.analog.com/media/en/technical-documentation/data-sheets/MAX30102.pdf",
+    "sha256": "252e039335aea4bf1dae577eada92fe2630bce123fde691a11b3d890bfd0b53c",
+    "pages": 32,
+    "title": "MAX30102 High-Sensitivity Pulse Oximeter and Heart-Rate Biosensor datasheet (Analog Devices)"
+  },
+  {
+    "filename": "analog-devices_adxl362_datasheet.pdf",
+    "url": "https://www.analog.com/media/en/technical-documentation/data-sheets/ADXL362.pdf",
+    "sha256": "895468ab604df0a02c9f9c9cee31531eac764980f8ebc1812fbe61d9d6b1172b",
+    "pages": 47,
+    "title": "ADXL362 Micropower, 3-Axis, Digital Output MEMS Accelerometer datasheet (Analog Devices)"
+  },
+  {
+    "filename": "stmicroelectronics_stm32f103c8_datasheet.pdf",
+    "url": "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf",
+    "sha256": "1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc",
+    "pages": 114,
+    "title": "STM32F103C8 Medium-Density Arm Cortex-M3 32-bit MCU datasheet (STMicroelectronics)"
+  },
+  {
+    "filename": "stmicroelectronics_stm32f407vg_datasheet.pdf",
+    "url": "https://www.st.com/resource/en/datasheet/stm32f407vg.pdf",
+    "sha256": "1f41b4fa49a9960215ebb76cd0a75f20241db82eed60d308345a80463caeed22",
+    "pages": 206,
+    "title": "STM32F407VG Arm Cortex-M4 32-bit MCU+FPU datasheet (STMicroelectronics)"
+  },
+  {
+    "filename": "stmicroelectronics_stm32g071rb_datasheet.pdf",
+    "url": "https://www.st.com/resource/en/datasheet/stm32g071rb.pdf",
+    "sha256": "a83ee1377da65257fe5e7d09a2da8027ecff1bce0594a2176b18cddca47fa7cc",
+    "pages": 143,
+    "title": "STM32G071RB Mainstream Arm Cortex-M0+ MCU datasheet (STMicroelectronics)"
+  },
+  {
+    "filename": "stmicroelectronics_stm32h743vi_datasheet.pdf",
+    "url": "https://www.st.com/resource/en/datasheet/stm32h743vi.pdf",
+    "sha256": "f6e620179006c8c4d497b477ba065edc89c6dd9ac24d9debb3362910651f42ee",
+    "pages": 357,
+    "title": "STM32H743VI Arm Cortex-M7 32-bit MCU datasheet (STMicroelectronics)"
+  },
+  {
+    "filename": "stmicroelectronics_lis3dh_datasheet.pdf",
+    "url": "https://www.st.com/resource/en/datasheet/lis3dh.pdf",
+    "sha256": "852bfcf1a993f04cc147f26a26612a22fdc307c234f3e53d2c24c850ad421533",
+    "pages": 54,
+    "title": "LIS3DH MEMS Digital Output Motion Sensor, 3-Axis Accelerometer datasheet (STMicroelectronics)"
+  },
+  {
+    "filename": "stmicroelectronics_vl53l0x_datasheet.pdf",
+    "url": "https://www.st.com/resource/en/datasheet/vl53l0x.pdf",
+    "sha256": "f0ae51414474d311bc24c60cd77bfff968ea5c2b3765b2fb2a390b3078dd49be",
+    "pages": 38,
+    "title": "VL53L0X Time-of-Flight Ranging and Gesture Detection Sensor datasheet (STMicroelectronics)"
+  },
+  {
+    "filename": "stmicroelectronics_rm0008_reference_manual.pdf",
+    "url": "https://www.st.com/resource/en/reference_manual/cd00171190.pdf",
+    "sha256": "4c1b8ac2729cc1f45a4685eea9e91e6139e24e58804fba21e27201dfcc2ad149",
+    "pages": 1136,
+    "title": "RM0008 STM32F101xx/102xx/103xx/105xx/107xx Advanced Arm-based 32-bit MCUs Reference Manual (STMicroelectronics)"
+  },
+  {
+    "filename": "microchip_atmega328p_datasheet.pdf",
+    "url": "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061B.pdf",
+    "sha256": "b9b9d83cda56a95d999ea8d54fe5a540748ae9020e5e7ae19b913d384ba9320e",
+    "pages": 653,
+    "title": "ATmega48A/PA, ATmega88A/PA, ATmega168A/PA and ATmega328/P megaAVR Microcontroller Datasheet (Microchip)"
+  },
+  {
+    "filename": "microchip_attiny25_45_85_datasheet.pdf",
+    "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-2586-AVR-8-bit-Microcontroller-ATtiny25-ATtiny45-ATtiny85_Datasheet.pdf",
+    "sha256": "0e3fa6a7d608de9b4403cf9fc12867a529cc891ab6a83f9be9ed0db595480837",
+    "pages": 234,
+    "title": "ATtiny25/ATtiny45/ATtiny85 8-bit AVR Microcontroller Datasheet (Microchip)"
+  },
+  {
+    "filename": "microchip_mcp3004_mcp3008_datasheet.pdf",
+    "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/21295d.pdf",
+    "sha256": "e6c2231de727395ff42b094ed4ffd185db77b3958ac0b805f97330f4ad4b1122",
+    "pages": 40,
+    "title": "MCP3004/3008 2.7V 4-Channel/8-Channel 10-Bit A/D Converters with SPI Interface Datasheet (Microchip)"
+  },
+  {
+    "filename": "microchip_mcp2515_datasheet.pdf",
+    "url": "https://ww1.microchip.com/downloads/en/DeviceDoc/MCP2515-Stand-Alone-CAN-Controller-with-SPI-20001801J.pdf",
+    "sha256": "f2cf92a2d1ed42b285bf1e2395b859c91114f6a6774d90cf3e4ccda36b840aca",
+    "pages": 94,
+    "title": "MCP2515 Stand-Alone CAN Controller with SPI Interface Datasheet (Microchip)"
+  },
+  {
+    "filename": "espressif_esp32_series_datasheet.pdf",
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf",
+    "sha256": "a7917e6b47528c9dcab06837a49d452e582751335797db879f1cf2d17cd29adf",
+    "pages": 78,
+    "title": "ESP32 Series Datasheet (Espressif Systems)"
+  },
+  {
+    "filename": "espressif_esp32-s3_series_datasheet.pdf",
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_en.pdf",
+    "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+    "pages": 87,
+    "title": "ESP32-S3 Series Datasheet (Espressif Systems)"
+  },
+  {
+    "filename": "espressif_esp32-c3_series_datasheet.pdf",
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_en.pdf",
+    "sha256": "fede706c39ce663c861136724ffe32dff3f1407fa7f2dac18bbd0d21f0634205",
+    "pages": 78,
+    "title": "ESP32-C3 Series Datasheet (Espressif Systems)"
+  },
+  {
+    "filename": "espressif_esp32_technical_reference_manual.pdf",
+    "url": "https://www.espressif.com/sites/default/files/documentation/esp32_technical_reference_manual_en.pdf",
+    "sha256": "1007b90e6fafc16541d693d7444b63e1c5b01e46e60cce9b6810e02340a64b82",
+    "pages": 791,
+    "title": "ESP32 Technical Reference Manual (Espressif Systems)"
+  },
+  {
+    "filename": "raspberry-pi_rp2040_datasheet.pdf",
+    "url": "https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf",
+    "sha256": "a4c31537d6052d2b83a12c0d550b1e0a172ca12a342d3dee40d8d03416028b4d",
+    "pages": 615,
+    "title": "RP2040 Microcontroller Datasheet (Raspberry Pi)"
+  },
+  {
+    "filename": "onsemi_lm317_datasheet.pdf",
+    "url": "https://www.onsemi.com/download/data-sheet/pdf/lm317-d.pdf",
+    "sha256": "10997d8e78718ca0d3f6f7de7a8481496922ab72a90c85fc17be486e21d28c6c",
+    "pages": 14,
+    "title": "LM317 Three-Terminal Adjustable Output Positive Voltage Regulator Datasheet (onsemi)"
+  },
+  {
+    "filename": "onsemi_ncp1117_datasheet.pdf",
+    "url": "https://www.onsemi.com/download/data-sheet/pdf/ncp1117-d.pdf",
+    "sha256": "f2cbe4f90062f7a5b2091e5b4938c734be4a8687991cd83273274d471bd28477",
+    "pages": 20,
+    "title": "NCP1117 1.0 A Low-Dropout Positive Fixed and Adjustable Voltage Regulators Datasheet (onsemi)"
+  },
+  {
+    "filename": "nxp_pca9685_datasheet.pdf",
+    "url": "https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf?fsrch=1",
+    "sha256": "237d47f339cac4c3a0d56a5f0b4d3c93df71e3eb43f36ac57ea4ff38e6b2e585",
+    "pages": 52,
+    "title": "PCA9685 16-Channel, 12-Bit PWM/Servo Driver with I2C-Bus Interface Datasheet (NXP Semiconductors)"
+  },
+  {
+    "filename": "nxp_pcf8574_datasheet.pdf",
+    "url": "https://www.nxp.com/docs/en/data-sheet/PCF8574_PCF8574A.pdf",
+    "sha256": "15873fa13e8b9e3baeb924cc5ce845eabf0e1d2671a441feaaa3c4bb56e77013",
+    "pages": 33,
+    "title": "PCF8574/PCF8574A Remote 8-Bit I/O Expander for I2C-Bus Datasheet (NXP Semiconductors)"
+  }
+]

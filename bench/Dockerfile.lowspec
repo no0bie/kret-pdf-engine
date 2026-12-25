@@ -1,0 +1,11 @@
+FROM aws-linux-lab:latest
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake ninja-build pkg-config \
+    zlib1g-dev libpng-dev \
+    python3-pil python3-numpy \
+    time strace procps util-linux valgrind \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace
+ENTRYPOINT []
+CMD ["/bin/bash"]

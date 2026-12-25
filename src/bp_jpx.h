@@ -20,6 +20,11 @@ extern "C" {
 #define BP_JPX_MAX_DIM 65535
 #define BP_JPX_MAX_PIXELS 134217728ULL /* 128 Mi pixels; at most 512 MiB of output */
 
+/* Returns 1 when built with BP_HAVE_OPENJPEG and JPEG 2000 decoding is active,
+ * 0 for the stub build. Lets callers and tests tell an intentionally disabled
+ * stub apart from an enabled build whose decoder fails to return an image. */
+int bp_jpx_available(void);
+
 /* Decodes a JPEG 2000 image held entirely in memory. Both the JP2 file format
  * (the standard JPXDecode payload) and a raw J2K codestream are accepted.
  *

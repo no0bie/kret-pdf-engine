@@ -6,14 +6,18 @@ option(KRET_PDF_INSTALL "Enable install rules" ON)
 
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 
 add_library(kret_pdf_engine
     src/bp_font.c
     src/bp_cmap.c
     src/bp_cidmap.c
+    src/bp_crypt.c
     src/bp_widths.c
     src/bp_encoding.c
     src/bp_embedded.c
+    src/bp_cff.c
+    src/bp_type1.c
     src/bp_jpx.c
     src/bp_fax.c
     src/bp_jbig2.c
@@ -25,10 +29,14 @@ add_library(kret_pdf_engine
     src/bp_layout.c
     src/bp_mesh_pat.c
     src/bp_par_flate.c
+    src/bp_pool.c
     src/bp_pdf.c
     src/bp_ps.c
     src/bp_rast.c
     src/bp_render.c
+    src/bp_save.c
+    src/bp_form.c
+    src/bp_sig.c
     src/bp_stream.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)
@@ -50,7 +58,11 @@ target_include_directories(kret_pdf_engine
 )
 
 if(APPLE)
+    enable_language(OBJC)
     target_compile_definitions(kret_pdf_engine PRIVATE _DARWIN_C_SOURCE)
+    target_sources(kret_pdf_engine PRIVATE src/bp_metal_int.m)
+    set_source_files_properties(src/bp_metal_int.m PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+    target_link_libraries(kret_pdf_engine PRIVATE "-framework Metal" "-framework Foundation")
 endif()
 
 # The public API has no __declspec(dllexport); export all symbols for a Windows
@@ -80,14 +92,18 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     endif()
 endif()
 
-target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB Threads::Threads)
+target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB Threads::Threads OpenSSL::Crypto)
 option(KRET_PDF_FREETYPE "Use FreeType for embedded PDF font outlines when available" ON)
 if(KRET_PDF_FREETYPE)
     find_package(Freetype QUIET)
     if(Freetype_FOUND)
         target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_FREETYPE)
         target_link_libraries(kret_pdf_engine PRIVATE Freetype::Freetype)
+    else()
+        target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_STANDALONE_CFF)
     endif()
+else()
+    target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_STANDALONE_CFF)
 endif()
 
 # Optional codecs and colour management. Each is used when the toggle is ON and
@@ -118,31 +134,9 @@ if(KRET_PDF_OPENJPEG)
     endif()
 endif()
 
-option(KRET_PDF_JBIG2DEC "Use jbig2dec (libjbig2dec) for JBIG2 images when available" ON)
-if(KRET_PDF_JBIG2DEC)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(JBIG2DEC QUIET IMPORTED_TARGET jbig2dec)
-        if(JBIG2DEC_FOUND)
-            set(KRET_PDF_JBIG2DEC_LINK PkgConfig::JBIG2DEC)
-        endif()
-    endif()
-    if(NOT KRET_PDF_JBIG2DEC_LINK)
-        find_path(JBIG2DEC_INCLUDE_DIR NAMES jbig2.h)
-        find_library(JBIG2DEC_LIBRARY NAMES jbig2dec)
-        if(JBIG2DEC_INCLUDE_DIR AND JBIG2DEC_LIBRARY)
-            set(KRET_PDF_JBIG2DEC_LINK ${JBIG2DEC_LIBRARY})
-            set(KRET_PDF_JBIG2DEC_INCLUDE ${JBIG2DEC_INCLUDE_DIR})
-        endif()
-    endif()
-    if(KRET_PDF_JBIG2DEC_LINK)
-        target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_JBIG2DEC)
-        target_link_libraries(kret_pdf_engine PRIVATE ${KRET_PDF_JBIG2DEC_LINK})
-        if(KRET_PDF_JBIG2DEC_INCLUDE)
-            target_include_directories(kret_pdf_engine PRIVATE ${KRET_PDF_JBIG2DEC_INCLUDE})
-        endif()
-    endif()
-endif()
+# Built-in ITU-T T.88 JBIG2 decoder in bp_jbig2.c requires no external library.
+# Keep the option as a no-op for compatibility with callers passing -DKRET_PDF_JBIG2DEC=OFF.
+option(KRET_PDF_JBIG2DEC "Deprecated: JBIG2 decoder is now always built in" ON)
 
 option(KRET_PDF_LCMS2 "Use LittleCMS2 (lcms2) for ICCBased colour conversion when available" ON)
 if(KRET_PDF_LCMS2)
@@ -167,6 +161,27 @@ if(KRET_PDF_LCMS2)
         if(KRET_PDF_LCMS2_INCLUDE)
             target_include_directories(kret_pdf_engine PRIVATE ${KRET_PDF_LCMS2_INCLUDE})
         endif()
+    endif()
+endif()
+
+option(KRET_PDF_LIBJPEG "Use libjpeg / libjpeg-turbo for fast DCT / CMYK JPEG decoding when available" ON)
+if(KRET_PDF_LIBJPEG)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBJPEG QUIET IMPORTED_TARGET libjpeg)
+        if(LIBJPEG_FOUND)
+            set(KRET_PDF_LIBJPEG_LINK PkgConfig::LIBJPEG)
+        endif()
+    endif()
+    if(NOT KRET_PDF_LIBJPEG_LINK)
+        find_package(JPEG QUIET)
+        if(JPEG_FOUND)
+            set(KRET_PDF_LIBJPEG_LINK JPEG::JPEG)
+        endif()
+    endif()
+    if(KRET_PDF_LIBJPEG_LINK)
+        target_compile_definitions(kret_pdf_engine PRIVATE BP_HAVE_LIBJPEG)
+        target_link_libraries(kret_pdf_engine PRIVATE ${KRET_PDF_LIBJPEG_LINK})
     endif()
 endif()
 

@@ -1,0 +1,81 @@
+{
+  "schema": "bestpdf-manuals-manifest-overlay/v2",
+  "version": 2,
+  "name": "manuals-v2",
+  "created": "2026-12-20",
+  "description": "Alternate manuals corpus definition: the v1 manifests with two upstream-drifted entries replaced. The v1 manifests are read-only base inputs, pinned below by sha256, and are never modified by this overlay.",
+  "expected_documents": 100,
+  "base": {
+    "version": 1,
+    "manifests": [
+      {
+        "category": "electronics",
+        "path": "bench/manuals/electronics.json",
+        "sha256": "264a30f84aceb94a932a67ab8a69cc32090c391d54be7d604c237443517993b4"
+      },
+      {
+        "category": "equipment",
+        "path": "bench/manuals/equipment.json",
+        "sha256": "0e2603411d396b660f7854e033284ba85ecc4a70c4cb66ec93c4a31f0ee0e7e8"
+      },
+      {
+        "category": "technical",
+        "path": "bench/manuals/technical.json",
+        "sha256": "b493326313470bbb9a9b29b8cfcf55694fa5cbecccb2e046b35a3c1e7239a2b7"
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "category": "electronics",
+      "filename": "onsemi_ncp1117_datasheet.pdf",
+      "reason": "The publisher replaced the datasheet bytes at the unchanged URL; the v1 sha256 is no longer served. v2 pins the current publisher bytes.",
+      "supersedes": {
+        "url": "https://www.onsemi.com/download/data-sheet/pdf/ncp1117-d.pdf",
+        "sha256": "f2cbe4f90062f7a5b2091e5b4938c734be4a8687991cd83273274d471bd28477",
+        "pages": 20
+      },
+      "entry": {
+        "filename": "onsemi_ncp1117_datasheet.pdf",
+        "url": "https://www.onsemi.com/download/data-sheet/pdf/ncp1117-d.pdf",
+        "sha256": "b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc",
+        "pages": 20,
+        "title": "NCP1117 1.0 A Low-Dropout Positive Fixed and Adjustable Voltage Regulators Datasheet (onsemi)"
+      },
+      "observed": {
+        "retrieved": "2026-12-20",
+        "bytes": 1752861,
+        "pdfinfo_title": "NCP1117 - 1.0 A Low-Dropout Positive Fixed and Adjustable Voltage Regulators",
+        "creation_date": "Thu Aug  5 12:14:14 2021 CEST",
+        "mod_date": "Mon Dec 15 12:03:49 2025 CET",
+        "producer": "Acrobat Distiller 19.0 (Windows)"
+      }
+    },
+    {
+      "category": "technical",
+      "filename": "gdb_user_manual.pdf",
+      "reason": "v1 points at the nightly 'current' manual (gdb/current/onlinedocs), which changes without notice. v2 uses the official manual for the last GDB release (18.1) from gdb/download/onlinedocs/.",
+      "supersedes": {
+        "url": "https://sourceware.org/gdb/current/onlinedocs/gdb.pdf",
+        "sha256": "435a31610fcd6fba3a96121e5b8712d760258e030a7444d7d8a9c97876ec3d38",
+        "pages": 1008
+      },
+      "entry": {
+        "filename": "gdb_user_manual.pdf",
+        "url": "https://sourceware.org/gdb/download/onlinedocs/gdb.pdf",
+        "sha256": "019a415faed002092f8d5081cf617f304ced1745de6bca3f22d047999b744e36",
+        "pages": 1002,
+        "title": "Debugging with GDB: The GNU Source-Level Debugger (GDB 18.1 release manual)"
+      },
+      "observed": {
+        "retrieved": "2026-12-20",
+        "bytes": 3198504,
+        "document_version": "18.1",
+        "edition": "Tenth Edition",
+        "last_modified_header": "Fri, 25 Sep 2026 15:54:40 GMT",
+        "creation_date": "Fri Sep 25 17:54:37 2026 CEST",
+        "producer": "pdfTeX-1.40.19"
+      }
+    }
+  ]
+}

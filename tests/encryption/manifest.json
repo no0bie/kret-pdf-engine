@@ -1,0 +1,97 @@
+{
+  "fixtures": {
+    "aes_128_empty.pdf": {
+      "algorithm": "AES",
+      "bytes": 2706,
+      "encrypt_dict": {
+        "CFM": "AESV2",
+        "Length_bits": 128,
+        "P": -1028,
+        "R": 4,
+        "StmF": "StdCF",
+        "StrF": "StdCF",
+        "V": 4
+      },
+      "encrypted": true,
+      "owner_password": "encqa25-aes-owner",
+      "sha256": "eb467dc0e3b681125385ac073b3522ff4493f34e8a8363334aa35b3eadb2ebba",
+      "user_password": ""
+    },
+    "aes_128_user.pdf": {
+      "algorithm": "AES",
+      "bytes": 2706,
+      "encrypt_dict": {
+        "CFM": "AESV2",
+        "Length_bits": 128,
+        "P": -1028,
+        "R": 4,
+        "StmF": "StdCF",
+        "StrF": "StdCF",
+        "V": 4
+      },
+      "encrypted": true,
+      "owner_password": "encqa25-aes-owner",
+      "sha256": "7c665bb997c75fe4fdbb03d674dbe1c8b5179375ae6de8cb61073ce18c6564f4",
+      "user_password": "encqa25-aes-user"
+    },
+    "clear.pdf": {
+      "algorithm": null,
+      "bytes": 1841,
+      "encrypt_dict": null,
+      "encrypted": false,
+      "owner_password": "",
+      "sha256": "d05b4954fa3b711978c687469e199a607a2565ca14a657edf35062cddbfb8365",
+      "user_password": ""
+    },
+    "rc4_128_empty.pdf": {
+      "algorithm": "RC4",
+      "bytes": 2311,
+      "encrypt_dict": {
+        "CFM": "V2",
+        "Length_bits": 128,
+        "P": -1028,
+        "R": 4,
+        "StmF": "StdCF",
+        "StrF": "StdCF",
+        "V": 4
+      },
+      "encrypted": true,
+      "owner_password": "encqa25-rc4-owner",
+      "sha256": "cfc94f448dd36bdc42cac12e9d63aa0989186b8f77c0963274dbfeeaf12167c2",
+      "user_password": ""
+    },
+    "rc4_128_user.pdf": {
+      "algorithm": "RC4",
+      "bytes": 2311,
+      "encrypt_dict": {
+        "CFM": "V2",
+        "Length_bits": 128,
+        "P": -1028,
+        "R": 4,
+        "StmF": "StdCF",
+        "StrF": "StdCF",
+        "V": 4
+      },
+      "encrypted": true,
+      "owner_password": "encqa25-rc4-owner",
+      "sha256": "f4e3b818e6831302b7f395dc5614e4dca85da45bb6f037beed560a674d9d1ef4",
+      "user_password": "encqa25-rc4-user"
+    }
+  },
+  "generator": {
+    "base_sha256": "4bb91e0c654d1daec65b49904e4da1fdcd014d9c9096728ffa88c1e0038ec76a",
+    "checker": "pypdf 6.1.1",
+    "crypto": "cryptography 51.0.1",
+    "reproducible": "clear.pdf and rc4_128_*.pdf are byte-identical across runs; aes_128_*.pdf use fresh random IV/salt per run, so their sha256 changes on regeneration",
+    "writer": "pikepdf 10.0.2 (libqpdf 12.2.0)"
+  },
+  "markers": [
+    "ENC25",
+    "Encryption verification fixture",
+    "Quarterly report",
+    "alpha 137, bravo 246",
+    "Second page survives",
+    "zulu-25",
+    "Helvetica"
+  ]
+}

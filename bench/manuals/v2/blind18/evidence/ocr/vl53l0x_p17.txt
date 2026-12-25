@@ -1,0 +1,36 @@
+‘_ VL53L0X
+,l Control interface
+|
+Figure 18. Data format (sequential read)
+0x52 (write)
+E ADDRESS[7:0] INDEX[7:0] ﬂ
+0x53 (read)
+E ADDRESS[7:0] m DATA[7:0] n DATA[7:0] m
+DATA[7:0] m DATA[7:0] m DATA[7:0] mu
+4.1 I?C interface - timing characteristics
+Timing characteristics are shown in the following table. Refer to Figure 19. |>C timing characteristics for an
+explanation of the parameters used.
+Timings are given for all PVT conditions.
+Table 4. I)C interface - timing characteristics
+Operating frequency (standard . )
+Fiac and fast mode) 0 400 kHz
+tLow Clock pulse width low 1.6 — —
+us
+tHiGH Clock pulse width high 0.6 — —
+t Pulse width of spikes that are . . 50 ns
+SP suppressed by the input filter
+Bus free time between
+tBUF . 1.3 — — ms
+transmissions
+tHD.STA Start hold time 0.26 — -
+tsu.sta Start setup time 0.26 — — us
+tHD.DAT Data in hold time 0 — 0.9
+tsu.pat Data in setup time 50 — —
+tr SCL/SDA rise time — — 120 ns
+te SCL/SDA fall time — — 120
+tsu.sto Stop setup time 0.6 — _ us
+Cilo Input/output capacitance (SDA) — — 10
+Cin Input capacitance (SCL) — — 4 pF
+CL Load capacitance — 125 400
+1. The maximum bus speed is also limited by the combination of a 400 pF load capacitance and a pull-up resistor. Refer to the
+I?C specification for further information

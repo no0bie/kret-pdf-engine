@@ -1,0 +1,34 @@
+  extracted electronics/analog-devices_max30102_datasheet.pdf p2: 2821 clusters -> 349 words
+  extracted electronics/espressif_esp32-c3_series_datasheet.pdf p55: 1518 clusters -> 283 words
+  extracted electronics/espressif_esp32-s3_series_datasheet.pdf p64: 1619 clusters -> 306 words
+  extracted electronics/stmicroelectronics_vl53l0x_datasheet.pdf p17: 1103 clusters -> 222 words
+  extracted electronics/texas-instruments_lm358_datasheet.pdf p4: 2401 clusters -> 368 words
+wrote 5 recorded pages to /tmp/kret-no0bie/-home-no0bie-.kret-projects-bestpdf/e70fea9b-71ae-40d8-b0d5-a6090342252a/blind18/spec-spans-blind18-c4a1efa.json
+Spec benchmark (live bp_extract_char_quads, libkret_pdf_engine.so)
+  cases: 30 from 5 pages in 5 v2 documents, rows located 26, headers located 26
+  value accuracy            22/30 = 73.3%
+  unit accuracy             21/30 = 70.0%
+  value+unit accuracy       21/30 = 70.0%
+  row/header association    19/30 = 63.3%
+  wrong-row controls        30/30 rejected, 0 false accepts, 15 recovered the probe's own quantity
+  wrong-header controls     30/30 rejected, 0 false accepts, 21 recovered the probe's own quantity
+  controls_ok: True
+  by document:
+    electronics/analog-devices_max30102_datasheet.pdf: 5/8 associated, pages [2]
+    electronics/espressif_esp32-c3_series_datasheet.pdf: 4/7 associated, pages [55]
+    electronics/espressif_esp32-s3_series_datasheet.pdf: 4/8 associated, pages [64]
+    electronics/stmicroelectronics_vl53l0x_datasheet.pdf: 4/5 associated, pages [17]
+    electronics/texas-instruments_lm358_datasheet.pdf: 2/2 associated, pages [4]
+  uncovered failures (11):
+    esp32c3_input_power_pins_min (electronics/espressif_esp32-c3_series_datasheet.pdf p55): row anchor 'Input power pins' matches 2 rows with content in that column; no number parsed from cell '⚶0.3'
+    esp32c3_tstore_min (electronics/espressif_esp32-c3_series_datasheet.pdf p55): no number parsed from cell '⚶40'
+    esp32c3_vdd3p3_cpu_min (electronics/espressif_esp32-c3_series_datasheet.pdf p55): row anchor 'VDD3P3_CPU' matches 2 rows with content in that column
+    vl53l0x_cl_maximum (electronics/stmicroelectronics_vl53l0x_datasheet.pdf p17): cell '400': pairs [[400.0, 'Refer']] do not hold 400.0 pF (abs_tol 0.5, rel_tol 0.0)
+    max30102_led_supply_voltage_vled_to_pgnd_min (electronics/analog-devices_max30102_datasheet.pdf p2): row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MIN' with numeric or dash content in that column
+    max30102_led_supply_voltage_vled_to_pgnd_typ (electronics/analog-devices_max30102_datasheet.pdf p2): row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'TYP' with numeric or dash content in that column
+    max30102_led_supply_voltage_vled_to_pgnd_max (electronics/analog-devices_max30102_datasheet.pdf p2): row anchor 'LED Supply Voltage VLED+ to PGND' not found below header 'MAX' with numeric or dash content in that column
+    esp32s3_input_power_pins_min (electronics/espressif_esp32-s3_series_datasheet.pdf p64): cell 'pins, see Section 2.5.1': pairs [[2.5, None]] do not hold -0.3 V (abs_tol 0.05, rel_tol 0.0)
+    esp32s3_input_power_pins_max (electronics/espressif_esp32-s3_series_datasheet.pdf p64): row anchor 'Input power pins' not found below header 'Max' with numeric or dash content in that column
+    esp32s3_tstore_min (electronics/espressif_esp32-s3_series_datasheet.pdf p64): no number parsed from cell '⚶40'
+    esp32s3_vdd3p3_cpu_min (electronics/espressif_esp32-s3_series_datasheet.pdf p64): row anchor 'VDD3P3_CPU' matches 2 rows with content in that column
+wrote report to /tmp/kret-no0bie/-home-no0bie-.kret-projects-bestpdf/e70fea9b-71ae-40d8-b0d5-a6090342252a/blind18/results/original-run.json

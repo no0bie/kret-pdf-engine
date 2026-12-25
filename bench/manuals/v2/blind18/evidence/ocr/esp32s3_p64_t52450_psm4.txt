@@ -1,0 +1,6 @@
+Parameter | Description Min Typ Max | Unit
+VDDA, VDD3P3 Recommended input voltage 3.0 3.3 3.6 V
+VDD3P3_RTC 2 Recommended input voltage 3.0 3.3 3.6 V
+VDD_SPI (as input) | — 1.8 3.3 3.6 V
+VDD3P3_CPU ° Recommended input voltage 3.0 3.3 3.6 V
+lvDD 4 Cumulative input current 0.5 — — A

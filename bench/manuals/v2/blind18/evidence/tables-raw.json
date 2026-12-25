@@ -1,0 +1,991 @@
+{
+ "schema": "bestpdf-blind18-tables-raw/v1",
+ "source": "hand transcription from pdftoppm 300 dpi page renders and 450 dpi table crops under evidence/render (crops viewed directly); OCR text/TSV under evidence/ocr and pdftotext -bbox word boxes (work/*.html) as second witnesses",
+ "note": "every data row of every qualifying table is listed, eligible or not, with the printed value/unit string; cells for merged-label rows hold the first sub-row and 'subrows' lists all printed sub-rows",
+ "other_page_tables": [
+  {
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "what": "Absolute Maximum Ratings dotted list and Package Information table (thermal resistances)",
+   "why_not": "not columns-and-units specification tables (no Min/Typ/Max/Unit header row; one value per row)"
+  },
+  {
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "page": 4,
+   "what": "5.2 ESD Ratings",
+   "why_not": "listed in this file with all rows; single numeric VALUE column, so no wrong-column partner exists"
+  }
+ ],
+ "tables": [
+  {
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "table": "Table 5-1. Absolute Maximum Ratings (p55)",
+   "columns": [
+    "Min",
+    "Max"
+   ],
+   "rows": [
+    {
+     "anchor": "Input power pins",
+     "cells": {
+      "Min": {
+       "value": -0.3,
+       "printed": "−0.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "Ioutput",
+     "cells": {
+      "Max": {
+       "value": 1000,
+       "printed": "1000",
+       "unit": "mA"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row (Min is a dash); no real wrong-column partner"
+    },
+    {
+     "anchor": "TSTORE",
+     "cells": {
+      "Min": {
+       "value": -40,
+       "printed": "−40",
+       "unit": "°C"
+      },
+      "Max": {
+       "value": 150,
+       "printed": "150",
+       "unit": "°C"
+      }
+     },
+     "eligible": true
+    }
+   ]
+  },
+  {
+   "doc": "electronics/espressif_esp32-c3_series_datasheet.pdf",
+   "page": 55,
+   "table": "Table 5-2. Recommended Operating Conditions (p55)",
+   "columns": [
+    "Min",
+    "Typ",
+    "Max"
+   ],
+   "rows": [
+    {
+     "anchor": "VDDA, VDD3P3, VDD3P3_RTC",
+     "cells": {
+      "Min": {
+       "value": 3.0,
+       "printed": "3.0",
+       "unit": "V"
+      },
+      "Typ": {
+       "value": 3.3,
+       "printed": "3.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "VDD3P3_CPU",
+     "cells": {
+      "Min": {
+       "value": 3.0,
+       "printed": "3.0",
+       "unit": "V"
+      },
+      "Typ": {
+       "value": 3.3,
+       "printed": "3.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "VDD_SPI (as input)",
+     "cells": {
+      "Min": {
+       "value": 3.0,
+       "printed": "3.0",
+       "unit": "V"
+      },
+      "Typ": {
+       "value": 3.3,
+       "printed": "3.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "IVDD",
+     "cells": {
+      "Min": {
+       "value": 0.5,
+       "printed": "0.5",
+       "unit": "A"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row (Typ and Max are dashes); no real wrong-column partner"
+    }
+   ]
+  },
+  {
+   "doc": "electronics/stmicroelectronics_vl53l0x_datasheet.pdf",
+   "page": 17,
+   "table": "Table 4. I²C interface - timing characteristics (p17)",
+   "columns": [
+    "Minimum",
+    "Typical",
+    "Maximum"
+   ],
+   "rows": [
+    {
+     "anchor": "FI2C",
+     "cells": {
+      "Minimum": {
+       "value": 0,
+       "printed": "0",
+       "unit": "kHz"
+      },
+      "Maximum": {
+       "value": 400,
+       "printed": "400",
+       "unit": "kHz"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "tLOW",
+     "cells": {
+      "Minimum": {
+       "value": 1.6,
+       "printed": "1.6",
+       "unit": "µs"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tHIGH",
+     "cells": {
+      "Minimum": {
+       "value": 0.6,
+       "printed": "0.6",
+       "unit": "µs"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tSP",
+     "cells": {
+      "Maximum": {
+       "value": 50,
+       "printed": "50",
+       "unit": "ns"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tBUF",
+     "cells": {
+      "Minimum": {
+       "value": 1.3,
+       "printed": "1.3",
+       "unit": "ms"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tHD.STA",
+     "cells": {
+      "Minimum": {
+       "value": 0.26,
+       "printed": "0.26",
+       "unit": "µs"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tSU.STA",
+     "cells": {
+      "Minimum": {
+       "value": 0.26,
+       "printed": "0.26",
+       "unit": "µs"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tHD.DAT",
+     "cells": {
+      "Minimum": {
+       "value": 0,
+       "printed": "0",
+       "unit": "µs"
+      },
+      "Maximum": {
+       "value": 0.9,
+       "printed": "0.9",
+       "unit": "µs"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "tSU.DAT",
+     "cells": {
+      "Minimum": {
+       "value": 50,
+       "printed": "50",
+       "unit": "ns"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tR",
+     "cells": {
+      "Maximum": {
+       "value": 120,
+       "printed": "120",
+       "unit": "ns"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tF",
+     "cells": {
+      "Maximum": {
+       "value": 120,
+       "printed": "120",
+       "unit": "ns"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "tSU.STO",
+     "cells": {
+      "Minimum": {
+       "value": 0.6,
+       "printed": "0.6",
+       "unit": "µs"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "Ci/o",
+     "cells": {
+      "Maximum": {
+       "value": 10,
+       "printed": "10",
+       "unit": "pF"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "Cin",
+     "cells": {
+      "Maximum": {
+       "value": 4,
+       "printed": "4",
+       "unit": "pF"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row"
+    },
+    {
+     "anchor": "CL",
+     "cells": {
+      "Typical": {
+       "value": 125,
+       "printed": "125",
+       "unit": "pF"
+      },
+      "Maximum": {
+       "value": 400,
+       "printed": "400",
+       "unit": "pF"
+      }
+     },
+     "eligible": true
+    }
+   ]
+  },
+  {
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "page": 4,
+   "table": "5.1 Absolute Maximum Ratings (p4)",
+   "columns": [
+    "MIN",
+    "MAX"
+   ],
+   "rows": [
+    {
+     "anchor": "Supply voltage, VS = ([V+] – [V–])",
+     "cells": {
+      "MAX": {
+       "value": 40,
+       "printed": "±20 or 40",
+       "unit": "V"
+      }
+     },
+     "eligible": false,
+     "reason": "parameter label is vertically merged over three condition sub-rows (not on the value lines); each value cell prints two quantities joined by 'or'",
+     "subrows": [
+      {
+       "condition": "LM358B, LM358BA, LM2904B, LM2904BA",
+       "MAX": {
+        "value": 40,
+        "printed": "±20 or 40",
+        "unit": "V"
+       }
+      },
+      {
+       "condition": "LM158, LM258, LM358, LM158A, LM258A, LM358A, LM2904V",
+       "MAX": {
+        "value": 32,
+        "printed": "±16 or 32",
+        "unit": "V"
+       }
+      },
+      {
+       "condition": "LM2904",
+       "MAX": {
+        "value": 26,
+        "printed": "±13 or 26",
+        "unit": "V"
+       }
+      }
+     ]
+    },
+    {
+     "anchor": "Differential input voltage, VID",
+     "cells": {
+      "MIN": {
+       "value": -32,
+       "printed": "−32",
+       "unit": "V"
+      },
+      "MAX": {
+       "value": 32,
+       "printed": "32",
+       "unit": "V"
+      }
+     },
+     "eligible": false,
+     "reason": "parameter label is vertically merged over condition sub-rows and not printed on the value lines",
+     "subrows": [
+      {
+       "condition": "LM358B, LM358BA, LM2904B, LM2904BA, LM158, LM258, LM358, LM158A, LM258A, LM358A, LM2904V",
+       "MIN": {
+        "value": -32,
+        "printed": "−32",
+        "unit": "V"
+       },
+       "MAX": {
+        "value": 32,
+        "printed": "32",
+        "unit": "V"
+       }
+      },
+      {
+       "condition": "LM2904",
+       "MIN": {
+        "value": -26,
+        "printed": "−26",
+        "unit": "V"
+       },
+       "MAX": {
+        "value": 26,
+        "printed": "26",
+        "unit": "V"
+       }
+      }
+     ]
+    },
+    {
+     "anchor": "Input voltage, VI",
+     "cells": {
+      "MIN": {
+       "value": -0.3,
+       "printed": "−0.3",
+       "unit": "V"
+      },
+      "MAX": {
+       "value": 40,
+       "printed": "40",
+       "unit": "V"
+      }
+     },
+     "eligible": false,
+     "reason": "parameter label is vertically merged over three condition sub-rows ('Either input' is a second label column); not a single-row label",
+     "subrows": [
+      {
+       "condition": "LM358B, LM358BA, LM2904B, LM2904BA",
+       "MIN": {
+        "value": -0.3,
+        "printed": "−0.3",
+        "unit": "V"
+       },
+       "MAX": {
+        "value": 40,
+        "printed": "40",
+        "unit": "V"
+       }
+      },
+      {
+       "condition": "LM158, LM258, LM358, LM158A, LM258A, LM358A, LM2904V",
+       "MIN": {
+        "value": -0.3,
+        "printed": "−0.3",
+        "unit": "V"
+       },
+       "MAX": {
+        "value": 32,
+        "printed": "32",
+        "unit": "V"
+       }
+      },
+      {
+       "condition": "LM2904",
+       "MIN": {
+        "value": -0.3,
+        "printed": "−0.3",
+        "unit": "V"
+       },
+       "MAX": {
+        "value": 26,
+        "printed": "26",
+        "unit": "V"
+       }
+      }
+     ]
+    },
+    {
+     "anchor": "Duration of output short circuit (one amplifier) to ground at (or below) TA = 25°C, VS ≤ 15 V",
+     "cells": {
+      "MAX": {
+       "value": null,
+       "printed": "Unlimited",
+       "unit": "s"
+      }
+     },
+     "eligible": false,
+     "reason": "value is the word 'Unlimited', not a numeric quantity; one numeric column"
+    },
+    {
+     "anchor": "Operating ambient temperature, TA",
+     "cells": {
+      "MIN": {
+       "value": -55,
+       "printed": "−55",
+       "unit": "°C"
+      },
+      "MAX": {
+       "value": 125,
+       "printed": "125",
+       "unit": "°C"
+      }
+     },
+     "eligible": false,
+     "reason": "parameter label is vertically merged over five condition sub-rows and not printed on the value lines",
+     "subrows": [
+      {
+       "condition": "LM158, LM158A",
+       "MIN": {
+        "value": -55,
+        "printed": "−55",
+        "unit": "°C"
+       },
+       "MAX": {
+        "value": 125,
+        "printed": "125",
+        "unit": "°C"
+       }
+      },
+      {
+       "condition": "LM258, LM258A",
+       "MIN": {
+        "value": -25,
+        "printed": "−25",
+        "unit": "°C"
+       },
+       "MAX": {
+        "value": 85,
+        "printed": "85",
+        "unit": "°C"
+       }
+      },
+      {
+       "condition": "LM358B, LM358BA",
+       "MIN": {
+        "value": -40,
+        "printed": "−40",
+        "unit": "°C"
+       },
+       "MAX": {
+        "value": 85,
+        "printed": "85",
+        "unit": "°C"
+       }
+      },
+      {
+       "condition": "LM358, LM358A",
+       "MIN": {
+        "value": 0,
+        "printed": "0",
+        "unit": "°C"
+       },
+       "MAX": {
+        "value": 70,
+        "printed": "70",
+        "unit": "°C"
+       }
+      },
+      {
+       "condition": "LM2904B, LM2904BA, LM2904, LM2904V",
+       "MIN": {
+        "value": -40,
+        "printed": "−40",
+        "unit": "°C"
+       },
+       "MAX": {
+        "value": 125,
+        "printed": "125",
+        "unit": "°C"
+       }
+      }
+     ]
+    },
+    {
+     "anchor": "Operating virtual-junction temperature, TJ",
+     "cells": {
+      "MAX": {
+       "value": 150,
+       "printed": "150",
+       "unit": "°C"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row (MIN is empty); no real wrong-column partner"
+    },
+    {
+     "anchor": "Storage temperature, Tstg",
+     "cells": {
+      "MIN": {
+       "value": -65,
+       "printed": "−65",
+       "unit": "°C"
+      },
+      "MAX": {
+       "value": 150,
+       "printed": "150",
+       "unit": "°C"
+      }
+     },
+     "eligible": true
+    }
+   ]
+  },
+  {
+   "doc": "electronics/texas-instruments_lm358_datasheet.pdf",
+   "page": 4,
+   "table": "5.2 ESD Ratings (p4)",
+   "columns": [
+    "VALUE"
+   ],
+   "rows": [
+    {
+     "anchor": "Electrostatic discharge V(ESD) [LM358B, LM358BA, LM2904B, LM2904BA]",
+     "cells": {
+      "VALUE": {
+       "value": 2000,
+       "printed": "±2000",
+       "unit": "V"
+      }
+     },
+     "eligible": false,
+     "reason": "table prints a single numeric column (VALUE); a row has no second numeric column for a wrong-column partner",
+     "subrows": [
+      {
+       "condition": "Human-body model (HBM)",
+       "VALUE": {
+        "value": 2000,
+        "printed": "±2000",
+        "unit": "V"
+       }
+      },
+      {
+       "condition": "Charged-device model (CDM)",
+       "VALUE": {
+        "value": 1500,
+        "printed": "±1500",
+        "unit": "V"
+       }
+      }
+     ]
+    },
+    {
+     "anchor": "Electrostatic discharge V(ESD) [LM158, LM258, LM358, LM158, LM258A, LM358A, LM2904, LM2904V]",
+     "cells": {
+      "VALUE": {
+       "value": 500,
+       "printed": "±500",
+       "unit": "V"
+      }
+     },
+     "eligible": false,
+     "reason": "table prints a single numeric column (VALUE); a row has no second numeric column for a wrong-column partner",
+     "subrows": [
+      {
+       "condition": "Human-body model (HBM)",
+       "VALUE": {
+        "value": 500,
+        "printed": "±500",
+        "unit": "V"
+       }
+      },
+      {
+       "condition": "Charged-device model (CDM)",
+       "VALUE": {
+        "value": 1000,
+        "printed": "±1000",
+        "unit": "V"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "doc": "electronics/analog-devices_max30102_datasheet.pdf",
+   "page": 2,
+   "table": "Electrical Characteristics (p2), table headed PARAMETER | SYMBOL | CONDITIONS | MIN | TYP | MAX | UNITS",
+   "columns": [
+    "MIN",
+    "TYP",
+    "MAX"
+   ],
+   "rows": [
+    {
+     "anchor": "Power-Supply Voltage",
+     "cells": {
+      "MIN": {
+       "value": 1.7,
+       "printed": "1.7",
+       "unit": "V"
+      },
+      "TYP": {
+       "value": 1.8,
+       "printed": "1.8",
+       "unit": "V"
+      },
+      "MAX": {
+       "value": 2.0,
+       "printed": "2.0",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "LED Supply Voltage VLED+ to PGND",
+     "cells": {
+      "MIN": {
+       "value": 3.1,
+       "printed": "3.1",
+       "unit": "V"
+      },
+      "TYP": {
+       "value": 3.3,
+       "printed": "3.3",
+       "unit": "V"
+      },
+      "MAX": {
+       "value": 5.0,
+       "printed": "5.0",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "Supply Current",
+     "cells": {
+      "TYP": {
+       "value": 600,
+       "printed": "600",
+       "unit": "µA"
+      },
+      "MAX": {
+       "value": 1200,
+       "printed": "1200",
+       "unit": "µA"
+      }
+     },
+     "eligible": false,
+     "reason": "parameter label is vertically merged over two condition sub-rows (SpO2/HR mode and IR only mode), each repeating 600/1200; not a single-row label",
+     "subrows": [
+      {
+       "condition": "SpO2 and HR mode, PW = 215µs, 50sps",
+       "TYP": {
+        "value": 600,
+        "printed": "600",
+        "unit": "µA"
+       },
+       "MAX": {
+        "value": 1200,
+        "printed": "1200",
+        "unit": "µA"
+       }
+      },
+      {
+       "condition": "IR only mode, PW = 215µS, 50sps",
+       "TYP": {
+        "value": 600,
+        "printed": "600",
+        "unit": "µA"
+       },
+       "MAX": {
+        "value": 1200,
+        "printed": "1200",
+        "unit": "µA"
+       }
+      }
+     ]
+    },
+    {
+     "anchor": "Supply Current in Shutdown",
+     "cells": {
+      "TYP": {
+       "value": 0.7,
+       "printed": "0.7",
+       "unit": "µA"
+      },
+      "MAX": {
+       "value": 10,
+       "printed": "10",
+       "unit": "µA"
+      }
+     },
+     "eligible": true
+    }
+   ]
+  },
+  {
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "table": "Table 5-1. Absolute Maximum Ratings (p64)",
+   "columns": [
+    "Min",
+    "Max"
+   ],
+   "rows": [
+    {
+     "anchor": "Input power pins",
+     "cells": {
+      "Min": {
+       "value": -0.3,
+       "printed": "−0.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "Ioutput",
+     "cells": {
+      "Max": {
+       "value": 1500,
+       "printed": "1500",
+       "unit": "mA"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row (Min is a dash); no real wrong-column partner"
+    },
+    {
+     "anchor": "TSTORE",
+     "cells": {
+      "Min": {
+       "value": -40,
+       "printed": "−40",
+       "unit": "°C"
+      },
+      "Max": {
+       "value": 150,
+       "printed": "150",
+       "unit": "°C"
+      }
+     },
+     "eligible": true
+    }
+   ]
+  },
+  {
+   "doc": "electronics/espressif_esp32-s3_series_datasheet.pdf",
+   "page": 64,
+   "table": "Table 5-2. Recommended Operating Conditions (p64)",
+   "columns": [
+    "Min",
+    "Typ",
+    "Max"
+   ],
+   "rows": [
+    {
+     "anchor": "VDDA, VDD3P3",
+     "cells": {
+      "Min": {
+       "value": 3.0,
+       "printed": "3.0",
+       "unit": "V"
+      },
+      "Typ": {
+       "value": 3.3,
+       "printed": "3.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "VDD3P3_RTC",
+     "cells": {
+      "Min": {
+       "value": 3.0,
+       "printed": "3.0",
+       "unit": "V"
+      },
+      "Typ": {
+       "value": 3.3,
+       "printed": "3.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "VDD_SPI (as input)",
+     "cells": {
+      "Min": {
+       "value": 1.8,
+       "printed": "1.8",
+       "unit": "V"
+      },
+      "Typ": {
+       "value": 3.3,
+       "printed": "3.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "VDD3P3_CPU",
+     "cells": {
+      "Min": {
+       "value": 3.0,
+       "printed": "3.0",
+       "unit": "V"
+      },
+      "Typ": {
+       "value": 3.3,
+       "printed": "3.3",
+       "unit": "V"
+      },
+      "Max": {
+       "value": 3.6,
+       "printed": "3.6",
+       "unit": "V"
+      }
+     },
+     "eligible": true
+    },
+    {
+     "anchor": "IVDD",
+     "cells": {
+      "Min": {
+       "value": 0.5,
+       "printed": "0.5",
+       "unit": "A"
+      }
+     },
+     "eligible": false,
+     "reason": "only one numeric cell in row (Typ and Max are dashes); no real wrong-column partner"
+    }
+   ]
+  }
+ ]
+}

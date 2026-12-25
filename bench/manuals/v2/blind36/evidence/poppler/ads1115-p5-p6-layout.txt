@@ -1,0 +1,132 @@
+                                                                                                          ADS1113, ADS1114, ADS1115
+www.ti.com                                                                                  SBAS444E – MAY 2009 – REVISED DECEMBER 2024
+
+
+
+5.5 Electrical Characteristics
+at VDD = 3.3V, data rate = 8SPS, and full-scale input voltage range (FSR) = ±2.048V (unless otherwise noted); maximum
+and minimum specifications apply from TA = –40°C to +125°C; typical specifications are at TA = 25°C
+                 PARAMETER                                 TEST CONDITIONS                   MIN           TYP           MAX       UNIT
+ ANALOG INPUT
+                                                   FSR = ±6.144V(1)                                          10
+
+                Common-mode input                  FSR = ±4.096V(1), FSR = ±2.048V                            6
+                                                                                                                                    MΩ
+                impedance                          FSR = ±1.024V                                              3
+                                                   FSR = ±0.512V, FSR = ±0.256V                             100
+                                                   FSR = ±6.144V(1)                                          22
+                                                   FSR = ±4.096V(1)                                          15
+                                                                                                                                    MΩ
+                Differential input impedance       FSR = ±2.048V                                            4.9
+                                                   FSR = ±1.024V                                            2.4
+                                                   FSR = ±0.512V, ±0.256V                                   710                     kΩ
+ SYSTEM PERFORMANCE
+                Resolution (no missing codes)                                                  16                                   Bits
+ DR             Data rate                                                                8, 16, 32, 64, 128, 250, 475, 860          SPS
+                Data rate variation                All data rates                          –10%                          10%
+                Output noise                                                             See Noise Performance section
+ INL            Integral nonlinearity              DR = 8SPS, FSR = ±2.048V(2)                                                1     LSB
+                                                   FSR = ±2.048V, differential inputs          –3            ±1               3
+                Offset error                                                                                                        LSB
+                                                   FSR = ±2.048V, single-ended inputs                        ±3
+                Offset drift over temperature      FSR = ±2.048V                                          0.005                    LSB/°C
+                                                   FSR = ±2.048V, TA = 125°C,
+                Long-term Offset drift                                                                       ±1                     LSB
+                                                   1000 hours
+                Offset power-supply rejection      FSR = ±2.048V, DC supply variation                         1                    LSB/V
+                Offset channel match               Match between any two inputs                               3                     LSB
+                Gain error(3)                      FSR = ±2.048V, TA = 25°C                              0.01%         0.15%
+                                                   FSR = ±0.256V                                              7
+                Gain drift over temperature(3)     FSR = ±2.048V                                              5              40    ppm/°C
+                                                   FSR = ±6.144V(1)                                           5
+                                                   FSR = ±2.048V, TA = 125°C,
+                Long-term gain drift(3)                                                                 ±0.05%
+                                                   1000 hours
+                Gain power-supply rejection                                                                  80                    ppm/V
+                Gain match(3)                      Match between any two gains                           0.02%           0.1%
+                Gain channel match                 Match between any two inputs                          0.05%           0.1%
+                                                   At DC, FSR = ±0.256V                                     105
+                                                   At DC, FSR = ±2.048V                                     100
+ CMRR           Common-mode rejection ratio        At DC, FSR = ±6.144V(1)                                   90                     dB
+                                                   fCM = 60Hz, DR = 8SPS                                    105
+                                                   fCM = 50Hz, DR = 8SPS                                    105
+ DIGITAL INPUT/OUTPUT
+ VIH            High-level input voltage                                                 0.7 VDD                             5.5     V
+ VIL            Low-level input voltage                                                     GND                      0.3 VDD         V
+ VOL            Low-level output voltage           IOL = 3mA                                GND            0.15              0.4     V
+                Input leakage current              GND < VDIG < VDD                           –10                            10     µA
+
+
+
+
+Copyright © 2024 Texas Instruments Incorporated                                                          Submit Document Feedback           5
+                                                  Product Folder Links: ADS1113 ADS1114 ADS1115
+ADS1113, ADS1114, ADS1115
+SBAS444E – MAY 2009 – REVISED DECEMBER 2024                                                                                                             www.ti.com
+
+5.5 Electrical Characteristics (continued)
+at VDD = 3.3V, data rate = 8SPS, and full-scale input voltage range (FSR) = ±2.048V (unless otherwise noted); maximum
+and minimum specifications apply from TA = –40°C to +125°C; typical specifications are at TA = 25°C
+                     PARAMETER                                  TEST CONDITIONS                               MIN               TYP           MAX          UNIT
+    POWER-SUPPLY
+                                                                                  TA = 25°C                                      0.5                2
+                                                         Power-down
+                                                                                                                                                    5
+    IVDD            Supply current                                                                                                                          µA
+                                                                                  TA = 25°C                                      150            200
+                                                         Operating
+                                                                                                                                                300
+                                                         VDD = 5.0V                                                              0.9
+    PD              Power dissipation                    VDD = 3.3 V                                                             0.5                        mW
+                                                         VDD = 2.0V                                                              0.3
+
+(1)         This parameter expresses the full-scale range of the ADC scaling. No more than VDD + 0.3V must be applied to the analog inputs of
+            the device. See Table 7-1 for more information.
+(2)         Best-fit INL; covers 99% of full-scale
+(3)         Includes all errors from onboard PGA and voltage reference
+
+5.6 Timing Requirements: I2C
+over operating ambient temperature range and VDD = 2.0V to 5.5V (unless otherwise noted)
+                                                                                                FAST MODE                 HIGH-SPEED MODE
+                                                                                                 MIN         MAX                MIN           MAX          UNIT
+    fSCL            SCL clock frequency                                                          0.01          0.4              0.01            3.4        MHz
+    tBUF            Bus free time between START and STOP condition                               600                             160                         ns
+                    Hold time after repeated START condition.
+    tHDSTA                                                                                       600                             160                         ns
+                    After this period, the first clock is generated.
+    tSUSTA          Setup time for a repeated START condition                                    600                             160                         ns
+    tSUSTO          Setup time for STOP condition                                                600                             160                         ns
+    tHDDAT          Data hold time                                                                 0                               0                         ns
+    tSUDAT          Data setup time                                                              100                              10                         ns
+    tLOW            Low period of the SCL clock pin                                             1300                             160                         ns
+    tHIGH           High period for the SCL clock pin                                            600                              60                         ns
+    tF              Fall time for both SDA and SCL signals(1)                                                 300                               160          ns
+    tR              Rise time for both SDA and SCL signals(1)                                                 300                               160          ns
+
+(1)         For high-speed mode maximum values, the capacitive load on the bus line must not exceed 400pF.
+
+                                        t LOW
+                                                    tR                     tF                               t HDSTA
+
+
+             SCL
+
+                                         t HDSTA                         t HIGH    t SUSTA                                                              t SUSTO
+                                                               t HDDAT                t SUDAT
+
+            SDA
+                         t BUF
+
+
+                     P           S                                                                  S                                           P
+
+
+                                                           Figure 5-1. I2C Interface Timing
+
+
+
+
+6           Submit Document Feedback                                                                                  Copyright © 2024 Texas Instruments Incorporated
+
+                                                    Product Folder Links: ADS1113 ADS1114 ADS1115
+

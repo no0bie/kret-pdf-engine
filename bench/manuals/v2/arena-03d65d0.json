@@ -1,0 +1,2600 @@
+{
+ "schema": 1,
+ "tool": {
+  "name": "tools/arena_local.py",
+  "version": "1.3"
+ },
+ "generated": "2026-12-21T23:17:35+00:00",
+ "seed": 186718383,
+ "reader": "kret-pdf-engine",
+ "source": {
+  "ref": "HEAD",
+  "commit": "03d65d00c2c9983f4c7ca66cf9c6c10b2eb686e4",
+  "short": "03d65d0",
+  "tree": "db06ca8cfc3504337e32fd5fec35ae1ce4c51ce6",
+  "digest": "75fddbecb82a3039d7be6c89ffa9e02ad52432760efd9c168df11a867bb2ce33",
+  "files": 274,
+  "origin": "git archive (clean committed tree)"
+ },
+ "harness": {
+  "url": "https://github.com/devruso-php-caca/pdf-arena",
+  "commit": "098ff1fc8b0d8ac914c3f197e9f429b7d7e06d6e",
+  "tree": "fc872252e8c343592ec50a7203b58d26b23f0c81",
+  "tracked_clean": true,
+  "clone_modified": false
+ },
+ "environment": {
+  "platform": "linux",
+  "kernel": "6.18.67-1-lts",
+  "python": "3.14.10",
+  "machine": "AMD Ryzen 9 5950X 16-Core Processor, 125 GB (Linux 6.18.67-1-lts)",
+  "cmake": "cmake version 4.5.1"
+ },
+ "limits": {
+  "timeout_s": 300.0,
+  "memory_gb": 24.0,
+  "conformance_timeout_s": 30.0,
+  "interactivity_timeout_s": 120.0,
+  "interactivity_runs": 3,
+  "stability_timeout_s": 45.0,
+  "fuzz_n": 150,
+  "fuzz": true,
+  "sanitizer": true,
+  "official_comparison": true
+ },
+ "linux_metrics": {
+  "rusage": "os.wait4 wrapper: ru_maxrss KiB x 1024 = bytes before the official / 2**20 (Linux fix)",
+  "footprint": "arena.huella_grupo reads RSS of the process group from /proc (official: 0 on Linux)",
+  "machine": "arena.maquina reads /proc/cpuinfo and /proc/meminfo (official: '?' on Linux)",
+  "platform": "linux",
+  "kernel": "6.18.67-1-lts"
+ },
+ "options": {
+  "sanitizer": "on",
+  "official_comparison": "on",
+  "fuzz": "on",
+  "keep_work": false,
+  "keep_ppm": false
+ },
+ "build": {
+  "release": {
+   "sanitizer": false,
+   "binary_sha256": "022ffa6871eb9abfcb5f404a117e7cfff217939356493d92da023d44a4c5967c",
+   "binary_bytes": 2295640,
+   "optional_libraries_off": [
+    "KRET_PDF_FREETYPE",
+    "KRET_PDF_OPENJPEG",
+    "KRET_PDF_JBIG2DEC",
+    "KRET_PDF_LCMS2"
+   ],
+   "fetchcontent_disconnected": true,
+   "shared_libraries": [
+    "linux-vdso.so.1",
+    "libm.so.6",
+    "libz.so.1",
+    "libc.so.6",
+    "ld-linux-x86-64.so.2"
+   ],
+   "cmake_cache": "<build>/CMakeCache.txt",
+   "reported_version": "0.1.0 (03d65d0)"
+  },
+  "sanitizer": {
+   "sanitizer": true,
+   "binary_sha256": "52de71b89bc18eac9d95dd1fdbd4a6ac21f695d7719069f7f133c40a37dd7d11",
+   "binary_bytes": 29760080,
+   "optional_libraries_off": [
+    "KRET_PDF_FREETYPE",
+    "KRET_PDF_OPENJPEG",
+    "KRET_PDF_JBIG2DEC",
+    "KRET_PDF_LCMS2"
+   ],
+   "fetchcontent_disconnected": true,
+   "shared_libraries": [
+    "linux-vdso.so.1",
+    "libasan.so.8",
+    "libm.so.6",
+    "libz.so.1",
+    "libubsan.so.1",
+    "libc.so.6",
+    "libstdc++.so.6",
+    "libgcc_s.so.1",
+    "ld-linux-x86-64.so.2"
+   ],
+   "cmake_cache": "<build-asan>/CMakeCache.txt",
+   "reported_version": "0.1.0 (03d65d0)"
+  },
+  "logs": {
+   "release": "logs/build-release.log",
+   "sanitizer": "logs/build-sanitizer.log"
+  }
+ },
+ "integrity": {
+  "manifest_sha256": "6d5c002471c2271f575964e46cd171036314c401536cad69e3a254ee0a648a94",
+  "manifest_files": 24,
+  "inputs_intact": true,
+  "inputs_verified_before": true,
+  "inputs_verified_after": true,
+  "harness_intact": true,
+  "harness_tracked_clean": true,
+  "snapshot_unchanged": true,
+  "published": false,
+  "network_used": false
+ },
+ "axes": {
+  "performance": {
+   "ok": 16,
+   "total": 16,
+   "ratio": 1.0,
+   "pct": 100.0,
+   "rule": "valor_paso(pagina) == ok",
+   "partial": false,
+   "measured_s": 122.66
+  },
+  "fidelity": {
+   "ratio": 0.9722291666666667,
+   "pct": 97.2,
+   "attempted": 9,
+   "of": 9,
+   "dif_by_session": {
+    "babel:portada": 1.472,
+    "oraculo:portada": 0.023,
+    "firmamento:portada": 0.002,
+    "enigma:portada": 0.0,
+    "guiones:portada": 0.0,
+    "ovillo:portada": 0.524,
+    "cebolla:portada": 0.433,
+    "helipuerto:portada": 0.205,
+    "babel:zoom": 1.34
+   },
+   "exact_fraction_by_session": {
+    "babel:portada": 0.497017,
+    "oraculo:portada": 0.999722,
+    "firmamento:portada": 0.999925,
+    "enigma:portada": 0.99972,
+    "guiones:portada": 0.99995,
+    "ovillo:portada": 0.556265,
+    "cebolla:portada": 0.638927,
+    "helipuerto:portada": 0.925265,
+    "babel:zoom": 0.601345
+   },
+   "partial": false
+  },
+  "conformance": {
+   "passed": 50,
+   "total": 52,
+   "ratio": 0.9615384615384616,
+   "pct": 96.2,
+   "tests": {
+    "base_devicergb": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      128,
+      128,
+      128
+     ],
+     "target": [
+      128,
+      128,
+      128
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "union_inglete": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      60,
+      40,
+      160
+     ],
+     "target": [
+      60,
+      40,
+      160
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.012,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "filtro_asciihex": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      220,
+      40,
+      40
+     ],
+     "target": [
+      220,
+      40,
+      40
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "filtro_ascii85": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      40,
+      180,
+      70
+     ],
+     "target": [
+      40,
+      180,
+      70
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "filtro_rle": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      50,
+      90,
+      220
+     ],
+     "target": [
+      50,
+      90,
+      220
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "filtro_lzw": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      150,
+      60,
+      200
+     ],
+     "target": [
+      150,
+      60,
+      200
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "filtro_flate_pred": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      210,
+      120,
+      30
+     ],
+     "target": [
+      210,
+      120,
+      30
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.006,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "filtro_ccitt": {
+     "class": "bien",
+     "dif": 0.3,
+     "mean": [
+      87,
+      145,
+      179
+     ],
+     "target": [
+      87,
+      145,
+      179
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.006,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "filtro_dct": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      100,
+      100,
+      100
+     ],
+     "target": [
+      100,
+      100,
+      100
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.007,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "ccitt_g3": {
+     "class": "bien",
+     "dif": 0.3,
+     "mean": [
+      85,
+      147,
+      181
+     ],
+     "target": [
+      85,
+      147,
+      181
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.006,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "jpeg_progresivo": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      78,
+      78,
+      78
+     ],
+     "target": [
+      78,
+      78,
+      78
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.006,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "color_separation": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      230,
+      120,
+      20
+     ],
+     "target": [
+      230,
+      120,
+      20
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "color_devicen": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      20,
+      160,
+      160
+     ],
+     "target": [
+      20,
+      160,
+      160
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "color_indexed": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      200,
+      200,
+      40
+     ],
+     "target": [
+      200,
+      200,
+      40
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "color_lab": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      145,
+      145,
+      145
+     ],
+     "target": [
+      145,
+      145,
+      145
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "sombra_axial": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      180,
+      70,
+      120
+     ],
+     "target": [
+      180,
+      70,
+      120
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.007,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "sombra_radial": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      90,
+      140,
+      40
+     ],
+     "target": [
+      90,
+      140,
+      40
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.007,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "patron_sombreado": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      120,
+      200,
+      90
+     ],
+     "target": [
+      120,
+      200,
+      90
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.006,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "fondo_patron": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      200,
+      120,
+      40
+     ],
+     "target": [
+      200,
+      120,
+      40
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.006,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "sombra_type1": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      200,
+      120,
+      60
+     ],
+     "target": [
+      200,
+      120,
+      60
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.007,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "sombra_type4": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      120,
+      80,
+      200
+     ],
+     "target": [
+      120,
+      80,
+      200
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.013,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "sombra_type5": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      60,
+      160,
+      180
+     ],
+     "target": [
+      60,
+      160,
+      180
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.005,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "sombra_type6": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      200,
+      90,
+      40
+     ],
+     "target": [
+      200,
+      90,
+      40
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.015,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "sombra_type7": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      150,
+      70,
+      170
+     ],
+     "target": [
+      150,
+      70,
+      170
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.016,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "trans_alpha": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      128,
+      0,
+      128
+     ],
+     "target": [
+      128,
+      0,
+      128
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.008,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "trans_multiply": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      100,
+      200,
+      78
+     ],
+     "target": [
+      100,
+      200,
+      78
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.01,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "trans_grupo": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      40,
+      180,
+      70
+     ],
+     "target": [
+      40,
+      180,
+      70
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.022,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "trans_softmask": {
+     "class": "bien",
+     "dif": 0.3,
+     "mean": [
+      128,
+      0,
+      127
+     ],
+     "target": [
+      128,
+      0,
+      128
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.009,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "imagen_smask": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      135,
+      120,
+      120
+     ],
+     "target": [
+      135,
+      120,
+      120
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.013,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "imagen_mask_color": {
+     "class": "bien",
+     "dif": 15.6,
+     "mean": [
+      127,
+      77,
+      128
+     ],
+     "target": [
+      125,
+      35,
+      130
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.014,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "grupo_knockout": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      0,
+      100,
+      128
+     ],
+     "target": [
+      0,
+      100,
+      128
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.027,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "grupo_no_aislado": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      94,
+      155,
+      59
+     ],
+     "target": [
+      94,
+      155,
+      59
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.024,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "smask_bc": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      120,
+      120,
+      130
+     ],
+     "target": [
+      120,
+      120,
+      130
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.021,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "smask_tr": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      174,
+      166,
+      81
+     ],
+     "target": [
+      174,
+      166,
+      81
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.01,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "fuente_type3": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      20,
+      160,
+      160
+     ],
+     "target": [
+      20,
+      160,
+      160
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "fuente_truetype": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      230,
+      120,
+      20
+     ],
+     "target": [
+      230,
+      120,
+      20
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "fuente_type0": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      120,
+      20,
+      160
+     ],
+     "target": [
+      120,
+      20,
+      160
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "fuente_cff": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      40,
+      120,
+      200
+     ],
+     "target": [
+      40,
+      120,
+      200
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "fuente_type1": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      160,
+      120,
+      20
+     ],
+     "target": [
+      160,
+      120,
+      20
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "fuente_estandar": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      240,
+      200,
+      40
+     ],
+     "target": [
+      240,
+      200,
+      40
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "type0_cmap": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      200,
+      80,
+      120
+     ],
+     "target": [
+      200,
+      80,
+      120
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "identity_v": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      30,
+      70,
+      150
+     ],
+     "target": [
+      30,
+      70,
+      150
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "texto_recorte": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      135,
+      120,
+      120
+     ],
+     "target": [
+      135,
+      120,
+      120
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.008,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "capa_oculta": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      220,
+      40,
+      40
+     ],
+     "target": [
+      220,
+      40,
+      40
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "ocmd": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      40,
+      180,
+      120
+     ],
+     "target": [
+      40,
+      180,
+      120
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "imagen_inline": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      240,
+      150,
+      30
+     ],
+     "target": [
+      240,
+      150,
+      30
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.006,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "form_xobject": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      200,
+      40,
+      160
+     ],
+     "target": [
+      200,
+      40,
+      160
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.005,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "patron_teselado": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      60,
+      60,
+      200
+     ],
+     "target": [
+      60,
+      60,
+      200
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "cropbox": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      20,
+      120,
+      220
+     ],
+     "target": [
+      20,
+      120,
+      220
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "bx_ex": {
+     "class": "bien",
+     "dif": 0.0,
+     "mean": [
+      70,
+      170,
+      90
+     ],
+     "target": [
+      70,
+      170,
+      90
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "cifrado_rc4": {
+     "class": "mal",
+     "dif": 111.7,
+     "mean": [
+      255,
+      255,
+      255
+     ],
+     "target": [
+      210,
+      80,
+      140
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.003,
+     "rss_mb": 125.2,
+     "stderr": []
+    },
+    "cifrado_aes": {
+     "class": "mal",
+     "dif": 88.3,
+     "mean": [
+      255,
+      255,
+      255
+     ],
+     "target": [
+      90,
+      200,
+      210
+     ],
+     "state": "aguanta",
+     "signal": null,
+     "real_s": 0.004,
+     "rss_mb": 125.2,
+     "stderr": []
+    }
+   },
+   "partial": false
+  },
+  "interactivity": {
+   "score": 0.958506663718,
+   "notes": {
+    "scroll": 0.918491958,
+    "salto": 1.0,
+    "zoom": 1.0,
+    "gigante": 0.919266294
+   },
+   "ms": {
+    "scroll": 2.6,
+    "salto": 7.25,
+    "zoom": 13.95,
+    "gigante": 411.42
+   },
+   "open_ms": 0.21,
+   "zoom1000_ms": 8.06,
+   "states": {
+    "scroll": "ok",
+    "zoom": "ok",
+    "gigante": "ok"
+   },
+   "limit_s": 120.0,
+   "runs": [
+    {
+     "run": 1,
+     "fecha": "2026-12-22T00:17:07",
+     "inter": 0.958506663718,
+     "inter_pct": 95.850666,
+     "notas": {
+      "scroll": 0.918491958,
+      "salto": 1.0,
+      "zoom": 1.0,
+      "gigante": 0.915534696
+     },
+     "ms": {
+      "scroll": 2.6,
+      "salto": 7.45,
+      "zoom": 14.01,
+      "gigante": 417.47
+     },
+     "estados": [
+      "ok",
+      "ok",
+      "ok"
+     ],
+     "abrir_ms": 0.19,
+     "zoom1000_ms": 8.06
+    },
+    {
+     "run": 2,
+     "fecha": "2026-12-22T00:17:07",
+     "inter": 0.956374441667,
+     "inter_pct": 95.637444,
+     "notas": {
+      "scroll": 0.902198545,
+      "salto": 1.0,
+      "zoom": 1.0,
+      "gigante": 0.923299222
+     },
+     "ms": {
+      "scroll": 2.74,
+      "salto": 7.25,
+      "zoom": 13.95,
+      "gigante": 404.98
+     },
+     "estados": [
+      "ok",
+      "ok",
+      "ok"
+     ],
+     "abrir_ms": 0.24,
+     "zoom1000_ms": 8.11
+    },
+    {
+     "run": 3,
+     "fecha": "2026-12-22T00:17:08",
+     "inter": 0.965656229386,
+     "inter_pct": 96.565623,
+     "notas": {
+      "scroll": 0.943358624,
+      "salto": 1.0,
+      "zoom": 1.0,
+      "gigante": 0.919266294
+     },
+     "ms": {
+      "scroll": 2.4,
+      "salto": 6.76,
+      "zoom": 13.7,
+      "gigante": 411.42
+     },
+     "estados": [
+      "ok",
+      "ok",
+      "ok"
+     ],
+     "abrir_ms": 0.21,
+     "zoom1000_ms": 8.06
+    }
+   ],
+   "run_scores": [
+    0.958506663718,
+    0.956374441667,
+    0.965656229386
+   ],
+   "median_run_score": 0.958506663718,
+   "median_run_score_percent": 95.850666,
+   "mean_run_score": 0.960179111590558,
+   "mean_run_score_percent": 96.017911,
+   "score_from_median_latencies": 0.95943956307,
+   "score_from_median_latencies_percent": 95.943956,
+   "median_latencies_ms": {
+    "scroll": 2.6,
+    "salto": 7.25,
+    "zoom": 13.95,
+    "gigante": 411.42
+   },
+   "median_latency_notas": {
+    "scroll": 0.918491958,
+    "salto": 1.0,
+    "zoom": 1.0,
+    "gigante": 0.919266294
+   },
+   "aggregation": "axis value = median of the 3 independent official run scores (sorted 0.956374441667, 0.958506663718, 0.965656229386 -> 0.958506663718); all 3 runs kept, each scored by official interactividad.py puntuar()",
+   "axis_fraction": 0.958506663718,
+   "axis_percent": 95.850666,
+   "ratio": 0.958506663718,
+   "pct": 95.9,
+   "partial": false
+  },
+  "stability": {
+   "stable": 26,
+   "total": 26,
+   "ratio": 1.0,
+   "pct": 100.0,
+   "sanitizer": true,
+   "cases": {
+    "arbol_ciclo": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.001,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.011,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "arbol_hondo": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.053,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.285,
+      "rss_mb": 319.7,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "prev_bucle": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.004,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.021,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "xrefstm_bucle": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.003,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.019,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "indice_desborde": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.005,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.021,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "longitud_enorme": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.004,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.02,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "objeto_circular": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.003,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.019,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "ancho_gigante": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.087,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.521,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "bomba_flate": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 5.324,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 5.535,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "flate_roto": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.004,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.02,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "ps4_pila": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.007,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.04,
+      "rss_mb": 133.8,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "clip_hondo": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 2.779,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 4.967,
+      "rss_mb": 429.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "contenidos_pegados": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.006,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.026,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "nombre_largo": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.004,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.021,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "xobject_recursivo": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.086,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.149,
+      "rss_mb": 273.0,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "indice_signo": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.001,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.01,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "cmap_enorme": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.057,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.218,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "funcion_enorme": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.015,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.069,
+      "rss_mb": 150.3,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "ccitt_gigante": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.004,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.027,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "jpeg_sin_huffman": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.007,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.026,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "guion_q": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.008,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.038,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "longitud_propia": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.006,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.026,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "xref_negativa": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.001,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.009,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "type3_anidado": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.029,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.051,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "contenidos_miles": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.373,
+      "rss_mb": 138.3,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 1.396,
+      "rss_mb": 579.7,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    },
+    "nombre_hex": {
+     "normal": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.005,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "asan": {
+      "state": "aguanta",
+      "signal": null,
+      "sanitizer": false,
+      "real_s": 0.022,
+      "rss_mb": 125.2,
+      "stderr": []
+     },
+     "effective": {
+      "state": "aguanta",
+      "sanitizer_report": false,
+      "stable": true
+     }
+    }
+   },
+   "fuzz": {
+    "normal": {
+     "n": 150,
+     "counts": {
+      "aguanta": 150,
+      "cierre": 0,
+      "cuelgue": 0,
+      "memoria": 0,
+      "sanitizer": 0
+     },
+     "worst": []
+    },
+    "asan": {
+     "n": 150,
+     "counts": {
+      "aguanta": 150,
+      "cierre": 0,
+      "cuelgue": 0,
+      "memoria": 0,
+      "sanitizer": 0
+     },
+     "worst": []
+    }
+   },
+   "partial": false
+  }
+ },
+ "overall": {
+  "ratio": 0.9784548583846255,
+  "pct": 97.8,
+  "official": true,
+  "partial_axes": []
+ },
+ "sessions": {
+  "fractal:portada": {
+   "pdf": "fractal",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.032216,
+   "open_s": 9.5e-05,
+   "real_s": 0.036,
+   "cpu_s": 0.133,
+   "rss_mb": 51.3,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": null,
+   "exact_pixel_fraction": null,
+   "has_reference": false,
+   "ppm_sha256": "65b9f7bc756c69e54af2abc780be0ca9d6f3095c638a1864a4b1baa4de4ee8f0",
+   "stderr": []
+  },
+  "gigapixel:portada": {
+   "pdf": "gigapixel",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 1.322619,
+   "open_s": 0.000113,
+   "real_s": 1.327,
+   "cpu_s": 13.722,
+   "rss_mb": 105.9,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": null,
+   "exact_pixel_fraction": null,
+   "has_reference": false,
+   "ppm_sha256": "df8ef896e9b6695c2742ae351c1697c0ffeafd3fa24b84440148b1786a0093bd",
+   "stderr": []
+  },
+  "abismo:portada": {
+   "pdf": "abismo",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.433713,
+   "open_s": 0.000109,
+   "real_s": 0.437,
+   "cpu_s": 3.292,
+   "rss_mb": 166.0,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": null,
+   "exact_pixel_fraction": null,
+   "has_reference": false,
+   "ppm_sha256": "9e9de80bce3f290583e18d569b6f10e4a73bbdfeb88e88e07522ade924985be0",
+   "stderr": []
+  },
+  "malla:portada": {
+   "pdf": "malla",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.161097,
+   "open_s": 9.9e-05,
+   "real_s": 0.167,
+   "cpu_s": 1.651,
+   "rss_mb": 113.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": null,
+   "exact_pixel_fraction": null,
+   "has_reference": false,
+   "ppm_sha256": "4039b0d50b2d636b4b1409ae9eb1cf8012d7244bf2a267d203fe9f2fa5d1e229",
+   "stderr": []
+  },
+  "infinito:portada": {
+   "pdf": "infinito",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.023776,
+   "open_s": 0.026469,
+   "real_s": 0.053,
+   "cpu_s": 0.309,
+   "rss_mb": 113.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": null,
+   "exact_pixel_fraction": null,
+   "has_reference": false,
+   "ppm_sha256": "84657d7f16a7492fed4a5d3329f21c0556726d881187fde58e25673a1c5fe4de",
+   "stderr": []
+  },
+  "babel:portada": {
+   "pdf": "babel",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.016389,
+   "open_s": 9.3e-05,
+   "real_s": 0.019,
+   "cpu_s": 0.112,
+   "rss_mb": 113.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 1.472,
+   "exact_pixel_fraction": 0.497017,
+   "has_reference": true,
+   "ppm_sha256": "e20bc3b881c4c23315aab8c614680ad6157d79da741ef68fd29ec1ad81979e49",
+   "stderr": []
+  },
+  "oraculo:portada": {
+   "pdf": "oraculo",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.025127,
+   "open_s": 0.000104,
+   "real_s": 0.028,
+   "cpu_s": 0.26,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 0.023,
+   "exact_pixel_fraction": 0.999722,
+   "has_reference": true,
+   "ppm_sha256": "1f1ecf69e782bdf2d27dec90e09c997176f15365aa1985b662b792d46cbbcf1f",
+   "stderr": []
+  },
+  "firmamento:portada": {
+   "pdf": "firmamento",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 27.848095,
+   "open_s": 8.6e-05,
+   "real_s": 27.851,
+   "cpu_s": 442.922,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 0.002,
+   "exact_pixel_fraction": 0.999925,
+   "has_reference": true,
+   "ppm_sha256": "401be235b8be35e98a0d84ec62aeb06f13cd973c2a4dd4b1e6642876946d9938",
+   "stderr": []
+  },
+  "enigma:portada": {
+   "pdf": "enigma",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 89.053326,
+   "open_s": 0.000101,
+   "real_s": 89.056,
+   "cpu_s": 1419.204,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 0.0,
+   "exact_pixel_fraction": 0.99972,
+   "has_reference": true,
+   "ppm_sha256": "abb1a8a7e46e9a89029aabbce3e589bdea9cff81df6c6b542305d7647333ecb6",
+   "stderr": []
+  },
+  "guiones:portada": {
+   "pdf": "guiones",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.007164,
+   "open_s": 9.4e-05,
+   "real_s": 0.01,
+   "cpu_s": 0.031,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 0.0,
+   "exact_pixel_fraction": 0.99995,
+   "has_reference": true,
+   "ppm_sha256": "b97dbc14a7fcfecd749a91500da388b6958662a8651e19aeb63241ab0492fbd9",
+   "stderr": []
+  },
+  "ovillo:portada": {
+   "pdf": "ovillo",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.110182,
+   "open_s": 0.000107,
+   "real_s": 0.114,
+   "cpu_s": 0.94,
+   "rss_mb": 130.9,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 0.524,
+   "exact_pixel_fraction": 0.556265,
+   "has_reference": true,
+   "ppm_sha256": "8c01986437c5fba935645b2d646421da2f097c3459769a274cc7f117ff62865a",
+   "stderr": []
+  },
+  "cebolla:portada": {
+   "pdf": "cebolla",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 1.581369,
+   "open_s": 0.000109,
+   "real_s": 1.584,
+   "cpu_s": 1.824,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 0.433,
+   "exact_pixel_fraction": 0.638927,
+   "has_reference": true,
+   "ppm_sha256": "2d96350b7ba418e050f31fdbb9ab8801c8697c8ccec229459495cc9e13053972",
+   "stderr": []
+  },
+  "helipuerto:portada": {
+   "pdf": "helipuerto",
+   "session": "portada",
+   "page": 1,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 1.734918,
+   "open_s": 0.000102,
+   "real_s": 1.739,
+   "cpu_s": 6.544,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 0.205,
+   "exact_pixel_fraction": 0.925265,
+   "has_reference": true,
+   "ppm_sha256": "742be4242e66f1008004c19591b212db57c74a059ad1227a2f628b9b673e17fa",
+   "stderr": []
+  },
+  "infinito:aleatoria": {
+   "pdf": "infinito",
+   "session": "aleatoria",
+   "page": 982335,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.080018,
+   "open_s": 0.025253,
+   "real_s": 0.108,
+   "cpu_s": 0.986,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": null,
+   "exact_pixel_fraction": null,
+   "has_reference": false,
+   "ppm_sha256": "bcaf101868e4a8eabf9903d659ee174797853ac9fb603e5a8cfbc0b95259c5e6",
+   "stderr": []
+  },
+  "infinito:honda": {
+   "pdf": "infinito",
+   "session": "honda",
+   "page": 999999,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.084621,
+   "open_s": 0.025979,
+   "real_s": 0.113,
+   "cpu_s": 1.002,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": null,
+   "exact_pixel_fraction": null,
+   "has_reference": false,
+   "ppm_sha256": "8a5660e0f2ea645f1395e83c6700315f5eac557c6a85f3bdc647e190c69d2087",
+   "stderr": []
+  },
+  "babel:zoom": {
+   "pdf": "babel",
+   "session": "zoom",
+   "page": 2,
+   "state": "ok",
+   "class": "ok",
+   "reason": null,
+   "code": 0,
+   "signal": null,
+   "limit_s": 300.0,
+   "page_s": 0.01811,
+   "open_s": 0.000107,
+   "real_s": 0.021,
+   "cpu_s": 0.136,
+   "rss_mb": 124.7,
+   "uniform": false,
+   "engine": {
+    "nombre": "kret-pdf-engine",
+    "version": "0.1.0 (03d65d0)"
+   },
+   "dif": 1.34,
+   "exact_pixel_fraction": 0.601345,
+   "has_reference": true,
+   "ppm_sha256": "36ea67ed74f4065d29898f6f8f01e979276c084d19e42cd257f5ef6d21129de6",
+   "stderr": []
+  }
+ },
+ "official": {
+  "engine": "kret-pdf-engine 0.1.0 (arena-5f0974a)",
+  "machine": "Apple M1 Pro, 32 GB",
+  "limit_s": 300,
+  "memory_gb": 24,
+  "seed": 3943216,
+  "updated": "2026-12-21",
+  "axes": {
+   "performance": {
+    "ok": 16,
+    "total": 16,
+    "ratio": 1.0,
+    "pct": 100.0
+   },
+   "fidelity": {
+    "ratio": 0.9172569444444445,
+    "attempted": 9,
+    "of": 9,
+    "pct": 91.7
+   },
+   "conformance": {
+    "passed": 34,
+    "total": 52,
+    "ratio": 0.6538461538461539
+   },
+   "interactivity": {
+    "score": 0.817,
+    "ms": {
+     "scroll": 4.96,
+     "salto": 9.91,
+     "zoom": 41.78,
+     "gigante": 556.29
+    },
+    "notes": {
+     "scroll": 0.7178,
+     "salto": 1.0,
+     "zoom": 0.7079,
+     "gigante": 0.8422
+    },
+    "ratio": 0.817
+   },
+   "stability": {
+    "stable": 24,
+    "total": 26,
+    "ratio": 0.9230769230769231,
+    "fuzz": {
+     "normal": {
+      "n": 150,
+      "cuenta": {
+       "aguanta": 150,
+       "cierre": 0,
+       "cuelgue": 0,
+       "memoria": 0,
+       "sanitizer": 0
+      },
+      "peores": []
+     },
+     "asan": {
+      "n": 150,
+      "cuenta": {
+       "aguanta": 150,
+       "cierre": 0,
+       "cuelgue": 0,
+       "memoria": 0,
+       "sanitizer": 0
+      },
+      "peores": []
+     }
+    }
+   }
+  },
+  "sessions": {
+   "fractal:portada": {
+    "state": "ok",
+    "page_s": 0.018836,
+    "open_s": 0.000242,
+    "real_s": 0.023,
+    "cpu_s": 0.055,
+    "rss_mb": 23.5,
+    "dif": null,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "gigapixel:portada": {
+    "state": "ok",
+    "page_s": 2.544049,
+    "open_s": 0.009402,
+    "real_s": 2.559,
+    "cpu_s": 13.62,
+    "rss_mb": 206.8,
+    "dif": null,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "abismo:portada": {
+    "state": "ok",
+    "page_s": 0.5975,
+    "open_s": 0.000506,
+    "real_s": 0.605,
+    "cpu_s": 2.311,
+    "rss_mb": 351.4,
+    "dif": null,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "malla:portada": {
+    "state": "ok",
+    "page_s": 0.214155,
+    "open_s": 0.000466,
+    "real_s": 0.219,
+    "cpu_s": 1.002,
+    "rss_mb": 110.5,
+    "dif": null,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "infinito:portada": {
+    "state": "ok",
+    "page_s": 0.010052,
+    "open_s": 0.02579,
+    "real_s": 0.04,
+    "cpu_s": 0.15,
+    "rss_mb": 121.1,
+    "dif": null,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "babel:portada": {
+    "state": "ok",
+    "page_s": 0.019888,
+    "open_s": 0.000153,
+    "real_s": 0.023,
+    "cpu_s": 0.085,
+    "rss_mb": 16.1,
+    "dif": 1.416,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "oraculo:portada": {
+    "state": "ok",
+    "page_s": 0.055357,
+    "open_s": 0.00016,
+    "real_s": 0.059,
+    "cpu_s": 0.338,
+    "rss_mb": 18.6,
+    "dif": 0.019,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "firmamento:portada": {
+    "state": "ok",
+    "page_s": 84.139929,
+    "open_s": 0.000146,
+    "real_s": 84.142,
+    "cpu_s": 535.173,
+    "rss_mb": 37.8,
+    "dif": 0.001,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "enigma:portada": {
+    "state": "ok",
+    "page_s": 274.719492,
+    "open_s": 0.000443,
+    "real_s": 274.718,
+    "cpu_s": 1731.195,
+    "rss_mb": 89.2,
+    "dif": 0.001,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "guiones:portada": {
+    "state": "ok",
+    "page_s": 0.036504,
+    "open_s": 0.000153,
+    "real_s": 0.04,
+    "cpu_s": 0.042,
+    "rss_mb": 14.8,
+    "dif": 0.285,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "ovillo:portada": {
+    "state": "ok",
+    "page_s": 16.200867,
+    "open_s": 0.000174,
+    "real_s": 16.206,
+    "cpu_s": 89.512,
+    "rss_mb": 166.9,
+    "dif": 6.111,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "cebolla:portada": {
+    "state": "ok",
+    "page_s": 123.673328,
+    "open_s": 0.000152,
+    "real_s": 123.676,
+    "cpu_s": 121.231,
+    "rss_mb": 91.5,
+    "dif": 0.951,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "helipuerto:portada": {
+    "state": "ok",
+    "page_s": 2.809415,
+    "open_s": 0.000347,
+    "real_s": 2.815,
+    "cpu_s": 4.343,
+    "rss_mb": 189.0,
+    "dif": 1.698,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "infinito:aleatoria": {
+    "state": "ok",
+    "page_s": 0.12922,
+    "open_s": 0.023632,
+    "real_s": 0.16,
+    "cpu_s": 0.883,
+    "rss_mb": 134.5,
+    "dif": null,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "infinito:honda": {
+    "state": "ok",
+    "page_s": 0.144059,
+    "open_s": 0.025692,
+    "real_s": 0.175,
+    "cpu_s": 0.855,
+    "rss_mb": 139.9,
+    "dif": null,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   },
+   "babel:zoom": {
+    "state": "ok",
+    "page_s": 0.032129,
+    "open_s": 6.6e-05,
+    "real_s": 0.035,
+    "cpu_s": 0.111,
+    "rss_mb": 17.5,
+    "dif": 1.433,
+    "limit_s": 300,
+    "date": "2026-12-21"
+   }
+  }
+ },
+ "timing": {
+  "performance_measured_s": 123.0,
+  "total_s": 204.6
+ },
+ "command": "python3 tools/arena_local.py --out $OUT --interactivity-runs 3"
+}

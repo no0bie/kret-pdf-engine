@@ -326,7 +326,8 @@ typedef enum {
     DL_O_NAME,      /* decoded name bytes at strs[off..off+len) */
     DL_O_STR,       /* decoded string bytes at strs[off..off+len) */
     DL_O_ARR_NUM,   /* numeric-only array: arr[0..arr_n) */
-    DL_O_ARR_TJ     /* mixed TJ array: tjs[off..off+len) */
+    DL_O_ARR_TJ,    /* mixed TJ array: tjs[off..off+len) */
+    DL_O_OTHER      /* arbitrary operand shape, only legal inside BX...EX */
 } dl_op_kind;
 
 typedef struct dl_operand {
@@ -351,6 +352,11 @@ typedef struct bp_dlist_builder {
     size_t n_tjs, cap_tjs;
     dl_operand ops[DL_MAX_OPERANDS];
     int n_ops;
+    int compat_depth;        /* nesting depth of BX...EX compatibility sections */
+    bool ops_overflow;       /* more than DL_MAX_OPERANDS operands seen in a section */
+    bool op_staged;          /* the current operand run may have added pool bytes */
+    int skip_depth;          /* recursion guard while skipping arbitrary operands */
+    size_t opn0, ops0, opt0; /* pool positions at the start of the operand run */
 } bp_dlist_builder;
 
 static bool dl_is_ws(uint8_t c) {
@@ -471,8 +477,23 @@ static bp_dlist_cmd *dl_push_cmd(bp_dlist_builder *b) {
     return c;
 }
 
+static void dl_operand_begin(bp_dlist_builder *b) {
+    if (b->n_ops == 0 && !b->ops_overflow) {
+        b->opn0 = b->n_nums;
+        b->ops0 = b->n_strs;
+        b->opt0 = b->n_tjs;
+        b->op_staged = true;
+    }
+}
+
 static dl_operand *dl_new_operand(bp_dlist_builder *b) {
     if (b->n_ops >= DL_MAX_OPERANDS) {
+        /* Inside a compatibility section the whole operand run may belong to
+         * an unknown operator and be discarded, so do not reject it yet. */
+        if (b->compat_depth > 0) {
+            b->ops_overflow = true;
+            return &b->ops[DL_MAX_OPERANDS - 1];
+        }
         b->err = DL_BUILD_UNSUPPORTED;
         return NULL;
     }
@@ -726,6 +747,120 @@ static bool dl_parse_hex(bp_dlist_builder *b, uint32_t *off, uint32_t *len) {
     return true;
 }
 
+/* ==================== Compatibility-Section Operand Skipper ==================== */
+
+/* Inside BX...EX an unknown operator may carry operands of any PDF type,
+ * including dictionaries, nested arrays, booleans and null.  These helpers
+ * consume such an operand without allocating from the command pools: only
+ * balanced delimiters and the lexical extent of strings, comments and names
+ * matter.  Recursion is bounded; a pathologically nested operand simply
+ * makes the page unsupported and the streaming interpreter renders it. */
+#define DL_MAX_SKIP_DEPTH 128
+
+static bool dl_skip_literal(bp_dlist_builder *b) {
+    b->p++; /* '(' */
+    int depth = 1;
+    while (depth > 0) {
+        if (b->p >= b->end) {
+            if (!b->err) b->err = DL_BUILD_UNSUPPORTED;
+            return false;
+        }
+        uint8_t ch = *b->p++;
+        if (ch == '\\') {
+            if (b->p >= b->end) {
+                if (!b->err) b->err = DL_BUILD_UNSUPPORTED;
+                return false;
+            }
+            b->p++;
+        } else if (ch == '(') {
+            depth++;
+        } else if (ch == ')') {
+            depth--;
+        }
+    }
+    return true;
+}
+
+static bool dl_skip_hex(bp_dlist_builder *b) {
+    b->p++; /* '<' */
+    while (b->p < b->end) {
+        if (*b->p++ == '>') return true;
+    }
+    if (!b->err) b->err = DL_BUILD_UNSUPPORTED;
+    return false;
+}
+
+static bool dl_skip_name(bp_dlist_builder *b) {
+    b->p++; /* '/' */
+    while (b->p < b->end && !dl_is_stop(*b->p)) b->p++;
+    return true;
+}
+
+static bool dl_skip_array(bp_dlist_builder *b);
+static bool dl_skip_dict(bp_dlist_builder *b);
+
+static bool dl_skip_array(bp_dlist_builder *b) {
+    if (b->skip_depth >= DL_MAX_SKIP_DEPTH) {
+        b->err = DL_BUILD_UNSUPPORTED;
+        return false;
+    }
+    b->skip_depth++;
+    b->p++; /* '[' */
+    bool ok = true;
+    for (;;) {
+        dl_skip_ws(b);
+        if (b->p >= b->end) { ok = false; break; }
+        uint8_t c = *b->p;
+        if (c == ']') { b->p++; break; }
+        if (c == '[') { if (!dl_skip_array(b)) { ok = false; break; } continue; }
+        if (c == '(') { if (!dl_skip_literal(b)) { ok = false; break; } continue; }
+        if (c == '/') { dl_skip_name(b); continue; }
+        if (c == '<') {
+            if (b->p + 1u < b->end && b->p[1] == '<') {
+                if (!dl_skip_dict(b)) { ok = false; break; }
+            } else if (!dl_skip_hex(b)) { ok = false; break; }
+            continue;
+        }
+        if (dl_is_stop(c)) { ok = false; break; } /* stray ')', '>', ']', ... */
+        while (b->p < b->end && !dl_is_stop(*b->p)) b->p++; /* number / keyword */
+    }
+    b->skip_depth--;
+    if (!ok && !b->err) b->err = DL_BUILD_UNSUPPORTED;
+    return ok;
+}
+
+static bool dl_skip_dict(bp_dlist_builder *b) {
+    if (b->skip_depth >= DL_MAX_SKIP_DEPTH) {
+        b->err = DL_BUILD_UNSUPPORTED;
+        return false;
+    }
+    b->skip_depth++;
+    b->p += 2; /* '<<' */
+    bool ok = true;
+    for (;;) {
+        dl_skip_ws(b);
+        if (b->p >= b->end) { ok = false; break; }
+        if (b->p + 1u < b->end && b->p[0] == '<' && b->p[1] == '<') {
+            if (!dl_skip_dict(b)) { ok = false; break; }
+            continue;
+        }
+        if (b->p + 1u < b->end && b->p[0] == '>' && b->p[1] == '>') {
+            b->p += 2;
+            break;
+        }
+        uint8_t c = *b->p;
+        if (c == '(') { if (!dl_skip_literal(b)) { ok = false; break; } continue; }
+        if (c == '/') { dl_skip_name(b); continue; }
+        if (c == '<') { if (!dl_skip_hex(b)) { ok = false; break; } continue; }
+        if (c == '[') { if (!dl_skip_array(b)) { ok = false; break; } continue; }
+        if (dl_is_stop(c)) { ok = false; break; } /* lone '>', ']', ')', ... */
+        while (b->p < b->end && !dl_is_stop(*b->p)) b->p++; /* key / value token */
+    }
+    b->skip_depth--;
+    if (!ok && !b->err) b->err = DL_BUILD_UNSUPPORTED;
+    return ok;
+}
+
 /* Arrays are supported only in the two shapes the whitelisted operators use:
  * numeric arrays for the dash operator and arrays of strings/numbers for TJ.
  * A numeric-only array is staged in the operand; an array that contains at
@@ -836,9 +971,40 @@ static int dl_simple_num_arity(uint32_t op) {
     }
 }
 
+static void dl_discard_operand_run(bp_dlist_builder *b) {
+    if (b->op_staged) {
+        b->n_nums = b->opn0;
+        b->n_strs = b->ops0;
+        b->n_tjs = b->opt0;
+    }
+    b->op_staged = false;
+    b->ops_overflow = false;
+    b->n_ops = 0;
+}
+
+/* Special (non-numeric-arity) operators accepted by dl_emit(). */
+static bool dl_special_op_known(uint32_t op) {
+    switch (op) {
+    case DL_OP1('d'):
+    case DL_OP2('g', 's'):
+    case DL_OP2('c', 's'): case DL_OP2('C', 'S'):
+    case DL_OP2('T', 'f'):
+    case DL_OP2('s', 'c'): case DL_OP2('S', 'C'):
+    case DL_OP3('s', 'c', 'n'): case DL_OP3('S', 'C', 'N'):
+    case DL_OP2('T', 'j'): case DL_OP1('\''): case DL_OP1('"'):
+    case DL_OP2('T', 'J'):
+    case DL_OP3('B', 'M', 'C'): case DL_OP2('M', 'P'):
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* Validate one operator's operands, append its numeric arguments and record
  * one command.  Operands are always cleared, including on failure.  Anything
- * outside the strict whitelist above rejects the page. */
+ * outside the strict whitelist above rejects the page, except an unknown
+ * operator inside BX...EX, whose operands are discarded and which emits no
+ * command. */
 static bool dl_emit(bp_dlist_builder *b, uint32_t op) {
     int n = b->n_ops;
     uint32_t aoff = (uint32_t)b->n_nums;
@@ -850,8 +1016,14 @@ static bool dl_emit(bp_dlist_builder *b, uint32_t op) {
     bool ok = true;
     dl_operand *ops = b->ops;
 
+    bool unknown_compat = false;
     int arity = dl_simple_num_arity(op);
-    if (arity >= 0) {
+    if (b->ops_overflow) {
+        /* Extra operands were dropped: only an unknown operator inside a
+         * compatibility section may legally discard them all. */
+        if (b->compat_depth > 0 && arity < 0 && !dl_special_op_known(op)) unknown_compat = true;
+        else ok = false;
+    } else if (arity >= 0) {
         if (n != arity) {
             ok = false;
         } else {
@@ -939,12 +1111,22 @@ static bool dl_emit(bp_dlist_builder *b, uint32_t op) {
             str_len = ops[0].len;
             break;
         default:
-            ok = false;
+            if (b->compat_depth > 0) unknown_compat = true;
+            else ok = false;
             break;
         }
     }
 
+    if (unknown_compat) {
+        /* Unknown operator in a compatibility section: ignore it and every
+         * operand it consumed, releasing any bytes those operands staged. */
+        dl_discard_operand_run(b);
+        return true;
+    }
+
     b->n_ops = 0;
+    b->ops_overflow = false;
+    b->op_staged = false;
     if (!ok) {
         if (!b->err) b->err = DL_BUILD_UNSUPPORTED;
         return false;
@@ -957,6 +1139,8 @@ static bool dl_emit(bp_dlist_builder *b, uint32_t op) {
     c->str_len = (uint16_t)str_len;
     c->n_args = (uint8_t)nargs;
     c->kind = kind;
+    if (op == DL_OP2('B', 'X')) b->compat_depth++;
+    else if (op == DL_OP2('E', 'X') && b->compat_depth > 0) b->compat_depth--;
     return true;
 }
 
@@ -966,6 +1150,7 @@ static bool dl_parse_all(bp_dlist_builder *b) {
         if (b->p >= b->end) return true;
         uint8_t c = *b->p;
         if (c == '/') {
+            dl_operand_begin(b);
             uint32_t off = 0, len = 0;
             if (!dl_parse_name(b, &off, &len)) return false;
             if (len > 65535u) { b->err = DL_BUILD_UNSUPPORTED; return false; }
@@ -975,6 +1160,7 @@ static bool dl_parse_all(bp_dlist_builder *b) {
             op->off = off;
             op->len = len;
         } else if (c == '(') {
+            dl_operand_begin(b);
             uint32_t off = 0, len = 0;
             if (!dl_parse_literal(b, &off, &len)) return false;
             if (len > 65535u) { b->err = DL_BUILD_UNSUPPORTED; return false; }
@@ -985,20 +1171,49 @@ static bool dl_parse_all(bp_dlist_builder *b) {
             op->len = len;
         } else if (c == '<') {
             if (b->p + 1u < b->end && b->p[1] == '<') {
-                b->err = DL_BUILD_UNSUPPORTED; /* dictionaries: fallback */
-                return false;
+                if (b->compat_depth == 0) {
+                    b->err = DL_BUILD_UNSUPPORTED; /* dictionaries outside BX...EX: fallback */
+                    return false;
+                }
+                dl_operand_begin(b);
+                if (!dl_skip_dict(b)) return false;
+                dl_operand *op = dl_new_operand(b);
+                if (!op) return false;
+                op->kind = DL_O_OTHER;
+            } else {
+                dl_operand_begin(b);
+                uint32_t off = 0, len = 0;
+                if (!dl_parse_hex(b, &off, &len)) return false;
+                if (len > 65535u) { b->err = DL_BUILD_UNSUPPORTED; return false; }
+                dl_operand *op = dl_new_operand(b);
+                if (!op) return false;
+                op->kind = DL_O_STR;
+                op->off = off;
+                op->len = len;
             }
-            uint32_t off = 0, len = 0;
-            if (!dl_parse_hex(b, &off, &len)) return false;
-            if (len > 65535u) { b->err = DL_BUILD_UNSUPPORTED; return false; }
-            dl_operand *op = dl_new_operand(b);
-            if (!op) return false;
-            op->kind = DL_O_STR;
-            op->off = off;
-            op->len = len;
         } else if (c == '[') {
-            if (!dl_parse_array(b)) return false;
+            dl_operand_begin(b);
+            const uint8_t *start = b->p;
+            uint32_t tj0 = (uint32_t)b->n_tjs;
+            uint32_t str0 = (uint32_t)b->n_strs;
+            if (!dl_parse_array(b)) {
+                /* Inside BX...EX an array operand of any shape may belong to
+                 * an unknown operator; skip its syntax instead of rejecting. */
+                if (b->compat_depth > 0 && b->err == DL_BUILD_UNSUPPORTED) {
+                    b->err = DL_BUILD_OK;
+                    b->p = start;
+                    b->n_tjs = tj0;
+                    b->n_strs = str0;
+                    if (!dl_skip_array(b)) return false;
+                    dl_operand *op = dl_new_operand(b);
+                    if (!op) return false;
+                    op->kind = DL_O_OTHER;
+                } else {
+                    return false;
+                }
+            }
         } else if (dl_is_digit(c) || c == '+' || c == '-' || c == '.') {
+            dl_operand_begin(b);
             double v = 0.0;
             if (!dl_parse_number(b, &v)) {
                 b->err = DL_BUILD_UNSUPPORTED;
@@ -1014,8 +1229,27 @@ static bool dl_parse_all(bp_dlist_builder *b) {
             const uint8_t *w = b->p;
             while (b->p < b->end && !dl_is_stop(*b->p)) b->p++;
             size_t wn = (size_t)(b->p - w);
+            bool non_op = (wn == 4u && (memcmp(w, "true", 4) == 0 || memcmp(w, "null", 4) == 0)) ||
+                          (wn == 5u && memcmp(w, "false", 5) == 0);
+            if (non_op) {
+                if (b->compat_depth == 0) {
+                    b->err = DL_BUILD_UNSUPPORTED;
+                    return false;
+                }
+                dl_operand_begin(b);
+                dl_operand *op = dl_new_operand(b);
+                if (!op) return false;
+                op->kind = DL_O_OTHER;
+                continue;
+            }
             if (wn < 1u || wn > 3u) {
-                b->err = DL_BUILD_UNSUPPORTED; /* true/false/null/unknown words */
+                if (b->compat_depth > 0) {
+                    /* Any >3-byte word in a compatibility section is an
+                     * unknown operator: discard its operand run and go on. */
+                    dl_discard_operand_run(b);
+                    continue;
+                }
+                b->err = DL_BUILD_UNSUPPORTED;
                 return false;
             }
             uint32_t code = (uint32_t)w[0];

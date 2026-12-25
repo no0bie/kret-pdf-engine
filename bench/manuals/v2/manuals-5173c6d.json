@@ -1,0 +1,1100 @@
+{
+ "schema": "bestpdf-manuals-v2-final/v1",
+ "generated_at": "2026-12-21T02:34:40Z",
+ "anonymized": "doc ids (dNNN), commit ids and sha256 hashes only; no paths, relpaths, document hashes, document names, PDF text or search terms",
+ "corpus": "manuals-v2 (offline-verified, 100 PDFs, 0 symlinks, 29728 pages)",
+ "commit": {
+  "short": "5173c6d",
+  "full": "5173c6d9082b1147df576b76bdf17ebe93ffda62",
+  "subject": "Integrate standalone CFF, Type 1 and stb_truetype embedded outlines",
+  "changes": "11 files: CMakeLists.txt, Makefile, src/bp_font.c, src/bp_embedded.c/h, src/bp_encoding.c/h, src/bp_cff.c/h (new), src/bp_type1.c/h (new); +3209/-18",
+  "parent": "aa8f0e070fb970b49f124fc4538078fe3a64d81d",
+  "commit_date": "2026-12-21T03:02:59+01:00",
+  "archive_sha256": "74d46df4a38a5fe21fe8996e3d65d490fad89b55e26942535651c353da422619",
+  "archive_files": 163,
+  "snapshot_digest_sha256": "23b709d15dfa8681aa925c1641a9c567207f7ad1f2459e7a40fc06c62938d8b7",
+  "snapshot_digest_method": "sha256 over sorted lines '<file sha256>  ./relative-name' of all archive files",
+  "candidate_lib_sha256": "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7",
+  "baseline_commit": "f76adc948affc6843f0ac21838dfc5d3a655146b",
+  "baseline_lib_sha256": "35444aee87f43919bee98b483e8167ef5fbe7756f56c7848a1f3a2ea23c7c0a7"
+ },
+ "library_verification": {
+  "matches_clean_build": true,
+  "method": "clean git archives extracted to scratch, optional-libraries-enabled build via the repository Makefile, then hash comparison with the libraries recorded by the two raw reports",
+  "candidate_5173c6d": {
+   "source": "git archive 5173c6d (163 files, archive sha256 74d46df4) extracted to scratch; recursive diff against the tree the run library was built from: identical excluding build/ output",
+   "archive_sha256": "74d46df4a38a5fe21fe8996e3d65d490fad89b55e26942535651c353da422619",
+   "build_command": "make -j16 shared (default host flags; freetype, openjpeg, jbig2dec, lcms2 auto-detected via pkg-config)",
+   "compiler": "cc (GCC) 16.2.1 20260810",
+   "flags": "-std=c11 -Wall -Wextra -fPIC -O3 -march=native -ffast-math -fno-finite-math-only",
+   "run_tree_lib_sha256": "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7",
+   "independent_rebuild_lib_sha256": "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7",
+   "build_warnings": 0,
+   "build_errors": 0,
+   "reproducible": true
+  },
+  "baseline_f76adc9": {
+   "source": "git archive f76adc9 (archive sha256 05545adb) extracted to scratch; recursive diff against the tree the baseline library was built from: identical excluding build/ output",
+   "archive_sha256": "05545adb5e9c8a8d26b0be7e4332225f9889c1e0ee1613fe1261cf30a37abc63",
+   "build_command": "make -j16 shared (default host flags; freetype, openjpeg, jbig2dec, lcms2 auto-detected via pkg-config)",
+   "compiler": "cc (GCC) 16.2.1 20260810",
+   "run_tree_lib_sha256": "35444aee87f43919bee98b483e8167ef5fbe7756f56c7848a1f3a2ea23c7c0a7",
+   "independent_rebuild_lib_sha256": "35444aee87f43919bee98b483e8167ef5fbe7756f56c7848a1f3a2ea23c7c0a7",
+   "build_warnings": 0,
+   "build_errors": 0,
+   "reproducible": true
+  },
+  "arena_candidate": {
+   "archive_sha256": "74d46df4a38a5fe21fe8996e3d65d490fad89b55e26942535651c353da422619",
+   "snapshot_digest_sha256": "23b709d15dfa8681aa925c1641a9c567207f7ad1f2459e7a40fc06c62938d8b7",
+   "official_adapter_binary_sha256": "10fea79e47872831cfd6775f30831331822275b304a10cab496297e5a3b2e58a",
+   "official_adapter_asan_ubsan_binary_sha256": "44edd05ebbb56fa54c6c9dd9cb62a5bd3290eb73f779ed17f8693b917bd45bdf",
+   "supplementary_full_optional_libs_binary_sha256": "80d4f92200054336feddd0c3becd2398a191e0a92be0d0f2ee1c18601af144d1",
+   "note": "The official adapter CMake path (Release, optional libraries OFF, FetchContent disconnected) yields a static binary that is not hash-comparable with the manual runner shared library (optional libraries ON). Both builds descend from the identical 163-file archive 5173c6d (archive sha256 and snapshot digest equal); the arena report scored the official-comparable binary and its supplementary full-optional-libs binary separately."
+  },
+  "v2_candidate_runs_lib_sha256": [
+   "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7"
+  ],
+  "lib_sha256_identical_everywhere": true,
+  "same_lib_sha256_observed_in": [
+   "the single v2 manual candidate run (report config.lib.sha256 equals the on-disk library hash)",
+   "the pre-run clean build in the scratch tree extracted from git archive 5173c6d",
+   "an independent fresh rebuild of git archive 5173c6d during this verification (make -j16 shared, 0 warnings, 0 errors)"
+  ],
+  "runner": {
+   "coordinator": "43c852732ff98d1183430fafdd5d07ed1c4c5d16775a56d0daefc5fb0736a0b8",
+   "worker": "0e50a7ce13a03441815ac0680881ec4bcde60c636e72a6c68847c78cebae0160",
+   "metrics": "e5264de194109cc3b14717f278eb0acbddb3b01af9db7be7bf6ad7642f10ff91",
+   "matches_5173c6d_bench_manuals_files": true,
+   "identical_in_both_v2_runs": true,
+   "bench_manuals_files_unmodified_relative_to_5173c6d": true,
+   "preserved_runner_dir": "runner-b9e1885"
+  },
+  "repo_working_tree_build": {
+   "lib_sha256": "5376400dfe6a81a46ae5ab36b1cca4c39ceec91d0f196848d0b947893f637ea5",
+   "matches_clean_5173c6d_build": false,
+   "note": "The shared library currently in the repository build/ directory has a different hash (local working-tree build) and was not used for either run; both runs used libraries built only from clean git archives. Left untouched."
+  }
+ },
+ "runs": {
+  "baseline_f76adc9": {
+   "commit": "f76adc948affc6843f0ac21838dfc5d3a655146b",
+   "lib_sha256": "35444aee87f43919bee98b483e8167ef5fbe7756f56c7848a1f3a2ea23c7c0a7",
+   "raw_report_sha256": "c659290feea93568a31a1f6f68d56c62db4162daf5cccf8af66dcd27d869b857",
+   "started_at": "2026-12-20T21:17:55Z",
+   "finished_at": "2026-12-20T21:21:19Z",
+   "duration_s": 204.165,
+   "exit_code": 1,
+   "complete": false,
+   "plan_complete": true,
+   "all_pages_ok": false,
+   "counts": {
+    "docs_planned": 100,
+    "docs_complete": 90,
+    "docs_incomplete": 10,
+    "docs_worker_failed": 0,
+    "pages_planned": 1000,
+    "pages_measured": 900,
+    "pages_ok": 900,
+    "pages_metrics_failed": 0,
+    "pages_failed": 100,
+    "failures_total": 100,
+    "failures_by_stage": {
+     "doc": 0,
+     "worker": 100,
+     "metrics": 0
+    },
+    "failures_by_reason": {
+     "worker_error": 100
+    },
+    "warnings_total": 0
+   },
+   "used_for": "clean baseline of the primary pair",
+   "note": "Finished raw report in chat scratch; complete=False is the known baseline INCOMPLETE status (100 encrypted worker_error pages); exit code 1 reflects that status, not a crash."
+  },
+  "candidate_5173c6d": {
+   "commit": "5173c6d9082b1147df576b76bdf17ebe93ffda62",
+   "lib_sha256": "8a69215b1ccba76ba6c098e2c560d56e7255e445643f29ec89edacf7cc0600e7",
+   "raw_report_sha256": "e7987022876b5009d72db742e1fb6b672d060d1728eedb6d95b4204f8c48bbf2",
+   "started_at": "2026-12-21T02:14:52Z",
+   "finished_at": "2026-12-21T02:18:17Z",
+   "duration_s": 204.541,
+   "exit_code": 1,
+   "complete": false,
+   "plan_complete": true,
+   "all_pages_ok": false,
+   "counts": {
+    "docs_planned": 100,
+    "docs_complete": 90,
+    "docs_incomplete": 10,
+    "docs_worker_failed": 0,
+    "pages_planned": 1000,
+    "pages_measured": 900,
+    "pages_ok": 900,
+    "pages_metrics_failed": 0,
+    "pages_failed": 100,
+    "failures_total": 100,
+    "failures_by_stage": {
+     "doc": 0,
+     "worker": 100,
+     "metrics": 0
+    },
+    "failures_by_reason": {
+     "worker_error": 100
+    },
+    "warnings_total": 0
+   },
+   "used_for": "candidate of the primary pair (finished raw report from the v2 run in chat scratch)",
+   "note": "Finished raw report from the 5173c6d v2 run (wall 204.541 s, 02:14:52Z -> 02:18:17Z); complete=False is the same known INCOMPLETE status as baseline (100 encrypted worker_error pages); exit code 1 reflects that status, not a crash."
+  }
+ },
+ "config": {
+  "target_docs": 100,
+  "target_pages": 1000,
+  "seed": 2026,
+  "page_allocation": "even",
+  "jobs": 3,
+  "metrics_jobs": 2,
+  "timeout_s": 300.0,
+  "kill_grace_s": 5.0,
+  "render_only_policy": {
+   "env": "BP_MANUAL_RENDER_ONLY",
+   "value": "1",
+   "when": "copy:no"
+  },
+  "reference_query_policy": {
+   "source": "poppler-pdftotext",
+   "max_queries_per_page": 3,
+   "min_token_length": 4,
+   "max_token_length": 64
+  }
+ },
+ "config_identical_all_runs": true,
+ "config_diff_fields": [
+  "argv",
+  "lib",
+  "output"
+ ],
+ "plan": {
+  "docs_selected": 100,
+  "pages_selected": 1000,
+  "pages_per_doc": {
+   "min": 10,
+   "max": 10,
+   "even": true
+  },
+  "doc_selection": {
+   "method": "all",
+   "seed": null,
+   "candidates": 100,
+   "chosen": 100
+  },
+  "page_selection": {
+   "method": "stratified-midpoint-v1",
+   "allocation": "even-waterfill-v1"
+  },
+  "selection_sha256": "969193c3067e876af41576f7fd5d6ac80b841122caa59e7ab53c786d1e0a8e39",
+  "content_sha256": "3b0a15e317aed2a4fd5a3ed2794007a5543d973c7cea9ba6d7f24e5c3f2add91",
+  "available_pages": 29728,
+  "selection_identical_all_runs": true,
+  "content_identical_all_runs": true,
+  "doc_ids_identical": true,
+  "planned_pages_identical": true,
+  "per_doc_content_sha256_identical_across_runs": true,
+  "encryption_flags_identical": true,
+  "reports_compared": 2,
+  "encrypted_docs": 17,
+  "copy_restricted_docs": 6,
+  "encryption_unknown_docs": 0,
+  "corpus_offline_verify": {
+   "pass": true,
+   "mode": "offline",
+   "documents": 100,
+   "pages_verified": 29728,
+   "unique_sha256": 100,
+   "bytes_total": 658731955,
+   "network_requests": 0,
+   "checked_at": "2026-12-21T02:26:33Z",
+   "overlay_schema": "bestpdf-manuals-manifest-overlay/v2",
+   "earlier_verification_checked_at": "2026-12-20T21:17:37Z"
+  }
+ },
+ "identical": {
+  "runner": {
+   "coordinator": true,
+   "worker": true,
+   "metrics": true
+  },
+  "selection_sha256": true,
+  "content_sha256": true,
+  "config": true
+ },
+ "identical_scope": {
+  "runner": "coordinator, worker and metrics sha256 equal in both raw reports and equal to the preserved runner and to bench/manuals/{run.py,worker.py,metrics.py} at 5173c6d",
+  "config_in_report_identical": "target_docs, target_pages, seed, page_allocation, jobs, metrics_jobs, timeout_s, kill_grace_s",
+  "config_fields_that_differ": [
+   "argv",
+   "lib",
+   "output"
+  ],
+  "environment_identical": true,
+  "reference_versions_identical": true,
+  "manifest_corpus_sha256_identical": true,
+  "manifest_plan_sha256_identical": true,
+  "manifest_inputs_identical_except_lib_sha256": true,
+  "fingerprints_100_of_100_differ": true,
+  "fingerprint_note": "doc_fingerprint hashes fp_context.lib_sha256, so every document fingerprint necessarily differs when the library differs; fp_context is otherwise identical (worker, metrics, reference versions, jobs, allocation, render-only and reference-query policies, Python, platform)."
+ },
+ "page_pairing": {
+  "planned_union": 1000,
+  "both_ok": 900,
+  "baseline_only_ok": 0,
+  "candidate_only_ok": 0,
+  "both_failed": 100
+ },
+ "primary_pair_5173c6d_vs_f76adc9": {
+  "role": "5173c6d vs clean baseline f76adc9",
+  "identical": {
+   "runner": {
+    "coordinator": true,
+    "worker": true,
+    "metrics": true
+   },
+   "selection_sha256": true,
+   "content_sha256": true,
+   "config": true
+  },
+  "page_pairing": {
+   "planned_union": 1000,
+   "both_ok": 900,
+   "baseline_only_ok": 0,
+   "candidate_only_ok": 0,
+   "both_failed": 100
+  },
+  "cohorts": {
+   "unencrypted": {
+    "pages_ok": {
+     "b": 830,
+     "c": 830,
+     "d": 0
+    },
+    "pages_failed": {
+     "b": 0,
+     "c": 0,
+     "d": 0
+    },
+    "docs_complete": {
+     "b": 83,
+     "c": 83,
+     "d": 0
+    },
+    "mae_mean": {
+     "b": 5.8033,
+     "c": 5.7926,
+     "d": -0.0107
+    },
+    "mae_p50": {
+     "b": 5.3103,
+     "c": 5.2728,
+     "d": -0.0375
+    },
+    "mae_p95": {
+     "b": 11.1359,
+     "c": 11.1337,
+     "d": -0.0022
+    },
+    "mae_max": {
+     "b": 17.6531,
+     "c": 17.6531,
+     "d": 0.0
+    },
+    "cer_mean": {
+     "b": 0.1624,
+     "c": 0.1579,
+     "d": -0.0045
+    },
+    "cer_p50": {
+     "b": 0.0645,
+     "c": 0.0608,
+     "d": -0.0037
+    },
+    "cer_p95": {
+     "b": 0.5725,
+     "c": 0.5642,
+     "d": -0.0083
+    },
+    "missing_glyphs_sum": {
+     "b": 159,
+     "c": 120,
+     "d": -39
+    },
+    "missing_glyphs_pages": {
+     "b": 71,
+     "c": 61,
+     "d": -10
+    },
+    "search_hit_rate": {
+     "b": 1.0,
+     "c": 1.0,
+     "d": 0.0
+    },
+    "search_pages_with_hits": {
+     "b": 801,
+     "c": 801,
+     "d": 0
+    },
+    "search_mean_ms": {
+     "b": 33.4629,
+     "c": 29.6136,
+     "d": -3.8493
+    },
+    "search_p95_ms": {
+     "b": 82.808,
+     "c": 123.706,
+     "d": 40.898
+    },
+    "search_total_hits": {
+     "b": 51666,
+     "c": 51716,
+     "d": 50
+    },
+    "recall": {
+     "b": 0.9837,
+     "c": 0.9958,
+     "d": 0.0121
+    },
+    "page_recall": {
+     "b": 1.0,
+     "c": 1.0,
+     "d": 0.0
+    },
+    "open_mean_ms": {
+     "b": 0.3064,
+     "c": 0.3087,
+     "d": 0.0023
+    },
+    "render_mean_ms": {
+     "b": 31.9601,
+     "c": 29.0373,
+     "d": -2.9228
+    },
+    "render_p50_ms": {
+     "b": 12.2665,
+     "c": 10.745,
+     "d": -1.5215
+    },
+    "render_p95_ms": {
+     "b": 163.5368,
+     "c": 152.5999,
+     "d": -10.9369
+    },
+    "render_max_ms": {
+     "b": 663.578,
+     "c": 646.019,
+     "d": -17.559
+    },
+    "extract_mean_ms": {
+     "b": 0.6712,
+     "c": 0.5657,
+     "d": -0.1055
+    },
+    "extract_p95_ms": {
+     "b": 1.8256,
+     "c": 1.3795,
+     "d": -0.4461
+    },
+    "repeat_mean_ms": {
+     "b": 0.2723,
+     "c": 0.2365,
+     "d": -0.0358
+    },
+    "rerender_ratio_mean": {
+     "b": 0.0357,
+     "c": 0.0256,
+     "d": -0.0101
+    },
+    "rerender_ratio_max": {
+     "b": 1.5574,
+     "c": 1.3208,
+     "d": -0.2366
+    },
+    "rss_mean_mib": {
+     "b": 47.1929,
+     "c": 45.7189,
+     "d": -1.474
+    },
+    "rss_p50_mib": {
+     "b": 41.742,
+     "c": 39.805,
+     "d": -1.937
+    },
+    "rss_p95_mib": {
+     "b": 84.8362,
+     "c": 80.8239,
+     "d": -4.0123
+    },
+    "rss_max_mib": {
+     "b": 114.262,
+     "c": 156.867,
+     "d": 42.605
+    },
+    "new_failures": 0,
+    "fixed_failures": 0,
+    "gate_checks": {
+     "no_failures": true,
+     "no_new_failures": true,
+     "coverage_not_lower": true,
+     "mae_non_regression": true,
+     "cer_non_regression": true,
+     "missing_glyphs_non_regression": true,
+     "search_hit_rate_non_regression": true,
+     "search_mean_ms_non_regression": true,
+     "render_mean_ms_non_regression": true,
+     "extract_mean_ms_non_regression": true,
+     "rerender_ratio_non_regression": true,
+     "rss_p95_non_regression": true,
+     "recall_non_regression": true
+    },
+    "gate_checks_passed": 13,
+    "gate_checks_total": 13,
+    "gate_checks_failed": [],
+    "gate_pass_informational": true
+   },
+   "encrypted": {
+    "pages_ok": {
+     "b": 70,
+     "c": 70,
+     "d": 0
+    },
+    "pages_failed": {
+     "b": 100,
+     "c": 100,
+     "d": 0
+    },
+    "docs_complete": {
+     "b": 7,
+     "c": 7,
+     "d": 0
+    },
+    "mae_mean": {
+     "b": 15.4193,
+     "c": 15.4193,
+     "d": 0.0
+    },
+    "mae_p50": {
+     "b": 13.6469,
+     "c": 13.6469,
+     "d": 0.0
+    },
+    "mae_p95": {
+     "b": 29.4226,
+     "c": 29.4226,
+     "d": 0.0
+    },
+    "mae_max": {
+     "b": 68.0692,
+     "c": 68.0692,
+     "d": 0.0
+    },
+    "cer_mean": {
+     "b": 1.0,
+     "c": 1.0,
+     "d": 0.0
+    },
+    "cer_p50": {
+     "b": 1.0,
+     "c": 1.0,
+     "d": 0.0
+    },
+    "cer_p95": {
+     "b": 1.0,
+     "c": 1.0,
+     "d": 0.0
+    },
+    "missing_glyphs_sum": {
+     "b": 0,
+     "c": 0,
+     "d": 0
+    },
+    "missing_glyphs_pages": {
+     "b": 0,
+     "c": 0,
+     "d": 0
+    },
+    "search_hit_rate": {
+     "b": null,
+     "c": null,
+     "d": null
+    },
+    "search_pages_with_hits": {
+     "b": 0,
+     "c": 0,
+     "d": 0
+    },
+    "search_mean_ms": {
+     "b": null,
+     "c": null,
+     "d": null
+    },
+    "search_p95_ms": {
+     "b": null,
+     "c": null,
+     "d": null
+    },
+    "search_total_hits": {
+     "b": null,
+     "c": null,
+     "d": null
+    },
+    "recall": {
+     "b": 0.0,
+     "c": 0.0,
+     "d": 0.0
+    },
+    "page_recall": {
+     "b": 0.0,
+     "c": 0.0,
+     "d": 0.0
+    },
+    "open_mean_ms": {
+     "b": 0.355,
+     "c": 0.3704,
+     "d": 0.0154
+    },
+    "render_mean_ms": {
+     "b": 0.1443,
+     "c": 0.1115,
+     "d": -0.0328
+    },
+    "render_p50_ms": {
+     "b": 0.105,
+     "c": 0.1065,
+     "d": 0.0015
+    },
+    "render_p95_ms": {
+     "b": 0.3925,
+     "c": 0.1966,
+     "d": -0.1959
+    },
+    "render_max_ms": {
+     "b": 0.516,
+     "c": 0.229,
+     "d": -0.287
+    },
+    "extract_mean_ms": {
+     "b": 0.0789,
+     "c": 0.0225,
+     "d": -0.0564
+    },
+    "extract_p95_ms": {
+     "b": 0.356,
+     "c": 0.0332,
+     "d": -0.3228
+    },
+    "repeat_mean_ms": {
+     "b": 0.1191,
+     "c": 0.0796,
+     "d": -0.0395
+    },
+    "rerender_ratio_mean": {
+     "b": 0.8829,
+     "c": 0.7505,
+     "d": -0.1324
+    },
+    "rerender_ratio_max": {
+     "b": 1.6711,
+     "c": 1.1871,
+     "d": -0.484
+    },
+    "rss_mean_mib": {
+     "b": 27.2306,
+     "c": 24.7489,
+     "d": -2.4817
+    },
+    "rss_p50_mib": {
+     "b": 27.504,
+     "c": 24.68,
+     "d": -2.824
+    },
+    "rss_p95_mib": {
+     "b": 29.0931,
+     "c": 26.3696,
+     "d": -2.7235
+    },
+    "rss_max_mib": {
+     "b": 29.133,
+     "c": 26.414,
+     "d": -2.719
+    },
+    "new_failures": 0,
+    "fixed_failures": 0,
+    "gate_checks": {
+     "no_failures": false,
+     "no_new_failures": true,
+     "coverage_not_lower": true,
+     "mae_non_regression": true,
+     "cer_non_regression": true,
+     "missing_glyphs_non_regression": true,
+     "search_hit_rate_non_regression": false,
+     "search_mean_ms_non_regression": false,
+     "render_mean_ms_non_regression": true,
+     "extract_mean_ms_non_regression": true,
+     "rerender_ratio_non_regression": true,
+     "rss_p95_non_regression": true,
+     "recall_non_regression": true
+    },
+    "gate_checks_passed": 10,
+    "gate_checks_total": 13,
+    "gate_checks_failed": [
+     "no_failures",
+     "search_hit_rate_non_regression",
+     "search_mean_ms_non_regression"
+    ],
+    "gate_pass_informational": false
+   },
+   "overall": {
+    "pages_ok": {
+     "b": 900,
+     "c": 900,
+     "d": 0
+    },
+    "pages_failed": {
+     "b": 100,
+     "c": 100,
+     "d": 0
+    },
+    "docs_complete": {
+     "b": 90,
+     "c": 90,
+     "d": 0
+    },
+    "mae_mean": {
+     "b": 6.5512,
+     "c": 6.5414,
+     "d": -0.0098
+    },
+    "mae_p50": {
+     "b": 5.6185,
+     "c": 5.5957,
+     "d": -0.0228
+    },
+    "mae_p95": {
+     "b": 13.3171,
+     "c": 13.3122,
+     "d": -0.0049
+    },
+    "mae_max": {
+     "b": 68.0692,
+     "c": 68.0692,
+     "d": 0.0
+    },
+    "cer_mean": {
+     "b": 0.2009,
+     "c": 0.1966,
+     "d": -0.0043
+    },
+    "cer_p50": {
+     "b": 0.0733,
+     "c": 0.0713,
+     "d": -0.002
+    },
+    "cer_p95": {
+     "b": 0.7911,
+     "c": 0.7744,
+     "d": -0.0167
+    },
+    "missing_glyphs_sum": {
+     "b": 159,
+     "c": 120,
+     "d": -39
+    },
+    "missing_glyphs_pages": {
+     "b": 71,
+     "c": 61,
+     "d": -10
+    },
+    "search_hit_rate": {
+     "b": 1.0,
+     "c": 1.0,
+     "d": 0.0
+    },
+    "search_pages_with_hits": {
+     "b": 801,
+     "c": 801,
+     "d": 0
+    },
+    "search_mean_ms": {
+     "b": 33.4629,
+     "c": 29.6136,
+     "d": -3.8493
+    },
+    "search_p95_ms": {
+     "b": 82.808,
+     "c": 123.706,
+     "d": 40.898
+    },
+    "search_total_hits": {
+     "b": 51666,
+     "c": 51716,
+     "d": 50
+    },
+    "recall": {
+     "b": 0.9367,
+     "c": 0.9482,
+     "d": 0.0115
+    },
+    "page_recall": {
+     "b": 0.9524,
+     "c": 0.9524,
+     "d": 0.0
+    },
+    "open_mean_ms": {
+     "b": 0.3102,
+     "c": 0.3135,
+     "d": 0.0033
+    },
+    "render_mean_ms": {
+     "b": 29.4855,
+     "c": 26.7875,
+     "d": -2.698
+    },
+    "render_p50_ms": {
+     "b": 11.224,
+     "c": 9.8995,
+     "d": -1.3245
+    },
+    "render_p95_ms": {
+     "b": 160.9317,
+     "c": 145.4272,
+     "d": -15.5045
+    },
+    "render_max_ms": {
+     "b": 663.578,
+     "c": 646.019,
+     "d": -17.559
+    },
+    "extract_mean_ms": {
+     "b": 0.644,
+     "c": 0.5407,
+     "d": -0.1033
+    },
+    "extract_p95_ms": {
+     "b": 1.7361,
+     "c": 1.3519,
+     "d": -0.3842
+    },
+    "repeat_mean_ms": {
+     "b": 0.2604,
+     "c": 0.2243,
+     "d": -0.0361
+    },
+    "rerender_ratio_mean": {
+     "b": 0.1016,
+     "c": 0.082,
+     "d": -0.0196
+    },
+    "rerender_ratio_max": {
+     "b": 1.6711,
+     "c": 1.3208,
+     "d": -0.3503
+    },
+    "rss_mean_mib": {
+     "b": 45.6402,
+     "c": 44.0879,
+     "d": -1.5523
+    },
+    "rss_p50_mib": {
+     "b": 41.4195,
+     "c": 39.2755,
+     "d": -2.144
+    },
+    "rss_p95_mib": {
+     "b": 84.2209,
+     "c": 79.6195,
+     "d": -4.6014
+    },
+    "rss_max_mib": {
+     "b": 114.262,
+     "c": 156.867,
+     "d": 42.605
+    },
+    "new_failures": 0,
+    "fixed_failures": 0,
+    "gate_checks": {
+     "no_failures": false,
+     "no_new_failures": true,
+     "coverage_not_lower": true,
+     "mae_non_regression": true,
+     "cer_non_regression": true,
+     "missing_glyphs_non_regression": true,
+     "search_hit_rate_non_regression": true,
+     "search_mean_ms_non_regression": true,
+     "render_mean_ms_non_regression": true,
+     "extract_mean_ms_non_regression": true,
+     "rerender_ratio_non_regression": true,
+     "rss_p95_non_regression": true,
+     "recall_non_regression": true
+    },
+    "gate_checks_passed": 12,
+    "gate_checks_total": 13,
+    "gate_checks_failed": [
+     "no_failures"
+    ],
+    "gate_pass_informational": false
+   }
+  },
+  "gate_summary": {
+   "unencrypted": {
+    "passed": 13,
+    "total": 13,
+    "failed": [],
+    "pass_informational": true
+   },
+   "encrypted": {
+    "passed": 10,
+    "total": 13,
+    "failed": [
+     "no_failures",
+     "search_hit_rate_non_regression",
+     "search_mean_ms_non_regression"
+    ],
+    "pass_informational": false
+   },
+   "overall": {
+    "passed": 12,
+    "total": 13,
+    "failed": [
+     "no_failures"
+    ],
+    "pass_informational": false
+   }
+  },
+  "notes": [
+   "Primary pair: clean baseline f76adc9 (lib 35444aee) vs clean candidate 5173c6d (lib 8a69215b), same preserved runner b9e1885, corpus, selection and flags; only the library, output directory and argv differ.",
+   "All 13 checks pass in the unencrypted cohort (830/830 pages ok, 0 failed). Overall 12/13 and encrypted 10/13 fail only checks touched by the 100 pre-existing encrypted worker_error pages (no_failures) and by encrypted-cohort search hit rate / mean latency, which are n/a on both sides (delta null), so those checks are false by construction, not measured regressions. Encrypted rss_p95 now passes (29.0931 -> 26.3696 MiB).",
+   "Unencrypted improvements: MAE mean 5.8033 -> 5.7926, CER mean 0.1624 -> 0.1579, missing glyphs 159 -> 120 (71 -> 61 pages affected), recall 0.9837 -> 0.9958, search mean 33.4629 -> 29.6136 ms, render mean 31.9601 -> 29.0373 ms, repeat mean 0.2723 -> 0.2365 ms, repeat/render ratio mean 0.0357 -> 0.0256, RSS p95 84.8362 -> 80.8239 MiB.",
+   "Unencrypted misses outside the gate: search p95 82.808 -> 123.706 ms (+40.898 ms; not a gate check) and RSS max 114.262 -> 156.867 MiB (+42.605 MiB; the rss_p95 gate passes).",
+   "Per-page quality: MAE lower on 163 pages and higher on 9; CER lower on 69 and higher on 2 (remaining pages unchanged); missing glyphs lower on 12 pages and higher on 1. Net missing-glyph reduction on 6 docs (d017, d029, d074, d078, d083, d098: 63 -> 35) and +1 glyph on d080.",
+   "Encrypted cohort quality metrics (70/170 pages ok on both sides) are identical; its only numeric deltas are timings and RSS on the 7 openable docs. Failing pages are paired as both_failed, not losses."
+  ]
+ },
+ "gate_headline": {
+  "checks_per_cohort": 13,
+  "check_names": [
+   "no_failures",
+   "no_new_failures",
+   "coverage_not_lower",
+   "mae_non_regression",
+   "cer_non_regression",
+   "missing_glyphs_non_regression",
+   "search_hit_rate_non_regression",
+   "search_mean_ms_non_regression",
+   "render_mean_ms_non_regression",
+   "extract_mean_ms_non_regression",
+   "rerender_ratio_non_regression",
+   "rss_p95_non_regression",
+   "recall_non_regression"
+  ],
+  "5173c6d_vs_f76adc9": {
+   "unencrypted": {
+    "passed": 13,
+    "total": 13,
+    "failed": [],
+    "pass_informational": true
+   },
+   "encrypted": {
+    "passed": 10,
+    "total": 13,
+    "failed": [
+     "no_failures",
+     "search_hit_rate_non_regression",
+     "search_mean_ms_non_regression"
+    ],
+    "pass_informational": false
+   },
+   "overall": {
+    "passed": 12,
+    "total": 13,
+    "failed": [
+     "no_failures"
+    ],
+    "pass_informational": false
+   }
+  },
+  "unencrypted_all_13_pass_vs_baseline": true,
+  "checks_failed_overall": [
+   "no_failures"
+  ],
+  "checks_failed_encrypted": [
+   "no_failures",
+   "search_hit_rate_non_regression",
+   "search_mean_ms_non_regression"
+  ],
+  "note": "Gate checks are the informational zero-tolerance non-regression checks from v2_report.py pair (13 per cohort); recorded, not enforced. no_failures fails only because of the 100 pre-existing encrypted worker_error pages; encrypted search checks are n/a by construction."
+ },
+ "remaining_failures": {
+  "failed_pages": 100,
+  "planned_pages": 1000,
+  "percent_of_planned_pages": 10.0,
+  "failed_docs": 10,
+  "planned_docs": 100,
+  "cohort": "encrypted",
+  "encrypted_pages_planned": 170,
+  "encrypted_pages_ok": 70,
+  "encrypted_pages_failed": 100,
+  "percent_of_encrypted_pages": 58.8,
+  "encrypted_docs_planned": 17,
+  "encrypted_docs_complete": 7,
+  "encrypted_docs_incomplete": 10,
+  "unencrypted_pages_planned": 830,
+  "unencrypted_pages_ok": 830,
+  "unencrypted_pages_failed": 0,
+  "failure_stage": {
+   "worker": 100
+  },
+  "failure_reason": {
+   "worker_error": 100
+  },
+  "page_status": "worker_error",
+  "error_message": "open failed: Invalid /Pages root object",
+  "encryption_algorithms_pages": {
+   "RC4": 20,
+   "AES": 80
+  },
+  "failing_doc_ids": [
+   "d010",
+   "d012",
+   "d038",
+   "d039",
+   "d049",
+   "d051",
+   "d052",
+   "d053",
+   "d054",
+   "d056"
+  ],
+  "failed_pages_per_doc": 10,
+  "same_docs_and_pages_in_both_runs": true,
+  "runs_checked": [
+   "f76adc9 baseline (2026-12-20T21:17:55Z)",
+   "5173c6d candidate (2026-12-21T02:14:52Z)"
+  ],
+  "new_failures": 0,
+  "fixed_failures": 0,
+  "baseline_only_ok": 0,
+  "candidate_only_ok": 0,
+  "both_failed": 100,
+  "note": "Pre-existing baseline limitation shared by both runs (same 10 docs, 10 pages each, identical worker_error and message). It is the only reason the overall gate misses no_failures (12/13) and one of three reasons the encrypted cohort passes 10/13; it is not a 5173c6d regression."
+ },
+ "arena_reference": {
+  "role": "separate compact arena report for clean archive 5173c6d (committed beside this file)",
+  "schema": "bestpdf.arena-5173c6d/v1",
+  "report_sha256": "a7a18bdfdc9caa127a4690edecaa9b30c8707e7545aaeadfe45c3b369b63043e",
+  "generated_at": "2026-12-21T02:12:25Z",
+  "candidate_commit": "5173c6d9082b1147df576b76bdf17ebe93ffda62",
+  "archive_sha256": "74d46df4a38a5fe21fe8996e3d65d490fad89b55e26942535651c353da422619",
+  "archive_files": 163,
+  "snapshot_digest_sha256": "23b709d15dfa8681aa925c1641a9c567207f7ad1f2459e7a40fc06c62938d8b7",
+  "official_adapter_binary_sha256": "10fea79e47872831cfd6775f30831331822275b304a10cab496297e5a3b2e58a",
+  "build_note": "official adapter CMake path, Release, optional libraries OFF (links libm/libz/libc only); the manual-run library uses optional libraries ON and is a different artifact, but both are built from the identical 163-file git archive 5173c6d (same archive sha256 and snapshot digest).",
+  "score": {
+   "components_percent": {
+    "rendimiento": 100.0,
+    "interactividad": 95.623756,
+    "fidelidad": 94.054688,
+    "estabilidad": 100.0,
+    "conformidad": 100.0
+   },
+   "media_percent": 97.935689,
+   "published_kret_media_percent": 89.565119,
+   "delta_vs_published_kret_points": 8.370569,
+   "rank_if_inserted_public": 1,
+   "published_board_size": 25,
+   "note": "hypothetical insertion based on local measurements, not a published rank; published kret row is an older build and different hardware (Apple M1 Pro vs local Ryzen 9 5950X), so absolute deltas are indicative."
+  },
+  "local_measurements": {
+   "performance": {
+    "cases_ok": 15,
+    "cases_total": 15,
+    "sum_real_s": 18.518,
+    "sum_page_s": 18.4,
+    "sum_cpu_s": 234.806,
+    "max_rss_mb": 209.7
+   },
+   "fidelity": {
+    "reference_sessions_attempted": 8,
+    "reference_sessions_total": 8,
+    "FID_D": 16,
+    "sum_closeness": 7.524375,
+    "axis_fraction": 0.940546875
+   },
+   "interactivity": {
+    "run_scores": [
+     0.956406171131,
+     0.94439109063,
+     0.956237560624
+    ],
+    "median_run_score": 0.956237560624,
+    "median_run_score_percent": 95.623756,
+    "mean_run_score_percent": 95.234494
+   },
+   "stability": {
+    "cases_stable": 24,
+    "cases_total": 24,
+    "normal": {
+     "aguanta": 24,
+     "nonpass": [],
+     "sanitizer_reports": 0
+    },
+    "asan": {
+     "aguanta": 24,
+     "nonpass": [],
+     "sanitizer_reports": 0
+    },
+    "fuzz": {
+     "n": 150,
+     "normal": {
+      "aguanta": 150,
+      "cierre": 0,
+      "cuelgue": 0,
+      "memoria": 0,
+      "sanitizer": 0
+     },
+     "asan": {
+      "aguanta": 150,
+      "cierre": 0,
+      "cuelgue": 0,
+      "memoria": 0,
+      "sanitizer": 0
+     },
+     "normal_worst": [],
+     "asan_worst": []
+    }
+   },
+   "conformance": {
+    "tests_total": 33,
+    "tests_bien": 33,
+    "axis_fraction": 1.0,
+    "threshold_dif": 16,
+    "failing": []
+   }
+  },
+  "cross_checks_at_assembly": [
+   "archive sha256 recomputed from a fresh git archive 5173c6d tar: identical",
+   "snapshot digest recomputed from raw snapshot file: identical",
+   "official adapter binary, ASan binary, full-optional-libs binary sha256 recomputed from files: identical",
+   "performance totals, fidelity mean, interactivity median, stability 24/24 (+150 fuzz each), conformance 33/33 recomputed from raw JSON/JSONL: identical",
+   "arena compact report scan: no scratch paths, usernames, private document names or hostnames"
+  ]
+ },
+ "notes": [
+  "Paired v2 runs: same preserved runner, corpus roots, selection and flags; only --lib and the output directory differ (plus argv).",
+  "delta = candidate - baseline; negative is better for mae/cer/missing_glyphs/failures/timings/rss, positive is better for recall/hit_rate/pages_ok.",
+  "Primary gate compares 5173c6d against clean baseline f76adc9: unencrypted 13/13 pass; overall 12/13 (no_failures only); encrypted 10/13 (no_failures, search_hit_rate and search_mean_ms n/a on both sides).",
+  "Quality improved in the unencrypted cohort (MAE -0.0107, CER -0.0045, missing glyphs -39 on -10 pages, recall +0.0121) and timings improved there as well (render mean -2.9228 ms, search mean -3.8493 ms, repeat mean -0.0358 ms, repeat/render ratio mean -0.0101, RSS p95 -4.0123 MiB); search p95 +40.898 ms and RSS max +42.605 MiB are the notable unencrypted movement outside the gate.",
+  "Encrypted failures (100 pages on 10 docs) are a baseline limitation shared by both runs; both_failed pages are paired, not losses.",
+  "Single run per side; absolute timings are subject to machine load, so use the paired deltas and treat sub-millisecond changes as noise.",
+  "Only raw-report-derived values are included: doc ids (dNNN), commit ids and sha256 hashes, counts and metrics. Raw reports, paired breakdown, corpus verification JSON, archives and rebuild logs remain in chat scratch and are not part of this file.",
+  "Arena results for clean archive 5173c6d are in the separately committed compact arena report (schema bestpdf.arena-5173c6d/v1, sha256 a7a18bdfdc9caa127a4690edecaa9b30c8707e7545aaeadfe45c3b369b63043e); that report scored the official adapter build, while this report measures the manual runner library, both built from the identical 163-file archive 5173c6d."
+ ]
+}
