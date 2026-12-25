@@ -6014,7 +6014,21 @@ static void bp_rect_batch_promote_f32(bp_rect_batch *rb) {
     rb->use_f32 = true;
 }
 
-static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1) {
+static void bp_rect_batch_grow(bp_rect_batch *rb) {
+    int ncap = rb->cap ? (rb->cap >= 262144 ? rb->cap + (rb->cap >> 2) : rb->cap * 2) : 64;
+    if (rb->use_f32) {
+        bp_dev_rect *nr = (bp_dev_rect *)realloc(rb->rects, (size_t)ncap * sizeof(bp_dev_rect));
+        if (!nr) return;
+        rb->rects = nr;
+    } else {
+        bp_dev_rect16 *nr = (bp_dev_rect16 *)realloc(rb->rects16, (size_t)ncap * sizeof(bp_dev_rect16));
+        if (!nr) return;
+        rb->rects16 = nr;
+    }
+    rb->cap = ncap;
+}
+
+static inline void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1) {
     if (rb->surf_h > 0 && (y1 < -64.0f || y0 > (float)rb->surf_h + 64.0f)) {
         return;
     }
@@ -6023,17 +6037,8 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
         bp_rect_batch_promote_f32(rb);
     }
     if (rb->len == rb->cap) {
-        int ncap = rb->cap ? (rb->cap >= 262144 ? rb->cap + (rb->cap >> 2) : rb->cap * 2) : 64;
-        if (rb->use_f32) {
-            bp_dev_rect *nr = (bp_dev_rect *)realloc(rb->rects, (size_t)ncap * sizeof(bp_dev_rect));
-            if (!nr) return;
-            rb->rects = nr;
-        } else {
-            bp_dev_rect16 *nr = (bp_dev_rect16 *)realloc(rb->rects16, (size_t)ncap * sizeof(bp_dev_rect16));
-            if (!nr) return;
-            rb->rects16 = nr;
-        }
-        rb->cap = ncap;
+        bp_rect_batch_grow(rb);
+        if (rb->len == rb->cap) return;
     }
     if (rb->use_f32) {
         rb->rects[rb->len++] = (bp_dev_rect){x0, y0, x1, y1};
@@ -9432,6 +9437,12 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                         if (wc->kind == BP_PBIN_NUMS && wc->n_args == 0 &&
                             (wc->op_code == BP_OP1('W') || wc->op_code == BP_OP2('W', '*'))) {
                             size_t idx = tot - 1;
+                            if (idx > 0) {
+                                const bp_pbin_cmd *hc = bp_pbin_tail_at(stg, s, idx - 1);
+                                if (hc->kind == BP_PBIN_NUMS && hc->op_code == BP_OP1('h') && hc->n_args == 0) {
+                                    idx--;
+                                }
+                            }
                             int cn = 0;
                             while (idx > 0 && cn < 8) {
                                 const bp_pbin_cmd *cc = bp_pbin_tail_at(stg, s, idx - 1);
@@ -9450,10 +9461,15 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                                       pr->kind == BP_PBIN_POLY_FILL ||
                                                       pr->kind == BP_PBIN_DOT_STROKE ||
                                                       pr->kind == BP_PBIN_TEXT_BLOCK ||
+                                                      (pr->kind == BP_PBIN_RAW_SEQ &&
+                                                       (pr->op_code == BP_OP3('B', 'M', 'C') ||
+                                                        pr->op_code == BP_OP3('B', 'D', 'C') ||
+                                                        pr->op_code == BP_OP3('E', 'M', 'C'))) ||
                                                       (pr->kind == BP_PBIN_NUMS &&
                                                        (pr->op_code == BP_OP1('f') || pr->op_code == BP_OP1('F') ||
                                                         pr->op_code == BP_OP2('f', '*') || pr->op_code == BP_OP1('S') ||
                                                         pr->op_code == BP_OP1('n') || pr->op_code == BP_OP3('E', 'M', 'C') ||
+                                                        pr->op_code == BP_OP3('B', 'M', 'C') || pr->op_code == BP_OP3('B', 'D', 'C') ||
                                                         pr->op_code == BP_OP2('E', 'T') || pr->op_code == BP_OP1('q') ||
                                                         pr->op_code == BP_OP1('Q') || pr->op_code == BP_OP2('r', 'g') ||
                                                         pr->op_code == BP_OP2('s', 'c') || pr->op_code == BP_OP3('s', 'c', 'n'))));
@@ -10105,9 +10121,21 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
          * command is dropped while a hidden sequence is open. */
         if (kind != BP_PBIN_RAW_SEQ) {
             uint32_t ocop = cmd->op_code;
-            bool oc_mc = (ocop == BP_OP3('B', 'M', 'C') || ocop == BP_OP3('B', 'D', 'C') ||
-                          ocop == BP_OP3('E', 'M', 'C'));
-            if (oc_mc) {
+            if (ocop == BP_OP3('B', 'M', 'C')) {
+                if (ctx->oc.skip > 0) { if (ctx->oc.skip < 1000000) ctx->oc.skip++; }
+                else ctx->oc.depth++;
+                continue;
+            }
+            if (ocop == BP_OP3('E', 'M', 'C')) {
+                if (ctx->oc.skip > 0) {
+                    ctx->oc.skip--;
+                    if (ctx->oc.skip == 0 && ctx->oc.depth > 0) ctx->oc.depth--;
+                } else if (ctx->oc.depth > 0) {
+                    ctx->oc.depth--;
+                }
+                continue;
+            }
+            if (ocop == BP_OP3('B', 'D', 'C')) {
                 bp_pbin_exec_one_op(ctx, ocop, NULL, 0, NULL, NULL);
                 continue;
             }
@@ -10116,9 +10144,34 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             uint32_t ocop = cmd->op_code;
             /* /Name << /Lang (es) >> BDC reaches us as a raw sequence: it is
              * marked content, not a paint, so execute it without retiring the
-             * pending clip run. */
-            if (ocop == BP_OP3('B', 'M', 'C') || ocop == BP_OP3('B', 'D', 'C') ||
-                ocop == BP_OP3('E', 'M', 'C')) {
+             * pending clip run. Only /OC BDC can ever toggle optional content. */
+            if (ocop == BP_OP3('B', 'M', 'C')) {
+                if (ctx->oc.skip > 0) { if (ctx->oc.skip < 1000000) ctx->oc.skip++; }
+                else ctx->oc.depth++;
+                continue;
+            }
+            if (ocop == BP_OP3('E', 'M', 'C')) {
+                if (ctx->oc.skip > 0) {
+                    ctx->oc.skip--;
+                    if (ctx->oc.skip == 0 && ctx->oc.depth > 0) ctx->oc.depth--;
+                } else if (ctx->oc.depth > 0) {
+                    ctx->oc.depth--;
+                }
+                continue;
+            }
+            if (ocop == BP_OP3('B', 'D', 'C')) {
+                if (ctx->oc.skip > 0) {
+                    if (ctx->oc.skip < 1000000) ctx->oc.skip++;
+                    continue;
+                }
+                const uint8_t *rp = raw + cmd->str_off;
+                size_t rl = cmd->str_len;
+                while (rl > 0 && (bp_cc[*rp] & BP_CC_WS)) { rp++; rl--; }
+                if (!(rl >= 3 && rp[0] == '/' && rp[1] == 'O' && rp[2] == 'C' &&
+                      (rl == 3 || (bp_cc[rp[3]] & BP_CC_STOP)))) {
+                    ctx->oc.depth++;
+                    continue;
+                }
                 bp_pbin_exec_raw_slice(ctx, raw + cmd->str_off, cmd->str_len);
                 BP_PBIN_REFRESH_GS();
                 continue;
@@ -10320,10 +10373,25 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             const double *v = nums + cmd->arg_off;
             double fs = v[0];
             gs->font_size = fs;
+            /* Fast path: subpixel plain text with no active text clip needs no
+             * clip reset/end calls at all. */
+            if (!gs->type3_font && !gs->text_clip) {
+                int rmode = gs->render_mode;
+                if (rmode == 0 || rmode == 3 || rmode < 0 || rmode > 7) {
+                    if (fs <= 0.0) continue;
+                    if (cmd->op_code == BP_OP2('T', 'd')) {
+                        if (ctm_td_s2 * (fs * fs) < 0.25) continue;
+                    } else {
+                        double tc = v[3] * gs->ctm.a + v[4] * gs->ctm.c;
+                        double td = v[3] * gs->ctm.b + v[4] * gs->ctm.d;
+                        if ((tc * tc + td * td) * (fs * fs) < 0.25) continue;
+                    }
+                }
+            }
             /* Coalesced BT ... ET: begin the text object's clip accumulator here
              * and apply it after the showing op, exactly as the BT / ET pair
              * would have done before coalescing. */
-            bp_text_clip_reset(gs);
+            if (gs->text_clip) bp_text_clip_reset(gs);
             if (gs->type3_font) {
                 /* Type 3 CharProcs can paint outside the nominal text box, so the
                  * font-size subpixel skips below are unsafe here; only a singular
@@ -10551,29 +10619,77 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         }
                         continue;
                     }
+                } else if (ctm_aa) {
+                    double uminx = v[0], umaxx = v[0];
+                    double uminy = v[1], umaxy = v[1];
+                    for (int k = 1; k < nv; k++) {
+                        double vx = v[k * 2], vy = v[k * 2 + 1];
+                        if (vx < uminx) uminx = vx;
+                        else if (vx > umaxx) umaxx = vx;
+                        if (vy < uminy) uminy = vy;
+                        else if (vy > umaxy) umaxy = vy;
+                    }
+                    double minx = cm.a * uminx + cm.e, maxx = cm.a * umaxx + cm.e;
+                    if (minx > maxx) { double t = minx; minx = maxx; maxx = t; }
+                    if (maxx <= 0.0 || minx >= sw_d) continue;
+                    double miny = cm.d * uminy + cm.f, maxy = cm.d * umaxy + cm.f;
+                    if (miny > maxy) { double t = miny; miny = maxy; maxy = t; }
+                    if (maxy <= 0.0 || miny >= sh_d) continue;
+                    double bw = maxx - minx, bh = maxy - miny;
+                    if (bw * bh <= 1e-6) continue;
+                    if (bw <= 1.2 && bh <= 1.2) {
+                        /* Shift by (v[0], v[1]) so shoelace avoids catastrophic cancellation
+                         * at large user-space coordinates. */
+                        double x0 = v[0], y0 = v[1];
+                        double area2 = 0.0;
+                        double px = v[2] - x0, py = v[3] - y0;
+                        for (int k = 2; k < nv; k++) {
+                            double qx = v[k * 2] - x0, qy = v[k * 2 + 1] - y0;
+                            area2 += px * qy - qx * py;
+                            px = qx; py = qy;
+                        }
+                        double area = 0.5 * fabs(area2) * fabs(cm.a * cm.d);
+                        if (area <= 1e-6) continue;
+                        double cx = 0.5 * (minx + maxx);
+                        double cy = 0.5 * (miny + maxy);
+                        int ix = (cx >= 0.0) ? (int)cx : (int)floor(cx);
+                        int iy = (cy >= 0.0) ? (int)cy : (int)floor(cy);
+                        if ((unsigned)ix < (unsigned)sw_i && (unsigned)iy < (unsigned)sh_i) {
+                            int idx = iy * sw_i + ix;
+                            if (!gs->clip_mask || gs->clip_mask[idx]) {
+                                float cov = (float)(area > 1.0 ? 1.0 : area);
+                                float sa = gs->fill_alpha * cov;
+                                if (ctx->surf->pending_bg) bp_surface_ensure_bg(ctx->surf);
+                                if (rgba8 && gs->bm == BP_BM_NORMAL && !ctx->surf->sbatch && rgba8[(size_t)idx * 4u + 3u] == 255u && sa < 0.9999f) {
+                                    uint8_t *d = rgba8 + (size_t)idx * 4u;
+                                    float inv = 1.0f - sa;
+                                    float sa255 = sa * 255.0f;
+                                    float cr = gs->fill_rgb[0] * sa255 + (float)d[0] * inv + 0.5f;
+                                    float cg = gs->fill_rgb[1] * sa255 + (float)d[1] * inv + 0.5f;
+                                    float cb = gs->fill_rgb[2] * sa255 + (float)d[2] * inv + 0.5f;
+                                    d[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                                    d[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                                    d[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                                } else {
+                                    bp_composite_pixel(ctx->surf, idx,
+                                                       gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
+                                                       sa, gs->bm);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                 } else {
                     double dx[32], dy[32];
                     double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-                    if (ctm_aa) {
-                        for (int k = 0; k < nv; k++) {
-                            double px = cm.a * v[k * 2] + cm.e;
-                            double py = cm.d * v[k * 2 + 1] + cm.f;
-                            dx[k] = px; dy[k] = py;
-                            if (px < minx) minx = px;
-                            if (px > maxx) maxx = px;
-                            if (py < miny) miny = py;
-                            if (py > maxy) maxy = py;
-                        }
-                    } else {
-                        for (int k = 0; k < nv; k++) {
-                            double px = cm.a * v[k * 2] + cm.c * v[k * 2 + 1] + cm.e;
-                            double py = cm.b * v[k * 2] + cm.d * v[k * 2 + 1] + cm.f;
-                            dx[k] = px; dy[k] = py;
-                            if (px < minx) minx = px;
-                            if (px > maxx) maxx = px;
-                            if (py < miny) miny = py;
-                            if (py > maxy) maxy = py;
-                        }
+                    for (int k = 0; k < nv; k++) {
+                        double px = cm.a * v[k * 2] + cm.c * v[k * 2 + 1] + cm.e;
+                        double py = cm.b * v[k * 2] + cm.d * v[k * 2 + 1] + cm.f;
+                        dx[k] = px; dy[k] = py;
+                        if (px < minx) minx = px;
+                        if (px > maxx) maxx = px;
+                        if (py < miny) miny = py;
+                        if (py > maxy) maxy = py;
                     }
                     if (maxx <= 0.0 || minx >= sw_d || maxy <= 0.0 || miny >= sh_d) continue;
                     double bw = maxx - minx, bh = maxy - miny;
@@ -10596,7 +10712,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                 float cov = (float)(area > 1.0 ? 1.0 : area);
                                 float sa = gs->fill_alpha * cov;
                                 /* Direct pixel write: settle deferred background first. */
-                                bp_surface_ensure_bg(ctx->surf);
+                                if (ctx->surf->pending_bg) bp_surface_ensure_bg(ctx->surf);
                                 if (rgba8 && gs->bm == BP_BM_NORMAL && !ctx->surf->sbatch && rgba8[(size_t)idx * 4u + 3u] == 255u && sa < 0.9999f) {
                                     uint8_t *d = rgba8 + (size_t)idx * 4u;
                                     float inv = 1.0f - sa;

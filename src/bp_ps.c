@@ -172,10 +172,12 @@ typedef enum ps_ast_kind {
     PS_AST_PROC
 } ps_ast_kind;
 
+#define PS_REP_PAIR_BIT 0x80000000u
+
 typedef struct ps_ast_node ps_ast_node;
 struct ps_ast_node {
     ps_ast_kind kind;
-    uint32_t rep_extra; /* Extra identical consecutive { body } if repetitions folded at parse time */
+    uint32_t rep_extra; /* Extra identical consecutive { body } if repetitions folded at parse time (bit 31 = 2-block pair) */
     union {
         double num;
         int bval;
@@ -408,11 +410,25 @@ static bool ps_try_parse_number(const char *tok, size_t len, double *out) {
         return true;
     }
     bool has_digit = (idig > 0);
+    int fdig = 0;
     if (*p == '.') {
         p++;
-        while (*p >= '0' && *p <= '9') { has_digit = true; p++; }
+        while (*p >= '0' && *p <= '9') {
+            has_digit = true;
+            if (idig + fdig < 15) mant = mant * 10u + (uint64_t)(unsigned)(*p - '0');
+            fdig++;
+            p++;
+        }
     }
     if (!has_digit) return false;
+    if (*p == '\0' && idig + fdig <= 15 && fdig <= 10) {
+        static const double k_pow10[11] = {
+            1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10
+        };
+        double v = (double)mant / k_pow10[fdig];
+        *out = neg ? -v : v;
+        return true;
+    }
     if (*p == 'e' || *p == 'E') {
         p++;
         if (*p == '+' || *p == '-') p++;
@@ -517,7 +533,10 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
     out_proc->kind = PS_AST_PROC;
     int base = scr->len;
     size_t prev_if_end = 0;
+    size_t prev2_if_end = 0;
     int procs_since_if = 0;
+    int prev_procs_since_if = 0;
+    bool prev_if_had_rep = false;
     ps_proc_intern intern_tab[64];
     if (depth == 0) memset(intern_tab, 0, sizeof(intern_tab));
 
@@ -632,6 +651,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
                 item.kind = PS_AST_OP;
                 item.u.op = op;
                 if (depth == 0 && op == PS_OP_IF) {
+                    uint32_t extra = 0;
                     if (prev_if_end > 0 && procs_since_if == 1 &&
                         scr->len > base && scr->items[scr->len - 1].kind == PS_AST_PROC) {
                         size_t blk_start = prev_if_end;
@@ -639,8 +659,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
                         size_t blk_end = *pos;
                         if (blk_end > blk_start) {
                             size_t blk_len = blk_end - blk_start;
-                            uint32_t extra = 0;
-                            while (extra < 0xFFFFFFFEu) {
+                            while (extra < 0x7FFFFFFEu) {
                                 size_t np = *pos;
                                 ps_skip_ws_comments(src, len, &np);
                                 if (np + blk_len <= len &&
@@ -655,11 +674,46 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
                             item.rep_extra = extra;
                         }
                     }
+                    if (extra == 0 && !prev_if_had_rep && prev2_if_end > 0 &&
+                        procs_since_if == 1 && prev_procs_since_if == 1 &&
+                        scr->len > base && scr->items[scr->len - 1].kind == PS_AST_PROC) {
+                        size_t pair_start = prev2_if_end;
+                        ps_skip_ws_comments(src, len, &pair_start);
+                        size_t pair_end = *pos;
+                        if (pair_end > pair_start) {
+                            size_t pair_len = pair_end - pair_start;
+                            size_t save_pos = *pos;
+                            uint32_t pextra = 0;
+                            while (pextra < 0x7FFFFFFEu) {
+                                size_t np = *pos;
+                                ps_skip_ws_comments(src, len, &np);
+                                if (np + pair_len <= len &&
+                                    memcmp(src + np, src + pair_start, pair_len) == 0 &&
+                                    (np + pair_len == len || ps_char_cls[src[np + pair_len]] != 0)) {
+                                    pextra++;
+                                    *pos = np + pair_len;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if (pextra >= 4) {
+                                item.rep_extra = PS_REP_PAIR_BIT | pextra;
+                            } else {
+                                *pos = save_pos;
+                            }
+                        }
+                    }
+                    prev2_if_end = prev_if_end;
                     prev_if_end = *pos;
+                    prev_procs_since_if = procs_since_if;
                     procs_since_if = 0;
+                    prev_if_had_rep = (item.rep_extra != 0);
                 } else if (depth == 0 && op == PS_OP_IFELSE) {
                     prev_if_end = 0;
+                    prev2_if_end = 0;
                     procs_since_if = 0;
+                    prev_procs_since_if = 0;
+                    prev_if_had_rep = false;
                 }
             }
         } else {
@@ -2218,20 +2272,31 @@ static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *
     if_summary first;
     repeat_if_info pair[2] = {0};
     unsigned count = 0;
+    bool built_pair = false;
     /* Long alternating runs repeat the same few blocks thousands of times;
      * remembering the summaries of the last few distinct source slices skips
      * re-running the symbolic DAG pass on every copy. */
-    struct { uint64_t hash; const ps_ast_node *cond; int clen; const ps_ast_node *body; int blen; if_summary sum; } scache[64];
+    struct { uint64_t hash; const ps_ast_node *cond; int clen; const ps_ast_node *body; int blen; if_summary sum; } scache[256];
     memset(scache, 0, sizeof(scache));
     /* Check eligibility before scanning a long alternating run. Otherwise
      * rejected pairs would rescan the entire suffix at each conditional. */
     while (end < len) {
         int pos = end;
+        unsigned add_cnt = 1;
         for (int j = 0; j < 2; j++) {
             int p = pos;
             while (p < len && is_straight_line_item(&items[p])) p++;
             if (p + 1 >= len || items[p].kind != PS_AST_PROC || items[p+1].kind != PS_AST_OP ||
-                items[p+1].u.op != PS_OP_IF || items[p+1].rep_extra) goto done;
+                items[p+1].u.op != PS_OP_IF) goto done;
+            uint32_t re = items[p+1].rep_extra;
+            if (j == 0) {
+                if (re != 0) goto done;
+            } else {
+                if (re != 0) {
+                    if (!(re & PS_REP_PAIR_BIT)) goto done;
+                    add_cnt = 1u + (re & ~PS_REP_PAIR_BIT);
+                }
+            }
             if_summary s;
             const ps_ast_node *cnd = items + pos;
             int clen = p - pos;
@@ -2239,7 +2304,7 @@ static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *
             int blen = items[p].u.proc.len;
             uint64_t ch = ast_slice_hash(cnd, clen) ^ (ast_slice_hash(bdy, blen) * 0xbf58476d1ce4e5b9ULL);
             if (ch == 0) ch = 1;
-            int sq = (int)(ch & 63u);
+            int sq = (int)(ch & 255u);
             bool cached = false;
             if (scache[sq].hash == ch && scache[sq].cond &&
                 ast_slice_eq(scache[sq].cond, scache[sq].clen, cnd, clen) &&
@@ -2261,8 +2326,9 @@ static bool roll_pair(bp_ps_prog *prog, const ps_ast_node *items, int len, int *
             pos = p + 2;
         }
         end = pos;
-        count++;
-        if (count != 4) continue;
+        count += add_cnt;
+        if (built_pair || count < 4) continue;
+        built_pair = true;
         if (!build_repeat_if_info(dag, &first, count, pair, true) ||
             !build_repeat_if_info(dag, second, count, pair+1, true)) goto reject;
         /* Only accelerate numeric transitions with one independent unit counter.
@@ -2401,6 +2467,27 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
                 cur = p0 + 2;
                 continue;
             }
+        } else if (items[p1 + 1].rep_extra & PS_REP_PAIR_BIT) {
+            uint32_t pextra = items[p1 + 1].rep_extra & ~PS_REP_PAIR_BIT;
+            if (try_summarize_if(&dag, items + p0 + 2, p1 - (p0 + 2),
+                                 items[p1].u.proc.items, items[p1].u.proc.len, &sum1) &&
+                roll_pair(prog, items, len, &cur, &dag, &sum1)) {
+                dag_free(&dag);
+                continue;
+            }
+            dag_free(&dag);
+            for (uint64_t rr = 0; rr <= (uint64_t)pextra; rr++) {
+                for (int k = cur; k < p0; k++) {
+                    if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
+                }
+                if (!emit_single_if(prog, &items[p0], depth)) { free(owned_items); return false; }
+                for (int k = p0 + 2; k < p1; k++) {
+                    if (!emit_straight_item(prog, &items[k])) { free(owned_items); return false; }
+                }
+                if (!emit_single_if(prog, &items[p1], depth)) { free(owned_items); return false; }
+            }
+            cur = p1 + 2;
+            continue;
         } else {
             if (!try_summarize_if(&dag, items + p0 + 2, p1 - (p0 + 2),
                                   items[p1].u.proc.items, items[p1].u.proc.len, &sum1)) {
@@ -2457,11 +2544,14 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
         memset(match_memo, 0, sizeof(match_memo));
 
         /* Roll all subsequent matching consecutive if blocks */
+        int prev_end_pos = end_pos;
+        bool last_single = false;
         while (end_pos < len) {
             int pm = end_pos;
             while (pm < len && is_straight_line_item(&items[pm])) pm++;
             if (!(pm + 1 < len && items[pm].kind == PS_AST_PROC &&
-                  items[pm + 1].kind == PS_AST_OP && items[pm + 1].u.op == PS_OP_IF)) {
+                  items[pm + 1].kind == PS_AST_OP && items[pm + 1].u.op == PS_OP_IF) ||
+                (items[pm + 1].rep_extra & PS_REP_PAIR_BIT)) {
                 break;
             }
             const ps_ast_node *c_items = items + end_pos;
@@ -2474,6 +2564,8 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             if (me->hash == mh &&
                 ast_slice_eq(me->cond_items, me->cond_len, c_items, c_len) &&
                 ast_slice_eq(me->body_items, me->body_len, b_items, b_len)) {
+                prev_end_pos = end_pos;
+                last_single = (items[pm + 1].rep_extra == 0);
                 rep_count += 1ULL + (uint64_t)items[pm + 1].rep_extra;
                 end_pos = pm + 2;
                 continue;
@@ -2481,6 +2573,23 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             if_summary sum_m;
             if (!try_summarize_if(&dag, c_items, c_len, b_items, b_len, &sum_m) ||
                 !summaries_equal(&sum_m, &sum1)) {
+                /* If the block right after this mismatch equals sum1, the last
+                 * absorbed block starts an A B A B... alternating pair: back off
+                 * by 1 so try_fold_pair folds the whole pair run without an orphan B. */
+                if (last_single && rep_count >= 2 && pm + 2 < len) {
+                    int pn = pm + 2;
+                    while (pn < len && is_straight_line_item(&items[pn])) pn++;
+                    if (pn + 1 < len && items[pn].kind == PS_AST_PROC &&
+                        items[pn + 1].kind == PS_AST_OP && items[pn + 1].u.op == PS_OP_IF) {
+                        if_summary sum_n;
+                        if (try_summarize_if(&dag, items + pm + 2, pn - (pm + 2),
+                                             items[pn].u.proc.items, items[pn].u.proc.len, &sum_n) &&
+                            summaries_equal(&sum_n, &sum1)) {
+                            rep_count--;
+                            end_pos = prev_end_pos;
+                        }
+                    }
+                }
                 break;
             }
             me->hash = mh;
@@ -2488,6 +2597,8 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             me->cond_len = c_len;
             me->body_items = b_items;
             me->body_len = b_len;
+            prev_end_pos = end_pos;
+            last_single = (items[pm + 1].rep_extra == 0);
             rep_count += 1ULL + (uint64_t)items[pm + 1].rep_extra;
             end_pos = pm + 2;
         }
@@ -3405,7 +3516,7 @@ static void exec_pair_quad4(const repeat_if_info *a, v4d *stack4, uint8_t (*is_b
     const bool use_abs = (qkind >> 4) != 0;
     const double rad = a[0].consts[0], m2 = a[0].consts[1];
     const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
-    const double z_hi = (thr >= 0.8) ? 0.224 : ((thr >= 0.5) ? (-log(thr) + 1e-5) : 0.0);
+    const double z_hi = (thr > 0.0 && thr < 1.0) ? (-log(thr) + 2e-4) : 0.0;
     const double a_hi = (z_hi > 0.0) ? (sqrt(2.0 * z_hi) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
     const uint64_t total_left = a->repeat_count;
 
@@ -3424,25 +3535,47 @@ static void exec_pair_quad4(const repeat_if_info *a, v4d *stack4, uint8_t (*is_b
         if (!(sum < rad) && !pair_sine_gt_z(lx[l], ly[l], sc, thr, z_hi, a_hi)) {
             continue;
         }
-        /* Fast exact fixed-point check (O(1), zero Newton/fmod/sin): if one step
-         * leaves (x, y) bit-for-bit unchanged (e.g. converged in a prior escape loop),
-         * check the sine trap once via pair_sine_gt_z and retire immediately! */
+        /* Fast exact period-1..4 cycle check (O(1)): if the orbit already converged
+         * to an exact periodic cycle of length P <= 4 during a prior escape loop and
+         * none of the P points escape or trigger the sine trap, retire immediately! */
         if (sum < rad && total_left >= 2) {
-            double nx_fp, ny_fp;
-            double ax_fp = (x_mode == 2 || x_mode == 4) ? fabs(lx[l]) : lx[l];
-            double ay_fp = (x_mode == 3 || x_mode == 4) ? fabs(ly[l]) : ly[l];
-            double t_fp = bp_exact_mul(m2, bp_exact_mul(ay_fp, ax_fp));
-            if (x_mode == 1) t_fp = fabs(t_fp);
-            double d_fp = bp_exact_sub(bp_exact_mul(ly[l], ly[l]), bp_exact_mul(lx[l], lx[l]));
-            if (use_abs) d_fp = fabs(d_fp);
-            nx_fp = bp_exact_step(lcx[l] + t_fp);
-            ny_fp = bp_exact_step(lcy[l] + d_fp);
-            if (nx_fp == lx[l] && ny_fp == ly[l]) {
-                if (!pair_sine_gt_z(nx_fp, ny_fp, sc, thr, z_hi, a_hi)) {
-                    lcnt[l] += (double)total_left;
-                    lwritten[l] = 3;
-                    continue;
+            double cx_p[4], cy_p[4];
+            double px_c = lx[l], py_c = ly[l];
+            bool trapped_ok = true;
+            int found_p = 0;
+            for (int p = 1; p <= 4 && (uint64_t)p <= total_left; p++) {
+                double ax_fp = (x_mode == 2 || x_mode == 4) ? fabs(px_c) : px_c;
+                double ay_fp = (x_mode == 3 || x_mode == 4) ? fabs(py_c) : py_c;
+                double t_fp = bp_exact_mul(m2, bp_exact_mul(ay_fp, ax_fp));
+                if (x_mode == 1) t_fp = fabs(t_fp);
+                double d_fp = bp_exact_sub(bp_exact_mul(py_c, py_c), bp_exact_mul(px_c, px_c));
+                if (use_abs) d_fp = fabs(d_fp);
+                double nx_fp = bp_exact_step(lcx[l] + t_fp);
+                double ny_fp = bp_exact_step(lcy[l] + d_fp);
+                if (pair_sine_gt_z(nx_fp, ny_fp, sc, thr, z_hi, a_hi)) {
+                    trapped_ok = false;
+                    break;
                 }
+                cx_p[p - 1] = nx_fp;
+                cy_p[p - 1] = ny_fp;
+                if (nx_fp == lx[l] && ny_fp == ly[l]) {
+                    found_p = p;
+                    break;
+                }
+                if (!(bp_exact_mul(ny_fp, ny_fp) + bp_exact_mul(nx_fp, nx_fp) < rad)) {
+                    trapped_ok = false;
+                    break;
+                }
+                px_c = nx_fp;
+                py_c = ny_fp;
+            }
+            if (trapped_ok && found_p > 0) {
+                int idx = (int)((total_left - 1ULL) % (uint64_t)found_p);
+                lx[l] = cx_p[idx];
+                ly[l] = cy_p[idx];
+                lcnt[l] += (double)total_left;
+                lwritten[l] = 3;
+                continue;
             }
         }
         /* Contraction certificate */
@@ -3487,13 +3620,10 @@ static void exec_pair_quad4(const repeat_if_info *a, v4d *stack4, uint8_t (*is_b
         const float64x2_t v_m2  = vdupq_n_f64(m2);
         const float64x2_t v_one = vdupq_n_f64(1.0);
         const float64x2_t v_zero = vdupq_n_f64(0.0);
-        const float64x2_t v_sc = vdupq_n_f64(sc);
-        const float64x2_t v_inv360 = vdupq_n_f64(1.0 / 360.0);
-        const float64x2_t v_360 = vdupq_n_f64(360.0);
-        const float64x2_t v_90 = vdupq_n_f64(90.0);
-        const float64x2_t v_1e6 = vdupq_n_f64(1e6);
-        const float64x2_t v_k = vdupq_n_f64(0.5 * BP_PS_DEG_TO_RAD * BP_PS_DEG_TO_RAD);
-        const float64x2_t v_zhi = vdupq_n_f64(z_hi);
+        const float64x2_t v_sc360 = vdupq_n_f64(sc * (1.0 / 360.0));
+        const float64x2_t v_q25 = vdupq_n_f64(0.25);
+        const float64x2_t v_1e6_norm = vdupq_n_f64(1e6 / 360.0);
+        const float64x2_t v_zhi_norm = vdupq_n_f64(z_hi / (2.0 * 3.14159265358979323846 * 3.14159265358979323846) + 1e-6);
 
         uint64_t act_arr[4] = {
             (lactive & 1u) ? ~0ULL : 0ULL,
@@ -3566,25 +3696,25 @@ static void exec_pair_quad4(const repeat_if_info *a, v4d *stack4, uint8_t (*is_b
             any_m0 = vorrq_u64(any_m0, m0);
             any_m1 = vorrq_u64(any_m1, m1);
 
-            /* Full 2D NEON fast-reject for pair_sine_gt_z (rejects >96% per lane!) */
-            float64x2_t u0 = bp_exact_f64x2(vmulq_f64(x0, v_sc));
-            float64x2_t u1 = bp_exact_f64x2(vmulq_f64(x1, v_sc));
-            float64x2_t v0 = bp_exact_f64x2(vmulq_f64(y0, v_sc));
-            float64x2_t v1 = bp_exact_f64x2(vmulq_f64(y1, v_sc));
-            float64x2_t p0 = vsubq_f64(u0, vmulq_f64(v_360, vrndnq_f64(vmulq_f64(u0, v_inv360))));
-            float64x2_t p1 = vsubq_f64(u1, vmulq_f64(v_360, vrndnq_f64(vmulq_f64(u1, v_inv360))));
-            float64x2_t q0 = vsubq_f64(v0, vmulq_f64(v_360, vrndnq_f64(vmulq_f64(v0, v_inv360))));
-            float64x2_t q1 = vsubq_f64(v1, vmulq_f64(v_360, vrndnq_f64(vmulq_f64(v1, v_inv360))));
-            float64x2_t a0 = vsubq_f64(vabsq_f64(p0), v_90);
-            float64x2_t a1 = vsubq_f64(vabsq_f64(p1), v_90);
-            float64x2_t b0 = vsubq_f64(vabsq_f64(q0), v_90);
-            float64x2_t b1 = vsubq_f64(vabsq_f64(q1), v_90);
-            float64x2_t z0 = vmulq_f64(vaddq_f64(vmulq_f64(a0, a0), vmulq_f64(b0, b0)), v_k);
-            float64x2_t z1 = vmulq_f64(vaddq_f64(vmulq_f64(a1, a1), vmulq_f64(b1, b1)), v_k);
-            uint64x2_t in0 = vandq_u64(vcgtq_f64(vmulq_f64(p0, q0), v_zero), vcleq_f64(z0, v_zhi));
-            uint64x2_t in1 = vandq_u64(vcgtq_f64(vmulq_f64(p1, q1), v_zero), vcleq_f64(z1, v_zhi));
-            uint64x2_t big0 = vorrq_u64(vcgeq_f64(vabsq_f64(u0), v_1e6), vcgeq_f64(vabsq_f64(v0), v_1e6));
-            uint64x2_t big1 = vorrq_u64(vcgeq_f64(vabsq_f64(u1), v_1e6), vcgeq_u64(vreinterpretq_u64_f64(vabsq_f64(v1)), vreinterpretq_u64_f64(v_1e6)));
+            /* Full 2D NEON fast-reject for pair_sine_gt_z in 1-periodic turns (10 fewer FP64 ops/iter) */
+            float64x2_t u0 = vmulq_f64(x0, v_sc360);
+            float64x2_t u1 = vmulq_f64(x1, v_sc360);
+            float64x2_t v0 = vmulq_f64(y0, v_sc360);
+            float64x2_t v1 = vmulq_f64(y1, v_sc360);
+            float64x2_t p0 = vsubq_f64(u0, vrndnq_f64(u0));
+            float64x2_t p1 = vsubq_f64(u1, vrndnq_f64(u1));
+            float64x2_t q0 = vsubq_f64(v0, vrndnq_f64(v0));
+            float64x2_t q1 = vsubq_f64(v1, vrndnq_f64(v1));
+            float64x2_t a0 = vsubq_f64(vabsq_f64(p0), v_q25);
+            float64x2_t a1 = vsubq_f64(vabsq_f64(p1), v_q25);
+            float64x2_t b0 = vsubq_f64(vabsq_f64(q0), v_q25);
+            float64x2_t b1 = vsubq_f64(vabsq_f64(q1), v_q25);
+            float64x2_t z0 = vfmaq_f64(vmulq_f64(a0, a0), b0, b0);
+            float64x2_t z1 = vfmaq_f64(vmulq_f64(a1, a1), b1, b1);
+            uint64x2_t in0 = vandq_u64(vcgtq_f64(vmulq_f64(p0, q0), v_zero), vcleq_f64(z0, v_zhi_norm));
+            uint64x2_t in1 = vandq_u64(vcgtq_f64(vmulq_f64(p1, q1), v_zero), vcleq_f64(z1, v_zhi_norm));
+            uint64x2_t big0 = vorrq_u64(vcgeq_f64(vabsq_f64(u0), v_1e6_norm), vcgeq_f64(vabsq_f64(v0), v_1e6_norm));
+            uint64x2_t big1 = vorrq_u64(vcgeq_f64(vabsq_f64(u1), v_1e6_norm), vcgeq_f64(vabsq_f64(v1), v_1e6_norm));
             uint64x2_t c0 = vandq_u64(vorrq_u64(in0, big0), act0);
             uint64x2_t c1 = vandq_u64(vorrq_u64(in1, big1), act1);
 
@@ -3675,6 +3805,37 @@ static void exec_pair_quad4(const repeat_if_info *a, v4d *stack4, uint8_t (*is_b
                 b_period = 0;
                 adv0 = vdupq_n_u64(0);
                 adv1 = vdupq_n_u64(0);
+                if ((b_power == 256 || b_power == 1024) && left >= 128 && thr > 0.0 && fabs(sc) <= 1e7) {
+                    vst1q_f64(lx, x0); vst1q_f64(lx + 2, x1);
+                    vst1q_f64(ly, y0); vst1q_f64(ly + 2, y1);
+                    vst1q_f64(lcnt, cnt0); vst1q_f64(lcnt + 2, cnt1);
+                    bool any_ret = false;
+                    for (int l = 0; l < 4; l++) {
+                        if (!(lactive & (1ULL << l))) continue;
+                        double ax, ay, R, l_lip;
+                        if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, lx[l], ly[l], lcx[l], lcy[l],
+                                                       &ax, &ay, &R, &l_lip)) {
+                            double rx = fmod(ax * sc, 360.0), ry = fmod(ay * sc, 360.0);
+                            double sa = fabs(sin(rx * BP_PS_DEG_TO_RAD));
+                            double sb = fabs(sin(ry * BP_PS_DEG_TO_RAD));
+                            double dr = R * fabs(sc) * BP_PS_DEG_TO_RAD + 1e-9;
+                            if ((sa + dr) * (sb + dr) < thr - 1e-9) {
+                                lx[l] = ax; ly[l] = ay; lcnt[l] += (double)left;
+                                lwritten[l] = 3;
+                                lactive &= ~(1ULL << l);
+                                act_arr[l] = 0;
+                                any_ret = true;
+                            }
+                        }
+                    }
+                    if (any_ret) {
+                        act0 = vld1q_u64(act_arr);
+                        act1 = vld1q_u64(act_arr + 2);
+                        x0 = vld1q_f64(lx); x1 = vld1q_f64(lx + 2);
+                        y0 = vld1q_f64(ly); y1 = vld1q_f64(ly + 2);
+                        cnt0 = vld1q_f64(lcnt); cnt1 = vld1q_f64(lcnt + 2);
+                    }
+                }
             }
         }
         uint64_t am[4];
@@ -3692,6 +3853,349 @@ write_back:
         if (lwritten[l] >= 3) { stack4[sp - 3][l] = lcnt[l]; is_bool4[sp - 3][l] = 0; }
     }
 }
+/* Row-level lane-refilling 4-lane NEON evaluator for BC_REPEAT_PAIR.
+ * Eliminates 4-pixel lockstep divergence (E[max(T1..T4)] = 2.08x) and scalar
+ * tail fallbacks by refilling any finished lane from the row queue immediately. */
+static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
+                               double *rx, double *ry, double *rcnt,
+                               const double *rcx, const double *rcy) {
+    if (n_px <= 0) return;
+    const int x_mode = (qkind & 0xF) - 1;
+    const bool use_abs = (qkind >> 4) != 0;
+    const double rad = a[0].consts[0], m2 = a[0].consts[1];
+    const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
+    const double z_hi = (thr > 0.0 && thr < 1.0) ? (-log(thr) + 2e-4) : 0.0;
+    const double a_hi = (z_hi > 0.0) ? (sqrt(2.0 * z_hi) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
+    const uint64_t total_left = a->repeat_count;
+
+    int q_stack[256];
+    int *queue = (n_px <= 256) ? q_stack : (int *)malloc((size_t)n_px * sizeof(int));
+    if (!queue) return;
+    int q_len = 0;
+
+    /* Phase 0: O(1) per-pixel pre-filter (escaped, exact period 1..4, Newton cert) */
+    for (int i = 0; i < n_px; i++) {
+        double lx = rx[i], ly = ry[i], lcx = rcx[i], lcy = rcy[i];
+        double sum = bp_exact_mul(ly, ly) + bp_exact_mul(lx, lx);
+        if (!(sum < rad)) {
+            if (ly == yset || !pair_sine_gt_z(lx, ly, sc, thr, z_hi, a_hi)) {
+                continue;
+            }
+            /* One trigger sets y = yset; if still escaped, done in O(1)! */
+            ry[i] = yset;
+            if (!(bp_exact_mul(yset, yset) + bp_exact_mul(lx, lx) < rad)) {
+                continue;
+            }
+            ly = yset;
+            sum = bp_exact_mul(ly, ly) + bp_exact_mul(lx, lx);
+        }
+        if (sum < rad && total_left >= 2) {
+            double cx_p[4], cy_p[4];
+            double px_c = lx, py_c = ly;
+            int found_p = 0;
+            for (int p = 1; p <= 4 && (uint64_t)p <= total_left; p++) {
+                double ax_fp = (x_mode == 2 || x_mode == 4) ? fabs(px_c) : px_c;
+                double ay_fp = (x_mode == 3 || x_mode == 4) ? fabs(py_c) : py_c;
+                double t_fp = bp_exact_mul(m2, bp_exact_mul(ay_fp, ax_fp));
+                if (x_mode == 1) t_fp = fabs(t_fp);
+                double d_fp = bp_exact_sub(bp_exact_mul(py_c, py_c), bp_exact_mul(px_c, px_c));
+                if (use_abs) d_fp = fabs(d_fp);
+                double nx_fp = bp_exact_step(lcx + t_fp);
+                double ny_fp = bp_exact_step(lcy + d_fp);
+                cx_p[p - 1] = nx_fp; cy_p[p - 1] = ny_fp;
+                if (nx_fp == lx && ny_fp == ly) { found_p = p; break; }
+                if (!(bp_exact_mul(ny_fp, ny_fp) + bp_exact_mul(nx_fp, nx_fp) < rad)) break;
+                px_c = nx_fp; py_c = ny_fp;
+            }
+            if (found_p > 0) {
+                bool trapped_ok = true;
+                for (int p = 0; p < found_p; p++) {
+                    if (pair_sine_gt_z(cx_p[p], cy_p[p], sc, thr, z_hi, a_hi)) {
+                        trapped_ok = false; break;
+                    }
+                }
+                if (trapped_ok) {
+                    int idx = (int)((total_left - 1ULL) % (uint64_t)found_p);
+                    rx[i] = cx_p[idx]; ry[i] = cy_p[idx]; rcnt[i] += (double)total_left;
+                    continue;
+                }
+            }
+        }
+        if (total_left >= 64 && thr > 0.0 && fabs(sc) <= 1e7) {
+            double ax, ay, R, l_lip;
+            if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, lx, ly, lcx, lcy, &ax, &ay, &R, &l_lip)) {
+                double rx_a = fmod(ax * sc, 360.0), ry_a = fmod(ay * sc, 360.0);
+                double sa = fabs(sin(rx_a * BP_PS_DEG_TO_RAD));
+                double sb = fabs(sin(ry_a * BP_PS_DEG_TO_RAD));
+                double dr = R * fabs(sc) * BP_PS_DEG_TO_RAD + 1e-9;
+                if ((sa + dr) * (sb + dr) < thr - 1e-9) {
+                    rx[i] = ax; ry[i] = ay; rcnt[i] += (double)total_left;
+                    continue;
+                }
+            }
+        }
+        queue[q_len++] = i;
+    }
+
+    if (q_len == 0) {
+        if (queue != q_stack) free(queue);
+        return;
+    }
+
+    int q_head = 0;
+    int pid[4] = {-1, -1, -1, -1};
+    double lx[4] = {0}, ly[4] = {0}, lcnt[4] = {0}, lcx[4] = {0}, lcy[4] = {0};
+    double lsx[4] = {0}, lsy[4] = {0};
+    uint64_t lleft[4] = {0}, lbpow[4] = {1, 1, 1, 1}, lbrem[4] = {1, 1, 1, 1}, ladv[4] = {0};
+    uint64_t act_arr[4] = {0, 0, 0, 0};
+    uint64_t lactive = 0;
+
+    for (int l = 0; l < 4 && q_head < q_len; l++) {
+        int id = queue[q_head++];
+        pid[l] = id;
+        lx[l] = lsx[l] = rx[id];
+        ly[l] = lsy[l] = ry[id];
+        lcnt[l] = rcnt[id];
+        lcx[l] = rcx[id];
+        lcy[l] = rcy[id];
+        lleft[l] = total_left;
+        lbpow[l] = 1; lbrem[l] = 1; ladv[l] = 0;
+        act_arr[l] = ~0ULL;
+        lactive |= (1ULL << l);
+    }
+
+    float64x2_t x0 = vld1q_f64(lx),     x1 = vld1q_f64(lx + 2);
+    float64x2_t y0 = vld1q_f64(ly),     y1 = vld1q_f64(ly + 2);
+    float64x2_t cnt0 = vld1q_f64(lcnt), cnt1 = vld1q_f64(lcnt + 2);
+    float64x2_t cx0 = vld1q_f64(lcx),   cx1 = vld1q_f64(lcx + 2);
+    float64x2_t cy0 = vld1q_f64(lcy),   cy1 = vld1q_f64(lcy + 2);
+    float64x2_t sx0 = vld1q_f64(lsx),   sx1 = vld1q_f64(lsx + 2);
+    float64x2_t sy0 = vld1q_f64(lsy),   sy1 = vld1q_f64(lsy + 2);
+    uint64x2_t left0 = vld1q_u64(lleft), left1 = vld1q_u64(lleft + 2);
+    uint64x2_t brem0 = vld1q_u64(lbrem), brem1 = vld1q_u64(lbrem + 2);
+    uint64x2_t adv0 = vdupq_n_u64(0),    adv1 = vdupq_n_u64(0);
+    uint64x2_t act0 = vld1q_u64(act_arr), act1 = vld1q_u64(act_arr + 2);
+
+    const float64x2_t v_rad = vdupq_n_f64(rad);
+    const float64x2_t v_m2  = vdupq_n_f64(m2);
+    const float64x2_t v_one = vdupq_n_f64(1.0);
+    const float64x2_t v_zero = vdupq_n_f64(0.0);
+    const float64x2_t v_sc360 = vdupq_n_f64(sc * (1.0 / 360.0));
+    const float64x2_t v_q25 = vdupq_n_f64(0.25);
+    const float64x2_t v_1e6_norm = vdupq_n_f64(1e6 / 360.0);
+    const float64x2_t v_zhi_norm = vdupq_n_f64(z_hi / (2.0 * 3.14159265358979323846 * 3.14159265358979323846) + 1e-6);
+    const uint64x2_t v_uone = vdupq_n_u64(1);
+    const uint64x2_t v_uzero = vdupq_n_u64(0);
+
+    while (lactive != 0) {
+        if (q_head >= q_len && (lactive & (lactive - 1)) == 0) {
+            /* Final 1 lone tail pixel of the whole row */
+            vst1q_f64(lx, x0); vst1q_f64(lx + 2, x1);
+            vst1q_f64(ly, y0); vst1q_f64(ly + 2, y1);
+            vst1q_f64(lcnt, cnt0); vst1q_f64(lcnt + 2, cnt1);
+            vst1q_u64(lleft, left0); vst1q_u64(lleft + 2, left1);
+            int l = __builtin_ctzll(lactive);
+            int id = pid[l];
+            if (lleft[l] > 0) {
+                repeat_if_info tmp_a[2] = { a[0], a[1] };
+                tmp_a[0].repeat_count = lleft[l];
+                double v[5] = { lcy[l], lcx[l], lcnt[l], ly[l], lx[l] };
+                (void)exec_pair_quad(tmp_a, v, NULL, 5, qkind);
+                rx[id] = v[4]; ry[id] = v[3]; rcnt[id] = v[2];
+            } else {
+                rx[id] = lx[l]; ry[id] = ly[l]; rcnt[id] = lcnt[l];
+            }
+            break;
+        }
+
+        float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0));
+        float64x2_t yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
+        float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1));
+        float64x2_t yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
+        uint64x2_t m0 = vandq_u64(vcltq_f64(vaddq_f64(yy0, xx0), v_rad), act0);
+        uint64x2_t m1 = vandq_u64(vcltq_f64(vaddq_f64(yy1, xx1), v_rad), act1);
+
+        float64x2_t t0, t1;
+        if (__builtin_expect(x_mode == 1, 1)) {
+            t0 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y0, x0)));
+            t1 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y1, x1)));
+        } else if (x_mode == 0) {
+            t0 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y0, x0))));
+            t1 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y1, x1))));
+        } else if (x_mode == 2) {
+            t0 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y0, vabsq_f64(x0)))));
+            t1 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(y1, vabsq_f64(x1)))));
+        } else if (x_mode == 3) {
+            t0 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(vabsq_f64(y0), x0))));
+            t1 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(vabsq_f64(y1), x1))));
+        } else {
+            t0 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(vabsq_f64(y0), vabsq_f64(x0)))));
+            t1 = bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(vabsq_f64(y1), vabsq_f64(x1)))));
+        }
+        float64x2_t d0 = vsubq_f64(yy0, xx0);
+        float64x2_t d1 = vsubq_f64(yy1, xx1);
+        if (use_abs) { d0 = vabsq_f64(d0); d1 = vabsq_f64(d1); }
+
+        x0 = vbslq_f64(m0, vaddq_f64(cx0, t0), x0);
+        y0 = vbslq_f64(m0, vaddq_f64(cy0, d0), y0);
+        cnt0 = vaddq_f64(cnt0, vbslq_f64(m0, v_one, v_zero));
+        x1 = vbslq_f64(m1, vaddq_f64(cx1, t1), x1);
+        y1 = vbslq_f64(m1, vaddq_f64(cy1, d1), y1);
+        cnt1 = vaddq_f64(cnt1, vbslq_f64(m1, v_one, v_zero));
+
+        /* 1-periodic turns sine fast-reject */
+        float64x2_t u0 = vmulq_f64(x0, v_sc360);
+        float64x2_t u1 = vmulq_f64(x1, v_sc360);
+        float64x2_t v0 = vmulq_f64(y0, v_sc360);
+        float64x2_t v1 = vmulq_f64(y1, v_sc360);
+        float64x2_t p0 = vsubq_f64(u0, vrndnq_f64(u0));
+        float64x2_t p1 = vsubq_f64(u1, vrndnq_f64(u1));
+        float64x2_t q0 = vsubq_f64(v0, vrndnq_f64(v0));
+        float64x2_t q1 = vsubq_f64(v1, vrndnq_f64(v1));
+        float64x2_t a0 = vsubq_f64(vabsq_f64(p0), v_q25);
+        float64x2_t a1 = vsubq_f64(vabsq_f64(p1), v_q25);
+        float64x2_t b0 = vsubq_f64(vabsq_f64(q0), v_q25);
+        float64x2_t b1 = vsubq_f64(vabsq_f64(q1), v_q25);
+        float64x2_t z0 = vfmaq_f64(vmulq_f64(a0, a0), b0, b0);
+        float64x2_t z1 = vfmaq_f64(vmulq_f64(a1, a1), b1, b1);
+        uint64x2_t in0 = vandq_u64(vcgtq_f64(vmulq_f64(p0, q0), v_zero), vcleq_f64(z0, v_zhi_norm));
+        uint64x2_t in1 = vandq_u64(vcgtq_f64(vmulq_f64(p1, q1), v_zero), vcleq_f64(z1, v_zhi_norm));
+        uint64x2_t big0 = vorrq_u64(vcgeq_f64(vabsq_f64(u0), v_1e6_norm), vcgeq_f64(vabsq_f64(v0), v_1e6_norm));
+        uint64x2_t big1 = vorrq_u64(vcgeq_f64(vabsq_f64(u1), v_1e6_norm), vcgeq_f64(vabsq_f64(v1), v_1e6_norm));
+        uint64x2_t c0 = vandq_u64(vorrq_u64(in0, big0), act0);
+        uint64x2_t c1 = vandq_u64(vorrq_u64(in1, big1), act1);
+
+        left0 = vsubq_u64(left0, vandq_u64(v_uone, act0));
+        left1 = vsubq_u64(left1, vandq_u64(v_uone, act1));
+        brem0 = vsubq_u64(brem0, vandq_u64(v_uone, act0));
+        brem1 = vsubq_u64(brem1, vandq_u64(v_uone, act1));
+        adv0 = vsubq_u64(adv0, m0);
+        adv1 = vsubq_u64(adv1, m1);
+
+        uint64x2_t stopped0 = vbicq_u64(act0, m0);
+        uint64x2_t stopped1 = vbicq_u64(act1, m1);
+        uint64x2_t eq0 = vandq_u64(vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x0), vreinterpretq_u64_f64(sx0)),
+                                             vceqq_u64(vreinterpretq_u64_f64(y0), vreinterpretq_u64_f64(sy0))), act0);
+        uint64x2_t eq1 = vandq_u64(vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x1), vreinterpretq_u64_f64(sx1)),
+                                             vceqq_u64(vreinterpretq_u64_f64(y1), vreinterpretq_u64_f64(sy1))), act1);
+        uint64x2_t done0 = vandq_u64(vceqq_u64(left0, v_uzero), act0);
+        uint64x2_t done1 = vandq_u64(vceqq_u64(left1, v_uzero), act1);
+        uint64x2_t snap0 = vandq_u64(vceqq_u64(brem0, v_uzero), act0);
+        uint64x2_t snap1 = vandq_u64(vceqq_u64(brem1, v_uzero), act1);
+
+        uint64x2_t rare = vorrq_u64(
+            vorrq_u64(vorrq_u64(c0, c1), vorrq_u64(stopped0, stopped1)),
+            vorrq_u64(vorrq_u64(eq0, eq1), vorrq_u64(vorrq_u64(done0, done1), vorrq_u64(snap0, snap1))));
+
+        if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(rare)) != 0, 0)) {
+            uint64_t cm[4], sm[4], eqm[4], dm[4], snm[4];
+            vst1q_u64(cm, c0); vst1q_u64(cm + 2, c1);
+            vst1q_u64(sm, stopped0); vst1q_u64(sm + 2, stopped1);
+            vst1q_u64(eqm, eq0); vst1q_u64(eqm + 2, eq1);
+            vst1q_u64(dm, done0); vst1q_u64(dm + 2, done1);
+            vst1q_u64(snm, snap0); vst1q_u64(snm + 2, snap1);
+            vst1q_f64(lx, x0); vst1q_f64(lx + 2, x1);
+            vst1q_f64(ly, y0); vst1q_f64(ly + 2, y1);
+            vst1q_f64(lcnt, cnt0); vst1q_f64(lcnt + 2, cnt1);
+            vst1q_f64(lsx, sx0); vst1q_f64(lsx + 2, sx1);
+            vst1q_f64(lsy, sy0); vst1q_f64(lsy + 2, sy1);
+            vst1q_u64(lleft, left0); vst1q_u64(lleft + 2, left1);
+            vst1q_u64(lbrem, brem0); vst1q_u64(lbrem + 2, brem1);
+            vst1q_u64(ladv, adv0); vst1q_u64(ladv + 2, adv1);
+
+            for (int l = 0; l < 4; l++) {
+                if (!act_arr[l]) continue;
+                bool tr = false;
+                if (cm[l] && pair_sine_gt_z(lx[l], ly[l], sc, thr, z_hi, a_hi)) {
+                    ly[l] = yset;
+                    tr = true;
+                }
+                bool finished = false;
+                if (dm[l]) {
+                    finished = true;
+                } else if (sm[l] && !tr) {
+                    finished = true;
+                } else if (tr) {
+                    /* Once y == yset and escaped, subsequent iterations never change (x, y, cnt). */
+                    if (!(bp_exact_mul(ly[l], ly[l]) + bp_exact_mul(lx[l], lx[l]) < rad)) {
+                        finished = true;
+                    }
+                }
+                if (!finished && !tr && eqm[l]) {
+                    uint64_t bper = lbpow[l] - lbrem[l];
+                    if (bper > 0 && lleft[l] >= bper &&
+                        (!ladv[l] || (fabs(lcnt[l]) < 0x1p52 && trunc(lcnt[l]) == lcnt[l]))) {
+                        if (ladv[l]) lcnt[l] += (double)((lleft[l] / bper) * ladv[l]);
+                        uint64_t rem = lleft[l] % bper;
+                        if (rem > 0) {
+                            repeat_if_info tmp_a[2] = { a[0], a[1] };
+                            tmp_a[0].repeat_count = rem;
+                            double v[5] = { lcy[l], lcx[l], lcnt[l], ly[l], lx[l] };
+                            (void)exec_pair_quad(tmp_a, v, NULL, 5, qkind);
+                            lx[l] = v[4]; ly[l] = v[3]; lcnt[l] = v[2];
+                        }
+                        finished = true;
+                    }
+                }
+                if (!finished && snm[l]) {
+                    lsx[l] = lx[l]; lsy[l] = ly[l];
+                    lbpow[l] <<= 1;
+                    lbrem[l] = lbpow[l];
+                    ladv[l] = 0;
+                    if ((lbpow[l] == 256 || lbpow[l] == 1024) && lleft[l] >= 128 &&
+                        thr > 0.0 && fabs(sc) <= 1e7) {
+                        double ax, ay, R, l_lip;
+                        if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, lx[l], ly[l], lcx[l], lcy[l],
+                                                       &ax, &ay, &R, &l_lip)) {
+                            double rx_a = fmod(ax * sc, 360.0), ry_a = fmod(ay * sc, 360.0);
+                            double sa = fabs(sin(rx_a * BP_PS_DEG_TO_RAD));
+                            double sb = fabs(sin(ry_a * BP_PS_DEG_TO_RAD));
+                            double dr = R * fabs(sc) * BP_PS_DEG_TO_RAD + 1e-9;
+                            if ((sa + dr) * (sb + dr) < thr - 1e-9) {
+                                lx[l] = ax; ly[l] = ay; lcnt[l] += (double)lleft[l];
+                                finished = true;
+                            }
+                        }
+                    }
+                }
+                if (finished) {
+                    int id = pid[l];
+                    rx[id] = lx[l]; ry[id] = ly[l]; rcnt[id] = lcnt[l];
+                    if (q_head < q_len) {
+                        int nid = queue[q_head++];
+                        pid[l] = nid;
+                        lx[l] = lsx[l] = rx[nid];
+                        ly[l] = lsy[l] = ry[nid];
+                        lcnt[l] = rcnt[nid];
+                        lcx[l] = rcx[nid];
+                        lcy[l] = rcy[nid];
+                        lleft[l] = total_left;
+                        lbpow[l] = 1; lbrem[l] = 1; ladv[l] = 0;
+                        act_arr[l] = ~0ULL;
+                    } else {
+                        pid[l] = -1;
+                        act_arr[l] = 0;
+                        lactive &= ~(1ULL << l);
+                        lleft[l] = 0; lbrem[l] = 1;
+                    }
+                }
+            }
+            x0 = vld1q_f64(lx); x1 = vld1q_f64(lx + 2);
+            y0 = vld1q_f64(ly); y1 = vld1q_f64(ly + 2);
+            cnt0 = vld1q_f64(lcnt); cnt1 = vld1q_f64(lcnt + 2);
+            cx0 = vld1q_f64(lcx); cx1 = vld1q_f64(lcx + 2);
+            cy0 = vld1q_f64(lcy); cy1 = vld1q_f64(lcy + 2);
+            sx0 = vld1q_f64(lsx); sx1 = vld1q_f64(lsx + 2);
+            sy0 = vld1q_f64(lsy); sy1 = vld1q_f64(lsy + 2);
+            left0 = vld1q_u64(lleft); left1 = vld1q_u64(lleft + 2);
+            brem0 = vld1q_u64(lbrem); brem1 = vld1q_u64(lbrem + 2);
+            adv0 = vld1q_u64(ladv); adv1 = vld1q_u64(ladv + 2);
+            act0 = vld1q_u64(act_arr); act1 = vld1q_u64(act_arr + 2);
+        }
+    }
+
+    if (queue != q_stack) free(queue);
+}
 #endif
 
 static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types, int sp, int qkind) {
@@ -3702,7 +4206,7 @@ static int exec_pair_quad(const repeat_if_info *a, double *stack, uint8_t *types
     const double cx = st[-4], cy = st[-5];
     const double rad = a[0].consts[0], m2 = a[0].consts[1];
     const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
-    const double z_hi = (thr >= 0.8) ? 0.224 : ((thr >= 0.5) ? (-log(thr) + 1e-5) : 0.0);
+    const double z_hi = (thr > 0.0 && thr < 1.0) ? (-log(thr) + 2e-4) : 0.0;
     const double a_hi = (z_hi > 0.0) ? (sqrt(2.0 * z_hi) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
     uint64_t left = a->repeat_count;
     int written = 0;
@@ -6883,38 +7387,43 @@ static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_
     }
 }
 
-static void ps_prog_finish_lanes(const bp_ps_prog *prog, const int pc_lane[4],
-                                 v4d *stack4, uint8_t (*is_bool4)[4], int sp,
+static void ps_prog_finish_lanes(const bp_ps_prog *prog, const int pc_lane[4], int stop_pc,
+                                 v4d *stack4, uint8_t (*is_bool4)[4], int *sp_io,
                                  double out4[][4], int n_out) {
+    int sp = *sp_io;
+    int out_sp = sp;
     for (int l = 0; l < 4; l++) {
         double ls[BP_PS_STACK_MAX];
         uint8_t lb[BP_PS_STACK_MAX];
         double lout[32];
-        double *optr = (n_out <= 32) ? lout : (double *)calloc((size_t)n_out, sizeof(double));
+        double *optr = (out4 && n_out > 0) ? ((n_out <= 32) ? lout : (double *)calloc((size_t)n_out, sizeof(double))) : NULL;
         for (int k = 0; k < sp; k++) {
             ls[k] = stack4[k][l];
             lb[k] = is_bool4[k][l];
         }
-        ps_prog_exec_from(prog, pc_lane[l], ls, lb, sp, optr, n_out);
-        for (int i = 0; i < n_out; i++) out4[i][l] = optr[i];
-        if (optr != lout) free(optr);
+        int lsp = sp;
+        ps_prog_exec_impl(prog, pc_lane[l], stop_pc, ls, lb, &lsp, optr, optr ? n_out : 0);
+        if (out4 && n_out > 0) {
+            for (int i = 0; i < n_out; i++) out4[i][l] = optr[i];
+            if (optr != lout) free(optr);
+        } else {
+            if (l == 0) out_sp = lsp;
+            else if (lsp != out_sp) out_sp = -1;
+            for (int k = 0; k < lsp && k < BP_PS_STACK_MAX; k++) {
+                stack4[k][l] = ls[k];
+                is_bool4[k][l] = lb[k];
+            }
+        }
     }
+    *sp_io = out_sp;
 }
 
-static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_in,
-                          double out4[][4], int n_out) {
-    v4d stack4[BP_PS_STACK_MAX];
-    uint8_t is_bool4[BP_PS_STACK_MAX][4];
-    int sp = 0;
-
-    for (int i = 0; i < n_in && sp < BP_PS_STACK_MAX; i++) {
-        stack4[sp] = (v4d){in4[i][0], in4[i][1], in4[i][2], in4[i][3]};
-        is_bool4[sp][0] = is_bool4[sp][1] = is_bool4[sp][2] = is_bool4[sp][3] = 0;
-        sp++;
-    }
-
-    int pc = 0;
-    int len = prog->code_len;
+static void ps_prog_exec4_range(const bp_ps_prog *prog, int start_pc, int stop_pc,
+                                v4d stack4[BP_PS_STACK_MAX], uint8_t is_bool4[BP_PS_STACK_MAX][4],
+                                int *sp_io, double out4[][4], int n_out) {
+    int sp = *sp_io;
+    int pc = start_pc;
+    int len = stop_pc;
     const bc_insn *code = prog->code;
 
     while (pc < len) {
@@ -6948,7 +7457,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                     } else {
                         int pcs[4];
                         for (int l = 0; l < 4; l++) pcs[l] = (tmask & (1u << l)) ? pc : bi->u.target;
-                        ps_prog_finish_lanes(prog, pcs, stack4, is_bool4, sp, out4, n_out);
+                        ps_prog_finish_lanes(prog, pcs, len, stack4, is_bool4, &sp, out4, n_out); *sp_io = sp;
                         return;
                     }
                 }
@@ -7112,7 +7621,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                     } else {
                         int pcs[4];
                         for (int l = 0; l < 4; l++) pcs[l] = (tmask & (1u << l)) ? pc : bi->aux;
-                        ps_prog_finish_lanes(prog, pcs, stack4, is_bool4, sp, out4, n_out);
+                        ps_prog_finish_lanes(prog, pcs, len, stack4, is_bool4, &sp, out4, n_out); *sp_io = sp;
                         return;
                     }
                 }
@@ -7337,7 +7846,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                                 }
                             } else {
                                 int pcs[4] = {pc - 1, pc - 1, pc - 1, pc - 1};
-                                ps_prog_finish_lanes(prog, pcs, stack4, is_bool4, sp, out4, n_out);
+                                ps_prog_finish_lanes(prog, pcs, len, stack4, is_bool4, &sp, out4, n_out); *sp_io = sp;
                                 return;
                             }
                         }
@@ -7356,7 +7865,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                                 }
                             } else {
                                 int pcs[4] = {pc - 1, pc - 1, pc - 1, pc - 1};
-                                ps_prog_finish_lanes(prog, pcs, stack4, is_bool4, sp, out4, n_out);
+                                ps_prog_finish_lanes(prog, pcs, len, stack4, is_bool4, &sp, out4, n_out); *sp_io = sp;
                                 return;
                             }
                         }
@@ -7385,7 +7894,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                                 }
                             } else {
                                 int pcs[4] = {pc - 1, pc - 1, pc - 1, pc - 1};
-                                ps_prog_finish_lanes(prog, pcs, stack4, is_bool4, sp, out4, n_out);
+                                ps_prog_finish_lanes(prog, pcs, len, stack4, is_bool4, &sp, out4, n_out); *sp_io = sp;
                                 return;
                             }
                         }
@@ -7397,15 +7906,31 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
         }
     }
 
-    int avail = sp;
-    int base = (avail >= n_out) ? (avail - n_out) : 0;
-    for (int i = 0; i < n_out; i++) {
-        if (base + i < avail) {
-            for (int l = 0; l < 4; l++) out4[i][l] = stack4[base + i][l];
-        } else {
-            out4[i][0] = out4[i][1] = out4[i][2] = out4[i][3] = 0.0;
+    *sp_io = sp;
+    if (out4 && n_out > 0) {
+        int avail = sp;
+        int base = (avail >= n_out) ? (avail - n_out) : 0;
+        for (int i = 0; i < n_out; i++) {
+            if (base + i < avail) {
+                for (int l = 0; l < 4; l++) out4[i][l] = stack4[base + i][l];
+            } else {
+                out4[i][0] = out4[i][1] = out4[i][2] = out4[i][3] = 0.0;
+            }
         }
     }
+}
+
+static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_in,
+                          double out4[][4], int n_out) {
+    v4d stack4[BP_PS_STACK_MAX];
+    uint8_t is_bool4[BP_PS_STACK_MAX][4];
+    int sp = 0;
+    for (int i = 0; i < n_in && sp < BP_PS_STACK_MAX; i++) {
+        stack4[sp] = (v4d){in4[i][0], in4[i][1], in4[i][2], in4[i][3]};
+        is_bool4[sp][0] = is_bool4[sp][1] = is_bool4[sp][2] = is_bool4[sp][3] = 0;
+        sp++;
+    }
+    ps_prog_exec4_range(prog, 0, prog->code_len, stack4, is_bool4, &sp, out4, n_out);
 }
 #endif /* __GNUC__ || __clang__ */
 
@@ -8116,6 +8641,162 @@ static void psf_render_span(const sh_type1_ctx *ctx, psf_plan *pl, int py, int p
 /* Renders one horizontal span [px_a, px_b) of row py. Spans always start on a
  * multiple of 4 columns so that each 4-pixel evaluation group is exactly the
  * one the whole-row loop would form, keeping output bit-identical. */
+#if defined(__aarch64__)
+/* Row-level lane-refilling path for Type 4 programs containing a quadratic
+ * BC_REPEAT_PAIR (e.g. firmamento). Evaluates prologue -> row-batched lane-refilled
+ * exec_pair_quad_row -> epilogue in chunks of up to 256 pixels. */
+static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b,
+                             bool clip_y_ok, bool fast_opaque, int n_comp, double y_center, int row_off,
+                             double du, double dv) {
+    const bp_ps_func *fn = ctx->funcs[0];
+    if (!fn || fn->kind != BP_FUNC_TYPE4 || !fn->u.t4.prog || fn->n_in != 2 || fn->n_out > 4 || n_comp > 4)
+        return false;
+    const bp_ps_prog *prog = fn->u.t4.prog;
+    int pair_pc = -1;
+    for (int i = 0; i < prog->code_len; i++) {
+        if (prog->code[i].kind == BC_REPEAT_PAIR) { pair_pc = i; break; }
+    }
+    if (pair_pc < 0) return false;
+    /* Ensure no branch before pair_pc jumps past pair_pc */
+    for (int i = 0; i < pair_pc; i++) {
+        int k = prog->code[i].kind;
+        if (k == BC_JZ || k == BC_JMP) {
+            if (prog->code[i].u.target > pair_pc) return false;
+        } else if (k == BC_JZ_LT_K || k == BC_JZ_LE_K || k == BC_JZ_GT_K || k == BC_JZ_GE_K) {
+            if (prog->code[i].aux > pair_pc) return false;
+        }
+    }
+    const repeat_if_info *a = &prog->repeats[prog->code[pair_pc].u.repeat_idx];
+    if (!(a->repeat_count >= 16 && a->K == 3 && a->cnt_slots[0] == 2 &&
+          a[1].R == 2 && a[1].K == 2 && a->R == 5)) return false;
+    int qkind = __atomic_load_n(&((repeat_if_info *)a)->pair_qkind, __ATOMIC_RELAXED);
+    if (qkind == 0) {
+        int computed = pair_quadratic(a);
+        qkind = computed > 0 ? computed : -1;
+        __atomic_store_n(&((repeat_if_info *)a)->pair_qkind, qkind, __ATOMIC_RELAXED);
+    }
+    if (qkind <= 0) return false;
+
+    bp_surface *surf = ctx->surf;
+    const uint8_t *cm = ctx->clip_mask;
+    int cw = ctx->clip_w;
+    double d0_lo = fn->domain[0] <= fn->domain[1] ? fn->domain[0] : fn->domain[1];
+    double d0_hi = fn->domain[0] <= fn->domain[1] ? fn->domain[1] : fn->domain[0];
+    double d1_lo = fn->domain[2] <= fn->domain[3] ? fn->domain[2] : fn->domain[3];
+    double d1_hi = fn->domain[2] <= fn->domain[3] ? fn->domain[3] : fn->domain[2];
+
+    enum { PAIR_CHUNK = 256 };
+    double rx[PAIR_CHUNK], ry[PAIR_CHUNK], rcnt[PAIR_CHUNK], rcx[PAIR_CHUNK], rcy[PAIR_CHUNK];
+    uint8_t gok[PAIR_CHUNK / 4]; /* 0=scalar fallback, 1=valid, 2=fully clipped out */
+    uint8_t gm4[PAIR_CHUNK];
+
+    for (int base = px_a; base + 4 <= px_b; base += PAIR_CHUNK) {
+        int cnt = px_b - base;
+        if (cnt > PAIR_CHUNK) cnt = PAIR_CHUNK;
+        cnt &= ~3;
+        int ng = cnt >> 2;
+        int n_valid = 0;
+
+        for (int g = 0; g < ng; g++) {
+            int px = base + (g << 2);
+            uint8_t m4[4] = {255, 255, 255, 255};
+            if (cm) {
+                if (!clip_y_ok || px + 3 >= cw) { gok[g] = 0; continue; }
+                const uint8_t *mp = &cm[py * cw + px];
+                m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
+                if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) { gok[g] = 2; continue; }
+                if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) { gok[g] = 0; continue; }
+            }
+            double u0, v0;
+            bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
+            double uu[4] = {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du};
+            double vv[4] = {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv};
+            bool all_ok = true;
+            for (int l = 0; l < 4; l++) {
+                double u = uu[l], v = vv[l];
+                if (ctx->has_bbox) {
+                    double sx, sy;
+                    bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
+                    if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
+                        all_ok = false; break;
+                    }
+                }
+                if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
+                    all_ok = false; break;
+                }
+            }
+            gok[g] = all_ok ? 1 : 0;
+            if (!all_ok) continue;
+
+            v4d stack4[BP_PS_STACK_MAX];
+            uint8_t is_bool4[BP_PS_STACK_MAX][4];
+            stack4[0] = (v4d){bp_clampd(uu[0], d0_lo, d0_hi), bp_clampd(uu[1], d0_lo, d0_hi),
+                              bp_clampd(uu[2], d0_lo, d0_hi), bp_clampd(uu[3], d0_lo, d0_hi)};
+            stack4[1] = (v4d){bp_clampd(vv[0], d1_lo, d1_hi), bp_clampd(vv[1], d1_lo, d1_hi),
+                              bp_clampd(vv[2], d1_lo, d1_hi), bp_clampd(vv[3], d1_lo, d1_hi)};
+            memset(is_bool4, 0, 2 * 4);
+            int sp = 2;
+            ps_prog_exec4_range(prog, 0, pair_pc, stack4, is_bool4, &sp, NULL, 0);
+            if (sp != 5) return false;
+            for (int l = 0; l < 4; l++) {
+                rcy[n_valid]  = stack4[0][l];
+                rcx[n_valid]  = stack4[1][l];
+                rcnt[n_valid] = stack4[2][l];
+                ry[n_valid]   = stack4[3][l];
+                rx[n_valid]   = stack4[4][l];
+                gm4[n_valid]  = m4[l];
+                n_valid++;
+            }
+        }
+
+        if (n_valid > 0) {
+            exec_pair_quad_row(a, qkind, n_valid, rx, ry, rcnt, rcx, rcy);
+        }
+
+        int vi = 0;
+        for (int g = 0; g < ng; g++) {
+            int px = base + (g << 2);
+            if (gok[g] == 2) continue;
+            if (gok[g] == 0) {
+                for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
+                continue;
+            }
+            v4d stack4[BP_PS_STACK_MAX];
+            uint8_t is_bool4[BP_PS_STACK_MAX][4];
+            memset(is_bool4, 0, 5 * 4);
+            uint8_t m4[4];
+            for (int l = 0; l < 4; l++) {
+                stack4[0][l] = rcy[vi + l];
+                stack4[1][l] = rcx[vi + l];
+                stack4[2][l] = rcnt[vi + l];
+                stack4[3][l] = ry[vi + l];
+                stack4[4][l] = rx[vi + l];
+                m4[l] = gm4[vi + l];
+            }
+            vi += 4;
+            int sp = 5;
+            double comp4[4][4] = {{0}};
+            int n_out = fn->n_out;
+            ps_prog_exec4_range(prog, pair_pc + 1, prog->code_len, stack4, is_bool4, &sp, comp4, n_out);
+            if (fn->range) {
+                for (int j = 0; j < n_out; j++) {
+                    double r0 = fn->range[2 * j], r1 = fn->range[2 * j + 1];
+                    double lo = r0 <= r1 ? r0 : r1, hi = r0 <= r1 ? r1 : r0;
+                    for (int l = 0; l < 4; l++) comp4[j][l] = bp_clampd(comp4[j][l], lo, hi);
+                }
+            }
+            for (int l = 0; l < 4; l++) {
+                double lc[4] = {comp4[0][l], comp4[1][l], comp4[2][l], comp4[3][l]};
+                float sr, sg, sb;
+                sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+                sh_write_pixel(surf, row_off + px + l, sr, sg, sb, m4[l], fast_opaque, ctx->alpha, ctx->bm);
+            }
+        }
+    }
+    return true;
+}
+#endif
+
 static void render_sh1_row_span(const sh_type1_ctx *ctx, int py, int px_a, int px_b) {
     bp_surface *surf = ctx->surf;
     int w = surf->w;
@@ -8148,6 +8829,13 @@ static void render_sh1_row_span(const sh_type1_ctx *ctx, int py, int px_a, int p
                 px = endg;
             }
         }
+#if defined(__aarch64__)
+        if (px + 4 <= px_b && ctx->n_funcs == 1 && ctx->funcs[0] &&
+            ctx->funcs[0]->kind == BP_FUNC_TYPE4 && ctx->funcs[0]->u.t4.prog &&
+            sh1_try_pair_row(ctx, py, px, px_b, clip_y_ok, fast_opaque, n_comp, y_center, row_off, du, dv)) {
+            px = px + (((px_b - px) >> 2) << 2);
+        }
+#endif
         for (; px + 4 <= px_b; px += 4) {
             uint8_t m4[4] = {255, 255, 255, 255};
             if (cm) {

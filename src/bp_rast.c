@@ -7648,34 +7648,23 @@ static void *bp_clip_band_worker(void *arg) {
                 float32x4_t vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                 float32x4_t vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
                 float32x4_t vys = vaddq_f32(vdupq_n_f32((float)y), voffs);
-                float32x4_t vxm = vmulq_f32(vaddq_f32(vxl, vxr), vhalf);
-                float32x4_t vxh = vmulq_f32(vsubq_f32(vxr, vxl), vhalf);
+                const float32x4_t vrym = vdupq_n_f32((float)y + 0.5f);
+                const float32x4_t vryh = vdupq_n_f32(0.375f);
 
                 for (int k = jb->k0; k < jb->k1; k++) {
                     if (have_soa && rs[y] != 0) {
                         int i0 = k - jb->k0;
+                        float32x4_t vrxm = vdupq_n_f32(0.5f * (float)(oldlo + oldhi));
+                        float32x4_t vrxh = vdupq_n_f32(0.5f * (float)(oldhi - oldlo));
                         while (i0 + 4 <= kn) {
                             float32x4_t cx4 = vld1q_f32(soa_cx + i0);
                             float32x4_t cy4 = vld1q_f32(soa_cy + i0);
                             float32x4_t irx4 = vld1q_f32(soa_irx + i0);
                             float32x4_t iry4 = vld1q_f32(soa_iry + i0);
-                            float32x4_t dx0 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 0)), vdupq_laneq_f32(vxh, 0)), irx4);
-                            float32x4_t dy0 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 0), cy4), iry4);
-                            uint32x4_t vin = vcleq_f32(vmlaq_f32(vmulq_f32(dx0, dx0), dy0, dy0), vone_safe);
-                            if (vmaxvq_u32(vin) == 0u) break;
-                            float32x4_t dx3 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 3)), vdupq_laneq_f32(vxh, 3)), irx4);
-                            float32x4_t dy3 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 3), cy4), iry4);
-                            vin = vandq_u32(vin, vcleq_f32(vmlaq_f32(vmulq_f32(dx3, dx3), dy3, dy3), vone_safe));
-                            if (vmaxvq_u32(vin) == 0u) break;
-                            float32x4_t dx1 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 1)), vdupq_laneq_f32(vxh, 1)), irx4);
-                            float32x4_t dy1 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 1), cy4), iry4);
-                            vin = vandq_u32(vin, vcleq_f32(vmlaq_f32(vmulq_f32(dx1, dx1), dy1, dy1), vone_safe));
-                            if (vmaxvq_u32(vin) == 0u) break;
-                            float32x4_t dx2 = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vdupq_laneq_f32(vxm, 2)), vdupq_laneq_f32(vxh, 2)), irx4);
-                            float32x4_t dy2 = vmulq_f32(vsubq_f32(vdupq_laneq_f32(vys, 2), cy4), iry4);
-                            vin = vandq_u32(vin, vcleq_f32(vmlaq_f32(vmulq_f32(dx2, dx2), dy2, dy2), vone_safe));
+                            float32x4_t dx = vmulq_f32(vaddq_f32(vabdq_f32(cx4, vrxm), vrxh), irx4);
+                            float32x4_t dy = vmulq_f32(vaddq_f32(vabdq_f32(cy4, vrym), vryh), iry4);
+                            uint32x4_t vin = vcleq_f32(vmlaq_f32(vmulq_f32(dx, dx), dy, dy), vone_safe);
                             if (vminvq_u32(vin) != 0u) { i0 += 4; continue; }
-                            /* Advance past any leading lanes that passed so we land directly on the failing ellipse! */
                             uint32_t vm[4];
                             vst1q_u32(vm, vin);
                             if (vm[0]) { i0++; if (vm[1]) { i0++; if (vm[2]) i0++; } }
@@ -7739,8 +7728,6 @@ static void *bp_clip_band_worker(void *arg) {
                             cql = uql; cqr = uqr;
                             vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                             vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
-                            vxm = vmulq_f32(vaddq_f32(vxl, vxr), vhalf);
-                            vxh = vmulq_f32(vsubq_f32(vxr, vxl), vhalf);
                             const float cr = it->prev_color_f[0], cg = it->prev_color_f[1], cb = it->prev_color_f[2];
                             for (int s = 0; s < 4; s++) {
                                 int sh = s << 2;
@@ -7790,8 +7777,6 @@ static void *bp_clip_band_worker(void *arg) {
                         cql = uql; cqr = uqr;
                         vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                         vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
-                        vxm = vmulq_f32(vaddq_f32(vxl, vxr), vhalf);
-                        vxh = vmulq_f32(vsubq_f32(vxr, vxl), vhalf);
                     } else {
                         /* Cap row: refresh outer bounds after aa_process_row_lr */
                         cql = vdupq_n_s32(oldlo << 2);
@@ -7821,8 +7806,6 @@ static void *bp_clip_band_worker(void *arg) {
                         cqr = vdupq_n_s32((oldhi << 2) - 1);
                         vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                         vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
-                        vxm = vmulq_f32(vaddq_f32(vxl, vxr), vhalf);
-                        vxh = vmulq_f32(vsubq_f32(vxr, vxl), vhalf);
                     }
                     if (rlo < rhi) {
                         int nrlo = rlo, nrhi = rhi;
@@ -9439,16 +9422,69 @@ static void *stroke_path_worker(void *arg) {
         }
 
         double miny = 1e300, maxy = -1e300;
+        const bp_pt *sp_base = &path->pts[sub->start];
         for (int i = 0; i < cnt; i++) {
-            bp_pt sp = path->pts[sub->start + i];
-            double dx = m.a * sp.x + m.c * sp.y + m.e;
-            double dy = m.b * sp.x + m.d * sp.y + m.f;
-            dpts[i].x = dx;
+            double dy = m.b * sp_base[i].x + m.d * sp_base[i].y + m.f;
             dpts[i].y = dy;
             if (dy < miny) miny = dy;
             if (dy > maxy) maxy = dy;
         }
         if (maxy + pad < (double)t->band_y0 || miny - pad >= (double)t->band_y1) {
+            continue;
+        }
+        double minx = 1e300, maxx = -1e300;
+        for (int i = 0; i < cnt; i++) {
+            double dx = m.a * sp_base[i].x + m.c * sp_base[i].y + m.e;
+            dpts[i].x = dx;
+            if (dx < minx) minx = dx;
+            if (dx > maxx) maxx = dx;
+        }
+        if (maxx + pad < 0.0 || minx - pad >= (double)t->surf->w) {
+            continue;
+        }
+
+        /* Sub-pixel closed hairline fast path: when a closed subpath is <= 1.2x1.2 px
+         * and the stroke is a thin sub-pixel hairline (eff_a <= 0.05), all segments
+         * fall inside one pixel; accumulate perimeter * eff_a directly instead of
+         * rasterizing cnt separate AA segments. */
+        if (closed && cnt >= 3 && t->half_w <= 0.55 && t->eff_a <= 0.05f &&
+            (maxx - minx) <= 1.2 && (maxy - miny) <= 1.2) {
+            double cx = 0.5 * (minx + maxx);
+            double cy = 0.5 * (miny + maxy);
+            int ix = (cx >= 0.0) ? (int)cx : (int)floor(cx);
+            int iy = (cy >= 0.0) ? (int)cy : (int)floor(cy);
+            if (iy >= t->band_y0 && iy < t->band_y1 &&
+                (unsigned)ix < (unsigned)t->surf->w) {
+                int idx = iy * t->surf->w + ix;
+                if (!t->clip_mask || t->clip_mask[idx]) {
+                    double perim = 0.0;
+                    for (int i = 0; i < cnt; i++) {
+                        int j = (i + 1 == cnt) ? 0 : (i + 1);
+                        double sdx = dpts[j].x - dpts[i].x;
+                        double sdy = dpts[j].y - dpts[i].y;
+                        perim += sqrt(sdx * sdx + sdy * sdy);
+                    }
+                    float sa = t->eff_a * (float)(perim < 1.0 ? perim : (perim > 4.0 ? 4.0 : perim));
+                    if (sa > 1.0f) sa = 1.0f;
+                    if (sa > 1e-6f) {
+                        uint8_t *rgba8 = (!t->surf->rgba && !t->surf->rgba16 && !t->surf->premul)
+                                         ? t->surf->rgba8_direct : NULL;
+                        if (rgba8 && t->bm == BP_BM_NORMAL && rgba8[(size_t)idx * 4u + 3u] == 255u) {
+                            uint8_t *d = rgba8 + (size_t)idx * 4u;
+                            float inv = 1.0f - sa;
+                            float sa255 = sa * 255.0f;
+                            float cr = t->r * sa255 + (float)d[0] * inv + 0.5f;
+                            float cg = t->g * sa255 + (float)d[1] * inv + 0.5f;
+                            float cb = t->b * sa255 + (float)d[2] * inv + 0.5f;
+                            d[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                            d[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                            d[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                        } else {
+                            bp_composite_pixel(t->surf, idx, t->r, t->g, t->b, sa, t->bm);
+                        }
+                    }
+                }
+            }
             continue;
         }
 
@@ -11012,7 +11048,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     int nt = num_threads > 1 ? num_threads : 1;
     bool many = dash_segs ? (num_dash_segs >= 512)
                           : (path->sub_len >= 512 || path->pt_len >= 2048);
-    if (!many || h < 32) nt = 1;
+    if (!many || h < 32 || bp_pool_is_busy()) nt = 1;
     if (nt > h) nt = h;
     if (nt > BP_POOL_MAX_WORKERS + 1) nt = BP_POOL_MAX_WORKERS + 1;
 

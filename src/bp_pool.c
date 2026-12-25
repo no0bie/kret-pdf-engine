@@ -178,6 +178,11 @@ static int bp_pool_run_chunk(int nt, void *(*fn)(void *), void *const *argp) {
     return 1;
 }
 
+int bp_pool_is_busy(void) {
+    if (pool_is_worker) return 1;
+    return __atomic_load_n(&pool.active, __ATOMIC_RELAXED) ? 1 : 0;
+}
+
 int bp_pool_run(int nt, void *(*fn)(void *), void *const *argp) {
     if (!fn || !argp || nt <= 0) return 1;
     const int chunk = BP_POOL_MAX_WORKERS + 1;

@@ -31,6 +31,11 @@ extern "C" {
  * inline.  argp may point to stack storage owned by the caller. */
 int bp_pool_run(int nt, void *(*fn)(void *), void *const *argp);
 
+/* Non-blocking hint: returns 1 when the global pool is currently busy (or the
+ * caller is a pool worker), so callers can skip splitting work into N bands
+ * that would only execute sequentially inline. */
+int bp_pool_is_busy(void);
+
 /* Run fn(ptr + i*stride) for i in [0, nt), using the pool when possible. */
 static inline void bp_pool_run_range(int nt, void *(*fn)(void *), void *ptr, size_t stride) {
     if (nt <= 0) return;
