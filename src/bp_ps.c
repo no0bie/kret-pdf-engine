@@ -9934,25 +9934,26 @@ static uint32_t esc_step_many_x2_a64(double *lx8, double *ly8,
     uint32_t done_chunks = 0u;
 
     for (uint32_t ch = 0u; ch < max_chunks; ch++) {
-        float64x2_t max_r2 = vdupq_n_f64(0.0);
+        float64x2_t max01 = vdupq_n_f64(0.0);
+        float64x2_t max23 = vdupq_n_f64(0.0);
         for (int k = 0; k < 32; k++) {
             float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
             float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1)), yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
-            float64x2_t m01 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx0, yy0)), bp_exact_f64x2(vaddq_f64(xx1, yy1)));
-            x0 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y0, vabsq_f64(x0))), v_m2)), cx0));
-            x1 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y1, vabsq_f64(x1))), v_m2)), cx1));
-            y0 = bp_exact_f64x2(vaddq_f64(cy0, bp_exact_f64x2(vsubq_f64(yy0, xx0))));
-            y1 = bp_exact_f64x2(vaddq_f64(cy1, bp_exact_f64x2(vsubq_f64(yy1, xx1))));
+            max01 = vmaxq_f64(max01, vmaxq_f64(vaddq_f64(xx0, yy0), vaddq_f64(xx1, yy1)));
+            x0 = vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y0, vabsq_f64(x0))), v_m2)), cx0);
+            x1 = vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y1, vabsq_f64(x1))), v_m2)), cx1);
+            y0 = vaddq_f64(cy0, bp_exact_f64x2(vsubq_f64(yy0, xx0)));
+            y1 = vaddq_f64(cy1, bp_exact_f64x2(vsubq_f64(yy1, xx1)));
 
             float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(x2, x2)), yy2 = bp_exact_f64x2(vmulq_f64(y2, y2));
             float64x2_t xx3 = bp_exact_f64x2(vmulq_f64(x3, x3)), yy3 = bp_exact_f64x2(vmulq_f64(y3, y3));
-            float64x2_t m23 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx2, yy2)), bp_exact_f64x2(vaddq_f64(xx3, yy3)));
-            max_r2 = vmaxq_f64(max_r2, vmaxq_f64(m01, m23));
-            x2 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y2, vabsq_f64(x2))), v_m2)), cx2));
-            x3 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y3, vabsq_f64(x3))), v_m2)), cx3));
-            y2 = bp_exact_f64x2(vaddq_f64(cy2, bp_exact_f64x2(vsubq_f64(yy2, xx2))));
-            y3 = bp_exact_f64x2(vaddq_f64(cy3, bp_exact_f64x2(vsubq_f64(yy3, xx3))));
+            max23 = vmaxq_f64(max23, vmaxq_f64(vaddq_f64(xx2, yy2), vaddq_f64(xx3, yy3)));
+            x2 = vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y2, vabsq_f64(x2))), v_m2)), cx2);
+            x3 = vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y3, vabsq_f64(x3))), v_m2)), cx3);
+            y2 = vaddq_f64(cy2, bp_exact_f64x2(vsubq_f64(yy2, xx2)));
+            y3 = vaddq_f64(cy3, bp_exact_f64x2(vsubq_f64(yy3, xx3)));
         }
+        float64x2_t max_r2 = vmaxq_f64(max01, max23);
         if (__builtin_expect(vminvq_u32(vreinterpretq_u32_u64(vcltq_f64(max_r2, v_rad))) == 0u, 0)) {
             break;
         }
