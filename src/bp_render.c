@@ -8479,7 +8479,38 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
             if (rop == BP_OP1('n') && ctx->pending_clip != 0) {
                 if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
                 bp_pbin_flush_stag(ctx);
-                if (ctx->path.pt_len > 0 &&
+                if (ctx->path.pt_len > 0 && rgs->clip_mask && ctx->surf->rgba8_direct &&
+                    !ctx->surf->rgba && !ctx->surf->rgba16 && !ctx->surf->premul &&
+                    bp_gstate_ensure_clip_owned(rgs, ctx->surf->w, ctx->surf->h)) {
+                    bp_clip_row *srows = (bp_clip_row *)malloc(3u * (size_t)ctx->surf->h * sizeof(*srows));
+                    if (srows) {
+                        int ay0 = 0, ay1 = ctx->surf->h;
+                        bp_clip_aa_init_rows(ctx->aa, srows, &ay0, &ay1);
+                        uint8_t scol[4] = {0};
+                        float scf[3] = {0};
+                        if (bp_clip_aa_get_color(ctx->aa, scf)) {
+                            for (int j = 0; j < 3; j++) scol[j] = bp_f32_to_u8(scf[j]);
+                            scol[3] = 255;
+                        }
+                        bool aa_ok = true;
+                        bool shrunk = bp_clip_aa_shrink_rows(&ctx->path, rgs->ctm, ctx->pending_clip == 2,
+                                                             ctx->surf, ctx->aa, rgs->clip_mask, srows,
+                                                             scol[3] ? scol : NULL, &ay0, &ay1, &aa_ok);
+                        free(srows);
+                        if (!aa_ok) {
+                            bp_clip_aa_destroy(ctx->aa);
+                            ctx->aa = NULL;
+                        }
+                        if (shrunk) {
+                            ctx->pending_clip = 0;
+                            bp_path_reset(&ctx->path);
+                            n_ops = 0;
+                            if (ctx->tb.str_len || ctx->tb.arr_len) bp_tok_buf_reset(&ctx->tb);
+                            continue;
+                        }
+                    }
+                }
+                if (ctx->aa && ctx->path.pt_len > 0 &&
                     !bp_clip_aa_shrink(&ctx->path, rgs->ctm, ctx->pending_clip == 2,
                                        ctx->surf, ctx->aa)) {
                     bp_clip_aa_destroy(ctx->aa);
@@ -10205,7 +10236,13 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 } while (0)
     if (ctx->aa && rgba8) {
         rows = malloc(3u * (size_t)sh_i * sizeof(*rows));
-        if (rows) bp_clip_aa_init_rows(ctx->aa, rows, &rows_ay0, &rows_ay1);
+        if (rows) {
+            bp_clip_aa_init_rows(ctx->aa, rows, &rows_ay0, &rows_ay1);
+            if (bp_clip_aa_get_color(ctx->aa, color_f)) {
+                for (int j = 0; j < 3; j++) color[j] = bp_f32_to_u8(color_f[j]);
+                color[3] = 255;
+            }
+        }
     }
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
@@ -11482,7 +11519,10 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     BP_MAT_RAW_C();
     BP_FLUSH_CBATCH();
     if (cbatch) ctx->cbatch_pool = cbatch;
-    if (rows) bp_finish_clip_run(ctx->surf, gs, rows, color);
+    if (rows) {
+        if (ctx->aa) free(rows);
+        else bp_finish_clip_run(ctx->surf, gs, rows, color);
+    }
 #undef BP_MAT_RAW_C
 #undef BP_FLUSH_CBATCH
 #undef BP_PBIN_REFRESH_GS
