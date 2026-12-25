@@ -1,5 +1,12 @@
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "bestpdf.h"
+#ifdef __APPLE__
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 #if defined(__has_include) && __has_include("comun.h")
 #include "comun.h"
 #else
@@ -136,6 +143,9 @@ static int write_ppm_rgb_from_rgba(const char *path, const uint8_t *rgba, int w,
 }
 
 int main(int argc, char **argv) {
+#ifdef __APPLE__
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
     if (argc < 5) {
         fprintf(stderr, "Usage: %s FILE.pdf LADO_PX PREFIJO PAGINA [PAGINA...]\n", argv[0]);
         return 1;

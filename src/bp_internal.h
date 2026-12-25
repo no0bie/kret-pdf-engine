@@ -964,6 +964,11 @@ void bp_rast_dot_stroke_many(const double *xy, int count, bp_mat ctm,
                              const double *dash_arr, int dash_len,
                              float r, float g, float b, float a, bp_blend_mode bm,
                              const uint8_t *clip_mask, bp_surface *surf, int num_threads);
+bool bp_rast_seg_stroke_many(const double *xy4, int count, bp_mat ctm,
+                             double line_width, int line_cap,
+                             const double *dash_arr, int dash_len,
+                             float r, float g, float b, float a, bp_blend_mode bm,
+                             const uint8_t *clip_mask, bp_surface *surf, int num_threads);
 
 /* Font & Text rendering */
 bp_font_cache *bp_font_cache_create(const char *font_dir);

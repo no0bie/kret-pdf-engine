@@ -10426,6 +10426,9 @@ static void *bp_dot_worker(void *arg) {
     const double r_in2 = r_in * r_in;
     const float r = j->r, g = j->g, b = j->b, eff_a = j->a;
     const uint8_t r8 = bp_f32_to_u8(r), g8 = bp_f32_to_u8(g), b8 = bp_f32_to_u8(b);
+    uint8_t px_arr[4] = {r8, g8, b8, 255u};
+    uint32_t px32;
+    memcpy(&px32, px_arr, 4);
     const bool full_opaque = (eff_a >= 1.0f - 1e-6f);
     const uint8_t *clip = j->clip;
     for (int i = 0; i < band->n; i++) {
@@ -10443,8 +10446,10 @@ static void *bp_dot_worker(void *arg) {
             double dy2 = dy * dy;
             if (dy2 >= r_out2) continue;
             uint8_t *drow = dst + (size_t)(py - y0) * (size_t)w * 4u;
+            uint32_t *drow32 = (uint32_t *)drow;
             const uint8_t *crow = clip ? clip + (size_t)py * (size_t)w : NULL;
             for (int px = bx0; px < bx1; px++) {
+                if (drow32[px] == px32) continue;
                 double dx = ((double)px + 0.5) - cx;
                 double r2 = dx * dx + dy2;
                 if (r2 >= r_out2) continue;
@@ -10507,11 +10512,15 @@ static void bp_dot_flush(bp_surface *surf, bp_sbatch *sb, int num_threads) {
         }
     }
     if (nj > 0) {
-        bp_pool_run_range(nj, bp_dot_worker, jobs, sizeof(jobs[0]));
+        if (nj == 1) {
+            bp_dot_worker(&jobs[0]);
+        } else {
+            bp_pool_run_range(nj, bp_dot_worker, jobs, sizeof(jobs[0]));
+        }
         for (int k = 0; k < nj; k++) {
             bp_dot_band *bdk = jobs[k].band;
             bdk->n = 0;
-            if (bdk->cap > 1024) { free(bdk->d); bdk->d = NULL; bdk->cap = 0; }
+            if (bdk->cap > 16384) { free(bdk->d); bdk->d = NULL; bdk->cap = 0; }
         }
     }
 }
@@ -10698,6 +10707,63 @@ void bp_surface_free_sbatch(bp_surface *surf) {
  * cap, and paints nothing with butt or square caps. For sub-pixel diameters
  * the disc is folded into the area-LOD dot batch; larger discs go straight
  * to the analytic disc rasterizer. */
+/* Tight direct inline dot rasterizer for opaque straight RGBA8 surfaces with
+ * normal blending: avoids 293 MB of per-band queue traffic and repeated
+ * bp_dot_flush wakeups when dots alternate with filled squares/polygons. */
+static inline void bp_dot_splat_direct(uint8_t *dst, int w, int h, const uint8_t *clip,
+                                       float cx, float cy, float rad, float r_out, float r_out2,
+                                       float r_in, float r_in2,
+                                       float r255, float g255, float b255, float eff_a,
+                                       uint32_t px32, bool full_opaque) {
+    if (cx + r_out <= 0.0f || cx - r_out >= (float)w ||
+        cy + r_out <= 0.0f || cy - r_out >= (float)h) return;
+    int bx0 = (int)floorf(cx - r_out);
+    int bx1 = (int)ceilf(cx + r_out);
+    int by0 = (int)floorf(cy - r_out);
+    int by1 = (int)ceilf(cy + r_out);
+    if (bx0 < 0) bx0 = 0;
+    if (bx1 > w) bx1 = w;
+    if (by0 < 0) by0 = 0;
+    if (by1 > h) by1 = h;
+    for (int py = by0; py < by1; py++) {
+        float dy = ((float)py + 0.5f) - cy;
+        float dy2 = dy * dy;
+        if (dy2 >= r_out2) continue;
+        uint8_t *drow = dst + (size_t)py * (size_t)w * 4u;
+        uint32_t *drow32 = (uint32_t *)drow;
+        const uint8_t *crow = clip ? clip + (size_t)py * (size_t)w : NULL;
+        for (int px = bx0; px < bx1; px++) {
+            if (drow32[px] == px32) continue;
+            float dx = ((float)px + 0.5f) - cx;
+            float r2 = dx * dx + dy2;
+            if (r2 >= r_out2) continue;
+            if (crow && !crow[px]) continue;
+            float cov;
+            if (r_in > 0.0f && r2 <= r_in2) {
+                cov = 1.0f;
+            } else {
+                float sd = sqrtf(r2) - rad;
+                cov = 0.5f - sd;
+                if (cov <= 1e-6f) continue;
+                if (cov > 1.0f) cov = 1.0f;
+            }
+            if (full_opaque && cov >= 1.0f - 1e-6f) {
+                drow32[px] = px32;
+            } else {
+                uint8_t *dp = drow + (size_t)px * 4u;
+                float sa = eff_a * cov;
+                float inv = 1.0f - sa;
+                float cr = r255 * sa + (float)dp[0] * inv + 0.5f;
+                float cg = g255 * sa + (float)dp[1] * inv + 0.5f;
+                float cb = b255 * sa + (float)dp[2] * inv + 0.5f;
+                dp[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                dp[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                dp[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+            }
+        }
+    }
+}
+
 void bp_rast_dot_stroke_many(const double *xy, int count, bp_mat ctm,
                              double line_width, int line_cap,
                              const double *dash_arr, int dash_len,
@@ -10741,11 +10807,33 @@ void bp_rast_dot_stroke_many(const double *xy, int count, bp_mat ctm,
     if (eff_a <= 1e-6f) return;
     if (rad < BP_DOT_MAX_RADIUS && !surf->rgba && !surf->rgba16 && !surf->premul &&
         surf->rgba8_direct && surf->all_opaque && bm == BP_BM_NORMAL) {
-        for (int i = 0; i < count; i++) {
-            double ux = xy[i * 2], uy = xy[i * 2 + 1];
-            double dx = ctm.a * ux + ctm.c * uy + ctm.e;
-            double dy = ctm.b * ux + ctm.d * uy + ctm.f;
-            bp_dot_push(surf, dx, dy, rad, r, g, b, eff_a, clip_mask, num_threads);
+        if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
+        uint8_t *dst = surf->rgba8_direct;
+        const int w = surf->w, h = surf->h;
+        const float rad_f = (float)rad;
+        const float r_out = rad_f + 0.5f, r_out2 = r_out * r_out;
+        const float r_in = rad_f > 0.5f ? (rad_f - 0.5f) : 0.0f;
+        const float r_in2 = r_in * r_in;
+        const float r255 = r * 255.0f, g255 = g * 255.0f, b255 = b * 255.0f;
+        uint8_t px_arr[4] = {bp_f32_to_u8(r), bp_f32_to_u8(g), bp_f32_to_u8(b), 255u};
+        uint32_t px32;
+        memcpy(&px32, px_arr, 4);
+        const bool full_opaque = (eff_a >= 1.0f - 1e-6f);
+        if (fabs(ctm.b) < 1e-12 && fabs(ctm.c) < 1e-12) {
+            for (int i = 0; i < count; i++) {
+                float cx = (float)(ctm.a * xy[i * 2] + ctm.e);
+                float cy = (float)(ctm.d * xy[i * 2 + 1] + ctm.f);
+                bp_dot_splat_direct(dst, w, h, clip_mask, cx, cy, rad_f, r_out, r_out2,
+                                    r_in, r_in2, r255, g255, b255, eff_a, px32, full_opaque);
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                double ux = xy[i * 2], uy = xy[i * 2 + 1];
+                float cx = (float)(ctm.a * ux + ctm.c * uy + ctm.e);
+                float cy = (float)(ctm.b * ux + ctm.d * uy + ctm.f);
+                bp_dot_splat_direct(dst, w, h, clip_mask, cx, cy, rad_f, r_out, r_out2,
+                                    r_in, r_in2, r255, g255, b255, eff_a, px32, full_opaque);
+            }
         }
         return;
     }
@@ -10755,6 +10843,81 @@ void bp_rast_dot_stroke_many(const double *xy, int count, bp_mat ctm,
         bp_mat_apply(ctm, xy[i * 2], xy[i * 2 + 1], &dx, &dy);
         raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, dx, dy, rad, 0, surf->h, r, g, b, eff_a, bm);
     }
+}
+
+bool bp_rast_seg_stroke_many(const double *xy4, int count, bp_mat ctm,
+                             double line_width, int line_cap,
+                             const double *dash_arr, int dash_len,
+                             float r, float g, float b, float a, bp_blend_mode bm,
+                             const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    if (!xy4 || count <= 0 || !surf || (!surf->rgba && !surf->rgba8_direct) ||
+        surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
+        return true;
+    }
+    if (dash_arr && dash_len > 0) return false;
+    bp_surface_ensure_bg(surf);
+    double scale = bp_mat_scale(ctm);
+    if (scale < 1e-12) scale = 1e-12;
+    double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
+    double rad = 0.5 * lw_px;
+    if (!(rad > 0.0) || !isfinite(rad)) return true;
+
+    bool fast_dot = (line_cap == 1 && rad < BP_DOT_MAX_RADIUS &&
+                     !surf->rgba && !surf->rgba16 && !surf->premul &&
+                     surf->rgba8_direct && surf->all_opaque && bm == BP_BM_NORMAL);
+    double micro_thr2 = fast_dot ? (0.04 * rad * rad) : 0.0;
+    if (surf->sbatch) bp_surface_flush_sbatch(surf, num_threads);
+
+    uint8_t *dst = surf->rgba8_direct;
+    const int w = surf->w, h = surf->h;
+    const float rad_f = (float)rad;
+    const float r_out = rad_f + 0.5f, r_out2 = r_out * r_out;
+    const float r_in = rad_f > 0.5f ? (rad_f - 0.5f) : 0.0f;
+    const float r_in2 = r_in * r_in;
+    const float r255 = r * 255.0f, g255 = g * 255.0f, b255 = b * 255.0f;
+    uint8_t px_arr[4] = {bp_f32_to_u8(r), bp_f32_to_u8(g), bp_f32_to_u8(b), 255u};
+    uint32_t px32;
+    memcpy(&px32, px_arr, 4);
+    const bool full_opaque = (a >= 1.0f - 1e-6f);
+    const bool aa_ctm = (fabs(ctm.b) < 1e-12 && fabs(ctm.c) < 1e-12);
+
+    for (int i = 0; i < count; i++) {
+        const double *s = xy4 + (size_t)i * 4u;
+        double px0, py0, px1, py1;
+        if (aa_ctm) {
+            px0 = ctm.a * s[0] + ctm.e;
+            py0 = ctm.d * s[1] + ctm.f;
+            px1 = ctm.a * s[2] + ctm.e;
+            py1 = ctm.d * s[3] + ctm.f;
+        } else {
+            px0 = ctm.a * s[0] + ctm.c * s[1] + ctm.e;
+            py0 = ctm.b * s[0] + ctm.d * s[1] + ctm.f;
+            px1 = ctm.a * s[2] + ctm.c * s[3] + ctm.e;
+            py1 = ctm.b * s[2] + ctm.d * s[3] + ctm.f;
+        }
+        double ddx = px1 - px0;
+        double ddy = py1 - py0;
+        double len2 = ddx * ddx + ddy * ddy;
+        if (len2 < 1e-18) {
+            if (line_cap == 1) {
+                if (fast_dot) {
+                    bp_dot_splat_direct(dst, w, h, clip_mask, (float)px0, (float)py0, rad_f, r_out, r_out2,
+                                        r_in, r_in2, r255, g255, b255, a, px32, full_opaque);
+                } else {
+                    raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, px0, py0, rad, 0, surf->h, r, g, b, a, bm);
+                }
+            }
+            continue;
+        }
+        if (fast_dot && len2 <= micro_thr2) {
+            bp_dot_splat_direct(dst, w, h, clip_mask, (float)(0.5 * (px0 + px1)), (float)(0.5 * (py0 + py1)),
+                                rad_f, r_out, r_out2, r_in, r_in2, r255, g255, b255, a, px32, full_opaque);
+            continue;
+        }
+        bp_pt p0 = {px0, py0}, p1 = {px1, py1};
+        raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0, p0, p1, rad, line_cap, 0, surf->h, r, g, b, a, bm);
+    }
+    return true;
 }
 
 void bp_rast_dot_stroke(double ux, double uy, bp_mat ctm,

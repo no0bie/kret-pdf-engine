@@ -7797,7 +7797,9 @@ enum {
     BP_PBIN_POLY_STROKE = 7,
     BP_PBIN_DOT_STROKE = 8,
     BP_PBIN_ELLIPSE_CLIP = 9,
-    BP_PBIN_POLY_CLIP  = 10
+    BP_PBIN_POLY_CLIP  = 10,
+    BP_PBIN_SEG_STROKE = 11,
+    BP_PBIN_RECT_FILL  = 12
 };
 
 typedef struct bp_pbin_cmd {
@@ -8681,7 +8683,7 @@ static void bp_pbin_freeze_raw(bp_pbin_ctx *ctx, int bank, bp_pbin_slot *s,
     if (can_compact && full) {
         for (size_t i = 0; i < s->cmds_len; i++) {
             uint8_t k = s->cmds[i].kind;
-            if (s->cmds[i].str_len > 0 && k != BP_PBIN_DOT_STROKE) {
+            if (s->cmds[i].str_len > 0 && k != BP_PBIN_DOT_STROKE && k != BP_PBIN_SEG_STROKE && k != BP_PBIN_RECT_FILL) {
                 str_bytes += s->cmds[i].str_len;
             }
         }
@@ -8724,7 +8726,7 @@ static void bp_pbin_freeze_raw(bp_pbin_ctx *ctx, int bank, bp_pbin_slot *s,
                     for (size_t i = 0; i < s->cmds_len; i++) {
                         uint8_t k = s->cmds[i].kind;
                         uint16_t sl = s->cmds[i].str_len;
-                        if (sl > 0 && k != BP_PBIN_DOT_STROKE) {
+                        if (sl > 0 && k != BP_PBIN_DOT_STROKE && k != BP_PBIN_SEG_STROKE && k != BP_PBIN_RECT_FILL) {
                             memcpy(s->raw_own + pos, data + s->cmds[i].str_off, sl);
                             s->cmds[i].str_off = (uint32_t)pos;
                             pos += sl;
@@ -9262,6 +9264,48 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             }
                         }
                         if (fill_op != 0 && prev_clean) {
+                            /* Check if a 4-vertex filled polygon is an axis-aligned rectangle;
+                             * if so, coalesce consecutive AA rects into BP_PBIN_RECT_FILL. */
+                            if (nv == 4 &&
+                                ((vx[0] == vx[1] && vy[1] == vy[2] && vx[2] == vx[3] && vy[3] == vy[0]) ||
+                                 (vy[0] == vy[1] && vx[1] == vx[2] && vy[2] == vy[3] && vx[3] == vx[0]))) {
+                                double ux0 = vx[0] < vx[2] ? vx[0] : vx[2];
+                                double ux1 = vx[0] > vx[2] ? vx[0] : vx[2];
+                                double uy0 = vy[0] < vy[2] ? vy[0] : vy[2];
+                                double uy1 = vy[0] > vy[2] ? vy[0] : vy[2];
+                                if (stg_n == 0 && s->cmds_len > 0 &&
+                                    s->cmds[s->cmds_len - 1].kind == BP_PBIN_RECT_FILL &&
+                                    s->cmds[s->cmds_len - 1].str_len < 65535u &&
+                                    s->cmds[s->cmds_len - 1].arg_off + (uint32_t)s->cmds[s->cmds_len - 1].str_len * 4u == (uint32_t)s->nums_len) {
+                                    if (!bp_pbin_ensure_num(s, 4u)) return -1;
+                                    s->nums[s->nums_len++] = ux0;
+                                    s->nums[s->nums_len++] = uy0;
+                                    s->nums[s->nums_len++] = ux1 - ux0;
+                                    s->nums[s->nums_len++] = uy1 - uy0;
+                                    s->cmds[s->cmds_len - 1].str_len++;
+                                    p = tp;
+                                    goto cmd_emitted;
+                                }
+                                if (tot_i > 0 && bp_pbin_tail_at(stg, s, tot_i - 1)->kind == BP_PBIN_POLY_FILL) {
+                                    if (stg_n > 0 && bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                                    if (!bp_pbin_ensure_cmd(s, 1)) return -1;
+                                    if (!bp_pbin_ensure_num(s, 4u)) return -1;
+                                    uint32_t aoff_r = (uint32_t)s->nums_len;
+                                    s->nums[s->nums_len++] = ux0;
+                                    s->nums[s->nums_len++] = uy0;
+                                    s->nums[s->nums_len++] = ux1 - ux0;
+                                    s->nums[s->nums_len++] = uy1 - uy0;
+                                    bp_pbin_cmd *rf = &s->cmds[s->cmds_len++];
+                                    rf->op_code = (fill_op == 'f') ? BP_OP1('f') : BP_OP1('F');
+                                    rf->arg_off = aoff_r;
+                                    rf->str_off = 0;
+                                    rf->str_len = 1;
+                                    rf->n_args = 4;
+                                    rf->kind = BP_PBIN_RECT_FILL;
+                                    p = tp;
+                                    goto cmd_emitted;
+                                }
+                            }
                             if (stg_n >= BP_PBIN_STAGE_CAP && bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
                             if (!bp_pbin_ensure_num(s, (size_t)(nv * 2))) return -1;
                             uint32_t aoff_p = (uint32_t)s->nums_len;
@@ -9468,6 +9512,100 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                        tmp_n == 0 && tmp_kind == BP_PBIN_NUMS) {
                 size_t tot = s->cmds_len + (size_t)stg_n;
                 bool done = false;
+                /* Fold isolated x y w h re f/F runs into a batched BP_PBIN_RECT_FILL command. */
+                if (tot >= 2) {
+                    bp_pbin_cmd *rc_cmd = bp_pbin_tail_at(stg, s, tot - 1);
+                    if (rc_cmd->kind == BP_PBIN_NUMS && rc_cmd->op_code == BP_OP2('r', 'e') &&
+                        rc_cmd->n_args == 4 && rc_cmd->arg_off + 4u == (uint32_t)s->nums_len) {
+                        const bp_pbin_cmd *pr = bp_pbin_tail_at(stg, s, tot - 2);
+                        bool prev_clean = (pr->kind == BP_PBIN_RECT_FILL ||
+                                           pr->kind == BP_PBIN_DOT_STROKE ||
+                                           pr->kind == BP_PBIN_SEG_STROKE ||
+                                           pr->kind == BP_PBIN_POLY_FILL ||
+                                           pr->kind == BP_PBIN_TEXT_BLOCK ||
+                                           (pr->kind == BP_PBIN_NUMS &&
+                                            (pr->op_code == BP_OP1('S') ||
+                                             pr->op_code == BP_OP1('s') ||
+                                             pr->op_code == BP_OP1('f') ||
+                                             pr->op_code == BP_OP1('F') ||
+                                             pr->op_code == BP_OP2('f', '*') ||
+                                             pr->op_code == BP_OP1('n') ||
+                                             pr->op_code == BP_OP2('r', 'g') ||
+                                             pr->op_code == BP_OP1('g') ||
+                                             pr->op_code == BP_OP2('R', 'G') ||
+                                             pr->op_code == BP_OP1('G') ||
+                                             pr->op_code == BP_OP2('s', 'c') ||
+                                             pr->op_code == BP_OP3('s', 'c', 'n') ||
+                                             pr->op_code == BP_OP2('c', 'm') ||
+                                             pr->op_code == BP_OP1('q') ||
+                                             pr->op_code == BP_OP1('Q') ||
+                                             pr->op_code == BP_OP2('E', 'T'))));
+                        if (prev_clean) {
+                            /* Only fold into BP_PBIN_RECT_FILL when at least a second
+                             * consecutive x y w h re f/F follows, so single-rect
+                             * color-per-rect streams (e.g. abismo) stay in staging. */
+                            const uint8_t *rp = p;
+                            double rx, ry, rw, rh;
+                            bool has_second = false;
+                            if (rp < fast_end &&
+                                bp_pbin_fast_dec(&rp, fast_end, &rx) &&
+                                bp_pbin_fast_dec(&rp, fast_end, &ry) &&
+                                bp_pbin_fast_dec(&rp, fast_end, &rw) &&
+                                bp_pbin_fast_dec(&rp, fast_end, &rh)) {
+                                while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                if (rp + 2 < fast_end && rp[0] == 'r' && rp[1] == 'e' && (bp_cc[rp[2]] & BP_CC_STOP)) {
+                                    rp += 2;
+                                    while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                    if (rp + 1 < fast_end && (rp[0] == 'f' || rp[0] == 'F') && (bp_cc[rp[1]] & BP_CC_STOP)) {
+                                        rp++;
+                                        has_second = true;
+                                    }
+                                }
+                            }
+                            if (has_second) {
+                                uint32_t rf_aoff = rc_cmd->arg_off;
+                                if (stg_n > 0) stg_n--;
+                                else s->cmds_len--;
+                                if (stg_n > 0 && bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                                if (!bp_pbin_ensure_cmd(s, 1)) return -1;
+                                if (!bp_pbin_ensure_num(s, 4u)) return -1;
+                                bp_pbin_cmd *rf = &s->cmds[s->cmds_len++];
+                                rf->op_code = op_code;
+                                rf->arg_off = rf_aoff;
+                                rf->str_off = 0;
+                                rf->str_len = 2;
+                                rf->n_args = 4;
+                                rf->kind = BP_PBIN_RECT_FILL;
+                                s->nums[s->nums_len++] = rx;
+                                s->nums[s->nums_len++] = ry;
+                                s->nums[s->nums_len++] = rw;
+                                s->nums[s->nums_len++] = rh;
+                                p = rp;
+                                while (p < fast_end && rf->str_len < 65535u) {
+                                    rp = p;
+                                    if (!bp_pbin_fast_dec(&rp, fast_end, &rx)) break;
+                                    if (!bp_pbin_fast_dec(&rp, fast_end, &ry)) break;
+                                    if (!bp_pbin_fast_dec(&rp, fast_end, &rw)) break;
+                                    if (!bp_pbin_fast_dec(&rp, fast_end, &rh)) break;
+                                    while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                    if (rp + 2 >= fast_end || rp[0] != 'r' || rp[1] != 'e' || !(bp_cc[rp[2]] & BP_CC_STOP)) break;
+                                    rp += 2;
+                                    while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                    if (rp + 1 >= fast_end || (rp[0] != 'f' && rp[0] != 'F') || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                    rp++;
+                                    if (!bp_pbin_ensure_num(s, 4u)) return -1;
+                                    s->nums[s->nums_len++] = rx;
+                                    s->nums[s->nums_len++] = ry;
+                                    s->nums[s->nums_len++] = rw;
+                                    s->nums[s->nums_len++] = rh;
+                                    rf->str_len++;
+                                    p = rp;
+                                }
+                                goto cmd_emitted;
+                            }
+                        }
+                    }
+                }
                 if (tot >= 3) {
                     size_t idx = tot;
                     bp_pbin_cmd *last = bp_pbin_tail_at(stg, s, idx - 1);
@@ -9782,17 +9920,26 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             mc->arg_off + 4u == (uint32_t)s->nums_len) {
                             const bp_pbin_cmd *pr = bp_pbin_tail_at(stg, s, tot - 3);
                             bool prev_clean = (pr->kind == BP_PBIN_DOT_STROKE ||
+                                               pr->kind == BP_PBIN_SEG_STROKE ||
+                                               pr->kind == BP_PBIN_RECT_FILL ||
                                                pr->kind == BP_PBIN_POLY_FILL ||
                                                (pr->kind == BP_PBIN_NUMS &&
                                                 (pr->op_code == BP_OP1('S') ||
+                                                 pr->op_code == BP_OP1('s') ||
                                                  pr->op_code == BP_OP1('f') ||
                                                  pr->op_code == BP_OP1('F') ||
+                                                 pr->op_code == BP_OP2('f', '*') ||
                                                  pr->op_code == BP_OP1('n') ||
                                                  pr->op_code == BP_OP1('w') ||
                                                  pr->op_code == BP_OP1('J') ||
                                                  pr->op_code == BP_OP1('j') ||
                                                  pr->op_code == BP_OP2('R', 'G') ||
-                                                 pr->op_code == BP_OP2('r', 'g'))));
+                                                 pr->op_code == BP_OP1('G') ||
+                                                 pr->op_code == BP_OP2('r', 'g') ||
+                                                 pr->op_code == BP_OP1('g') ||
+                                                 pr->op_code == BP_OP2('c', 'm') ||
+                                                 pr->op_code == BP_OP1('q') ||
+                                                 pr->op_code == BP_OP1('Q'))));
                             if (prev_clean) {
                                 const double *v = s->nums + mc->arg_off;
                                 if (v[0] == v[2] && v[1] == v[3]) {
@@ -9829,6 +9976,42 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                         s->nums[s->nums_len++] = x1;
                                         s->nums[s->nums_len++] = y1;
                                         dc->str_len++;
+                                        p = rp;
+                                    }
+                                    goto cmd_emitted;
+                                } else {
+                                    stg_n -= 2;
+                                    if (stg_n > 0 && bp_pbin_stage_flush(s, stg, &stg_n)) return -1;
+                                    if (!bp_pbin_ensure_cmd(s, 1)) return -1;
+                                    bp_pbin_cmd *sc = &s->cmds[s->cmds_len++];
+                                    sc->op_code = BP_OP1('S');
+                                    sc->arg_off = mc->arg_off;
+                                    sc->str_off = 0;
+                                    sc->str_len = 1;
+                                    sc->n_args = 4;
+                                    sc->kind = BP_PBIN_SEG_STROKE;
+                                    while (p < fast_end && sc->str_len < 65535u) {
+                                        const uint8_t *rp = p;
+                                        double x1, y1, x2, y2;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &x1)) break;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &y1)) break;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        if (rp + 1 >= fast_end || rp[0] != 'm' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                        rp++;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &x2)) break;
+                                        if (!bp_pbin_fast_dec(&rp, fast_end, &y2)) break;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        if (rp + 1 >= fast_end || rp[0] != 'l' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                        rp++;
+                                        while (rp < fast_end && (bp_cc[*rp] & BP_CC_WS)) rp++;
+                                        if (rp + 1 >= fast_end || rp[0] != 'S' || !(bp_cc[rp[1]] & BP_CC_STOP)) break;
+                                        rp++;
+                                        if (!bp_pbin_ensure_num(s, 4u)) return -1;
+                                        s->nums[s->nums_len++] = x1;
+                                        s->nums[s->nums_len++] = y1;
+                                        s->nums[s->nums_len++] = x2;
+                                        s->nums[s->nums_len++] = y2;
+                                        sc->str_len++;
                                         p = rp;
                                     }
                                     goto cmd_emitted;
@@ -10313,6 +10496,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     double raw_c[32][6];
     double raw_mx = 0.0, raw_my = 0.0, raw_flat = 0.25;
     int raw_cn = 0;
+    bool sbatch_dirty = (ctx->surf->sbatch != NULL);
 #define BP_MAT_RAW_C() do { \
     if (raw_cn > 0) { \
         bp_path_move(&ctx->path, raw_mx, raw_my); \
@@ -10731,6 +10915,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                             gs->dash_arr, gs->dash_len,
                                             gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
                                             gs->bm, gs->clip_mask, ctx->surf, ctx->num_threads);
+                    sbatch_dirty = true;
                     continue;
                 }
             }
@@ -10739,6 +10924,39 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             for (int di = 0; di < cnt; di++) {
                 bp_path_move(&ctx->path, v[di * 2], v[di * 2 + 1]);
                 bp_path_line(&ctx->path, v[di * 2], v[di * 2 + 1]);
+                if (gs->stroke_alpha > 1e-7f) {
+                    bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
+                                    &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
+                }
+                if (ctx->pending_clip != 0) {
+                    bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
+                    ctx->pending_clip = 0;
+                }
+                bp_path_reset(&ctx->path);
+            }
+            continue;
+        }
+        if (kind == BP_PBIN_SEG_STROKE) {
+            const double *v = nums + cmd->arg_off;
+            int cnt = (cmd->str_len > 0) ? (int)cmd->str_len : 1;
+            if (ctx->path.pt_len == 0 && ctx->stag_n == 0 && ctx->rbatch.len == 0 &&
+                ctx->pending_clip == 0) {
+                if (!re_stroke_skip && gs->stroke_alpha > 1e-7f &&
+                    !gs->smask_dict && gs->stroke_cs != BP_CS_PATTERN) {
+                    if (bp_rast_seg_stroke_many(v, cnt, gs->ctm, gs->line_width, gs->line_cap,
+                                                gs->dash_arr, gs->dash_len,
+                                                gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
+                                                gs->bm, gs->clip_mask, ctx->surf, ctx->num_threads)) {
+                        sbatch_dirty = true;
+                        continue;
+                    }
+                }
+            }
+            if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+            bp_pbin_flush_stag(ctx);
+            for (int di = 0; di < cnt; di++) {
+                bp_path_move(&ctx->path, v[di * 4], v[di * 4 + 1]);
+                bp_path_line(&ctx->path, v[di * 4 + 2], v[di * 4 + 3]);
                 if (gs->stroke_alpha > 1e-7f) {
                     bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
                                     &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
@@ -10878,6 +11096,104 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_path_reset(&ctx->path);
             continue;
         }
+        if (kind == BP_PBIN_RECT_FILL) {
+            const double *v = nums + cmd->arg_off;
+            int cnt = (cmd->str_len > 0) ? (int)cmd->str_len : 1;
+            if (ctx->path.pt_len == 0 && ctx->stag_n == 0 && ctx->rbatch.len == 0 &&
+                ctx->pending_clip == 0 && !gs->smask_dict && gs->fill_cs != BP_CS_PATTERN) {
+                if (gs->fill_alpha <= 1e-7f) continue;
+                if (ctm_aa && rgba8 && gs->bm == BP_BM_NORMAL && !ctx->surf->rgba &&
+                    !ctx->surf->rgba16 && !ctx->surf->premul && ctx->surf->all_opaque) {
+                    if (sbatch_dirty && ctx->surf->sbatch) {
+                        bp_surface_flush_sbatch(ctx->surf, ctx->surf->sbatch_threads);
+                        sbatch_dirty = false;
+                    }
+                    bp_surface_ensure_bg(ctx->surf);
+                    bp_mat cm = gs->ctm;
+                    float fa = gs->fill_alpha;
+                    float fr255 = gs->fill_rgb[0] * 255.0f;
+                    float fg255 = gs->fill_rgb[1] * 255.0f;
+                    float fb255 = gs->fill_rgb[2] * 255.0f;
+                    uint8_t px_arr[4] = {
+                        bp_f32_to_u8(gs->fill_rgb[0]),
+                        bp_f32_to_u8(gs->fill_rgb[1]),
+                        bp_f32_to_u8(gs->fill_rgb[2]),
+                        255u
+                    };
+                    uint32_t px32;
+                    memcpy(&px32, px_arr, 4);
+                    uint32_t *rgba32 = (uint32_t *)rgba8;
+                    const uint8_t *cmask = gs->clip_mask;
+                    bool pushed_large = false;
+                    for (int ri = 0; ri < cnt; ri++) {
+                        const double *q = v + (size_t)ri * 4u;
+                        double dx0 = cm.a * q[0] + cm.e;
+                        double dx1 = cm.a * (q[0] + q[2]) + cm.e;
+                        double dy0 = cm.d * q[1] + cm.f;
+                        double dy1 = cm.d * (q[1] + q[3]) + cm.f;
+                        if (dx0 > dx1) { double t = dx0; dx0 = dx1; dx1 = t; }
+                        if (dy0 > dy1) { double t = dy0; dy0 = dy1; dy1 = t; }
+                        if (dx1 <= 0.0 || dx0 >= sw_d || dy1 <= 0.0 || dy0 >= sh_d) continue;
+                        double bw = dx1 - dx0, bh = dy1 - dy0;
+                        double area = bw * bh;
+                        if (area <= 1e-6) continue;
+                        if (bw <= 1.2 && bh <= 1.2 && !pushed_large) {
+                            double cx = 0.5 * (dx0 + dx1);
+                            double cy = 0.5 * (dy0 + dy1);
+                            int ix = (cx >= 0.0) ? (int)cx : (int)floor(cx);
+                            int iy = (cy >= 0.0) ? (int)cy : (int)floor(cy);
+                            if ((unsigned)ix < (unsigned)sw_i && (unsigned)iy < (unsigned)sh_i) {
+                                int idx = iy * sw_i + ix;
+                                if (rgba32[idx] == px32) continue;
+                                float ccov = 1.0f;
+                                if (cmask) {
+                                    uint8_t mv = cmask[idx];
+                                    if (!mv) continue;
+                                    ccov = (float)mv * (1.0f / 255.0f);
+                                }
+                                float sa = fa * ccov * (float)(area > 1.0 ? 1.0 : area);
+                                uint8_t *d = rgba8 + (size_t)idx * 4u;
+                                float inv = 1.0f - sa;
+                                float cr = fr255 * sa + (float)d[0] * inv + 0.5f;
+                                float cg = fg255 * sa + (float)d[1] * inv + 0.5f;
+                                float cb = fb255 * sa + (float)d[2] * inv + 0.5f;
+                                d[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                                d[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                                d[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                            }
+                            continue;
+                        }
+                        if (!pushed_large) {
+                            ctx->rbatch.ctm = gs->ctm;
+                            rbatch_ctm_ok = true;
+                            pushed_large = true;
+                        }
+                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                    }
+                    if (ctx->rbatch.len > 0) {
+                        bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf, ctx->num_threads);
+                        ctx->rbatch.len = 0;
+                    }
+                    continue;
+                }
+            }
+            if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+            bp_pbin_flush_stag(ctx);
+            for (int ri = 0; ri < cnt; ri++) {
+                const double *q = v + (size_t)ri * 4u;
+                bp_path_rect(&ctx->path, q[0], q[1], q[2], q[3]);
+                if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
+                    bp_paint_fill(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
+                                  &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
+                }
+                if (ctx->pending_clip != 0) {
+                    bp_apply_pending_clip(ctx->surf, gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
+                    ctx->pending_clip = 0;
+                }
+                bp_path_reset(&ctx->path);
+            }
+            continue;
+        }
         if (kind == BP_PBIN_POLY_FILL) {
             const double *v = nums + cmd->arg_off;
             int nv = cmd->n_args;
@@ -10981,8 +11297,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                             if (!gs->clip_mask || gs->clip_mask[idx]) {
                                 float cov = (float)(area > 1.0 ? 1.0 : area);
                                 float sa = gs->fill_alpha * cov;
+                                if (sbatch_dirty && ctx->surf->sbatch) {
+                                    bp_surface_flush_sbatch(ctx->surf, ctx->surf->sbatch_threads);
+                                    sbatch_dirty = false;
+                                }
                                 if (ctx->surf->pending_bg) bp_surface_ensure_bg(ctx->surf);
-                                if (rgba8 && gs->bm == BP_BM_NORMAL && !ctx->surf->sbatch && rgba8[(size_t)idx * 4u + 3u] == 255u && sa < 0.9999f) {
+                                if (rgba8 && gs->bm == BP_BM_NORMAL && rgba8[(size_t)idx * 4u + 3u] == 255u && sa < 0.9999f) {
                                     uint8_t *d = rgba8 + (size_t)idx * 4u;
                                     float inv = 1.0f - sa;
                                     float sa255 = sa * 255.0f;
@@ -11034,8 +11354,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                 float cov = (float)(area > 1.0 ? 1.0 : area);
                                 float sa = gs->fill_alpha * cov;
                                 /* Direct pixel write: settle deferred background first. */
+                                if (sbatch_dirty && ctx->surf->sbatch) {
+                                    bp_surface_flush_sbatch(ctx->surf, ctx->surf->sbatch_threads);
+                                    sbatch_dirty = false;
+                                }
                                 if (ctx->surf->pending_bg) bp_surface_ensure_bg(ctx->surf);
-                                if (rgba8 && gs->bm == BP_BM_NORMAL && !ctx->surf->sbatch && rgba8[(size_t)idx * 4u + 3u] == 255u && sa < 0.9999f) {
+                                if (rgba8 && gs->bm == BP_BM_NORMAL && rgba8[(size_t)idx * 4u + 3u] == 255u && sa < 0.9999f) {
                                     uint8_t *d = rgba8 + (size_t)idx * 4u;
                                     float inv = 1.0f - sa;
                                     float sa255 = sa * 255.0f;
@@ -11074,6 +11398,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         }
         if (kind == BP_PBIN_RAW_SEQ) {
             bp_pbin_exec_raw_slice(ctx, raw + cmd->str_off, cmd->str_len);
+            sbatch_dirty = (ctx->surf->sbatch != NULL);
             BP_PBIN_REFRESH_GS();
             continue;
         }
