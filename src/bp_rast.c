@@ -1180,13 +1180,106 @@ static void *comp_surf_worker(void *arg) {
     return NULL;
 }
 
+typedef struct {
+    uint8_t * restrict dbase;
+    const uint8_t * restrict sbase;
+    int w;
+    int y0, y1;
+    uint32_t bg_px;
+} comp_surf_bg_task;
+
+static void *comp_surf_premul_over_bg_worker(void *arg) {
+    const comp_surf_bg_task *t = (const comp_surf_bg_task *)arg;
+    const int w = t->w;
+    const uint32_t bg_px = t->bg_px;
+    const uint32_t bgr = bg_px & 0xFFu;
+    const uint32_t bgg = (bg_px >> 8) & 0xFFu;
+    const uint32_t bgb = (bg_px >> 16) & 0xFFu;
+    for (int y = t->y0; y < t->y1; y++) {
+        const uint8_t * restrict sp = t->sbase + (size_t)y * (size_t)w * 4u;
+        uint8_t * restrict dp = t->dbase + (size_t)y * (size_t)w * 4u;
+        int x = 0;
+#if defined(__aarch64__)
+        const uint32x4_t v_amask = vdupq_n_u32(0xFF000000u);
+        const uint32x4_t v_bg = vdupq_n_u32(bg_px);
+        for (; x + 4 <= w; x += 4, sp += 16, dp += 16) {
+            uint32x4_t vs = vld1q_u32((const uint32_t *)(const void *)sp);
+            uint32x4_t va = vandq_u32(vs, v_amask);
+            if (vmaxvq_u32(va) == 0u) {
+                vst1q_u32((uint32_t *)(void *)dp, v_bg);
+                continue;
+            }
+            if (vminvq_u32(va) == 0xFF000000u) {
+                vst1q_u32((uint32_t *)(void *)dp, vs);
+                continue;
+            }
+            for (int k = 0; k < 4; k++) {
+                const uint8_t *up = sp + k * 4;
+                uint8_t *q = dp + k * 4;
+                uint8_t a = up[3];
+                if (a == 0u) { memcpy(q, &bg_px, 4u); continue; }
+                if (a == 255u) { memcpy(q, up, 4u); continue; }
+                uint32_t inv = 255u - a;
+                uint32_t r = (uint32_t)up[0] + (bgr * inv + 127u) / 255u;
+                uint32_t g = (uint32_t)up[1] + (bgg * inv + 127u) / 255u;
+                uint32_t b = (uint32_t)up[2] + (bgb * inv + 127u) / 255u;
+                q[0] = r > 255u ? 255u : (uint8_t)r;
+                q[1] = g > 255u ? 255u : (uint8_t)g;
+                q[2] = b > 255u ? 255u : (uint8_t)b;
+                q[3] = 255u;
+            }
+        }
+#endif
+        for (; x < w; x++, sp += 4, dp += 4) {
+            uint8_t a = sp[3];
+            if (a == 0u) { memcpy(dp, &bg_px, 4u); continue; }
+            if (a == 255u) { memcpy(dp, sp, 4u); continue; }
+            uint32_t inv = 255u - a;
+            uint32_t r = (uint32_t)sp[0] + (bgr * inv + 127u) / 255u;
+            uint32_t g = (uint32_t)sp[1] + (bgg * inv + 127u) / 255u;
+            uint32_t b = (uint32_t)sp[2] + (bgb * inv + 127u) / 255u;
+            dp[0] = r > 255u ? 255u : (uint8_t)r;
+            dp[1] = g > 255u ? 255u : (uint8_t)g;
+            dp[2] = b > 255u ? 255u : (uint8_t)b;
+            dp[3] = 255u;
+        }
+    }
+    return NULL;
+}
+
 static void bp_composite_surface_offset_mask(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
                                              const float *smask_lum, const uint8_t *clip8, float group_alpha,
                                              bp_blend_mode bm, int num_threads) {
     if (!dst || !src || (!dst->rgba && !dst->rgba8_direct) || (!src->rgba && !src->rgba8_direct) || group_alpha <= 1e-7f) return;
-    bp_surface_ensure_bg(dst);
     if (dst->sbatch) bp_surface_flush_sbatch(dst, num_threads);
     if (src->sbatch) bp_surface_flush_sbatch((bp_surface *)(uintptr_t)src, num_threads);
+    if (dst->pending_bg && dst->rgba8_direct && !dst->rgba && !dst->rgba16 && !dst->premul &&
+        src->rgba8_direct && !src->rgba && src->premul && !smask_lum && !clip8 &&
+        bm == BP_BM_NORMAL && group_alpha >= 1.0f - 1e-6f &&
+        dx0 == 0 && dy0 == 0 && src->w == dst->w && src->h == dst->h &&
+        (dst->pending_bg_px >> 24) == 255u) {
+        uint32_t bg_px = dst->pending_bg_px;
+        dst->pending_bg = false;
+        int w = dst->w, h = dst->h;
+        int nt = num_threads > 1 ? num_threads : 1;
+        if (nt > h) nt = h;
+        if (h < 64 || (size_t)w * (size_t)h < 16384u) nt = 1;
+        if (nt == 1) {
+            comp_surf_bg_task t = {dst->rgba8_direct, src->rgba8_direct, w, 0, h, bg_px};
+            comp_surf_premul_over_bg_worker(&t);
+            return;
+        }
+        if (nt > 64) nt = 64;
+        comp_surf_bg_task tasks[64];
+        for (int i = 0; i < nt; i++) {
+            int y0 = (int)((int64_t)h * i / nt);
+            int y1 = (int)((int64_t)h * (i + 1) / nt);
+            tasks[i] = (comp_surf_bg_task){dst->rgba8_direct, src->rgba8_direct, w, y0, y1, bg_px};
+        }
+        bp_pool_run_range(nt, comp_surf_premul_over_bg_worker, tasks, sizeof(tasks[0]));
+        return;
+    }
+    bp_surface_ensure_bg(dst);
     if (dx0 < 0 || dy0 < 0 || dx0 >= dst->w || dy0 >= dst->h) return;
     int max_w = dst->w - dx0;
     int max_h = dst->h - dy0;
