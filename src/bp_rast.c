@@ -13,6 +13,8 @@
 #include <ctype.h>
 #if defined(__AVX2__) || defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 
 #if defined(__clang__)
@@ -46,6 +48,18 @@ static void bp_fill_pixels(uint8_t *dst, size_t npx, uint32_t c) {
     const __m256i v = _mm256_set1_epi32((int)c);
     for (; i + 8u <= npx; i += 8u) {
         _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u), v);
+    }
+#elif defined(__aarch64__)
+    const uint32x4_t v = vdupq_n_u32(c);
+    for (; i + 16u <= npx; i += 16u) {
+        uint32_t *p = (uint32_t *)(void *)(dst + i * 4u);
+        vst1q_u32(p, v);
+        vst1q_u32(p + 4, v);
+        vst1q_u32(p + 8, v);
+        vst1q_u32(p + 12, v);
+    }
+    for (; i + 4u <= npx; i += 4u) {
+        vst1q_u32((uint32_t *)(void *)(dst + i * 4u), v);
     }
 #else
     uint64_t pair = ((uint64_t)c << 32) | (uint64_t)c;
@@ -92,11 +106,12 @@ void bp_surface_ensure_bg(bp_surface *surf) {
 void bp_surface_flatten_bg(bp_surface *surf, uint32_t bg_px) {
     if (!surf || !surf->rgba8_direct || surf->rgba || surf->premul) return;
     if (surf->pending_bg) {
-        /* Nothing painted the canvas: it is entirely transparent, so the
-         * finished page is just the background. */
+        /* Nothing painted the canvas (or a full-page opaque rect replaced it):
+         * materialize the pending backdrop color directly. */
         surf->pending_bg = false;
         bp_fill_pixels_parallel(surf->rgba8_direct, (size_t)surf->w * (size_t)surf->h,
-                                bg_px, surf->pending_bg_threads);
+                                surf->all_opaque ? surf->pending_bg_px : bg_px,
+                                surf->pending_bg_threads);
         return;
     }
     if (surf->all_opaque) return;

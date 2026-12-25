@@ -6518,9 +6518,10 @@ static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *g
             uint8_t *dst = surf->rgba8_direct;
             const uint8_t *cm = gs->clip_mask;
             if (!cm) {
-                bp_surface_ensure_bg(surf);
-                uint32_t *d32 = (uint32_t *)dst;
-                for (size_t i = 0; i < npx; i++) d32[i] = px32;
+                surf->pending_bg = true;
+                surf->pending_bg_px = px32;
+                surf->pending_bg_threads = num_threads;
+                surf->all_opaque = true;
                 return true;
             }
             bp_surface_ensure_bg(surf);
