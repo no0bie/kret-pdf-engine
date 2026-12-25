@@ -232,6 +232,13 @@ typedef struct pf_huff_pair {
     uint8_t  lit_min_len;
 } pf_huff_pair;
 
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_bitreverse32)
+#define PF_HAVE_BITREV32 1
+#endif
+#endif
+
+#ifndef PF_HAVE_BITREV32
 static const uint8_t pf_rev8[256] = {
     0x00,0x80,0x40,0xC0,0x20,0xA0,0x60,0xE0,0x10,0x90,0x50,0xD0,0x30,0xB0,0x70,0xF0,
     0x08,0x88,0x48,0xC8,0x28,0xA8,0x68,0xE8,0x18,0x98,0x58,0xD8,0x38,0xB8,0x78,0xF8,
@@ -250,10 +257,15 @@ static const uint8_t pf_rev8[256] = {
     0x07,0x87,0x47,0xC7,0x27,0xA7,0x67,0xE7,0x17,0x97,0x57,0xD7,0x37,0xB7,0x77,0xF7,
     0x0F,0x8F,0x4F,0xCF,0x2F,0xAF,0x6F,0xEF,0x1F,0x9F,0x5F,0xDF,0x3F,0xBF,0x7F,0xFF
 };
+#endif
 
 static inline uint32_t pf_bitrev(uint32_t c, int len) {
+#ifdef PF_HAVE_BITREV32
+    return __builtin_bitreverse32(c) >> (32 - len);
+#else
     uint32_t r = ((uint32_t)pf_rev8[c & 255u] << 8) | (uint32_t)pf_rev8[(c >> 8) & 255u];
     return r >> (16 - len);
+#endif
 }
 
 static inline uint32_t pf_encode_litlen(int sym, int len) {
@@ -281,10 +293,10 @@ static inline uint32_t pf_encode_dist(int dsym, int len) {
     return PF_DIST_ERR;
 }
 
-static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bits,
-                                const uint8_t *lens, int num_syms,
-                                int mode, bool is_dist, int *non_zero_out,
-                                uint8_t *min_len_out) {
+static inline int pf_huff_build_common(uint32_t * restrict table, size_t max_entries, int fast_bits,
+                                       const uint8_t * restrict lens, int num_syms,
+                                       int mode, bool is_dist, int *non_zero_out,
+                                       uint8_t *min_len_out) {
     uint16_t bl_count[16] = {0};
     for (int i = 0; i < num_syms; i++) {
         uint8_t l = lens[i];
@@ -333,17 +345,19 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
     }
 
     uint8_t sub_max_len[PF_LIT_SIZE];
+    uint16_t sub_pfx[288];
+    uint16_t long_syms[288];
+    uint32_t long_revs[288];
+    int n_sub = 0, n_long = 0;
     if (max_len > fast_bits) {
         memset(sub_max_len, 0, fast_size);
     }
 
-    uint32_t codes[288];
     for (int sym = 0; sym < num_syms; sym++) {
         int len = lens[sym];
-        if (len == 0) { codes[sym] = 0; continue; }
+        if (len == 0) continue;
         uint32_t c = nc[len]++;
         uint32_t rev = pf_bitrev(c, len);
-        codes[sym] = rev;
         if (len <= fast_bits) {
             uint32_t entry = is_dist ? pf_encode_dist(sym, len) : pf_encode_litlen(sym, len);
             uint32_t step = 1u << len;
@@ -352,27 +366,32 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
             }
         } else {
             uint32_t pfx = rev & fast_mask;
+            if (sub_max_len[pfx] == 0) sub_pfx[n_sub++] = (uint16_t)pfx;
             if ((uint8_t)len > sub_max_len[pfx]) sub_max_len[pfx] = (uint8_t)len;
+            long_syms[n_long] = (uint16_t)sym;
+            long_revs[n_long] = rev;
+            n_long++;
         }
     }
 
-    if (max_len > fast_bits) {
+    if (n_long > 0) {
         uint32_t next_sub = fast_size;
         uint32_t sub_flag = is_dist ? PF_ENTRY_LIT : PF_ENTRY_SUB;
-        for (uint32_t pfx = 0; pfx < fast_size; pfx++) {
-            uint8_t sml = sub_max_len[pfx];
-            if (sml == 0) continue;
-            uint32_t sb = (uint32_t)(sml - fast_bits);
+        for (int s = 0; s < n_sub; s++) {
+            uint32_t pfx = sub_pfx[s];
+            uint32_t sb = (uint32_t)(sub_max_len[pfx] - fast_bits);
             uint32_t sz = 1u << sb;
             if (next_sub + sz > max_entries) return -1;
             table[pfx] = sub_flag | (next_sub << 16) | sb;
-            for (uint32_t q = 0; q < sz; q++) table[next_sub + q] = err_val;
+            if (PF_UNLIKELY(left != 0)) {
+                for (uint32_t q = 0; q < sz; q++) table[next_sub + q] = err_val;
+            }
             next_sub += sz;
         }
-        for (int sym = 0; sym < num_syms; sym++) {
+        for (int k = 0; k < n_long; k++) {
+            int sym = long_syms[k];
             int len = lens[sym];
-            if (len <= fast_bits) continue;
-            uint32_t rev = codes[sym];
+            uint32_t rev = long_revs[k];
             uint32_t pfx = rev & fast_mask;
             uint32_t sub_hdr = table[pfx];
             uint32_t sb = sub_hdr & 15u;
