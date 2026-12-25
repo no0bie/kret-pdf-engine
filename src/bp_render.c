@@ -533,6 +533,42 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     bp_eval_color_depth(doc, arena, fc, cs, cs_obj, comps, n_comps, out_rgb, 0);
 }
 
+/* ISO 32000-1 §8.6.3 & Table 74: cs/CS also sets the current colour to the
+ * colour space's initial colour (black for DeviceGray/RGB/CMYK, entry 0 for
+ * Indexed, tint 1.0 for Separation/DeviceN). */
+static void bp_set_cs_initial_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                    bp_cs_kind cs, bp_val *cs_obj, float out_rgb[3]) {
+    switch (cs) {
+    case BP_CS_GRAY:
+    case BP_CS_RGB:
+    case BP_CS_CMYK:
+    case BP_CS_CALRGB:
+        out_rgb[0] = out_rgb[1] = out_rgb[2] = 0.0f;
+        break;
+    case BP_CS_LAB:
+    case BP_CS_ICC: {
+        double zeros[4] = {0.0, 0.0, 0.0, 0.0};
+        bp_eval_color(doc, arena, fc, cs, cs_obj, zeros, 4, out_rgb);
+        break;
+    }
+    case BP_CS_INDEXED: {
+        double z = 0.0;
+        bp_eval_color(doc, arena, fc, cs, cs_obj, &z, 1, out_rgb);
+        break;
+    }
+    case BP_CS_SEPARATION:
+    case BP_CS_DEVICEN: {
+        double ones[16];
+        for (int i = 0; i < 16; i++) ones[i] = 1.0;
+        bp_eval_color(doc, arena, fc, cs, cs_obj, ones, 16, out_rgb);
+        break;
+    }
+    case BP_CS_PATTERN:
+    default:
+        break;
+    }
+}
+
 /* ==================== Graphics State ==================== */
 
 #define BP_MAX_GSTATE 64
@@ -2788,6 +2824,9 @@ static bool bp_render_form_group(bp_doc *doc, bp_arena *arena, const bp_val *for
 
     bool iso_effective = is_group ? isolated : false;
     bool knockout_effective = is_group && knockout;
+    /* Cap nested dual-pass non-isolated group depth to prevent 2^N blowup
+     * on deeply nested non-isolated/knockout transparency groups. */
+    if (!iso_effective && depth >= 4) iso_effective = true;
     /* Refuse before allocating anything: the caller then takes the ordinary
      * offscreen path, which is bounded by the form cache tier / crop. */
     if (!bp_group_work_fits(doc, depth, npx, iso_effective ? 20u : 52u)) return false;
@@ -3730,9 +3769,36 @@ retry:
         return tok;
     }
 
-    /* Array: [ ... ] */
+    /* Array: [ ... ] (guard recursion depth against hostile deeply nested arrays) */
     if (c == '[') {
+        static _Thread_local int tls_tok_arr_depth = 0;
         p++;
+        if (tls_tok_arr_depth >= 32) {
+            int nest = 1;
+            while (p < end && nest > 0) {
+                uint8_t ch = *p++;
+                if (ch == '[') nest++;
+                else if (ch == ']') nest--;
+                else if (ch == '%') {
+                    while (p < end && *p != '\n' && *p != '\r') p++;
+                } else if (ch == '(') {
+                    int pn = 1;
+                    while (p < end && pn > 0) {
+                        uint8_t sc = *p++;
+                        if (sc == '\\' && p < end) p++;
+                        else if (sc == '(') pn++;
+                        else if (sc == ')') pn--;
+                    }
+                }
+            }
+            tok.kind = TOK_ARRAY;
+            tok.u.arr.start = tb->arr_len;
+            tok.u.arr.count = 0;
+            *pp = p;
+            *pend = end;
+            return tok;
+        }
+        tls_tok_arr_depth++;
         size_t start = tb->arr_len;
         size_t count = 0;
         for (;;) {
@@ -3747,6 +3813,7 @@ retry:
                 count++;
             }
         }
+        tls_tok_arr_depth--;
         tok.kind = TOK_ARRAY;
         tok.u.arr.start = start;
         tok.u.arr.count = count;
@@ -5076,9 +5143,9 @@ typedef struct bp_oc_state {
 } bp_oc_state;
 
 static bool bp_oc_val_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
-                         bp_val *v, int depth);
+                         bp_val *v, int depth, int *budget);
 static bool bp_oc_ve_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
-                        bp_val *ve, int depth);
+                        bp_val *ve, int depth, int *budget);
 
 static bp_val *bp_oc_defaults(bp_doc *doc, bp_arena *arena) {
     bp_val *catalog = bp_load_obj(doc, arena, doc->root_obj_num);
@@ -5118,31 +5185,31 @@ static bool bp_oc_ocg_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
 /* One operand of a /VE expression: a nested array, or an OCG / OCMD
  * reference whose reference identity must be kept for /OFF and /ON. */
 static bool bp_oc_ve_operand_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
-                                bp_val *raw, int depth) {
-    if (!raw) return true;
+                                bp_val *raw, int depth, int *budget) {
+    if (!raw || *budget <= 0) return true;
     if (raw->type == BP_VAL_REF) {
         bp_val *r = bp_resolve(doc, arena, raw);
         if (!r) return true;
-        if (r->type == BP_VAL_ARRAY) return bp_oc_ve_on(doc, arena, defaults, r, depth + 1);
-        if (r->type == BP_VAL_DICT) return bp_oc_val_on(doc, arena, defaults, raw, depth + 1);
+        if (r->type == BP_VAL_ARRAY) return bp_oc_ve_on(doc, arena, defaults, r, depth + 1, budget);
+        if (r->type == BP_VAL_DICT) return bp_oc_val_on(doc, arena, defaults, raw, depth + 1, budget);
         return true;
     }
-    if (raw->type == BP_VAL_ARRAY) return bp_oc_ve_on(doc, arena, defaults, raw, depth + 1);
-    if (raw->type == BP_VAL_DICT) return bp_oc_val_on(doc, arena, defaults, raw, depth + 1);
+    if (raw->type == BP_VAL_ARRAY) return bp_oc_ve_on(doc, arena, defaults, raw, depth + 1, budget);
+    if (raw->type == BP_VAL_DICT) return bp_oc_val_on(doc, arena, defaults, raw, depth + 1, budget);
     return true;
 }
 
 static bool bp_oc_ve_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
-                        bp_val *ve, int depth) {
-    if (depth > BP_OC_EVAL_DEPTH || !ve) return true;
+                        bp_val *ve, int depth, int *budget) {
+    if (depth > BP_OC_EVAL_DEPTH || !ve || --(*budget) <= 0) return true;
     if (ve->type == BP_VAL_REF) {
         bp_val *r = bp_resolve(doc, arena, ve);
         if (!r) return true;
-        if (r->type == BP_VAL_DICT) return bp_oc_val_on(doc, arena, defaults, ve, depth + 1);
+        if (r->type == BP_VAL_DICT) return bp_oc_val_on(doc, arena, defaults, ve, depth + 1, budget);
         if (r->type != BP_VAL_ARRAY) return true;
         ve = r;
     }
-    if (ve->type == BP_VAL_DICT) return bp_oc_val_on(doc, arena, defaults, ve, depth + 1);
+    if (ve->type == BP_VAL_DICT) return bp_oc_val_on(doc, arena, defaults, ve, depth + 1, budget);
     if (ve->type != BP_VAL_ARRAY || ve->u.arr.len <= 0) return true;
     bp_val *opv = ve->u.arr.items[0];
     if (opv && opv->type == BP_VAL_REF) opv = bp_resolve(doc, arena, opv);
@@ -5151,17 +5218,17 @@ static bool bp_oc_ve_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
     int n = ve->u.arr.len - 1;
     if (strcmp(op, "Not") == 0) {
         if (n < 1) return true;
-        return !bp_oc_ve_operand_on(doc, arena, defaults, ve->u.arr.items[1], depth + 1);
+        return !bp_oc_ve_operand_on(doc, arena, defaults, ve->u.arr.items[1], depth + 1, budget);
     }
     if (strcmp(op, "And") == 0) {
         for (int i = 1; i <= n; i++)
-            if (!bp_oc_ve_operand_on(doc, arena, defaults, ve->u.arr.items[i], depth + 1))
+            if (!bp_oc_ve_operand_on(doc, arena, defaults, ve->u.arr.items[i], depth + 1, budget))
                 return false;
         return true;
     }
     if (strcmp(op, "Or") == 0) {
         for (int i = 1; i <= n; i++)
-            if (bp_oc_ve_operand_on(doc, arena, defaults, ve->u.arr.items[i], depth + 1))
+            if (bp_oc_ve_operand_on(doc, arena, defaults, ve->u.arr.items[i], depth + 1, budget))
                 return true;
         return false;
     }
@@ -5171,9 +5238,10 @@ static bool bp_oc_ve_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
 /* ident is the value as written in the file (reference or direct dict); dict
  * is its resolved dictionary. */
 static bool bp_oc_dict_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
-                          bp_val *ident, bp_val *dict, int depth) {
+                          bp_val *ident, bp_val *dict, int depth, int *budget) {
+    if (--(*budget) <= 0) return true;
     bp_val *ve = bp_dict_get(dict, "VE");
-    if (ve) return bp_oc_ve_on(doc, arena, defaults, ve, depth + 1);
+    if (ve) return bp_oc_ve_on(doc, arena, defaults, ve, depth + 1, budget);
     bp_val *ocgs_raw = bp_dict_get(dict, "OCGs");
     bp_val *pol_raw = bp_dict_get(dict, "P");
     if (ocgs_raw || pol_raw) {
@@ -5187,11 +5255,11 @@ static bool bp_oc_dict_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
             n = ocgs->u.arr.len;
             if (n <= 0) return true;
             for (int i = 0; i < n; i++) {
-                if (bp_oc_val_on(doc, arena, defaults, ocgs->u.arr.items[i], depth + 1)) on++;
+                if (bp_oc_val_on(doc, arena, defaults, ocgs->u.arr.items[i], depth + 1, budget)) on++;
             }
         } else if (ocgs->type == BP_VAL_DICT) {
             n = 1;
-            on = bp_oc_val_on(doc, arena, defaults, ocgs_raw, depth + 1) ? 1 : 0;
+            on = bp_oc_val_on(doc, arena, defaults, ocgs_raw, depth + 1, budget) ? 1 : 0;
         } else {
             return true;
         }
@@ -5204,19 +5272,19 @@ static bool bp_oc_dict_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
 }
 
 static bool bp_oc_val_on(bp_doc *doc, bp_arena *arena, const bp_val *defaults,
-                         bp_val *v, int depth) {
-    if (depth > BP_OC_EVAL_DEPTH || !v) return true;
+                         bp_val *v, int depth, int *budget) {
+    if (depth > BP_OC_EVAL_DEPTH || !v || --(*budget) <= 0) return true;
     if (v->type == BP_VAL_REF) {
         bp_val *r = bp_resolve(doc, arena, v);
         if (!r) return true;
-        if (r->type == BP_VAL_DICT) return bp_oc_dict_on(doc, arena, defaults, v, r, depth);
-        if (r->type == BP_VAL_ARRAY) return bp_oc_val_on(doc, arena, defaults, r, depth + 1);
+        if (r->type == BP_VAL_DICT) return bp_oc_dict_on(doc, arena, defaults, v, r, depth, budget);
+        if (r->type == BP_VAL_ARRAY) return bp_oc_val_on(doc, arena, defaults, r, depth + 1, budget);
         return true;
     }
-    if (v->type == BP_VAL_DICT) return bp_oc_dict_on(doc, arena, defaults, v, v, depth);
+    if (v->type == BP_VAL_DICT) return bp_oc_dict_on(doc, arena, defaults, v, v, depth, budget);
     if (v->type == BP_VAL_ARRAY) {
         for (int i = 0; i < v->u.arr.len; i++) {
-            if (!bp_oc_val_on(doc, arena, defaults, v->u.arr.items[i], depth + 1)) return false;
+            if (!bp_oc_val_on(doc, arena, defaults, v->u.arr.items[i], depth + 1, budget)) return false;
         }
         return true;
     }
@@ -5228,7 +5296,8 @@ static bool bp_oc_xobject_on(bp_doc *doc, bp_arena *arena, const bp_val *xdict) 
     bp_val *oc = bp_dict_get(xdict, "OC");
     if (!oc) return true;
     bp_val *defaults = bp_oc_defaults(doc, arena);
-    return bp_oc_val_on(doc, arena, defaults, oc, 0);
+    int budget = 256;
+    return bp_oc_val_on(doc, arena, defaults, oc, 0, &budget);
 }
 
 /* Visibility of a marked-content sequence open by BDC with tag /OC. The
@@ -5244,7 +5313,8 @@ static bool bp_oc_bdc_on(bp_doc *doc, bp_arena *arena, const bp_val *resources,
         if (!props || props->type != BP_VAL_DICT) return true;
         bp_val *raw = bp_dict_get(props, bp_op_name(tb, prop));
         if (!raw) return true;
-        return bp_oc_val_on(doc, arena, defaults, raw, 0);
+        int budget = 256;
+        return bp_oc_val_on(doc, arena, defaults, raw, 0, &budget);
     }
     if (prop->kind == TOK_DICT) {
         if (prop->u.str.len == 0) return true;
@@ -5252,7 +5322,8 @@ static bool bp_oc_bdc_on(bp_doc *doc, bp_arena *arena, const bp_val *resources,
         bp_val *v = bp_parse_obj_at(doc, arena, tb->str_buf + prop->u.str.off,
                                     prop->u.str.len, &pos);
         if (!v) return true;
-        return bp_oc_val_on(doc, arena, defaults, v, 0);
+        int budget = 256;
+        return bp_oc_val_on(doc, arena, defaults, v, 0, &budget);
     }
     return true;
 }
@@ -5262,6 +5333,23 @@ static bool bp_oc_bdc_on(bp_doc *doc, bp_arena *arena, const bp_val *resources,
  * BDC and EMC themselves return false after updating the state. A hidden
  * sequence is skipped up to its matching EMC (nested BMC/BDC counted), which
  * leaves the graphics state exactly as it was at the opening BDC. */
+static inline bool bp_oc_is_text_op(uint32_t op_code) {
+    return op_code == BP_OP2('B', 'T') || op_code == BP_OP2('E', 'T') ||
+           op_code == BP_OP2('T', 'f') || op_code == BP_OP2('T', 'd') ||
+           op_code == BP_OP2('T', 'D') || op_code == BP_OP2('T', 'm') ||
+           op_code == BP_OP2('T', '*') || op_code == BP_OP2('T', 'c') ||
+           op_code == BP_OP2('T', 'w') || op_code == BP_OP2('T', 'z') ||
+           op_code == BP_OP2('T', 'L') || op_code == BP_OP2('T', 's') ||
+           op_code == BP_OP2('T', 'r') || op_code == BP_OP2('T', 'j') ||
+           op_code == BP_OP2('T', 'J') || op_code == BP_OP1('\'') ||
+           op_code == BP_OP1('"');
+}
+
+static inline bool bp_oc_is_text_show_op(uint32_t op_code) {
+    return op_code == BP_OP2('T', 'j') || op_code == BP_OP2('T', 'J') ||
+           op_code == BP_OP1('\'') || op_code == BP_OP1('"');
+}
+
 static bool bp_oc_gate(bp_doc *doc, bp_arena *arena, const bp_val *resources,
                        const bp_tok_buf *tb, const bp_op_val *ops, int n_ops,
                        uint32_t op_code, bp_oc_state *st) {
@@ -5274,6 +5362,8 @@ static bool bp_oc_gate(bp_doc *doc, bp_arena *arena, const bp_val *resources,
         } else if (emc) {
             st->skip--;
             if (st->skip == 0 && st->depth > 0) st->depth--;
+        } else if (bp_oc_is_text_op(op_code)) {
+            return true;
         }
         return false;
     }
@@ -5693,6 +5783,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 bp_val *cs_val = bp_res_lookup(rc, doc, arena, resources, "ColorSpace", cname);
                 gs->fill_cs = bp_classify_cs(doc, arena, cs_val, &gs->fill_cs_obj);
             }
+            bp_set_cs_initial_color(doc, arena, fc, gs->fill_cs, gs->fill_cs_obj, gs->fill_rgb);
         }
         break;
     case BP_OP2('C', 'S'):
@@ -5706,6 +5797,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 bp_val *cs_val = bp_res_lookup(rc, doc, arena, resources, "ColorSpace", cname);
                 gs->stroke_cs = bp_classify_cs(doc, arena, cs_val, &gs->stroke_cs_obj);
             }
+            bp_set_cs_initial_color(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, gs->stroke_rgb);
         }
         break;
     case BP_OP2('s', 'c'):
@@ -6789,6 +6881,11 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             continue;
         }
         bp_gstate *gs = &gs_stack[gs_top];
+        int oc_saved_rm = -1;
+        if (oc.skip > 0 && bp_oc_is_text_show_op(op_code)) {
+            oc_saved_rm = gs->render_mode;
+            gs->render_mode = 3;
+        }
 
         if (ko) {
             float ko_ca = 1.0f;
@@ -7122,6 +7219,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     bp_val *cs_val = bp_res_lookup(&rc, doc, arena, resources, "ColorSpace", cname);
                     gs->fill_cs = bp_classify_cs(doc, arena, cs_val, &gs->fill_cs_obj);
                 }
+                bp_set_cs_initial_color(doc, arena, &fc, gs->fill_cs, gs->fill_cs_obj, gs->fill_rgb);
             }
             break;
         case BP_OP2('C', 'S'):
@@ -7141,6 +7239,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     bp_val *cs_val = bp_res_lookup(&rc, doc, arena, resources, "ColorSpace", cname);
                     gs->stroke_cs = bp_classify_cs(doc, arena, cs_val, &gs->stroke_cs_obj);
                 }
+                bp_set_cs_initial_color(doc, arena, &fc, gs->stroke_cs, gs->stroke_cs_obj, gs->stroke_rgb);
             }
             break;
         case BP_OP2('s', 'c'):
@@ -7289,6 +7388,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                             &path, &pending_clip, ops, n_ops, &tb, op_code, t3m, ko);
             break;
         }
+        if (oc_saved_rm >= 0) gs_stack[gs_top].render_mode = oc_saved_rm;
 
         n_ops = 0;
         if (tb.str_len || tb.arr_len) bp_tok_buf_reset(&tb);
@@ -7574,7 +7674,7 @@ static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val
 /* ==================== Parallel Content Stream Engine (Large FlateDecode) ==================== */
 
 #define BP_PBIN_MAX_SLOTS 64
-#define BP_PBIN_RING_SLOTS 32
+#define BP_PBIN_RING_SLOTS 20
 /* Two banks are enough to overlap wave N's replay with wave N+1's decode and
  * bound what the pipeline may hold to one parsed wave plus one in replay. */
 #define BP_PBIN_REPLAY_BANKS 4
@@ -8054,6 +8154,16 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     if (!bp_oc_gate(ctx->doc, ctx->arena, ctx->resources, &ctx->tb, ops, n_ops,
                     op_code, &ctx->oc)) return;
     bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
+    if (ctx->oc.skip > 0 && bp_oc_is_text_show_op(op_code)) {
+        int saved_rm = gs->render_mode;
+        gs->render_mode = 3;
+        bp_exec_cold_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources,
+                        ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth,
+                        ctx->gs_stack, &ctx->gs_top, &ctx->path, &ctx->pending_clip,
+                        ops, n_ops, &ctx->tb, op_code, NULL, NULL);
+        ctx->gs_stack[ctx->gs_top].render_mode = saved_rm;
+        return;
+    }
     switch (op_code) {
     case BP_OP1('m'):
         if (n_ops >= 2) {
@@ -10910,6 +11020,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     bp_val *cs_val = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "ColorSpace", tmpn);
                     gs->fill_cs = bp_classify_cs(ctx->doc, ctx->arena, cs_val, &gs->fill_cs_obj);
                 }
+                bp_set_cs_initial_color(ctx->doc, ctx->arena, &ctx->fc, gs->fill_cs, gs->fill_cs_obj, gs->fill_rgb);
             }
             break;
         case BP_OP2('C', 'S'):
@@ -10931,6 +11042,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     bp_val *cs_val = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "ColorSpace", tmpn);
                     gs->stroke_cs = bp_classify_cs(ctx->doc, ctx->arena, cs_val, &gs->stroke_cs_obj);
                 }
+                bp_set_cs_initial_color(ctx->doc, ctx->arena, &ctx->fc, gs->stroke_cs, gs->stroke_cs_obj, gs->stroke_rgb);
             }
             break;
         case BP_OP2('s', 'c'):
@@ -11428,7 +11540,7 @@ static int bp_try_exec_content_streams_parallel(bp_doc *doc, bp_arena *arena,
                     o.use_pread = false;
                     o.src = doc->data + stm->u.stream.data_off;
                 }
-                o.chunk_comp_bytes = 512u * 1024u;
+                o.chunk_comp_bytes = 256u * 1024u;
                 o.on_chunk = bp_pbin_on_chunk;
                 o.on_wave = NULL;
                 o.ctx = ctx;

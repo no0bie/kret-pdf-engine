@@ -4219,7 +4219,7 @@ static int pf_ring_run(const bp_par_flate_opts *opts, int nthreads, uint64_t *to
     R->nthreads = nthreads;
     R->n_zones = n_zones;
     R->z_stride = z_stride;
-    R->ring_slots = opts->pass_chunk_idx ? PF_RING_SLOTS : 20;
+    R->ring_slots = (opts->num_threads <= 12) ? 20 : PF_RING_SLOTS;
     R->on_chunk = opts->on_chunk;
     R->user_ctx = opts->ctx;
     if (opts->stream_slice_align > 0 && opts->stream_slice_align <= 524288u) {

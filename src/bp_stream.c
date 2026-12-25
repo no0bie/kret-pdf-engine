@@ -5779,7 +5779,7 @@ static void *bp_render_normal_worker(void *arg) {
     }
     const bp_image_info *info = w->info;
     bp_mat inv = w->inv_ctm;
-    bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED);
+    bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED || w->colorkey != NULL);
     bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
     bool highres_mask = (w->smask && w->smask->raw &&
                          ((w->smask->info.img_w > w->native_w * 2 && w->smask->info.img_w >= 64) ||

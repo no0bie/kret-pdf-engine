@@ -612,8 +612,9 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
     if (heap_alloc) free(kvs);
     if (!dict_val) return NULL;
 
-    /* Check if followed by "stream" keyword (only valid on direct doc->data objects) */
-    if (doc && buf >= doc->data && buf <= doc->data + doc->data_len) {
+    /* Check if followed by "stream" keyword (only valid on direct doc->data objects;
+     * cur_obj_num == -2 means dict-only peek during xref repair). */
+    if (cur_obj_num != -2 && doc && buf >= doc->data && buf <= doc->data + doc->data_len) {
         size_t sp = *pos;
         skip_ws_comments(buf, len, &sp);
         if (sp + 6 <= len && memcmp(buf + sp, "stream", 6) == 0) {
@@ -664,14 +665,21 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
                             slen = end_data - eol;
                             break;
                         }
+                        if (scan + 6 <= scan_lim && memcmp(buf + scan, "endobj", 6) == 0 &&
+                            (scan == eol || is_pdf_ws(buf[scan - 1]))) {
+                            break;
+                        }
                         scan++;
                     }
                 }
             } else {
-                /* Fallback scan for endstream */
+                /* Fallback scan for endstream (bounded at endobj so missing endstream is O(1)) */
                 size_t scan = eol;
-                while (scan + 9 <= len) {
+                size_t scan_lim = (len - scan > 1024u * 1024u) ? (scan + 1024u * 1024u) : len;
+                while (scan + 9 <= scan_lim) {
                     if (memcmp(buf + scan, "endstream", 9) == 0) break;
+                    if (scan + 6 <= scan_lim && memcmp(buf + scan, "endobj", 6) == 0 &&
+                        (scan == eol || is_pdf_ws(buf[scan - 1]))) break;
                     scan++;
                 }
                 size_t end_data = scan;
@@ -864,15 +872,25 @@ static void free_objstm_slot(bp_objstm_slot *s) {
     s->stm_obj_num = -1;
 }
 
+static _Thread_local int tls_objstm_active[16];
+static _Thread_local int tls_objstm_depth = 0;
+
 static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *out_slot) {
     memset(out_slot, 0, sizeof(*out_slot));
     out_slot->stm_obj_num = -1;
+
+    if (tls_objstm_depth >= 16) return false;
+    for (int i = 0; i < tls_objstm_depth; i++) {
+        if (tls_objstm_active[i] == stm_num) return false;
+    }
+    tls_objstm_active[tls_objstm_depth++] = stm_num;
 
     bp_arena tmp_arena;
     bp_arena_init(&tmp_arena, 8192);
     bp_val *stm_val = load_obj_depth(doc, &tmp_arena, stm_num, depth + 1);
     if (!stm_val || stm_val->type != BP_VAL_STREAM) {
         bp_arena_free(&tmp_arena);
+        tls_objstm_depth--;
         return false;
     }
 
@@ -882,12 +900,14 @@ static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *o
     int64_t first_off = bp_val_int(fv, -1);
     if (n_objs <= 0 || first_off < 0) {
         bp_arena_free(&tmp_arena);
+        tls_objstm_depth--;
         return false;
     }
 
     size_t dec_len = 0;
     uint8_t *dec_buf = bp_decode_stream(doc, &tmp_arena, stm_val, &dec_len);
     bp_arena_free(&tmp_arena);
+    tls_objstm_depth--;
     if (!dec_buf || (size_t)first_off > dec_len) {
         free(dec_buf);
         return false;
@@ -2416,10 +2436,10 @@ static bool bp_recover_xref_scan(bp_doc *doc, char *err_buf, size_t err_cap) {
         /* Advance to start of token at line/whitespace boundary */
         if (i > 0 && !is_pdf_ws(buf[i - 1]) && buf[i - 1] != '>' && buf[i - 1] != ']') {
             const uint8_t *nl = (const uint8_t *)memchr(buf + i, '\n', len - i);
-            const uint8_t *cr = (const uint8_t *)memchr(buf + i, '\r', len - i);
-            if (nl && cr) i = (size_t)((nl < cr ? nl : cr) - buf) + 1;
+            size_t cr_lim = nl ? (size_t)(nl - (buf + i)) : (len - i);
+            const uint8_t *cr = (const uint8_t *)memchr(buf + i, '\r', cr_lim);
+            if (cr) i = (size_t)(cr - buf) + 1;
             else if (nl) i = (size_t)(nl - buf) + 1;
-            else if (cr) i = (size_t)(cr - buf) + 1;
             else break;
             continue;
         }
@@ -2470,7 +2490,7 @@ static bool bp_recover_xref_scan(bp_doc *doc, char *err_buf, size_t err_cap) {
                             bp_arena tmp;
                             bp_arena_init(&tmp, 4096);
                             size_t dpend = dp;
-                            bp_val *d = parse_obj_depth(doc, &tmp, buf, len, &dpend, 0, (int)onum);
+                            bp_val *d = parse_obj_depth(doc, &tmp, buf, len, &dpend, 0, -2);
                             bp_val *dict = (d && d->type == BP_VAL_STREAM) ? d->u.stream.dict : d;
                             if (dict && dict->type == BP_VAL_DICT) {
                                 bp_val *ty = bp_dict_get(dict, "Type");
@@ -2497,10 +2517,10 @@ static bool bp_recover_xref_scan(bp_doc *doc, char *err_buf, size_t err_cap) {
 
         /* Advance to next line */
         const uint8_t *nl = (const uint8_t *)memchr(buf + i, '\n', len - i);
-        const uint8_t *cr = (const uint8_t *)memchr(buf + i, '\r', len - i);
-        if (nl && cr) i = (size_t)((nl < cr ? nl : cr) - buf) + 1;
+        size_t cr_lim = nl ? (size_t)(nl - (buf + i)) : (len - i);
+        const uint8_t *cr = (const uint8_t *)memchr(buf + i, '\r', cr_lim);
+        if (cr) i = (size_t)(cr - buf) + 1;
         else if (nl) i = (size_t)(nl - buf) + 1;
-        else if (cr) i = (size_t)(cr - buf) + 1;
         else break;
     }
 
