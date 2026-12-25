@@ -3871,17 +3871,21 @@ static int bp_par_submit_frag(bp_par_render_ctx *c, int64_t row_idx, size_t off_
 static void bp_par_recycle_frag_buf(bp_par_render_ctx *c, uint8_t *buf) {
     if (!buf) return;
     pthread_mutex_lock(&c->frag_mu);
-    if (c->frag_free_count >= c->frag_free_cap) {
-        int ncap = c->frag_free_cap ? c->frag_free_cap * 2 : 16;
-        uint8_t **nf = (uint8_t **)realloc(c->frag_free, (size_t)ncap * sizeof(uint8_t *));
-        if (nf) { c->frag_free = nf; c->frag_free_cap = ncap; }
-    }
-    if (c->frag_free_count < c->frag_free_cap) {
-        c->frag_free[c->frag_free_count++] = buf;
-    } else {
-        free(buf);
+    if (c->frag_free_count < 32) {
+        if (c->frag_free_count >= c->frag_free_cap) {
+            int ncap = c->frag_free_cap ? c->frag_free_cap * 2 : 16;
+            if (ncap > 32) ncap = 32;
+            uint8_t **nf = (uint8_t **)realloc(c->frag_free, (size_t)ncap * sizeof(uint8_t *));
+            if (nf) { c->frag_free = nf; c->frag_free_cap = ncap; }
+        }
+        if (c->frag_free_count < c->frag_free_cap) {
+            c->frag_free[c->frag_free_count++] = buf;
+            pthread_mutex_unlock(&c->frag_mu);
+            return;
+        }
     }
     pthread_mutex_unlock(&c->frag_mu);
+    free(buf);
 }
 
 static int bp_par_png_push_pend(bp_par_render_ctx *c, int64_t row_idx, const uint8_t *enc) {
@@ -3942,15 +3946,80 @@ static int bp_par_png_push_tail(bp_par_render_ctx *c, int64_t row_idx, const uin
     return 0;
 }
 
+static inline void bp_par_png_unfilter_emit(bp_par_render_ctx *c, int thread_idx, int64_t r,
+                                            uint8_t ftype, const uint8_t *rp,
+                                            int *cur_dy, bool *row_has_data,
+                                            uint64_t *local_row_acc) {
+    int prev_slot = c->png_tcur[thread_idx];
+    int cur_slot = prev_slot ^ 1;
+    const uint8_t *prev = (r == 0 || ftype == 0 || ftype == 1)
+                        ? NULL : c->png_tbuf[thread_idx][prev_slot];
+    uint8_t *dst = c->png_tbuf[thread_idx][cur_slot];
+    if (r >= c->r_vis_min && r < c->r_vis_max && c->single_row_accum && c->use_vacc &&
+        c->vx0 == 0 && (size_t)c->vx1 * 3u == c->row_bytes) {
+        double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
+        int dy = (int)floor(c->ctm.d * v + c->ctm.f) - c->dy0;
+        if (dy != *cur_dy) {
+            if (*cur_dy >= 0 && *row_has_data) {
+                bp_vacc_flush(c, thread_idx, local_row_acc);
+                bp_par_flush_local_row(c, *cur_dy, local_row_acc);
+                memset(local_row_acc, 0, (size_t)c->dst_w * 4u * sizeof(uint64_t));
+                *row_has_data = false;
+            }
+            *cur_dy = (dy >= 0 && dy < c->dst_h) ? dy : -1;
+        }
+        if (*cur_dy >= 0) {
+            *row_has_data = true;
+            if (c->thread_vrows[thread_idx] >= 257) bp_vacc_flush(c, thread_idx, local_row_acc);
+            bp_unfilter_png_row_disjoint_vacc(ftype, rp + 1, prev, dst, c->thread_vacc[thread_idx],
+                                              c->row_bytes, c->png_bpp);
+            c->thread_vrows[thread_idx]++;
+            c->png_tcur[thread_idx] = cur_slot;
+            c->png_tprev_row[thread_idx] = r;
+            return;
+        }
+    }
+    bp_unfilter_png_row_disjoint(ftype, rp + 1, prev, dst, c->row_bytes, c->png_bpp);
+    c->png_tcur[thread_idx] = cur_slot;
+    c->png_tprev_row[thread_idx] = r;
+    if (r >= c->r_vis_min && r < c->r_vis_max) {
+        bp_par_process_row(c, thread_idx, r, dst, cur_dy, row_has_data, local_row_acc);
+    }
+}
+
 static inline int bp_par_png_handle_row(bp_par_render_ctx *c, int thread_idx, int64_t r,
                                         const uint8_t *rp, int *cur_dy, bool *row_has_data,
                                         uint64_t *local_row_acc) {
     uint8_t ftype = rp[0];
     int64_t tprev = c->png_tprev_row[thread_idx];
     if (tprev >= 0 && r != tprev + 1) {
-        /* Worker switched to a non-contiguous stolen chunk: preserve previous chunk's tail row. */
-        if (bp_par_png_push_tail(c, tprev, c->png_tbuf[thread_idx][c->png_tcur[thread_idx]]) != 0)
-            return -1;
+        /* Eagerly drain any out-of-order pending rows in png_pend that directly
+         * follow tprev (e.g. from chunk z+1 finishing before chunk z), keeping
+         * png_pend tiny and recycling buffers immediately in parallel. */
+        bool drained_any = false;
+        for (;;) {
+            uint8_t *pbuf = NULL;
+            pthread_mutex_lock(&c->frag_mu);
+            for (int k = c->png_pend_len - 1; k >= 0; k--) {
+                if (c->png_pend[k].row_idx == tprev + 1) {
+                    pbuf = c->png_pend[k].enc;
+                    c->png_pend[k] = c->png_pend[--c->png_pend_len];
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&c->frag_mu);
+            if (!pbuf) break;
+            tprev++;
+            bp_par_png_unfilter_emit(c, thread_idx, tprev, pbuf[0], pbuf,
+                                     cur_dy, row_has_data, local_row_acc);
+            bp_par_recycle_frag_buf(c, pbuf);
+            drained_any = true;
+        }
+        /* Preserve tail row for any future chunk that hasn't arrived yet. */
+        if (!drained_any || tprev + 1 < (int64_t)c->info->img_h) {
+            if (bp_par_png_push_tail(c, tprev, c->png_tbuf[thread_idx][c->png_tcur[thread_idx]]) != 0)
+                return -1;
+        }
         c->png_tprev_row[thread_idx] = -1;
         tprev = -1;
     }
@@ -3976,41 +4045,8 @@ static inline int bp_par_png_handle_row(bp_par_render_ctx *c, int thread_idx, in
         }
     }
     if (ftype == 0 || ftype == 1 || r == 0 || tprev == r - 1) {
-        int prev_slot = c->png_tcur[thread_idx];
-        int cur_slot = prev_slot ^ 1;
-        const uint8_t *prev = (r == 0 || ftype == 0 || ftype == 1)
-                            ? NULL : c->png_tbuf[thread_idx][prev_slot];
-        uint8_t *dst = c->png_tbuf[thread_idx][cur_slot];
-        if (r >= c->r_vis_min && r < c->r_vis_max && c->single_row_accum && c->use_vacc &&
-            c->vx0 == 0 && (size_t)c->vx1 * 3u == c->row_bytes) {
-            double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
-            int dy = (int)floor(c->ctm.d * v + c->ctm.f) - c->dy0;
-            if (dy != *cur_dy) {
-                if (*cur_dy >= 0 && *row_has_data) {
-                    bp_vacc_flush(c, thread_idx, local_row_acc);
-                    bp_par_flush_local_row(c, *cur_dy, local_row_acc);
-                    memset(local_row_acc, 0, (size_t)c->dst_w * 4u * sizeof(uint64_t));
-                    *row_has_data = false;
-                }
-                *cur_dy = (dy >= 0 && dy < c->dst_h) ? dy : -1;
-            }
-            if (*cur_dy >= 0) {
-                *row_has_data = true;
-                if (c->thread_vrows[thread_idx] >= 257) bp_vacc_flush(c, thread_idx, local_row_acc);
-                bp_unfilter_png_row_disjoint_vacc(ftype, rp + 1, prev, dst, c->thread_vacc[thread_idx],
-                                                  c->row_bytes, c->png_bpp);
-                c->thread_vrows[thread_idx]++;
-                c->png_tcur[thread_idx] = cur_slot;
-                c->png_tprev_row[thread_idx] = r;
-                return 0;
-            }
-        }
-        bp_unfilter_png_row_disjoint(ftype, rp + 1, prev, dst, c->row_bytes, c->png_bpp);
-        c->png_tcur[thread_idx] = cur_slot;
-        c->png_tprev_row[thread_idx] = r;
-        if (r >= c->r_vis_min && r < c->r_vis_max) {
-            bp_par_process_row(c, thread_idx, r, dst, cur_dy, row_has_data, local_row_acc);
-        }
+        bp_par_png_unfilter_emit(c, thread_idx, r, ftype, rp,
+                                 cur_dy, row_has_data, local_row_acc);
         return 0;
     }
     return bp_par_png_push_pend(c, r, rp);
