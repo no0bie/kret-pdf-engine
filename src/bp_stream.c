@@ -6534,8 +6534,6 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
         };
         bp_render_normal_worker(&args);
     } else {
-        pthread_t tids[32];
-        bool tok[32] = {0};
         bp_norm_worker_args wargs[32];
         int rows_per = dst_h / nthreads;
         int rem = dst_h % nthreads;
@@ -6556,17 +6554,23 @@ static int bp_render_image_xobject_impl(bp_doc *doc, bp_arena *arena, const bp_v
                 .step_x = step_x, .step_y = step_y
             };
             cur_y += span;
-            if (t > 0) {
+        }
+        if (nthreads <= BP_POOL_MAX_WORKERS + 1 && !bp_pool_is_busy()) {
+            bp_pool_run_range(nthreads, bp_render_normal_worker, wargs, sizeof(wargs[0]));
+        } else {
+            pthread_t tids[32];
+            bool tok[32] = {0};
+            for (int t = 1; t < nthreads; t++) {
                 if (bp_pthread_create_small(&tids[t], bp_render_normal_worker, &wargs[t]) == 0) {
                     tok[t] = true;
                 } else {
                     bp_render_normal_worker(&wargs[t]);
                 }
             }
-        }
-        bp_render_normal_worker(&wargs[0]);
-        for (int t = 1; t < nthreads; t++) {
-            if (tok[t]) pthread_join(tids[t], NULL);
+            bp_render_normal_worker(&wargs[0]);
+            for (int t = 1; t < nthreads; t++) {
+                if (tok[t]) pthread_join(tids[t], NULL);
+            }
         }
     }
 

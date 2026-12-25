@@ -8621,21 +8621,12 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
                     bp_pat_worker(&tile_job);
                 } else {
                     bp_pat_job tjobs[16];
-                    pthread_t tths[16];
-                    bool tok[16] = {0};
                     for (int t = 0; t < tnt; t++) {
                         tjobs[t] = tile_job;
                         tjobs[t].y0 = ty_off + (tile_h * t) / tnt;
                         tjobs[t].y1 = ty_off + (tile_h * (t + 1)) / tnt;
                     }
-                    for (int t = 1; t < tnt; t++) {
-                        if (bp_pthread_create_small(&tths[t], bp_pat_worker, &tjobs[t]) == 0) tok[t] = true;
-                        else bp_pat_worker(&tjobs[t]);
-                    }
-                    bp_pat_worker(&tjobs[0]);
-                    for (int t = 1; t < tnt; t++) {
-                        if (tok[t]) pthread_join(tths[t], NULL);
-                    }
+                    bp_pool_run_range(tnt, bp_pat_worker, tjobs, sizeof(tjobs[0]));
                 }
                 if (raw_tile) {
                     /* One period of raw colour + coverage, blended through the clip mask. */
@@ -8748,24 +8739,28 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
         bp_pat_worker(&base_job);
     } else {
         bp_pat_job jobs[64];
-        pthread_t threads[64];
-        bool thread_ok[64];
-        memset(thread_ok, 0, sizeof(thread_ok));
         for (int t = 0; t < nt; t++) {
             jobs[t] = base_job;
             jobs[t].y0 = iy0 + (span_h * t) / nt;
             jobs[t].y1 = iy0 + (span_h * (t + 1)) / nt;
         }
-        for (int t = 1; t < nt; t++) {
-            if (pthread_create(&threads[t], NULL, bp_pat_worker, &jobs[t]) == 0) {
-                thread_ok[t] = true;
-            } else {
-                bp_pat_worker(&jobs[t]);
+        if (nt <= BP_POOL_MAX_WORKERS + 1 && !bp_pool_is_busy()) {
+            bp_pool_run_range(nt, bp_pat_worker, jobs, sizeof(jobs[0]));
+        } else {
+            pthread_t threads[64];
+            bool thread_ok[64];
+            memset(thread_ok, 0, sizeof(thread_ok));
+            for (int t = 1; t < nt; t++) {
+                if (pthread_create(&threads[t], NULL, bp_pat_worker, &jobs[t]) == 0) {
+                    thread_ok[t] = true;
+                } else {
+                    bp_pat_worker(&jobs[t]);
+                }
             }
-        }
-        bp_pat_worker(&jobs[0]);
-        for (int t = 1; t < nt; t++) {
-            if (thread_ok[t]) pthread_join(threads[t], NULL);
+            bp_pat_worker(&jobs[0]);
+            for (int t = 1; t < nt; t++) {
+                if (thread_ok[t]) pthread_join(threads[t], NULL);
+            }
         }
     }
 
