@@ -9,6 +9,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "bp_internal.h"
+#include "bp_pool.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -10284,6 +10285,13 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         for (int py = 0; py < surf->h; py++) {
             render_sh1_row_span(&ctx, py, 0, surf->w);
         }
+    } else if (nt <= BP_POOL_MAX_WORKERS + 1 && !bp_pool_is_busy()) {
+        sh_type1_job job = { &ctx };
+        void *argp[BP_POOL_MAX_WORKERS + 1];
+        for (int t = 0; t < nt; t++) argp[t] = &job;
+        ctx.next_y = 0;
+        ctx.next_tile = 0ULL;
+        bp_pool_run(nt, sh1_worker, argp);
     } else {
         pthread_t threads[64];
         sh_type1_job job = { &ctx };
