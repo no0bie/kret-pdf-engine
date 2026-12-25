@@ -9992,10 +9992,139 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
     esc_region_cache *G = &g_esc_reg;
 
     int q_stack[1024];
+    double qx_stack[1024], qy_stack[1024];
     int *queue = (n_px <= 1024) ? q_stack : (int *)malloc((size_t)n_px * sizeof(int));
-    if (!queue) return;
+    double *qx_init = (n_px <= 1024) ? qx_stack : (double *)malloc((size_t)n_px * sizeof(double));
+    double *qy_init = (n_px <= 1024) ? qy_stack : (double *)malloc((size_t)n_px * sizeof(double));
+    if (!queue || !qx_init || !qy_init) {
+        if (queue && queue != q_stack) free(queue);
+        if (qx_init && qx_init != qx_stack) free(qx_init);
+        if (qy_init && qy_init != qy_stack) free(qy_init);
+        return;
+    }
     int q_len = 0;
-    if (tile_bw > 0.0 && G->ri == ri) {
+    uint32_t start_left = rep_u32;
+    uint32_t start_bpow = 16u;
+
+    /* Fast Phase-A pre-pass (it = 0..15) for x_mode == 2: retires ~75% exterior
+     * pixels and ~13% period-1 interior pixels (via Newton at it=16) without ever
+     * touching the Brent lane-refilling loop or interrupting long-running lanes. */
+    if (x_mode == 2 && rep_u32 >= 64u) {
+        start_left = rep_u32 - 16u;
+        start_bpow = 32u;
+        const float64x2_t vx_init = vdupq_n_f64(x_init);
+        const float64x2_t vy_init = vdupq_n_f64(y_init);
+        const double inv_bw = (tile_bw > 0.0) ? (1.0 / tile_bw) : 0.0;
+        int i = 0;
+        for (; i + 8 <= n_px; i += 8) {
+            uint32_t act_p[8] = { ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u };
+            uint32_t alive_mask = 0xFFu;
+            if (tile_bw > 0.0 && G->ri == ri) {
+                for (int l = 0; l < 8; l++) {
+                    double u = rcx[i + l], v = rcy[i + l];
+                    if (u > -2.5 && u < 2.5 && v > -2.5 && v < 2.5) {
+                        int64_t bx = (int64_t)floor(u * inv_bw);
+                        int64_t by = (int64_t)floor(v * inv_bw);
+                        uint32_t tslot = (uint32_t)((uint64_t)bx + (uint64_t)by * 7u) & 63u;
+                        esc_tile_entry *te = &G->tiles[tslot];
+                        if (te->res == 1 && te->bx == bx && te->by == by &&
+                            u >= te->u0 && u <= te->u1 && v >= te->v0 && v <= te->v1) {
+                            rcnt[i + l] = cnt_init + (double)rep_u32;
+                            act_p[l] = 0u;
+                            alive_mask &= ~(1u << l);
+                        }
+                    }
+                }
+                if (alive_mask == 0u) continue;
+            }
+            float64x2_t px0 = vx_init, px1 = vx_init, px2 = vx_init, px3 = vx_init;
+            float64x2_t py0 = vy_init, py1 = vy_init, py2 = vy_init, py3 = vy_init;
+            const float64x2_t pcx0 = vld1q_f64(rcx + i + 0), pcx1 = vld1q_f64(rcx + i + 2);
+            const float64x2_t pcx2 = vld1q_f64(rcx + i + 4), pcx3 = vld1q_f64(rcx + i + 6);
+            const float64x2_t pcy0 = vld1q_f64(rcy + i + 0), pcy1 = vld1q_f64(rcy + i + 2);
+            const float64x2_t pcy2 = vld1q_f64(rcy + i + 4), pcy3 = vld1q_f64(rcy + i + 6);
+            uint32x4_t pa01 = vld1q_u32(act_p), pa23 = vld1q_u32(act_p + 4);
+            for (int it = 0; it < 16; it++) {
+                float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(px0, px0)), yy0 = bp_exact_f64x2(vmulq_f64(py0, py0));
+                float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(px1, px1)), yy1 = bp_exact_f64x2(vmulq_f64(py1, py1));
+                float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(px2, px2)), yy2 = bp_exact_f64x2(vmulq_f64(py2, py2));
+                float64x2_t xx3 = bp_exact_f64x2(vmulq_f64(px3, px3)), yy3 = bp_exact_f64x2(vmulq_f64(py3, py3));
+                uint64x2_t r0 = vcltq_f64(vaddq_f64(xx0, yy0), v_rad);
+                uint64x2_t r1 = vcltq_f64(vaddq_f64(xx1, yy1), v_rad);
+                uint64x2_t r2 = vcltq_f64(vaddq_f64(xx2, yy2), v_rad);
+                uint64x2_t r3 = vcltq_f64(vaddq_f64(xx3, yy3), v_rad);
+                uint32x4_t r01 = vuzp1q_u32(vreinterpretq_u32_u64(r0), vreinterpretq_u32_u64(r1));
+                uint32x4_t r23 = vuzp1q_u32(vreinterpretq_u32_u64(r2), vreinterpretq_u32_u64(r3));
+                uint32x4_t esc01 = vbicq_u32(pa01, r01);
+                uint32x4_t esc23 = vbicq_u32(pa23, r23);
+                if (__builtin_expect(vmaxvq_u32(vorrq_u32(esc01, esc23)) != 0u, 0)) {
+                    uint32_t em[8];
+                    vst1q_u32(em, esc01); vst1q_u32(em + 4, esc23);
+                    for (int l = 0; l < 8; l++) {
+                        if (em[l]) {
+                            rcnt[i + l] = cnt_init + (double)it;
+                            act_p[l] = 0u;
+                            alive_mask &= ~(1u << l);
+                        }
+                    }
+                    if (alive_mask == 0u) break;
+                    pa01 = vld1q_u32(act_p); pa23 = vld1q_u32(act_p + 4);
+                }
+                px0 = vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(py0, vabsq_f64(px0))), v_m2)), pcx0);
+                px1 = vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(py1, vabsq_f64(px1))), v_m2)), pcx1);
+                px2 = vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(py2, vabsq_f64(px2))), v_m2)), pcx2);
+                px3 = vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(py3, vabsq_f64(px3))), v_m2)), pcx3);
+                py0 = vaddq_f64(pcy0, bp_exact_f64x2(vsubq_f64(yy0, xx0)));
+                py1 = vaddq_f64(pcy1, bp_exact_f64x2(vsubq_f64(yy1, xx1)));
+                py2 = vaddq_f64(pcy2, bp_exact_f64x2(vsubq_f64(yy2, xx2)));
+                py3 = vaddq_f64(pcy3, bp_exact_f64x2(vsubq_f64(yy3, xx3)));
+            }
+            if (alive_mask != 0u) {
+                double sx8[8], sy8[8];
+                vst1q_f64(sx8 + 0, px0); vst1q_f64(sx8 + 2, px1); vst1q_f64(sx8 + 4, px2); vst1q_f64(sx8 + 6, px3);
+                vst1q_f64(sy8 + 0, py0); vst1q_f64(sy8 + 2, py1); vst1q_f64(sy8 + 4, py2); vst1q_f64(sy8 + 6, py3);
+                uint32_t m = alive_mask;
+                while (m) {
+                    int l = __builtin_ctz(m);
+                    m &= m - 1u;
+                    int id = i + l;
+                    if (esc_newton_fixed_point(2, false, m2_s, rad_s, sx8[l], sy8[l], rcx[id], rcy[id])) {
+                        rcnt[id] = cnt_init + (double)rep_u32;
+                    } else {
+                        queue[q_len] = id;
+                        qx_init[q_len] = sx8[l];
+                        qy_init[q_len] = sy8[l];
+                        q_len++;
+                    }
+                }
+            }
+        }
+        /* Tail < 8 pixels */
+        for (; i < n_px; i++) {
+            double sx = x_init, sy = y_init, scx = rcx[i], scy = rcy[i];
+            bool esc = false;
+            for (int it = 0; it < 16; it++) {
+                double xx = bp_exact_mul(sx, sx), yy = bp_exact_mul(sy, sy);
+                if (!(bp_exact_step(xx + yy) < rad_s)) {
+                    rcnt[i] = cnt_init + (double)it;
+                    esc = true;
+                    break;
+                }
+                sx = bp_exact_step(bp_exact_mul(m2_s, bp_exact_mul(sy, fabs(sx))) + scx);
+                sy = bp_exact_step(scy + bp_exact_sub(yy, xx));
+            }
+            if (!esc) {
+                if (esc_newton_fixed_point(2, false, m2_s, rad_s, sx, sy, scx, scy)) {
+                    rcnt[i] = cnt_init + (double)rep_u32;
+                } else {
+                    queue[q_len] = i;
+                    qx_init[q_len] = sx;
+                    qy_init[q_len] = sy;
+                    q_len++;
+                }
+            }
+        }
+    } else if (tile_bw > 0.0 && G->ri == ri) {
         double inv_bw = 1.0 / tile_bw;
         for (int i = 0; i < n_px; i++) {
             double u = rcx[i], v = rcy[i];
@@ -10010,13 +10139,23 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                     continue;
                 }
             }
-            queue[q_len++] = i;
+            queue[q_len] = i;
+            qx_init[q_len] = x_init;
+            qy_init[q_len] = y_init;
+            q_len++;
         }
     } else {
-        for (int i = 0; i < n_px; i++) queue[q_len++] = i;
+        for (int i = 0; i < n_px; i++) {
+            queue[q_len] = i;
+            qx_init[q_len] = x_init;
+            qy_init[q_len] = y_init;
+            q_len++;
+        }
     }
     if (q_len == 0) {
         if (queue != q_stack) free(queue);
+        if (qx_init != qx_stack) free(qx_init);
+        if (qy_init != qy_stack) free(qy_init);
         return;
     }
 
@@ -10028,15 +10167,16 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
 
     for (int l = 0; l < 8; l++) {
         if (next_px < q_len) {
-            int id = queue[next_px++];
+            int qi = next_px++;
+            int id = queue[qi];
             pid8[l] = id;
-            lx8[l] = lsx8[l] = x_init;
-            ly8[l] = lsy8[l] = y_init;
+            lx8[l] = lsx8[l] = qx_init[qi];
+            ly8[l] = lsy8[l] = qy_init[qi];
             lcx8[l] = rcx[id];
             lcy8[l] = rcy[id];
-            lleft8[l] = rep_u32;
-            lbpow8[l] = 16u;
-            lbrem8[l] = 16u;
+            lleft8[l] = start_left;
+            lbpow8[l] = start_bpow;
+            lbrem8[l] = start_bpow;
             act8[l] = ~0u;
             lactive8 |= (1u << l);
         } else {
@@ -10168,9 +10308,10 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                     if (eqm[l] && lleft8[l] <= rep_u32 - 16u) {
                         rcnt[pid8[l]] = cnt_init + (double)rep_u32;
                         any_ret = true;
-                        int nid = -1;
+                        int nid = -1, nqi = -1;
                         while (next_px < q_len) {
-                            int cand = queue[next_px++];
+                            int qi = next_px++;
+                            int cand = queue[qi];
                             if (tile_bw > 0.0 && G->ri == ri) {
                                 double u = rcx[cand], v = rcy[cand];
                                 if (u > -2.5 && u < 2.5 && v > -2.5 && v < 2.5) {
@@ -10186,17 +10327,18 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                                 }
                             }
                             nid = cand;
+                            nqi = qi;
                             break;
                         }
                         if (nid >= 0) {
                             pid8[l] = nid;
-                            lx8[l] = lsx8[l] = x_init;
-                            ly8[l] = lsy8[l] = y_init;
+                            lx8[l] = lsx8[l] = qx_init[nqi];
+                            ly8[l] = lsy8[l] = qy_init[nqi];
                             lcx8[l] = rcx[nid];
                             lcy8[l] = rcy[nid];
-                            lleft8[l] = rep_u32;
-                            lbpow8[l] = 16u;
-                            lbrem8[l] = 16u;
+                            lleft8[l] = start_left;
+                            lbpow8[l] = start_bpow;
+                            lbrem8[l] = start_bpow;
                             act8[l] = ~0u;
                         } else {
                             pid8[l] = -1;
@@ -10333,9 +10475,10 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                     }
                 }
                 if (finished) {
-                    int nid = -1;
+                    int nid = -1, nqi = -1;
                     while (next_px < q_len) {
-                        int cand = queue[next_px++];
+                        int qi = next_px++;
+                        int cand = queue[qi];
                         if (tile_bw > 0.0 && G->ri == ri) {
                             double u = rcx[cand], v = rcy[cand];
                             if (u > -2.5 && u < 2.5 && v > -2.5 && v < 2.5) {
@@ -10351,17 +10494,18 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                             }
                         }
                         nid = cand;
+                        nqi = qi;
                         break;
                     }
                     if (nid >= 0) {
                         pid8[l] = nid;
-                        lx8[l] = lsx8[l] = x_init;
-                        ly8[l] = lsy8[l] = y_init;
+                        lx8[l] = lsx8[l] = qx_init[nqi];
+                        ly8[l] = lsy8[l] = qy_init[nqi];
                         lcx8[l] = rcx[nid];
                         lcy8[l] = rcy[nid];
-                        lleft8[l] = rep_u32;
-                        lbpow8[l] = 16u;
-                        lbrem8[l] = 16u;
+                        lleft8[l] = start_left;
+                        lbpow8[l] = start_bpow;
+                        lbrem8[l] = start_bpow;
                         act8[l] = ~0u;
                     } else {
                         pid8[l] = -1;
@@ -10389,6 +10533,8 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
     }
 #undef ESC_ROW_STEP_X
     if (queue != q_stack) free(queue);
+    if (qx_init != qx_stack) free(qx_init);
+    if (qy_init != qy_stack) free(qy_init);
 }
 #endif
 
