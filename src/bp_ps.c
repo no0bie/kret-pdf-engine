@@ -4370,6 +4370,282 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
         return;
     }
 
+    const bool use_f32_sine = (thr >= 0.5 && rad > 0.0 && rad <= 1e4 && sqrt(rad) * fabs(sc) < 5e5);
+    const float32x4_t vf_sc360 = vdupq_n_f32((float)(sc * (1.0 / 360.0)));
+    const float32x4_t vf_q25   = vdupq_n_f32(0.25f);
+    const float32x4_t vf_zero  = vdupq_n_f32(0.0f);
+    const float32x4_t vf_zhi   = vdupq_n_f32((float)(z_hi / (2.0 * 3.14159265358979323846 * 3.14159265358979323846) + 1e-3));
+
+    /* 8-lane NEON fast path (4x float64x2_t recurrence + 2x float32x4_t sine reject + 2x uint32x4_t counters).
+     * Saturates all 4 Apple Silicon FP/NEON pipes across the ~13-cycle recurrence latency. */
+    if (x_mode == 1 && !use_abs && use_f32_sine && total_left <= 0x10000000ULL && q_len >= 8) {
+        int q_head8 = 0;
+        int pid8[8];
+        double lx8[8], ly8[8], lcnt8[8], lcx8[8], lcy8[8], lsx8[8], lsy8[8];
+        uint32_t lleft8[8], lbpow8[8], lbrem8[8], ladv8[8], lcadd8[8], act8[8];
+        uint32_t lactive8 = 0;
+        for (int l = 0; l < 8; l++) {
+            int id = queue[q_head8++];
+            pid8[l] = id;
+            lx8[l] = lsx8[l] = rx[id];
+            ly8[l] = lsy8[l] = ry[id];
+            lcnt8[l] = rcnt[id];
+            lcx8[l] = rcx[id];
+            lcy8[l] = rcy[id];
+            lleft8[l] = (uint32_t)total_left;
+            lbpow8[l] = 8u; lbrem8[l] = 8u; ladv8[l] = 0u; lcadd8[l] = 0u;
+            act8[l] = ~0u;
+            lactive8 |= (1u << l);
+        }
+
+        float64x2_t x0 = vld1q_f64(lx8 + 0), x1 = vld1q_f64(lx8 + 2), x2 = vld1q_f64(lx8 + 4), x3 = vld1q_f64(lx8 + 6);
+        float64x2_t y0 = vld1q_f64(ly8 + 0), y1 = vld1q_f64(ly8 + 2), y2 = vld1q_f64(ly8 + 4), y3 = vld1q_f64(ly8 + 6);
+        float64x2_t cx0 = vld1q_f64(lcx8 + 0), cx1 = vld1q_f64(lcx8 + 2), cx2 = vld1q_f64(lcx8 + 4), cx3 = vld1q_f64(lcx8 + 6);
+        float64x2_t cy0 = vld1q_f64(lcy8 + 0), cy1 = vld1q_f64(lcy8 + 2), cy2 = vld1q_f64(lcy8 + 4), cy3 = vld1q_f64(lcy8 + 6);
+        float64x2_t sx0 = x0, sx1 = x1, sx2 = x2, sx3 = x3;
+        float64x2_t sy0 = y0, sy1 = y1, sy2 = y2, sy3 = y3;
+        uint32x4_t left01 = vld1q_u32(lleft8), left23 = vld1q_u32(lleft8 + 4);
+        uint32x4_t bpow01 = vld1q_u32(lbpow8), bpow23 = vld1q_u32(lbpow8 + 4);
+        uint32x4_t brem01 = vld1q_u32(lbrem8), brem23 = vld1q_u32(lbrem8 + 4);
+        uint32x4_t adv01  = vdupq_n_u32(0u),   adv23  = vdupq_n_u32(0u);
+        uint32x4_t cadd01 = vdupq_n_u32(0u),   cadd23 = vdupq_n_u32(0u);
+        uint32x4_t act01  = vld1q_u32(act8),   act23  = vld1q_u32(act8 + 4);
+        const uint32x4_t vu32_1 = vdupq_n_u32(1u);
+        const uint32x4_t vu32_0 = vdupq_n_u32(0u);
+        const uint32x4_t vu32_32  = vdupq_n_u32(32u);
+        const uint32x4_t vu32_128 = vdupq_n_u32(128u);
+        const uint32x4_t vu32_512 = vdupq_n_u32(512u);
+
+        while (lactive8 != 0u) {
+            if (q_head8 >= q_len && (lactive8 & (lactive8 - 1u)) == 0u) {
+                vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
+                vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
+                vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
+                vst1q_u32(lcadd8, cadd01); vst1q_u32(lcadd8 + 4, cadd23);
+                int l = __builtin_ctz(lactive8);
+                int id = pid8[l];
+                double lc = lcnt8[l] + (double)lcadd8[l];
+                if (lleft8[l] > 0u) {
+                    repeat_if_info tmp_a[2] = { a[0], a[1] };
+                    tmp_a[0].repeat_count = (uint64_t)lleft8[l];
+                    double v[5] = { lcy8[l], lcx8[l], lc, ly8[l], lx8[l] };
+                    (void)exec_pair_quad(tmp_a, v, NULL, 5, qkind);
+                    rx[id] = v[4]; ry[id] = v[3]; rcnt[id] = v[2];
+                } else {
+                    rx[id] = lx8[l]; ry[id] = ly8[l]; rcnt[id] = lc;
+                }
+                break;
+            }
+
+            /* 4 parallel float64x2_t steps (8 lanes) */
+            float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
+            float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1)), yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
+            float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(x2, x2)), yy2 = bp_exact_f64x2(vmulq_f64(y2, y2));
+            float64x2_t xx3 = bp_exact_f64x2(vmulq_f64(x3, x3)), yy3 = bp_exact_f64x2(vmulq_f64(y3, y3));
+            uint64x2_t r0 = vcltq_f64(vaddq_f64(yy0, xx0), v_rad);
+            uint64x2_t r1 = vcltq_f64(vaddq_f64(yy1, xx1), v_rad);
+            uint64x2_t r2 = vcltq_f64(vaddq_f64(yy2, xx2), v_rad);
+            uint64x2_t r3 = vcltq_f64(vaddq_f64(yy3, xx3), v_rad);
+            uint32x4_t m01 = vandq_u32(vcombine_u32(vmovn_u64(r0), vmovn_u64(r1)), act01);
+            uint32x4_t m23 = vandq_u32(vcombine_u32(vmovn_u64(r2), vmovn_u64(r3)), act23);
+
+            float64x2_t t0 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y0, x0)));
+            float64x2_t t1 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y1, x1)));
+            float64x2_t t2 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y2, x2)));
+            float64x2_t t3 = vabsq_f64(vmulq_f64(v_m2, vmulq_f64(y3, x3)));
+
+            uint64x2_t md0 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(m01))));
+            uint64x2_t md1 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(m01))));
+            uint64x2_t md2 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(m23))));
+            uint64x2_t md3 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(m23))));
+
+            x0 = vbslq_f64(md0, vaddq_f64(cx0, t0), x0); y0 = vbslq_f64(md0, vaddq_f64(cy0, vsubq_f64(yy0, xx0)), y0);
+            x1 = vbslq_f64(md1, vaddq_f64(cx1, t1), x1); y1 = vbslq_f64(md1, vaddq_f64(cy1, vsubq_f64(yy1, xx1)), y1);
+            x2 = vbslq_f64(md2, vaddq_f64(cx2, t2), x2); y2 = vbslq_f64(md2, vaddq_f64(cy2, vsubq_f64(yy2, xx2)), y2);
+            x3 = vbslq_f64(md3, vaddq_f64(cx3, t3), x3); y3 = vbslq_f64(md3, vaddq_f64(cy3, vsubq_f64(yy3, xx3)), y3);
+
+            /* 2x float32x4_t sine fast-reject (all 8 lanes) */
+            float32x4_t fx01 = vcombine_f32(vcvt_f32_f64(x0), vcvt_f32_f64(x1));
+            float32x4_t fy01 = vcombine_f32(vcvt_f32_f64(y0), vcvt_f32_f64(y1));
+            float32x4_t fx23 = vcombine_f32(vcvt_f32_f64(x2), vcvt_f32_f64(x3));
+            float32x4_t fy23 = vcombine_f32(vcvt_f32_f64(y2), vcvt_f32_f64(y3));
+            float32x4_t fu01 = vmulq_f32(fx01, vf_sc360), fv01 = vmulq_f32(fy01, vf_sc360);
+            float32x4_t fu23 = vmulq_f32(fx23, vf_sc360), fv23 = vmulq_f32(fy23, vf_sc360);
+            float32x4_t fp01 = vsubq_f32(fu01, vrndnq_f32(fu01)), fq01 = vsubq_f32(fv01, vrndnq_f32(fv01));
+            float32x4_t fp23 = vsubq_f32(fu23, vrndnq_f32(fu23)), fq23 = vsubq_f32(fv23, vrndnq_f32(fv23));
+            float32x4_t fa01 = vsubq_f32(vabsq_f32(fp01), vf_q25), fb01 = vsubq_f32(vabsq_f32(fq01), vf_q25);
+            float32x4_t fa23 = vsubq_f32(vabsq_f32(fp23), vf_q25), fb23 = vsubq_f32(vabsq_f32(fq23), vf_q25);
+            uint32x4_t c01 = vandq_u32(vandq_u32(vcgtq_f32(vmulq_f32(fp01, fq01), vf_zero),
+                                                 vcleq_f32(vfmaq_f32(vmulq_f32(fa01, fa01), fb01, fb01), vf_zhi)), act01);
+            uint32x4_t c23 = vandq_u32(vandq_u32(vcgtq_f32(vmulq_f32(fp23, fq23), vf_zero),
+                                                 vcleq_f32(vfmaq_f32(vmulq_f32(fa23, fa23), fb23, fb23), vf_zhi)), act23);
+
+            /* Compact uint32x4_t counters for all 8 lanes */
+            left01 = vsubq_u32(left01, vandq_u32(vu32_1, act01));
+            left23 = vsubq_u32(left23, vandq_u32(vu32_1, act23));
+            brem01 = vsubq_u32(brem01, vandq_u32(vu32_1, act01));
+            brem23 = vsubq_u32(brem23, vandq_u32(vu32_1, act23));
+            adv01  = vsubq_u32(adv01,  m01);
+            adv23  = vsubq_u32(adv23,  m23);
+            cadd01 = vsubq_u32(cadd01, m01);
+            cadd23 = vsubq_u32(cadd23, m23);
+
+            uint32x4_t stopped01 = vbicq_u32(act01, m01);
+            uint32x4_t stopped23 = vbicq_u32(act23, m23);
+            uint64x2_t e0 = vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x0), vreinterpretq_u64_f64(sx0)),
+                                      vceqq_u64(vreinterpretq_u64_f64(y0), vreinterpretq_u64_f64(sy0)));
+            uint64x2_t e1 = vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x1), vreinterpretq_u64_f64(sx1)),
+                                      vceqq_u64(vreinterpretq_u64_f64(y1), vreinterpretq_u64_f64(sy1)));
+            uint64x2_t e2 = vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x2), vreinterpretq_u64_f64(sx2)),
+                                      vceqq_u64(vreinterpretq_u64_f64(y2), vreinterpretq_u64_f64(sy2)));
+            uint64x2_t e3 = vandq_u64(vceqq_u64(vreinterpretq_u64_f64(x3), vreinterpretq_u64_f64(sx3)),
+                                      vceqq_u64(vreinterpretq_u64_f64(y3), vreinterpretq_u64_f64(sy3)));
+            uint32x4_t eq01 = vandq_u32(vcombine_u32(vmovn_u64(e0), vmovn_u64(e1)), act01);
+            uint32x4_t eq23 = vandq_u32(vcombine_u32(vmovn_u64(e2), vmovn_u64(e3)), act23);
+            uint32x4_t done01 = vandq_u32(vceqq_u32(left01, vu32_0), act01);
+            uint32x4_t done23 = vandq_u32(vceqq_u32(left23, vu32_0), act23);
+            uint32x4_t snap01 = vandq_u32(vceqq_u32(brem01, vu32_0), act01);
+            uint32x4_t snap23 = vandq_u32(vceqq_u32(brem23, vu32_0), act23);
+            uint32x4_t nwt01 = vandq_u32(snap01, vorrq_u32(vceqq_u32(bpow01, vu32_32),
+                                                 vorrq_u32(vceqq_u32(bpow01, vu32_128), vceqq_u32(bpow01, vu32_512))));
+            uint32x4_t nwt23 = vandq_u32(snap23, vorrq_u32(vceqq_u32(bpow23, vu32_32),
+                                                 vorrq_u32(vceqq_u32(bpow23, vu32_128), vceqq_u32(bpow23, vu32_512))));
+
+            uint32x4_t rare = vorrq_u32(
+                vorrq_u32(vorrq_u32(c01, c23), vorrq_u32(stopped01, stopped23)),
+                vorrq_u32(vorrq_u32(eq01, eq23), vorrq_u32(vorrq_u32(done01, done23), vorrq_u32(nwt01, nwt23))));
+
+            if (__builtin_expect(vmaxvq_u32(rare) != 0u, 0)) {
+                uint32_t cm[8], sm[8], eqm[8], dm[8], snm[8];
+                vst1q_u32(cm, c01); vst1q_u32(cm + 4, c23);
+                vst1q_u32(sm, stopped01); vst1q_u32(sm + 4, stopped23);
+                vst1q_u32(eqm, eq01); vst1q_u32(eqm + 4, eq23);
+                vst1q_u32(dm, done01); vst1q_u32(dm + 4, done23);
+                vst1q_u32(snm, snap01); vst1q_u32(snm + 4, snap23);
+                vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
+                vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
+                vst1q_f64(lsx8 + 0, sx0); vst1q_f64(lsx8 + 2, sx1); vst1q_f64(lsx8 + 4, sx2); vst1q_f64(lsx8 + 6, sx3);
+                vst1q_f64(lsy8 + 0, sy0); vst1q_f64(lsy8 + 2, sy1); vst1q_f64(lsy8 + 4, sy2); vst1q_f64(lsy8 + 6, sy3);
+                vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
+                vst1q_u32(lbpow8, bpow01); vst1q_u32(lbpow8 + 4, bpow23);
+                vst1q_u32(lbrem8, brem01); vst1q_u32(lbrem8 + 4, brem23);
+                vst1q_u32(ladv8, adv01);   vst1q_u32(ladv8 + 4, adv23);
+                vst1q_u32(lcadd8, cadd01); vst1q_u32(lcadd8 + 4, cadd23);
+
+                for (int l = 0; l < 8; l++) {
+                    if (!act8[l]) continue;
+                    bool tr = false;
+                    if (cm[l] && pair_sine_gt_z(lx8[l], ly8[l], sc, thr, z_hi, a_hi)) {
+                        ly8[l] = yset;
+                        tr = true;
+                    }
+                    bool finished = false;
+                    if (dm[l]) {
+                        finished = true;
+                    } else if (sm[l] && !tr) {
+                        finished = true;
+                    } else if (tr) {
+                        if (!(bp_exact_mul(ly8[l], ly8[l]) + bp_exact_mul(lx8[l], lx8[l]) < rad)) {
+                            finished = true;
+                        }
+                    }
+                    if (!finished && !tr && eqm[l]) {
+                        uint32_t bper = lbpow8[l] - lbrem8[l];
+                        if (bper > 0u && lleft8[l] >= bper) {
+                            double lc = lcnt8[l] + (double)lcadd8[l];
+                            if (!ladv8[l] || (fabs(lc) < 0x1p52 && trunc(lc) == lc)) {
+                                lcnt8[l] = lc; lcadd8[l] = 0u;
+                                if (ladv8[l]) lcnt8[l] += (double)((uint64_t)(lleft8[l] / bper) * (uint64_t)ladv8[l]);
+                                uint32_t rem = lleft8[l] % bper;
+                                if (rem > 0u) {
+                                    repeat_if_info tmp_a[2] = { a[0], a[1] };
+                                    tmp_a[0].repeat_count = (uint64_t)rem;
+                                    double v[5] = { lcy8[l], lcx8[l], lcnt8[l], ly8[l], lx8[l] };
+                                    (void)exec_pair_quad(tmp_a, v, NULL, 5, qkind);
+                                    lx8[l] = v[4]; ly8[l] = v[3]; lcnt8[l] = v[2];
+                                }
+                                finished = true;
+                            }
+                        }
+                    }
+                    if (!finished && snm[l]) {
+                        lsx8[l] = lx8[l]; lsy8[l] = ly8[l];
+                        lbpow8[l] <<= 1;
+                        lbrem8[l] = lbpow8[l];
+                        ladv8[l] = 0u;
+                        if ((lbpow8[l] == 64u || lbpow8[l] == 256u || lbpow8[l] == 1024u) && lleft8[l] >= 128u &&
+                            thr > 0.0 && fabs(sc) <= 1e7) {
+                            double ax, ay, R, l_lip;
+                            if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, lx8[l], ly8[l], lcx8[l], lcy8[l],
+                                                           &ax, &ay, &R, &l_lip)) {
+                                double rx_a = fmod(ax * sc, 360.0), ry_a = fmod(ay * sc, 360.0);
+                                double sa = fabs(sin(rx_a * BP_PS_DEG_TO_RAD));
+                                double sb = fabs(sin(ry_a * BP_PS_DEG_TO_RAD));
+                                double dr = R * fabs(sc) * BP_PS_DEG_TO_RAD + 1e-9;
+                                if ((sa + dr) * (sb + dr) < thr - 1e-9) {
+                                    lx8[l] = ax; ly8[l] = ay;
+                                    lcnt8[l] += (double)lcadd8[l] + (double)lleft8[l];
+                                    lcadd8[l] = 0u;
+                                    finished = true;
+                                }
+                            }
+                        }
+                    }
+                    if (finished) {
+                        int id = pid8[l];
+                        rx[id] = lx8[l]; ry[id] = ly8[l]; rcnt[id] = lcnt8[l] + (double)lcadd8[l];
+                        if (q_head8 < q_len) {
+                            int nid = queue[q_head8++];
+                            pid8[l] = nid;
+                            lx8[l] = lsx8[l] = rx[nid];
+                            ly8[l] = lsy8[l] = ry[nid];
+                            lcnt8[l] = rcnt[nid];
+                            lcx8[l] = rcx[nid];
+                            lcy8[l] = rcy[nid];
+                            lleft8[l] = (uint32_t)total_left;
+                            lbpow8[l] = 8u; lbrem8[l] = 8u; ladv8[l] = 0u; lcadd8[l] = 0u;
+                            act8[l] = ~0u;
+                        } else {
+                            pid8[l] = -1;
+                            act8[l] = 0u;
+                            lactive8 &= ~(1u << l);
+                            lleft8[l] = 0u; lbrem8[l] = 8u; lcadd8[l] = 0u;
+                        }
+                    }
+                }
+                x0 = vld1q_f64(lx8 + 0); x1 = vld1q_f64(lx8 + 2); x2 = vld1q_f64(lx8 + 4); x3 = vld1q_f64(lx8 + 6);
+                y0 = vld1q_f64(ly8 + 0); y1 = vld1q_f64(ly8 + 2); y2 = vld1q_f64(ly8 + 4); y3 = vld1q_f64(ly8 + 6);
+                cx0 = vld1q_f64(lcx8 + 0); cx1 = vld1q_f64(lcx8 + 2); cx2 = vld1q_f64(lcx8 + 4); cx3 = vld1q_f64(lcx8 + 6);
+                cy0 = vld1q_f64(lcy8 + 0); cy1 = vld1q_f64(lcy8 + 2); cy2 = vld1q_f64(lcy8 + 4); cy3 = vld1q_f64(lcy8 + 6);
+                sx0 = vld1q_f64(lsx8 + 0); sx1 = vld1q_f64(lsx8 + 2); sx2 = vld1q_f64(lsx8 + 4); sx3 = vld1q_f64(lsx8 + 6);
+                sy0 = vld1q_f64(lsy8 + 0); sy1 = vld1q_f64(lsy8 + 2); sy2 = vld1q_f64(lsy8 + 4); sy3 = vld1q_f64(lsy8 + 6);
+                left01 = vld1q_u32(lleft8); left23 = vld1q_u32(lleft8 + 4);
+                bpow01 = vld1q_u32(lbpow8); bpow23 = vld1q_u32(lbpow8 + 4);
+                brem01 = vld1q_u32(lbrem8); brem23 = vld1q_u32(lbrem8 + 4);
+                adv01  = vld1q_u32(ladv8);  adv23  = vld1q_u32(ladv8 + 4);
+                cadd01 = vld1q_u32(lcadd8); cadd23 = vld1q_u32(lcadd8 + 4);
+                act01  = vld1q_u32(act8);   act23  = vld1q_u32(act8 + 4);
+            } else if (__builtin_expect(vmaxvq_u32(vorrq_u32(snap01, snap23)) != 0u, 0)) {
+                bpow01 = vbslq_u32(snap01, vshlq_n_u32(bpow01, 1), bpow01);
+                bpow23 = vbslq_u32(snap23, vshlq_n_u32(bpow23, 1), bpow23);
+                brem01 = vbslq_u32(snap01, bpow01, brem01);
+                brem23 = vbslq_u32(snap23, bpow23, brem23);
+                adv01  = vbicq_u32(adv01, snap01);
+                adv23  = vbicq_u32(adv23, snap23);
+                uint64x2_t sn0 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(snap01))));
+                uint64x2_t sn1 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(snap01))));
+                uint64x2_t sn2 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(snap23))));
+                uint64x2_t sn3 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(snap23))));
+                sx0 = vbslq_f64(sn0, x0, sx0); sy0 = vbslq_f64(sn0, y0, sy0);
+                sx1 = vbslq_f64(sn1, x1, sx1); sy1 = vbslq_f64(sn1, y1, sy1);
+                sx2 = vbslq_f64(sn2, x2, sx2); sy2 = vbslq_f64(sn2, y2, sy2);
+                sx3 = vbslq_f64(sn3, x3, sx3); sy3 = vbslq_f64(sn3, y3, sy3);
+            }
+        }
+        if (queue != q_stack) free(queue);
+        return;
+    }
+
     int q_head = 0;
     int pid[4] = {-1, -1, -1, -1};
     double lx[4] = {0}, ly[4] = {0}, lcnt[4] = {0}, lcx[4] = {0}, lcy[4] = {0};
@@ -4468,26 +4744,42 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
         cnt1 = vaddq_f64(cnt1, vbslq_f64(m1, v_one, v_zero));
 
         /* 1-periodic turns sine fast-reject */
-        float64x2_t u0 = vmulq_f64(x0, v_sc360);
-        float64x2_t u1 = vmulq_f64(x1, v_sc360);
-        float64x2_t v0 = vmulq_f64(y0, v_sc360);
-        float64x2_t v1 = vmulq_f64(y1, v_sc360);
-        float64x2_t p0 = vsubq_f64(u0, vrndnq_f64(u0));
-        float64x2_t p1 = vsubq_f64(u1, vrndnq_f64(u1));
-        float64x2_t q0 = vsubq_f64(v0, vrndnq_f64(v0));
-        float64x2_t q1 = vsubq_f64(v1, vrndnq_f64(v1));
-        float64x2_t a0 = vsubq_f64(vabsq_f64(p0), v_q25);
-        float64x2_t a1 = vsubq_f64(vabsq_f64(p1), v_q25);
-        float64x2_t b0 = vsubq_f64(vabsq_f64(q0), v_q25);
-        float64x2_t b1 = vsubq_f64(vabsq_f64(q1), v_q25);
-        float64x2_t z0 = vfmaq_f64(vmulq_f64(a0, a0), b0, b0);
-        float64x2_t z1 = vfmaq_f64(vmulq_f64(a1, a1), b1, b1);
-        uint64x2_t in0 = vandq_u64(vcgtq_f64(vmulq_f64(p0, q0), v_zero), vcleq_f64(z0, v_zhi_norm));
-        uint64x2_t in1 = vandq_u64(vcgtq_f64(vmulq_f64(p1, q1), v_zero), vcleq_f64(z1, v_zhi_norm));
-        uint64x2_t big0 = vorrq_u64(vcgeq_f64(vabsq_f64(u0), v_1e6_norm), vcgeq_f64(vabsq_f64(v0), v_1e6_norm));
-        uint64x2_t big1 = vorrq_u64(vcgeq_f64(vabsq_f64(u1), v_1e6_norm), vcgeq_f64(vabsq_f64(v1), v_1e6_norm));
-        uint64x2_t c0 = vandq_u64(vorrq_u64(in0, big0), act0);
-        uint64x2_t c1 = vandq_u64(vorrq_u64(in1, big1), act1);
+        uint64x2_t c0, c1;
+        if (__builtin_expect(use_f32_sine, 1)) {
+            float32x4_t fx = vcombine_f32(vcvt_f32_f64(x0), vcvt_f32_f64(x1));
+            float32x4_t fy = vcombine_f32(vcvt_f32_f64(y0), vcvt_f32_f64(y1));
+            float32x4_t fu = vmulq_f32(fx, vf_sc360);
+            float32x4_t fv = vmulq_f32(fy, vf_sc360);
+            float32x4_t fp = vsubq_f32(fu, vrndnq_f32(fu));
+            float32x4_t fq = vsubq_f32(fv, vrndnq_f32(fv));
+            float32x4_t fa = vsubq_f32(vabsq_f32(fp), vf_q25);
+            float32x4_t fb = vsubq_f32(vabsq_f32(fq), vf_q25);
+            float32x4_t fz = vfmaq_f32(vmulq_f32(fa, fa), fb, fb);
+            uint32x4_t fin = vandq_u32(vcgtq_f32(vmulq_f32(fp, fq), vf_zero), vcleq_f32(fz, vf_zhi));
+            c0 = vandq_u64(vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(fin)))), act0);
+            c1 = vandq_u64(vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(fin)))), act1);
+        } else {
+            float64x2_t u0 = vmulq_f64(x0, v_sc360);
+            float64x2_t u1 = vmulq_f64(x1, v_sc360);
+            float64x2_t v0 = vmulq_f64(y0, v_sc360);
+            float64x2_t v1 = vmulq_f64(y1, v_sc360);
+            float64x2_t p0 = vsubq_f64(u0, vrndnq_f64(u0));
+            float64x2_t p1 = vsubq_f64(u1, vrndnq_f64(u1));
+            float64x2_t q0 = vsubq_f64(v0, vrndnq_f64(v0));
+            float64x2_t q1 = vsubq_f64(v1, vrndnq_f64(v1));
+            float64x2_t a0 = vsubq_f64(vabsq_f64(p0), v_q25);
+            float64x2_t a1 = vsubq_f64(vabsq_f64(p1), v_q25);
+            float64x2_t b0 = vsubq_f64(vabsq_f64(q0), v_q25);
+            float64x2_t b1 = vsubq_f64(vabsq_f64(q1), v_q25);
+            float64x2_t z0 = vfmaq_f64(vmulq_f64(a0, a0), b0, b0);
+            float64x2_t z1 = vfmaq_f64(vmulq_f64(a1, a1), b1, b1);
+            uint64x2_t in0 = vandq_u64(vcgtq_f64(vmulq_f64(p0, q0), v_zero), vcleq_f64(z0, v_zhi_norm));
+            uint64x2_t in1 = vandq_u64(vcgtq_f64(vmulq_f64(p1, q1), v_zero), vcleq_f64(z1, v_zhi_norm));
+            uint64x2_t big0 = vorrq_u64(vcgeq_f64(vabsq_f64(u0), v_1e6_norm), vcgeq_f64(vabsq_f64(v0), v_1e6_norm));
+            uint64x2_t big1 = vorrq_u64(vcgeq_f64(vabsq_f64(u1), v_1e6_norm), vcgeq_f64(vabsq_f64(v1), v_1e6_norm));
+            c0 = vandq_u64(vorrq_u64(in0, big0), act0);
+            c1 = vandq_u64(vorrq_u64(in1, big1), act1);
+        }
 
         left0 = vsubq_u64(left0, vandq_u64(v_uone, act0));
         left1 = vsubq_u64(left1, vandq_u64(v_uone, act1));
