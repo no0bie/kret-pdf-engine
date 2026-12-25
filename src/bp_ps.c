@@ -4138,13 +4138,154 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
     const double a_safe = has_thr_safe ? (sqrt(2.0 * z_safe) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
     const uint64_t total_left = a->repeat_count;
 
+    const float64x2_t v_rad = vdupq_n_f64(rad);
+    const float64x2_t v_m2  = vdupq_n_f64(m2);
+    const float64x2_t v_one = vdupq_n_f64(1.0);
+    const float64x2_t v_zero = vdupq_n_f64(0.0);
+    const float64x2_t v_sc360 = vdupq_n_f64(sc * (1.0 / 360.0));
+    const float64x2_t v_q25 = vdupq_n_f64(0.25);
+    const float64x2_t v_1e6_norm = vdupq_n_f64(1e6 / 360.0);
+    const float64x2_t v_zhi_norm = vdupq_n_f64(z_hi / (2.0 * 3.14159265358979323846 * 3.14159265358979323846) + 1e-6);
+
     int q_stack[256];
     int *queue = (n_px <= 256) ? q_stack : (int *)malloc((size_t)n_px * sizeof(int));
     if (!queue) return;
     int q_len = 0;
 
-    /* Phase 0: O(1) per-pixel pre-filter (escaped, exact period 1..4, Newton cert) */
-    for (int i = 0; i < n_px; i++) {
+    /* Phase 0: O(1) per-pixel pre-filter (escaped, exact period 1..4, Newton cert).
+     * 4-lane NEON fast path retires quads that are all escaped or at a 1e-13 fixed point
+     * with sine safely below thr_safe, skipping scalar pair_sine_gt_z on >90% of pixels. */
+    int i_p0 = 0;
+    if (x_mode == 1 && !use_abs && has_thr_safe && total_left >= 2 && thr >= 0.5) {
+        const float64x2_t v_eps13 = vdupq_n_f64(1e-13);
+        const float64x2_t v_tleft = vdupq_n_f64((double)total_left);
+        const float64x2_t v_zsafe_norm = vdupq_n_f64(z_safe / (2.0 * 3.14159265358979323846 * 3.14159265358979323846) + 1e-6);
+        for (; i_p0 + 4 <= n_px; i_p0 += 4) {
+            float64x2_t px0 = vld1q_f64(rx + i_p0),     px1 = vld1q_f64(rx + i_p0 + 2);
+            float64x2_t py0 = vld1q_f64(ry + i_p0),     py1 = vld1q_f64(ry + i_p0 + 2);
+            float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(px0, px0));
+            float64x2_t yy0 = bp_exact_f64x2(vmulq_f64(py0, py0));
+            float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(px1, px1));
+            float64x2_t yy1 = bp_exact_f64x2(vmulq_f64(py1, py1));
+            uint64x2_t inr0 = vcltq_f64(vaddq_f64(yy0, xx0), v_rad);
+            uint64x2_t inr1 = vcltq_f64(vaddq_f64(yy1, xx1), v_rad);
+
+            float64x2_t pcx0 = vld1q_f64(rcx + i_p0), pcx1 = vld1q_f64(rcx + i_p0 + 2);
+            float64x2_t pcy0 = vld1q_f64(rcy + i_p0), pcy1 = vld1q_f64(rcy + i_p0 + 2);
+            float64x2_t t0 = vabsq_f64(bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(py0, px0)))));
+            float64x2_t t1 = vabsq_f64(bp_exact_f64x2(vmulq_f64(v_m2, bp_exact_f64x2(vmulq_f64(py1, px1)))));
+            float64x2_t nx0 = bp_exact_f64x2(vaddq_f64(pcx0, t0));
+            float64x2_t nx1 = bp_exact_f64x2(vaddq_f64(pcx1, t1));
+            float64x2_t ny0 = bp_exact_f64x2(vaddq_f64(pcy0, bp_exact_f64x2(vsubq_f64(yy0, xx0))));
+            float64x2_t ny1 = bp_exact_f64x2(vaddq_f64(pcy1, bp_exact_f64x2(vsubq_f64(yy1, xx1))));
+
+            uint64x2_t fp0 = vandq_u64(inr0, vandq_u64(vcltq_f64(vabsq_f64(vsubq_f64(nx0, px0)), v_eps13),
+                                                       vcltq_f64(vabsq_f64(vsubq_f64(ny0, py0)), v_eps13)));
+            uint64x2_t fp1 = vandq_u64(inr1, vandq_u64(vcltq_f64(vabsq_f64(vsubq_f64(nx1, px1)), v_eps13),
+                                                       vcltq_f64(vabsq_f64(vsubq_f64(ny1, py1)), v_eps13)));
+            uint64x2_t cand0 = vornq_u64(fp0, inr0);
+            uint64x2_t cand1 = vornq_u64(fp1, inr1);
+            if (vminvq_u32(vreinterpretq_u32_u64(vandq_u64(cand0, cand1))) != 0u) {
+                float64x2_t tx0 = vbslq_f64(fp0, nx0, px0), tx1 = vbslq_f64(fp1, nx1, px1);
+                float64x2_t ty0 = vbslq_f64(fp0, ny0, py0), ty1 = vbslq_f64(fp1, ny1, py1);
+                float64x2_t u0 = vmulq_f64(tx0, v_sc360), u1 = vmulq_f64(tx1, v_sc360);
+                float64x2_t v0 = vmulq_f64(ty0, v_sc360), v1 = vmulq_f64(ty1, v_sc360);
+                float64x2_t p0 = vsubq_f64(u0, vrndnq_f64(u0)), p1 = vsubq_f64(u1, vrndnq_f64(u1));
+                float64x2_t q0 = vsubq_f64(v0, vrndnq_f64(v0)), q1 = vsubq_f64(v1, vrndnq_f64(v1));
+                float64x2_t a0 = vsubq_f64(vabsq_f64(p0), v_q25), a1 = vsubq_f64(vabsq_f64(p1), v_q25);
+                float64x2_t b0 = vsubq_f64(vabsq_f64(q0), v_q25), b1 = vsubq_f64(vabsq_f64(q1), v_q25);
+                float64x2_t z0 = vfmaq_f64(vmulq_f64(a0, a0), b0, b0);
+                float64x2_t z1 = vfmaq_f64(vmulq_f64(a1, a1), b1, b1);
+                uint64x2_t rej0 = vandq_u64(
+                    vandq_u64(vcltq_f64(vabsq_f64(u0), v_1e6_norm), vcltq_f64(vabsq_f64(v0), v_1e6_norm)),
+                    vorrq_u64(vcleq_f64(vmulq_f64(p0, q0), v_zero), vcgtq_f64(z0, v_zsafe_norm)));
+                uint64x2_t rej1 = vandq_u64(
+                    vandq_u64(vcltq_f64(vabsq_f64(u1), v_1e6_norm), vcltq_f64(vabsq_f64(v1), v_1e6_norm)),
+                    vorrq_u64(vcleq_f64(vmulq_f64(p1, q1), v_zero), vcgtq_f64(z1, v_zsafe_norm)));
+                if (vminvq_u32(vreinterpretq_u32_u64(vandq_u64(rej0, rej1))) != 0u) {
+                    if (vmaxvq_u32(vreinterpretq_u32_u64(vorrq_u64(fp0, fp1))) != 0u) {
+                        vst1q_f64(rx + i_p0, tx0);     vst1q_f64(rx + i_p0 + 2, tx1);
+                        vst1q_f64(ry + i_p0, ty0);     vst1q_f64(ry + i_p0 + 2, ty1);
+                        float64x2_t c0 = vld1q_f64(rcnt + i_p0), c1 = vld1q_f64(rcnt + i_p0 + 2);
+                        vst1q_f64(rcnt + i_p0, vaddq_f64(c0, vbslq_f64(fp0, v_tleft, v_zero)));
+                        vst1q_f64(rcnt + i_p0 + 2, vaddq_f64(c1, vbslq_f64(fp1, v_tleft, v_zero)));
+                    }
+                    continue;
+                }
+            }
+            /* Fallback: run exact scalar Phase 0 on these 4 pixels */
+            for (int k_p0 = 0; k_p0 < 4; k_p0++) {
+                int i = i_p0 + k_p0;
+                double lx = rx[i], ly = ry[i], lcx = rcx[i], lcy = rcy[i];
+                double sum = bp_exact_mul(ly, ly) + bp_exact_mul(lx, lx);
+                if (!(sum < rad)) {
+                    if (ly == yset || !pair_sine_gt_z(lx, ly, sc, thr, z_hi, a_hi)) continue;
+                    ry[i] = yset;
+                    if (!(bp_exact_mul(yset, yset) + bp_exact_mul(lx, lx) < rad)) continue;
+                    ly = yset;
+                    sum = bp_exact_mul(ly, ly) + bp_exact_mul(lx, lx);
+                }
+                bool near_fp = false;
+                if (sum < rad && total_left >= 2) {
+                    double cx_p[4], cy_p[4];
+                    double px_c = lx, py_c = ly;
+                    int found_p = 0;
+                    for (int p = 1; p <= 4 && (uint64_t)p <= total_left; p++) {
+                        double t_fp = fabs(bp_exact_mul(m2, bp_exact_mul(py_c, px_c)));
+                        double d_fp = bp_exact_sub(bp_exact_mul(py_c, py_c), bp_exact_mul(px_c, px_c));
+                        double nx_fp = bp_exact_step(lcx + t_fp);
+                        double ny_fp = bp_exact_step(lcy + d_fp);
+                        cx_p[p - 1] = nx_fp; cy_p[p - 1] = ny_fp;
+                        if (nx_fp == lx && ny_fp == ly) { found_p = p; break; }
+                        if (p == 1) {
+                            double dx1 = fabs(nx_fp - lx), dy1 = fabs(ny_fp - ly);
+                            if (dx1 < 0.05 && dy1 < 0.05) {
+                                near_fp = true;
+                                if (dx1 < 1e-13 && dy1 < 1e-13) {
+                                    if (!pair_sine_gt_z(nx_fp, ny_fp, sc, thr_safe, z_safe, a_safe)) {
+                                        rx[i] = nx_fp; ry[i] = ny_fp; rcnt[i] += (double)total_left;
+                                        found_p = -1;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (!(bp_exact_mul(ny_fp, ny_fp) + bp_exact_mul(nx_fp, nx_fp) < rad)) break;
+                        px_c = nx_fp; py_c = ny_fp;
+                    }
+                    if (found_p < 0) continue;
+                    if (found_p > 0) {
+                        bool trapped_ok = true;
+                        for (int p = 0; p < found_p; p++) {
+                            if (pair_sine_gt_z(cx_p[p], cy_p[p], sc, thr, z_hi, a_hi)) {
+                                trapped_ok = false; break;
+                            }
+                        }
+                        if (trapped_ok) {
+                            int idx = (int)((total_left - 1ULL) % (uint64_t)found_p);
+                            rx[i] = cx_p[idx]; ry[i] = cy_p[idx]; rcnt[i] += (double)total_left;
+                            continue;
+                        }
+                    }
+                }
+                if (near_fp && total_left >= 64 && thr > 0.0 && fabs(sc) <= 1e7) {
+                    double ax, ay, R, l_lip;
+                    if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, lx, ly, lcx, lcy, &ax, &ay, &R, &l_lip)) {
+                        double rx_a = fmod(ax * sc, 360.0), ry_a = fmod(ay * sc, 360.0);
+                        double sa = fabs(sin(rx_a * BP_PS_DEG_TO_RAD));
+                        double sb = fabs(sin(ry_a * BP_PS_DEG_TO_RAD));
+                        double dr = R * fabs(sc) * BP_PS_DEG_TO_RAD + 1e-9;
+                        if ((sa + dr) * (sb + dr) < thr - 1e-9) {
+                            rx[i] = ax; ry[i] = ay; rcnt[i] += (double)total_left;
+                            continue;
+                        }
+                    }
+                }
+                queue[q_len++] = i;
+            }
+        }
+    }
+    for (int i = i_p0; i < n_px; i++) {
         double lx = rx[i], ly = ry[i], lcx = rcx[i], lcy = rcy[i];
         double sum = bp_exact_mul(ly, ly) + bp_exact_mul(lx, lx);
         if (!(sum < rad)) {
@@ -4264,14 +4405,6 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
     uint64x2_t adv0 = vdupq_n_u64(0),    adv1 = vdupq_n_u64(0);
     uint64x2_t act0 = vld1q_u64(act_arr), act1 = vld1q_u64(act_arr + 2);
 
-    const float64x2_t v_rad = vdupq_n_f64(rad);
-    const float64x2_t v_m2  = vdupq_n_f64(m2);
-    const float64x2_t v_one = vdupq_n_f64(1.0);
-    const float64x2_t v_zero = vdupq_n_f64(0.0);
-    const float64x2_t v_sc360 = vdupq_n_f64(sc * (1.0 / 360.0));
-    const float64x2_t v_q25 = vdupq_n_f64(0.25);
-    const float64x2_t v_1e6_norm = vdupq_n_f64(1e6 / 360.0);
-    const float64x2_t v_zhi_norm = vdupq_n_f64(z_hi / (2.0 * 3.14159265358979323846 * 3.14159265358979323846) + 1e-6);
     const uint64x2_t v_uone = vdupq_n_u64(1);
     const uint64x2_t v_uzero = vdupq_n_u64(0);
 
