@@ -12755,6 +12755,9 @@ static bool bp_page_has_transparency_group(bp_doc *doc, bp_arena *arena, const b
 
 int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
                             const bp_render_opts *opts, uint8_t *rgba_out) {
+#ifdef __APPLE__
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
     if (!doc || !rgba_out || wpx <= 0 || hpx <= 0) return -1;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
 

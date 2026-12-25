@@ -1,6 +1,9 @@
 #include "bp_pool.h"
 
 #include <pthread.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -39,6 +42,9 @@ static _Thread_local int pool_is_worker = 0;
 
 static void *bp_pool_worker(void *unused) {
     (void)unused;
+#ifdef __APPLE__
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
     pool_is_worker = 1;
     unsigned long seen_gen = 0;
     pthread_mutex_lock(&pool.mu);

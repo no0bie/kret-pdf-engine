@@ -10732,33 +10732,59 @@ static inline void bp_dot_splat_direct(uint8_t *dst, int w, int h, const uint8_t
         uint8_t *drow = dst + (size_t)py * (size_t)w * 4u;
         uint32_t *drow32 = (uint32_t *)drow;
         const uint8_t *crow = clip ? clip + (size_t)py * (size_t)w : NULL;
-        for (int px = bx0; px < bx1; px++) {
-            if (drow32[px] == px32) continue;
-            float dx = ((float)px + 0.5f) - cx;
-            float r2 = dx * dx + dy2;
-            if (r2 >= r_out2) continue;
-            if (crow && !crow[px]) continue;
-            float cov;
-            if (r_in > 0.0f && r2 <= r_in2) {
-                cov = 1.0f;
-            } else {
-                float sd = sqrtf(r2) - rad;
-                cov = 0.5f - sd;
-                if (cov <= 1e-6f) continue;
-                if (cov > 1.0f) cov = 1.0f;
+        if (!crow) {
+            for (int px = bx0; px < bx1; px++) {
+                if (drow32[px] == px32) continue;
+                float dx = ((float)px + 0.5f) - cx;
+                float r2 = dx * dx + dy2;
+                if (r2 >= r_out2) continue;
+                float cov;
+                if (r_in > 0.0f && r2 <= r_in2) {
+                    cov = 1.0f;
+                } else {
+                    cov = (0.5f + rad) - sqrtf(r2);
+                    if (cov > 1.0f) cov = 1.0f;
+                }
+                if (full_opaque && cov >= 1.0f - 1e-6f) {
+                    drow32[px] = px32;
+                } else {
+                    uint8_t *dp = drow + (size_t)px * 4u;
+                    float sa = eff_a * cov;
+                    float inv = 1.0f - sa;
+                    float cr = r255 * sa + (float)dp[0] * inv + 0.5f;
+                    float cg = g255 * sa + (float)dp[1] * inv + 0.5f;
+                    float cb = b255 * sa + (float)dp[2] * inv + 0.5f;
+                    dp[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                    dp[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                    dp[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                }
             }
-            if (full_opaque && cov >= 1.0f - 1e-6f) {
-                drow32[px] = px32;
-            } else {
-                uint8_t *dp = drow + (size_t)px * 4u;
-                float sa = eff_a * cov;
-                float inv = 1.0f - sa;
-                float cr = r255 * sa + (float)dp[0] * inv + 0.5f;
-                float cg = g255 * sa + (float)dp[1] * inv + 0.5f;
-                float cb = b255 * sa + (float)dp[2] * inv + 0.5f;
-                dp[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
-                dp[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
-                dp[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+        } else {
+            for (int px = bx0; px < bx1; px++) {
+                if (drow32[px] == px32 || !crow[px]) continue;
+                float dx = ((float)px + 0.5f) - cx;
+                float r2 = dx * dx + dy2;
+                if (r2 >= r_out2) continue;
+                float cov;
+                if (r_in > 0.0f && r2 <= r_in2) {
+                    cov = 1.0f;
+                } else {
+                    cov = (0.5f + rad) - sqrtf(r2);
+                    if (cov > 1.0f) cov = 1.0f;
+                }
+                if (full_opaque && cov >= 1.0f - 1e-6f) {
+                    drow32[px] = px32;
+                } else {
+                    uint8_t *dp = drow + (size_t)px * 4u;
+                    float sa = eff_a * cov;
+                    float inv = 1.0f - sa;
+                    float cr = r255 * sa + (float)dp[0] * inv + 0.5f;
+                    float cg = g255 * sa + (float)dp[1] * inv + 0.5f;
+                    float cb = b255 * sa + (float)dp[2] * inv + 0.5f;
+                    dp[0] = cr <= 0.0f ? 0u : (cr >= 255.0f ? 255u : (uint8_t)cr);
+                    dp[1] = cg <= 0.0f ? 0u : (cg >= 255.0f ? 255u : (uint8_t)cg);
+                    dp[2] = cb <= 0.0f ? 0u : (cb >= 255.0f ? 255u : (uint8_t)cb);
+                }
             }
         }
     }
