@@ -1363,7 +1363,40 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
             for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
         }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
-        {
+        if (PF_LIKELY(dist >= 16u)) {
+            vst1q_u8(out_p, vld1q_u8(src_p));
+            if (PF_UNLIKELY(mlen > 16u)) {
+                uint32_t k = 16u;
+                if (dist >= 32u) {
+                    vst1q_u8(out_p + 16u, vld1q_u8(src_p + 16u));
+                    k = 32u;
+                    while (k < mlen) {
+                        uint8x16_t v0 = vld1q_u8(src_p + k);
+                        uint8x16_t v1 = vld1q_u8(src_p + k + 16u);
+                        vst1q_u8(out_p + k, v0);
+                        vst1q_u8(out_p + k + 16u, v1);
+                        k += 32u;
+                    }
+                } else {
+                    do {
+                        vst1q_u8(out_p + k, vld1q_u8(src_p + k));
+                        k += 16u;
+                    } while (k < mlen);
+                }
+            }
+        } else if (dist == 1u) {
+            uint8x16_t v = vdupq_n_u8(src_p[0]);
+            vst1q_u8(out_p, v);
+            if (PF_UNLIKELY(mlen > 16u)) {
+                vst1q_u8(out_p + 16u, v);
+                uint32_t k = 32u;
+                while (k < mlen) {
+                    vst1q_u8(out_p + k, v);
+                    vst1q_u8(out_p + k + 16u, v);
+                    k += 32u;
+                }
+            }
+        } else {
             static const uint8_t pfn_rep[16][16] = {
 #define PF_REP(i) (16-(i)), (16-(i)+1%(i)), (16-(i)+2%(i)), (16-(i)+3%(i)), \
                   (16-(i)+4%(i)), (16-(i)+5%(i)), (16-(i)+6%(i)), (16-(i)+7%(i)), \
@@ -1377,16 +1410,15 @@ static PF_NOINLINE int pf_u8_fast_block(const pf_huff_pair * restrict hp,
             static const uint8_t pfn_step[16] = {
                 0, 16, 16, 15, 16, 15, 12, 14, 16, 9, 10, 11, 12, 13, 14, 15
             };
-            if (dist < 16u) {
-                uint8x16_t pmask = vld1q_u8(pfn_rep[dist - 1u]);
-                uint8x16_t word = vqtbl1q_u8(vld1q_u8(out_p - 16), pmask);
-                uint32_t step = pfn_step[dist];
-                for (uint32_t k = 0; k < mlen; k += step) vst1q_u8(out_p + k, word);
-            } else {
-                uint32_t k = 0;
+            uint8x16_t pmask = vld1q_u8(pfn_rep[dist - 1u]);
+            uint8x16_t word = vqtbl1q_u8(vld1q_u8(out_p - 16), pmask);
+            uint32_t step = pfn_step[dist];
+            vst1q_u8(out_p, word);
+            if (PF_UNLIKELY(mlen > step)) {
+                uint32_t k = step;
                 do {
-                    vst1q_u8(out_p + k, vld1q_u8(src_p + k));
-                    k += 16u;
+                    vst1q_u8(out_p + k, word);
+                    k += step;
                 } while (k < mlen);
             }
         }
@@ -1459,16 +1491,47 @@ static inline void pf_copy_match_u8(uint8_t *out_p, uint32_t dist, uint32_t mlen
         vst1q_u8(out_p, vld1q_u8(src_p));
         if (PF_UNLIKELY(mlen > 16u)) {
             uint32_t k = 16u;
-            do {
-                vst1q_u8(out_p + k, vld1q_u8(src_p + k));
-                k += 16u;
-            } while (k < mlen);
+            if (dist >= 32u) {
+                vst1q_u8(out_p + 16u, vld1q_u8(src_p + 16u));
+                k = 32u;
+                while (k < mlen) {
+                    uint8x16_t v0 = vld1q_u8(src_p + k);
+                    uint8x16_t v1 = vld1q_u8(src_p + k + 16u);
+                    vst1q_u8(out_p + k, v0);
+                    vst1q_u8(out_p + k + 16u, v1);
+                    k += 32u;
+                }
+            } else {
+                do {
+                    vst1q_u8(out_p + k, vld1q_u8(src_p + k));
+                    k += 16u;
+                } while (k < mlen);
+            }
+        }
+    } else if (dist == 1u) {
+        uint8x16_t v = vdupq_n_u8(src_p[0]);
+        vst1q_u8(out_p, v);
+        if (PF_UNLIKELY(mlen > 16u)) {
+            vst1q_u8(out_p + 16u, v);
+            uint32_t k = 32u;
+            while (k < mlen) {
+                vst1q_u8(out_p + k, v);
+                vst1q_u8(out_p + k + 16u, v);
+                k += 32u;
+            }
         }
     } else {
         uint8x16_t pmask = vld1q_u8(pfn_rep[dist - 1u]);
         uint8x16_t word = vqtbl1q_u8(vld1q_u8(out_p - 16), pmask);
         uint32_t step = pfn_step[dist];
-        for (uint32_t k = 0; k < mlen; k += step) vst1q_u8(out_p + k, word);
+        vst1q_u8(out_p, word);
+        if (PF_UNLIKELY(mlen > step)) {
+            uint32_t k = step;
+            do {
+                vst1q_u8(out_p + k, word);
+                k += step;
+            } while (k < mlen);
+        }
     }
 #else
     if (PF_LIKELY(dist >= 16u)) {
@@ -2101,18 +2164,39 @@ static PF_NOINLINE int pf_spec_fast_block(const pf_huff_pair * restrict hp,
         };
 #undef PF_ROW
 #undef PF_PAIR
-        if (dist < 8u) {
+        if (PF_LIKELY(dist >= 8u)) {
+            vst1q_u16(out_p, vld1q_u16(src_p));
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    vst1q_u16(out_p + k, vld1q_u16(src_p + k));
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else if (dist == 1u) {
+            uint16x8_t word = vdupq_n_u16(src_p[0]);
+            vst1q_u16(out_p, word);
+            if (PF_UNLIKELY(mlen > 8u)) {
+                uint32_t k = 8u;
+                do {
+                    vst1q_u16(out_p + k, word);
+                    k += 8u;
+                } while (k < mlen);
+            }
+        } else {
+            static const uint8_t pfn_step16[8] = {0, 8, 8, 6, 8, 5, 6, 7};
             uint8x16_t pmask = vld1q_u8(pfn_masks[dist - 1u]);
             uint8x16_t hist = vld1q_u8((const uint8_t *)(out_p - 8));
             uint16x8_t word = vreinterpretq_u16_u8(vqtbl1q_u8(hist, pmask));
-            uint32_t step = 8u - (8u % dist);
-            for (uint32_t k = 0; k < mlen; k += step) vst1q_u16(out_p + k, word);
-        } else {
-            uint32_t k = 0;
-            do {
-                vst1q_u16(out_p + k, vld1q_u16(src_p + k));
-                k += 8u;
-            } while (k < mlen);
+            uint32_t step = pfn_step16[dist];
+            vst1q_u16(out_p, word);
+            if (PF_UNLIKELY(mlen > step)) {
+                uint32_t k = step;
+                do {
+                    vst1q_u16(out_p + k, word);
+                    k += step;
+                } while (k < mlen);
+            }
         }
 #else
         if (PF_LIKELY(dist >= 16u)) {
