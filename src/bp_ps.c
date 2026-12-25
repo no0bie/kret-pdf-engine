@@ -4132,6 +4132,10 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
     const double thr = a[1].consts[0], sc = a[1].consts[1], yset = a[1].consts[2];
     const double z_hi = (thr > 0.0 && thr < 1.0) ? (-log(thr) + 2e-4) : 0.0;
     const double a_hi = (z_hi > 0.0) ? (sqrt(2.0 * z_hi) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
+    const bool has_thr_safe = (thr > 1e-5 && thr < 1.0 && fabs(sc) <= 1e7);
+    const double thr_safe = has_thr_safe ? (thr - 1e-5) : 0.0;
+    const double z_safe = has_thr_safe ? (-log(thr_safe) + 2e-4) : 0.0;
+    const double a_safe = has_thr_safe ? (sqrt(2.0 * z_safe) / BP_PS_DEG_TO_RAD + 1e-4) : 180.0;
     const uint64_t total_left = a->repeat_count;
 
     int q_stack[256];
@@ -4170,9 +4174,19 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                 double ny_fp = bp_exact_step(lcy + d_fp);
                 cx_p[p - 1] = nx_fp; cy_p[p - 1] = ny_fp;
                 if (nx_fp == lx && ny_fp == ly) { found_p = p; break; }
+                if (p == 1 && has_thr_safe && fabs(nx_fp - lx) < 1e-13 && fabs(ny_fp - ly) < 1e-13) {
+                    /* Already at fixed point to 1e-13 (e.g. from prologue Newton);
+                     * retire in O(1) if sine product is safely below thr without re-solving Newton. */
+                    if (!pair_sine_gt_z(nx_fp, ny_fp, sc, thr_safe, z_safe, a_safe)) {
+                        rx[i] = nx_fp; ry[i] = ny_fp; rcnt[i] += (double)total_left;
+                        found_p = -1;
+                        break;
+                    }
+                }
                 if (!(bp_exact_mul(ny_fp, ny_fp) + bp_exact_mul(nx_fp, nx_fp) < rad)) break;
                 px_c = nx_fp; py_c = ny_fp;
             }
+            if (found_p < 0) continue;
             if (found_p > 0) {
                 bool trapped_ok = true;
                 for (int p = 0; p < found_p; p++) {
@@ -5078,7 +5092,7 @@ static bool esc_newton_fixed_point_out(int x_mode, bool use_abs, double m2, doub
         double diff = y * y - x * x;
         double fy = (use_abs ? fabs(diff) : diff) + cy;
         double r0 = x - fx, r1 = y - fy;
-        if (it >= 1 && fabs(r0) < 0x1p-44 && fabs(r1) < 0x1p-44) break;
+        if (fabs(r0) < 0x1p-44 && fabs(r1) < 0x1p-44) break;
         double q = m2;
         if ((x_mode == 2 || x_mode == 4) && x < 0.0) q = -q;
         if ((x_mode == 3 || x_mode == 4) && y < 0.0) q = -q;
@@ -5227,9 +5241,9 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
     NX = esc_round2(_t + CX); \
     NY = esc_round2(CY + _d); \
 } while (0)
-        /* phase A: iterations 0..15 (no Brent checks yet) */
+        /* phase A: iterations 0..7 (no Brent checks yet) */
         for (;;) {
-            if (it >= 16) break;
+            if (it >= 8) break;
             esc2d xx0 = esc_mul2(x0, x0), yy0 = esc_mul2(y0, y0);
             esc2d s0 = xx0 + yy0;
             esc2d xx1 = esc_mul2(x1, x1), yy1 = esc_mul2(y1, y1);
@@ -5273,6 +5287,146 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
          * if the orbit has contracted to machine epsilon at the fixed point (ax, ay)
          * within the remaining iterations so (ox, oy) stays bit-exact. */
         if (rep >= 256 && active) {
+#if defined(__aarch64__)
+            if (x_mode == 1 && !use_abs) {
+                /* 4-lane NEON Newton fixed-point contraction certificate (2x float64x2_t) */
+                const float64x2_t v_zero = vdupq_n_f64(0.0);
+                const float64x2_t v_one  = vdupq_n_f64(1.0);
+                const float64x2_t v_two  = vdupq_n_f64(2.0);
+                const float64x2_t v_four = vdupq_n_f64(4.0);
+                const float64x2_t v_m2   = vdupq_n_f64(m2);
+                const float64x2_t v_nm2  = vdupq_n_f64(-m2);
+                const float64x2_t v_detm = vdupq_n_f64(0x1p-12);
+                const float64x2_t v_tol44 = vdupq_n_f64(0x1p-44);
+                const float64x2_t v_tol40 = vdupq_n_f64(0x1p-40);
+                const float64x2_t v_1p40 = vdupq_n_f64(1.0 + 0x1p-40);
+                const float64x2_t v_1m60 = vdupq_n_f64(0x1p-60);
+                const float64x2_t v_1m20 = vdupq_n_f64(0x1p-20);
+                const float64x2_t v_lmax = vdupq_n_f64(1.0 - 0x1p-10);
+                const float64x2_t v_bnd  = vdupq_n_f64(bound);
+                double K_val = fabs(m2) * 0.5;
+                if (K_val < 1.0) K_val = 1.0;
+                const float64x2_t v_K = vdupq_n_f64(K_val);
+
+                float64x2_t zx0 = (float64x2_t)x0, zy0 = (float64x2_t)y0;
+                float64x2_t zx1 = (float64x2_t)x1, zy1 = (float64x2_t)y1;
+                float64x2_t c0x = (float64x2_t)cx0, c0y = (float64x2_t)cy0;
+                float64x2_t c1x = (float64x2_t)cx1, c1y = (float64x2_t)cy1;
+                uint64x2_t ok0 = vandq_u64(
+                    vandq_u64(vcltq_f64(vabsq_f64(c0x), v_four), vcltq_f64(vabsq_f64(c0y), v_four)),
+                    vandq_u64(vcltq_f64(vabsq_f64(zx0), v_one),  vcltq_f64(vabsq_f64(zy0), v_one)));
+                uint64x2_t ok1 = vandq_u64(
+                    vandq_u64(vcltq_f64(vabsq_f64(c1x), v_four), vcltq_f64(vabsq_f64(c1y), v_four)),
+                    vandq_u64(vcltq_f64(vabsq_f64(zx1), v_one),  vcltq_f64(vabsq_f64(zy1), v_one)));
+                ok0 = vandq_u64(ok0, vreinterpretq_u64_s64((int64x2_t)am0));
+                ok1 = vandq_u64(ok1, vreinterpretq_u64_s64((int64x2_t)am1));
+
+                if ((vgetq_lane_u64(ok0, 0) | vgetq_lane_u64(ok0, 1) |
+                     vgetq_lane_u64(ok1, 0) | vgetq_lane_u64(ok1, 1)) != 0) {
+                    float64x2_t nx0 = zx0, ny0 = zy0, nx1 = zx1, ny1 = zy1;
+                    for (int nit = 0; nit < 5; nit++) {
+                        float64x2_t p0 = vmulq_f64(vmulq_f64(v_m2, nx0), ny0);
+                        float64x2_t p1 = vmulq_f64(vmulq_f64(v_m2, nx1), ny1);
+                        float64x2_t fx0 = vaddq_f64(vabsq_f64(p0), c0x);
+                        float64x2_t fx1 = vaddq_f64(vabsq_f64(p1), c1x);
+                        float64x2_t fy0 = vaddq_f64(vsubq_f64(vmulq_f64(ny0, ny0), vmulq_f64(nx0, nx0)), c0y);
+                        float64x2_t fy1 = vaddq_f64(vsubq_f64(vmulq_f64(ny1, ny1), vmulq_f64(nx1, nx1)), c1y);
+                        float64x2_t r00 = vsubq_f64(nx0, fx0), r01 = vsubq_f64(ny0, fy0);
+                        float64x2_t r10 = vsubq_f64(nx1, fx1), r11 = vsubq_f64(ny1, fy1);
+                        uint64x2_t conv0 = vandq_u64(vcltq_f64(vabsq_f64(r00), v_tol44), vcltq_f64(vabsq_f64(r01), v_tol44));
+                        uint64x2_t conv1 = vandq_u64(vcltq_f64(vabsq_f64(r10), v_tol44), vcltq_f64(vabsq_f64(r11), v_tol44));
+                        uint64x2_t need0 = vbicq_u64(ok0, conv0);
+                        uint64x2_t need1 = vbicq_u64(ok1, conv1);
+                        if ((vgetq_lane_u64(need0, 0) | vgetq_lane_u64(need0, 1) |
+                             vgetq_lane_u64(need1, 0) | vgetq_lane_u64(need1, 1)) == 0) break;
+                        float64x2_t q0 = vbslq_f64(vcltq_f64(p0, v_zero), v_nm2, v_m2);
+                        float64x2_t q1 = vbslq_f64(vcltq_f64(p1, v_zero), v_nm2, v_m2);
+                        float64x2_t a0 = vsubq_f64(vmulq_f64(q0, ny0), v_one);
+                        float64x2_t a1 = vsubq_f64(vmulq_f64(q1, ny1), v_one);
+                        float64x2_t b0 = vmulq_f64(q0, nx0), b1 = vmulq_f64(q1, nx1);
+                        float64x2_t gc0 = vmulq_f64(vdupq_n_f64(-2.0), nx0), gc1 = vmulq_f64(vdupq_n_f64(-2.0), nx1);
+                        float64x2_t e0 = vsubq_f64(vmulq_f64(v_two, ny0), v_one);
+                        float64x2_t e1 = vsubq_f64(vmulq_f64(v_two, ny1), v_one);
+                        float64x2_t det0 = vsubq_f64(vmulq_f64(a0, e0), vmulq_f64(b0, gc0));
+                        float64x2_t det1 = vsubq_f64(vmulq_f64(a1, e1), vmulq_f64(b1, gc1));
+                        uint64x2_t dok0 = vcgeq_f64(vabsq_f64(det0), v_detm);
+                        uint64x2_t dok1 = vcgeq_f64(vabsq_f64(det1), v_detm);
+                        ok0 = vandq_u64(ok0, vorrq_u64(conv0, dok0));
+                        ok1 = vandq_u64(ok1, vorrq_u64(conv1, dok1));
+                        uint64x2_t upd0 = vandq_u64(need0, dok0);
+                        uint64x2_t upd1 = vandq_u64(need1, dok1);
+                        float64x2_t sdet0 = vbslq_f64(dok0, det0, v_one);
+                        float64x2_t sdet1 = vbslq_f64(dok1, det1, v_one);
+                        float64x2_t stepx0 = vdivq_f64(vsubq_f64(vmulq_f64(e0, r00), vmulq_f64(b0, r01)), sdet0);
+                        float64x2_t stepy0 = vdivq_f64(vsubq_f64(vmulq_f64(a0, r01), vmulq_f64(gc0, r00)), sdet0);
+                        float64x2_t stepx1 = vdivq_f64(vsubq_f64(vmulq_f64(e1, r10), vmulq_f64(b1, r11)), sdet1);
+                        float64x2_t stepy1 = vdivq_f64(vsubq_f64(vmulq_f64(a1, r11), vmulq_f64(gc1, r10)), sdet1);
+                        nx0 = vbslq_f64(upd0, vaddq_f64(nx0, stepx0), nx0);
+                        ny0 = vbslq_f64(upd0, vaddq_f64(ny0, stepy0), ny0);
+                        nx1 = vbslq_f64(upd1, vaddq_f64(nx1, stepx1), nx1);
+                        ny1 = vbslq_f64(upd1, vaddq_f64(ny1, stepy1), ny1);
+                        ok0 = vandq_u64(ok0, vandq_u64(vcltq_f64(vabsq_f64(nx0), v_one), vcltq_f64(vabsq_f64(ny0), v_one)));
+                        ok1 = vandq_u64(ok1, vandq_u64(vcltq_f64(vabsq_f64(nx1), v_one), vcltq_f64(vabsq_f64(ny1), v_one)));
+                    }
+                    /* Verify residual and contraction condition in NEON */
+                    float64x2_t fx0 = vaddq_f64(vabsq_f64(vmulq_f64(vmulq_f64(v_m2, nx0), ny0)), c0x);
+                    float64x2_t fx1 = vaddq_f64(vabsq_f64(vmulq_f64(vmulq_f64(v_m2, nx1), ny1)), c1x);
+                    float64x2_t fy0 = vaddq_f64(vsubq_f64(vmulq_f64(ny0, ny0), vmulq_f64(nx0, nx0)), c0y);
+                    float64x2_t fy1 = vaddq_f64(vsubq_f64(vmulq_f64(ny1, ny1), vmulq_f64(nx1, nx1)), c1y);
+                    ok0 = vandq_u64(ok0, vandq_u64(vcltq_f64(vabsq_f64(vsubq_f64(fx0, nx0)), v_tol40),
+                                                   vcltq_f64(vabsq_f64(vsubq_f64(fy0, ny0)), v_tol40)));
+                    ok1 = vandq_u64(ok1, vandq_u64(vcltq_f64(vabsq_f64(vsubq_f64(fx1, nx1)), v_tol40),
+                                                   vcltq_f64(vabsq_f64(vsubq_f64(fy1, ny1)), v_tol40)));
+                    float64x2_t ma0 = vsqrtq_f64(vfmaq_f64(v_1m60, vaddq_f64(vmulq_f64(nx0, nx0), vmulq_f64(ny0, ny0)), v_1p40));
+                    float64x2_t ma1 = vsqrtq_f64(vfmaq_f64(v_1m60, vaddq_f64(vmulq_f64(nx1, nx1), vmulq_f64(ny1, ny1)), v_1p40));
+                    float64x2_t dx0 = vsubq_f64(zx0, nx0), dy0 = vsubq_f64(zy0, ny0);
+                    float64x2_t dx1 = vsubq_f64(zx1, nx1), dy1 = vsubq_f64(zy1, ny1);
+                    float64x2_t R0  = vaddq_f64(vsqrtq_f64(vfmaq_f64(v_1m60, vaddq_f64(vmulq_f64(dx0, dx0), vmulq_f64(dy0, dy0)), v_1p40)), v_1m20);
+                    float64x2_t R1  = vaddq_f64(vsqrtq_f64(vfmaq_f64(v_1m60, vaddq_f64(vmulq_f64(dx1, dx1), vmulq_f64(dy1, dy1)), v_1p40)), v_1m20);
+                    float64x2_t l0  = vfmaq_f64(v_tol40, v_K, vfmaq_f64(R0, v_two, ma0));
+                    float64x2_t l1  = vfmaq_f64(v_tol40, v_K, vfmaq_f64(R1, v_two, ma1));
+                    float64x2_t h0  = vaddq_f64(ma0, R0), h1 = vaddq_f64(ma1, R1);
+                    ok0 = vandq_u64(ok0, vandq_u64(vcleq_f64(l0, v_lmax), vcltq_f64(vmulq_f64(h0, h0), v_bnd)));
+                    ok1 = vandq_u64(ok1, vandq_u64(vcleq_f64(l1, v_lmax), vcltq_f64(vmulq_f64(h1, h1), v_bnd)));
+
+                    uint64_t ok_a[4];
+                    vst1q_u64(ok_a, ok0); vst1q_u64(ok_a + 2, ok1);
+                    if (ok_a[0] | ok_a[1] | ok_a[2] | ok_a[3]) {
+                        double rem_d = (double)(rep - it);
+                        uint32_t retired = 0;
+                        if (xy_dead) {
+                            for (int l = 0; l < 4; l++) {
+                                if (ok_a[l]) {
+                                    st.ox[l] = 0.0; st.oy[l] = 0.0; st.oc[l] = st.cntin[l] + (double)rep;
+                                    retired |= (1u << l);
+                                }
+                            }
+                        } else {
+                            /* 1 polish step in NEON so (fx, fy) is at the exact fixed point */
+                            double ax_a[4], ay_a[4], R_a[4], l_a[4];
+                            vst1q_f64(ax_a, fx0); vst1q_f64(ax_a + 2, fx1);
+                            vst1q_f64(ay_a, fy0); vst1q_f64(ay_a + 2, fy1);
+                            vst1q_f64(R_a, R0);   vst1q_f64(R_a + 2, R1);
+                            vst1q_f64(l_a, l0);   vst1q_f64(l_a + 2, l1);
+                            for (int l = 0; l < 4; l++) {
+                                if (!ok_a[l]) continue;
+                                if ((l_a[l] <= 0.90 && rem_d >= 350.0) || R_a[l] * pow(l_a[l], rem_d) < 1e-15) {
+                                    st.ox[l] = ax_a[l]; st.oy[l] = ay_a[l]; st.oc[l] = st.cntin[l] + (double)rep;
+                                    retired |= (1u << l);
+                                }
+                            }
+                        }
+                        if (retired) {
+                            active &= ~retired;
+                            if (!active) goto out4;
+                            am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
+                            am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+                        }
+                    }
+                }
+            } else
+#endif
+            {
             double tx[4], ty[4], tcx[4], tcy[4];
             memcpy(tx, &x0, 16); memcpy(tx + 2, &x1, 16);
             memcpy(ty, &y0, 16); memcpy(ty + 2, &y1, 16);
@@ -5309,6 +5463,7 @@ static void exec_escape4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_boo
                 if (!active) goto out4;
                 am0 = (esc2i){ (active & 1) ? -1LL : 0LL, (active & 2) ? -1LL : 0LL };
                 am1 = (esc2i){ (active & 4) ? -1LL : 0LL, (active & 8) ? -1LL : 0LL };
+            }
             }
         }
         /* phase B: iterations >= 16, Brent match check each iteration */
@@ -9016,6 +9171,75 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
     double d1_lo = fn->domain[2] <= fn->domain[3] ? fn->domain[2] : fn->domain[3];
     double d1_hi = fn->domain[2] <= fn->domain[3] ? fn->domain[3] : fn->domain[2];
 
+    /* Detect whether the epilogue after pair_pc discards all stack slots except
+     * stack[2] (cnt) via leading stack ops (e.g. pop pop 3 -2 roll pop pop).
+     * When true, epilogue RGB is a pure function of cnt, enabling a per-row LUT. */
+    bool epi_cnt_only = false;
+    {
+        int tag[16];
+        double num_st[16];
+        int tsp = 5;
+        for (int i = 0; i < 5; i++) { tag[i] = i; num_st[i] = 0.0; }
+        for (int pc = pair_pc + 1; pc < prog->code_len && pc < pair_pc + 16; pc++) {
+            const bc_insn *in = &prog->code[pc];
+            if (in->kind == BC_PUSH_NUM) {
+                if (tsp >= 16) break;
+                tag[tsp] = -1;
+                num_st[tsp] = in->u.num;
+                tsp++;
+            } else if (in->kind == BC_OP && in->u.op == PS_OP_POP) {
+                if (tsp < 1) break;
+                tsp--;
+            } else if (in->kind == BC_OP && in->u.op == PS_OP_EXCH) {
+                if (tsp < 2) break;
+                int tt = tag[tsp - 1]; tag[tsp - 1] = tag[tsp - 2]; tag[tsp - 2] = tt;
+                double tn = num_st[tsp - 1]; num_st[tsp - 1] = num_st[tsp - 2]; num_st[tsp - 2] = tn;
+            } else if (in->kind == BC_ROLL_K) {
+                int n = in->u.target >> 8;
+                int k = in->u.target & 0xFF;
+                if (n < 0 || n > tsp) break;
+                if (n > 1 && k != 0) {
+                    int ttmp[16]; double ntmp[16];
+                    for (int p = 0; p < n; p++) {
+                        int dst = p + k;
+                        if (dst >= n) dst -= n;
+                        ttmp[dst] = tag[tsp - n + p];
+                        ntmp[dst] = num_st[tsp - n + p];
+                    }
+                    for (int p = 0; p < n; p++) {
+                        tag[tsp - n + p] = ttmp[p];
+                        num_st[tsp - n + p] = ntmp[p];
+                    }
+                }
+            } else if (in->kind == BC_OP && in->u.op == PS_OP_ROLL) {
+                if (tsp < 2 || tag[tsp - 1] != -1 || tag[tsp - 2] != -1) break;
+                int j = (int)num_st[tsp - 1];
+                int n = (int)num_st[tsp - 2];
+                tsp -= 2;
+                if (n < 0 || n > tsp) break;
+                if (n > 1) {
+                    int jj = ((j % n) + n) % n;
+                    int ttmp[16]; double ntmp[16];
+                    for (int k = 0; k < n; k++) {
+                        int dst = (k + jj) % n;
+                        ttmp[dst] = tag[tsp - n + k];
+                        ntmp[dst] = num_st[tsp - n + k];
+                    }
+                    for (int k = 0; k < n; k++) {
+                        tag[tsp - n + k] = ttmp[k];
+                        num_st[tsp - n + k] = ntmp[k];
+                    }
+                }
+            } else {
+                break;
+            }
+            if (tsp == 1 && tag[0] == 2) { epi_cnt_only = true; break; }
+        }
+    }
+
+    struct { double cnt; float r, g, b; uint8_t valid; } epi_cache[64];
+    if (epi_cnt_only) memset(epi_cache, 0, sizeof(epi_cache));
+
     enum { PAIR_CHUNK = 256 };
     double rx[PAIR_CHUNK], ry[PAIR_CHUNK], rcnt[PAIR_CHUNK], rcx[PAIR_CHUNK], rcy[PAIR_CHUNK];
     uint8_t gok[PAIR_CHUNK / 4]; /* 0=scalar fallback, 1=valid, 2=fully clipped out */
@@ -9092,6 +9316,37 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
                 for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
                 continue;
             }
+            if (epi_cnt_only) {
+                double c0 = rcnt[vi], c1 = rcnt[vi + 1], c2 = rcnt[vi + 2], c3 = rcnt[vi + 3];
+                if (c0 == c1 && c0 == c2 && c0 == c3) {
+                    uint32_t slot = (uint32_t)((uint64_t)(int64_t)c0 * 2654435761u >> 26) & 63u;
+                    if (epi_cache[slot].valid && epi_cache[slot].cnt == c0) {
+                        float sr = epi_cache[slot].r, sg = epi_cache[slot].g, sb = epi_cache[slot].b;
+                        for (int l = 0; l < 4; l++) {
+                            sh_write_pixel(surf, row_off + px + l, sr, sg, sb, gm4[vi + l], fast_opaque, ctx->alpha, ctx->bm);
+                        }
+                        vi += 4;
+                        continue;
+                    }
+                } else {
+                    /* Check if all 4 distinct cnt values are already in epi_cache */
+                    uint32_t s0 = (uint32_t)((uint64_t)(int64_t)c0 * 2654435761u >> 26) & 63u;
+                    uint32_t s1 = (uint32_t)((uint64_t)(int64_t)c1 * 2654435761u >> 26) & 63u;
+                    uint32_t s2 = (uint32_t)((uint64_t)(int64_t)c2 * 2654435761u >> 26) & 63u;
+                    uint32_t s3 = (uint32_t)((uint64_t)(int64_t)c3 * 2654435761u >> 26) & 63u;
+                    if (epi_cache[s0].valid && epi_cache[s0].cnt == c0 &&
+                        epi_cache[s1].valid && epi_cache[s1].cnt == c1 &&
+                        epi_cache[s2].valid && epi_cache[s2].cnt == c2 &&
+                        epi_cache[s3].valid && epi_cache[s3].cnt == c3) {
+                        sh_write_pixel(surf, row_off + px + 0, epi_cache[s0].r, epi_cache[s0].g, epi_cache[s0].b, gm4[vi + 0], fast_opaque, ctx->alpha, ctx->bm);
+                        sh_write_pixel(surf, row_off + px + 1, epi_cache[s1].r, epi_cache[s1].g, epi_cache[s1].b, gm4[vi + 1], fast_opaque, ctx->alpha, ctx->bm);
+                        sh_write_pixel(surf, row_off + px + 2, epi_cache[s2].r, epi_cache[s2].g, epi_cache[s2].b, gm4[vi + 2], fast_opaque, ctx->alpha, ctx->bm);
+                        sh_write_pixel(surf, row_off + px + 3, epi_cache[s3].r, epi_cache[s3].g, epi_cache[s3].b, gm4[vi + 3], fast_opaque, ctx->alpha, ctx->bm);
+                        vi += 4;
+                        continue;
+                    }
+                }
+            }
             v4d stack4[BP_PS_STACK_MAX];
             uint8_t is_bool4[BP_PS_STACK_MAX][4];
             memset(is_bool4, 0, 5 * 4);
@@ -9104,7 +9359,6 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
                 stack4[4][l] = rx[vi + l];
                 m4[l] = gm4[vi + l];
             }
-            vi += 4;
             int sp = 5;
             double comp4[4][4] = {{0}};
             int n_out = fn->n_out;
@@ -9120,8 +9374,18 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
                 double lc[4] = {comp4[0][l], comp4[1][l], comp4[2][l], comp4[3][l]};
                 float sr, sg, sb;
                 sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+                if (epi_cnt_only) {
+                    double cl = rcnt[vi + l];
+                    uint32_t slot = (uint32_t)((uint64_t)(int64_t)cl * 2654435761u >> 26) & 63u;
+                    epi_cache[slot].cnt = cl;
+                    epi_cache[slot].r = sr;
+                    epi_cache[slot].g = sg;
+                    epi_cache[slot].b = sb;
+                    epi_cache[slot].valid = 1;
+                }
                 sh_write_pixel(surf, row_off + px + l, sr, sg, sb, m4[l], fast_opaque, ctx->alpha, ctx->bm);
             }
+            vi += 4;
         }
     }
     return true;
