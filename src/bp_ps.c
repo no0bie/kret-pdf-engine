@@ -9913,6 +9913,56 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
 #endif
 
 #if defined(__aarch64__)
+/* Zero-spill 8-lane multi-chunk (32 steps/chunk) speculative inner kernel for
+ * x_mode == 2 (!use_abs). Keeps x0..x3, y0..y3, cx0..cx3, cy0..cy3, v_m2, v_rad
+ * in NEON registers across chunks. Returns total steps completed (multiple of 32)
+ * with (lx8, ly8) updated to the last safe chunk boundary. */
+__attribute__((noinline))
+static uint32_t esc_step_many_x2_a64(double *lx8, double *ly8,
+                                     const double *lcx8, const double *lcy8,
+                                     double m2, double rad, uint32_t max_chunks) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#pragma clang fp reassociate(off)
+#endif
+    float64x2_t x0 = vld1q_f64(lx8 + 0), x1 = vld1q_f64(lx8 + 2), x2 = vld1q_f64(lx8 + 4), x3 = vld1q_f64(lx8 + 6);
+    float64x2_t y0 = vld1q_f64(ly8 + 0), y1 = vld1q_f64(ly8 + 2), y2 = vld1q_f64(ly8 + 4), y3 = vld1q_f64(ly8 + 6);
+    const float64x2_t cx0 = vld1q_f64(lcx8 + 0), cx1 = vld1q_f64(lcx8 + 2), cx2 = vld1q_f64(lcx8 + 4), cx3 = vld1q_f64(lcx8 + 6);
+    const float64x2_t cy0 = vld1q_f64(lcy8 + 0), cy1 = vld1q_f64(lcy8 + 2), cy2 = vld1q_f64(lcy8 + 4), cy3 = vld1q_f64(lcy8 + 6);
+    const float64x2_t v_m2 = vdupq_n_f64(m2);
+    const float64x2_t v_rad = vdupq_n_f64(rad);
+    uint32_t done_chunks = 0u;
+
+    for (uint32_t ch = 0u; ch < max_chunks; ch++) {
+        float64x2_t max_r2 = vdupq_n_f64(0.0);
+        for (int k = 0; k < 32; k++) {
+            float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
+            float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1)), yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
+            float64x2_t m01 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx0, yy0)), bp_exact_f64x2(vaddq_f64(xx1, yy1)));
+            x0 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y0, vabsq_f64(x0))), v_m2)), cx0));
+            x1 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y1, vabsq_f64(x1))), v_m2)), cx1));
+            y0 = bp_exact_f64x2(vaddq_f64(cy0, bp_exact_f64x2(vsubq_f64(yy0, xx0))));
+            y1 = bp_exact_f64x2(vaddq_f64(cy1, bp_exact_f64x2(vsubq_f64(yy1, xx1))));
+
+            float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(x2, x2)), yy2 = bp_exact_f64x2(vmulq_f64(y2, y2));
+            float64x2_t xx3 = bp_exact_f64x2(vmulq_f64(x3, x3)), yy3 = bp_exact_f64x2(vmulq_f64(y3, y3));
+            float64x2_t m23 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx2, yy2)), bp_exact_f64x2(vaddq_f64(xx3, yy3)));
+            max_r2 = vmaxq_f64(max_r2, vmaxq_f64(m01, m23));
+            x2 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y2, vabsq_f64(x2))), v_m2)), cx2));
+            x3 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y3, vabsq_f64(x3))), v_m2)), cx3));
+            y2 = bp_exact_f64x2(vaddq_f64(cy2, bp_exact_f64x2(vsubq_f64(yy2, xx2))));
+            y3 = bp_exact_f64x2(vaddq_f64(cy3, bp_exact_f64x2(vsubq_f64(yy3, xx3))));
+        }
+        if (__builtin_expect(vminvq_u32(vreinterpretq_u32_u64(vcltq_f64(max_r2, v_rad))) == 0u, 0)) {
+            break;
+        }
+        vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
+        vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
+        done_chunks++;
+    }
+    return done_chunks << 5;
+}
+
 /* 8-lane NEON row-batched lane-refilling kernel for single-loop escape-time
  * fractals (e.g. oraculo) when (x, y) are dead after the loop. Refills any
  * escaped or Brent-converged lane immediately so all 8 lanes stay busy. */
@@ -9994,9 +10044,9 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
             ly8[l] = lsy8[l] = 0.0;
             lcx8[l] = 0.0;
             lcy8[l] = 0.0;
-            lleft8[l] = 1u;
+            lleft8[l] = 0x7FFFFFFFu;
             lbpow8[l] = 16u;
-            lbrem8[l] = 16u;
+            lbrem8[l] = 0x7FFFFFFFu;
             act8[l] = 0u;
         }
     }
@@ -10052,32 +10102,23 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
             break;
         }
 
-        if (lactive8 == 0xFFu &&
-            vminvq_u32(vminq_u32(left01, left23)) > 16u &&
-            vminvq_u32(vminq_u32(brem01, brem23)) > 16u) {
-            float64x2_t px0 = x0, px1 = x1, px2 = x2, px3 = x3;
-            float64x2_t py0 = y0, py1 = y1, py2 = y2, py3 = y3;
-            float64x2_t max_r2 = vdupq_n_f64(0.0);
+        uint32_t min_lb = vminvq_u32(vminq_u32(vminq_u32(left01, left23), vminq_u32(brem01, brem23)));
+        if (min_lb > 32u) {
+            /* Save (x, y) to stack so rewind state costs 0 NEON registers inside the loop */
+            vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
+            vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
+            uint32_t done_steps = 0u;
             if (x_mode == 2) {
-                for (int k = 0; k < 16; k++) {
-                    float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
-                    float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1)), yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
-                    float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(x2, x2)), yy2 = bp_exact_f64x2(vmulq_f64(y2, y2));
-                    float64x2_t xx3 = bp_exact_f64x2(vmulq_f64(x3, x3)), yy3 = bp_exact_f64x2(vmulq_f64(y3, y3));
-                    float64x2_t m01 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx0, yy0)), bp_exact_f64x2(vaddq_f64(xx1, yy1)));
-                    float64x2_t m23 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx2, yy2)), bp_exact_f64x2(vaddq_f64(xx3, yy3)));
-                    max_r2 = vmaxq_f64(max_r2, vmaxq_f64(m01, m23));
-                    x0 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y0, vabsq_f64(x0))), v_m2)), cx0));
-                    x1 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y1, vabsq_f64(x1))), v_m2)), cx1));
-                    x2 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y2, vabsq_f64(x2))), v_m2)), cx2));
-                    x3 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y3, vabsq_f64(x3))), v_m2)), cx3));
-                    y0 = bp_exact_f64x2(vaddq_f64(cy0, bp_exact_f64x2(vsubq_f64(yy0, xx0))));
-                    y1 = bp_exact_f64x2(vaddq_f64(cy1, bp_exact_f64x2(vsubq_f64(yy1, xx1))));
-                    y2 = bp_exact_f64x2(vaddq_f64(cy2, bp_exact_f64x2(vsubq_f64(yy2, xx2))));
-                    y3 = bp_exact_f64x2(vaddq_f64(cy3, bp_exact_f64x2(vsubq_f64(yy3, xx3))));
+                uint32_t max_ch = (min_lb - 1u) >> 5;
+                if (max_ch > 32u) max_ch = 32u;
+                done_steps = esc_step_many_x2_a64(lx8, ly8, lcx8, lcy8, m2_s, rad_s, max_ch);
+                if (done_steps > 0u) {
+                    x0 = vld1q_f64(lx8 + 0); x1 = vld1q_f64(lx8 + 2); x2 = vld1q_f64(lx8 + 4); x3 = vld1q_f64(lx8 + 6);
+                    y0 = vld1q_f64(ly8 + 0); y1 = vld1q_f64(ly8 + 2); y2 = vld1q_f64(ly8 + 4); y3 = vld1q_f64(ly8 + 6);
                 }
             } else {
-                for (int k = 0; k < 16; k++) {
+                float64x2_t max_r2 = vdupq_n_f64(0.0);
+                for (int k = 0; k < 32; k++) {
                     float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
                     float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1)), yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
                     float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(x2, x2)), yy2 = bp_exact_f64x2(vmulq_f64(y2, y2));
@@ -10094,11 +10135,13 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                     y2 = bp_exact_f64x2(vaddq_f64(cy2, bp_exact_f64x2(vsubq_f64(yy2, xx2))));
                     y3 = bp_exact_f64x2(vaddq_f64(cy3, bp_exact_f64x2(vsubq_f64(yy3, xx3))));
                 }
+                if (vminvq_u32(vreinterpretq_u32_u64(vcltq_f64(max_r2, v_rad))) != 0u) done_steps = 32u;
             }
-            if (__builtin_expect(vminvq_u32(vreinterpretq_u32_u64(vcltq_f64(max_r2, v_rad))) != 0u, 1)) {
-                uint32x4_t v16 = vdupq_n_u32(16u);
-                left01 = vsubq_u32(left01, v16); left23 = vsubq_u32(left23, v16);
-                brem01 = vsubq_u32(brem01, v16); brem23 = vsubq_u32(brem23, v16);
+            if (__builtin_expect(done_steps > 0u, 1)) {
+                uint32x4_t vds = vdupq_n_u32(done_steps);
+                uint32x4_t d01 = vandq_u32(vds, act01), d23 = vandq_u32(vds, act23);
+                left01 = vsubq_u32(left01, d01); left23 = vsubq_u32(left23, d23);
+                brem01 = vsubq_u32(brem01, d01); brem23 = vsubq_u32(brem23, d23);
                 uint64x2_t e0 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x0, sx0)), v_eps),
                                           vcleq_f64(vabsq_f64(vsubq_f64(y0, sy0)), v_eps));
                 uint64x2_t e1 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x1, sx1)), v_eps),
@@ -10107,12 +10150,12 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                                           vcleq_f64(vabsq_f64(vsubq_f64(y2, sy2)), v_eps));
                 uint64x2_t e3 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x3, sx3)), v_eps),
                                           vcleq_f64(vabsq_f64(vsubq_f64(y3, sy3)), v_eps));
-                if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(vorrq_u64(vorrq_u64(e0, e1), vorrq_u64(e2, e3)))) == 0u, 1)) {
+                uint32x4_t eq01 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(e0), vreinterpretq_u32_u64(e1)), act01);
+                uint32x4_t eq23 = vandq_u32(vuzp1q_u32(vreinterpretq_u32_u64(e2), vreinterpretq_u32_u64(e3)), act23);
+                if (__builtin_expect(vmaxvq_u32(vorrq_u32(eq01, eq23)) == 0u, 1)) {
                     continue;
                 }
-                /* At least one lane hit Brent cycle on step 8: handle retirement/refill */
-                uint32x4_t eq01 = vuzp1q_u32(vreinterpretq_u32_u64(e0), vreinterpretq_u32_u64(e1));
-                uint32x4_t eq23 = vuzp1q_u32(vreinterpretq_u32_u64(e2), vreinterpretq_u32_u64(e3));
+                /* At least one active lane hit Brent cycle on step 32: handle retirement/refill */
                 uint32_t eqm[8];
                 vst1q_u32(eqm, eq01); vst1q_u32(eqm + 4, eq23);
                 vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
@@ -10156,10 +10199,14 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                             act8[l] = ~0u;
                         } else {
                             pid8[l] = -1;
+                            lx8[l] = lsx8[l] = 0.0;
+                            ly8[l] = lsy8[l] = 0.0;
+                            lcx8[l] = 0.0;
+                            lcy8[l] = 0.0;
                             act8[l] = 0u;
                             lactive8 &= ~(1u << l);
-                            lleft8[l] = 1u;
-                            lbrem8[l] = 16u;
+                            lleft8[l] = 0x7FFFFFFFu;
+                            lbrem8[l] = 0x7FFFFFFFu;
                         }
                     }
                 }
@@ -10176,9 +10223,9 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                 }
                 continue;
             }
-            /* At least one lane escaped within the 8-step block: rewind and run 1-by-1 */
-            x0 = px0; x1 = px1; x2 = px2; x3 = px3;
-            y0 = py0; y1 = py1; y2 = py2; y3 = py3;
+            /* At least one lane escaped within the 32-step block: rewind from stack and run 1-by-1 */
+            x0 = vld1q_f64(lx8 + 0); x1 = vld1q_f64(lx8 + 2); x2 = vld1q_f64(lx8 + 4); x3 = vld1q_f64(lx8 + 6);
+            y0 = vld1q_f64(ly8 + 0); y1 = vld1q_f64(ly8 + 2); y2 = vld1q_f64(ly8 + 4); y3 = vld1q_f64(ly8 + 6);
         }
 
         float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
@@ -10317,10 +10364,14 @@ static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
                         act8[l] = ~0u;
                     } else {
                         pid8[l] = -1;
+                        lx8[l] = lsx8[l] = 0.0;
+                        ly8[l] = lsy8[l] = 0.0;
+                        lcx8[l] = 0.0;
+                        lcy8[l] = 0.0;
                         act8[l] = 0u;
                         lactive8 &= ~(1u << l);
-                        lleft8[l] = 1u;
-                        lbrem8[l] = 16u;
+                        lleft8[l] = 0x7FFFFFFFu;
+                        lbrem8[l] = 0x7FFFFFFFu;
                     }
                 }
             }
