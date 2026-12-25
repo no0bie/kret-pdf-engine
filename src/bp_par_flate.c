@@ -53,11 +53,11 @@ typedef z_stream bp_pf_zstream;
 #define PF_SEARCH_BITS        (256u * 1024u * 8u)
 #define PF_TAIL_BYTES         (512u * 1024u)
 #define PF_WIN_SIZE           32768u
-#define PF_LIT_BITS           11
+#define PF_LIT_BITS           10
 #define PF_LIT_SIZE           (1u << PF_LIT_BITS)
 #define PF_LIT_MASK           (PF_LIT_SIZE - 1u)
 #define PF_LIT_MAX            (PF_LIT_SIZE + 2048u)
-#define PF_DIST_BITS          10
+#define PF_DIST_BITS          8
 #define PF_DIST_SIZE          (1u << PF_DIST_BITS)
 #define PF_DIST_MASK          (PF_DIST_SIZE - 1u)
 #define PF_DIST_MAX           (PF_DIST_SIZE + 1024u)
