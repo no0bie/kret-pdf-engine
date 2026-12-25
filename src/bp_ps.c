@@ -5162,7 +5162,7 @@ static inline esc2i esc_brent_mask(esc2d nx, esc2d ny, esc2d snx, esc2d sny, esc
     return (esc2i)(q <= veps) & am;
 }
 
-static int escape_shape_check(const repeat_if_info *ri) {
+static int escape_shape_check_ex(const repeat_if_info *ri, bool allow_any_fma_m2) {
     if (ri->R != 5 || ri->n_consts != 2 || ri->n_cond_insns != 4 || ri->cond_reg != 10) return 0;
     if (ri->n_insns < 8 || ri->n_insns > 14 || ri->total_regs > 24) return 0;
     if (ri->K != 3 || ri->n_cnt != 1 || ri->cnt_slots[0] != 2 || ri->cnt_deltas[0] != 1.0) return 0;
@@ -5214,7 +5214,7 @@ static int escape_shape_check(const repeat_if_info *ri) {
             else if ((ta == T_M2 && tb == T_XAY) || (ta == T_XAY && tb == T_M2)) out = T_TERM3;
             else if ((ta == T_M2 && tb == T_AXAY) || (ta == T_AXAY && tb == T_M2)) out = T_TERM4;
         } else if (q->op == IR_FMA) {
-            if (ri->consts[1] == 2.0 && tc == T_CX) {
+            if ((allow_any_fma_m2 || ri->consts[1] == 2.0) && tc == T_CX) {
                 if ((ta == T_M2 && tb == T_XY) || (ta == T_XY && tb == T_M2)) out = T_XOUT0;
                 else if ((ta == T_M2 && tb == T_AXY) || (ta == T_AXY && tb == T_M2)) out = T_XOUT2;
                 else if ((ta == T_M2 && tb == T_XAY) || (ta == T_XAY && tb == T_M2)) out = T_XOUT3;
@@ -5246,6 +5246,10 @@ static int escape_shape_check(const repeat_if_info *ri) {
     int x_mode = tx - T_XOUT0;
     int y_mode = (ty == T_YOUT1) ? 1 : 0;
     return (y_mode << 4) | (x_mode + 1);
+}
+
+static int escape_shape_check(const repeat_if_info *ri) {
+    return escape_shape_check_ex(ri, false);
 }
 
 static int escape_shape(const repeat_if_info *ri) {
@@ -7211,6 +7215,10 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         }
     }
     if (ri->cond_reg >= 0 && ri->n_cond_insns - 1 > last_use[ri->cond_reg]) last_use[ri->cond_reg] = ri->n_cond_insns - 1;
+    for (int j = 0; j < ri->n_nc; j++) {
+        int out_r = ri->out_regs[ri->nc_slots[j]];
+        if (out_r >= 0 && out_r < ri->total_regs) last_use[out_r] = ri->n_insns;
+    }
 
     int next_ymm = 0;
     for (int r = 0; r < ri->R + ri->n_consts && next_ymm < 12; r++) if (live_loop[r]) loc[r] = next_ymm++;
@@ -7727,6 +7735,10 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
         }
     }
     if (ri->cond_reg >= 0 && ri->n_cond_insns - 1 > last_use[ri->cond_reg]) last_use[ri->cond_reg] = ri->n_cond_insns - 1;
+    for (int j = 0; j < ri->n_nc; j++) {
+        int out_r = ri->out_regs[ri->nc_slots[j]];
+        if (out_r >= 0 && out_r < ri->total_regs) last_use[out_r] = ri->n_insns;
+    }
 
     /* v0..v24 available for IR regs + Brent snapshots (v25={1,2}, v26=0, v27=1, v28=1e-13, v29..v31 scratch) */
     bool use_brent = (ri->n_cnt > 0 && ri->repeat_count >= 64);
@@ -9900,6 +9912,434 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
 }
 #endif
 
+#if defined(__aarch64__)
+/* 8-lane NEON row-batched lane-refilling kernel for single-loop escape-time
+ * fractals (e.g. oraculo) when (x, y) are dead after the loop. Refills any
+ * escaped or Brent-converged lane immediately so all 8 lanes stay busy. */
+__attribute__((noinline))
+static void exec_escape_row_a64(const repeat_if_info *ri, int x_mode, int n_px,
+                                double x_init, double y_init, double cnt_init,
+                                const double *rcx, const double *rcy, double *rcnt) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#pragma clang fp reassociate(off)
+#endif
+    if (n_px <= 0) return;
+    const uint32_t rep_u32 = (uint32_t)ri->repeat_count;
+    const float64x2_t v_rad = vdupq_n_f64(ri->consts[0]);
+    const float64x2_t v_m2  = vdupq_n_f64(ri->consts[1]);
+    const float64x2_t v_eps = vdupq_n_f64(1e-15);
+    const double rad_s = ri->consts[0], m2_s = ri->consts[1];
+
+    /* Compute pixel step for lazy 16x16 forward-invariant tile proving */
+    double tile_bw = 0.0;
+    if (n_px >= 2 && rep_u32 >= 256u) {
+        double step = fabs(rcx[1] - rcx[0]);
+        if (step < 1e-9) step = fabs(rcy[1] - rcy[0]);
+        if (step > 1e-9 && step < 0.25) tile_bw = step * 16.0;
+    }
+    esc_region_cache *G = &g_esc_reg;
+
+    int q_stack[1024];
+    int *queue = (n_px <= 1024) ? q_stack : (int *)malloc((size_t)n_px * sizeof(int));
+    if (!queue) return;
+    int q_len = 0;
+    if (tile_bw > 0.0 && G->ri == ri) {
+        double inv_bw = 1.0 / tile_bw;
+        for (int i = 0; i < n_px; i++) {
+            double u = rcx[i], v = rcy[i];
+            if (u > -2.5 && u < 2.5 && v > -2.5 && v < 2.5) {
+                int64_t bx = (int64_t)floor(u * inv_bw);
+                int64_t by = (int64_t)floor(v * inv_bw);
+                uint32_t tslot = (uint32_t)((uint64_t)bx + (uint64_t)by * 7u) & 63u;
+                esc_tile_entry *te = &G->tiles[tslot];
+                if (te->res == 1 && te->bx == bx && te->by == by &&
+                    u >= te->u0 && u <= te->u1 && v >= te->v0 && v <= te->v1) {
+                    rcnt[i] = cnt_init + (double)rep_u32;
+                    continue;
+                }
+            }
+            queue[q_len++] = i;
+        }
+    } else {
+        for (int i = 0; i < n_px; i++) queue[q_len++] = i;
+    }
+    if (q_len == 0) {
+        if (queue != q_stack) free(queue);
+        return;
+    }
+
+    int pid8[8];
+    double lx8[8], ly8[8], lsx8[8], lsy8[8], lcx8[8], lcy8[8];
+    uint32_t lleft8[8], lbpow8[8], lbrem8[8], act8[8];
+    uint32_t lactive8 = 0u;
+    int next_px = 0;
+
+    for (int l = 0; l < 8; l++) {
+        if (next_px < q_len) {
+            int id = queue[next_px++];
+            pid8[l] = id;
+            lx8[l] = lsx8[l] = x_init;
+            ly8[l] = lsy8[l] = y_init;
+            lcx8[l] = rcx[id];
+            lcy8[l] = rcy[id];
+            lleft8[l] = rep_u32;
+            lbpow8[l] = 16u;
+            lbrem8[l] = 16u;
+            act8[l] = ~0u;
+            lactive8 |= (1u << l);
+        } else {
+            pid8[l] = -1;
+            lx8[l] = lsx8[l] = 0.0;
+            ly8[l] = lsy8[l] = 0.0;
+            lcx8[l] = 0.0;
+            lcy8[l] = 0.0;
+            lleft8[l] = 1u;
+            lbpow8[l] = 16u;
+            lbrem8[l] = 16u;
+            act8[l] = 0u;
+        }
+    }
+
+    float64x2_t x0 = vld1q_f64(lx8 + 0), x1 = vld1q_f64(lx8 + 2), x2 = vld1q_f64(lx8 + 4), x3 = vld1q_f64(lx8 + 6);
+    float64x2_t y0 = vld1q_f64(ly8 + 0), y1 = vld1q_f64(ly8 + 2), y2 = vld1q_f64(ly8 + 4), y3 = vld1q_f64(ly8 + 6);
+    float64x2_t cx0 = vld1q_f64(lcx8 + 0), cx1 = vld1q_f64(lcx8 + 2), cx2 = vld1q_f64(lcx8 + 4), cx3 = vld1q_f64(lcx8 + 6);
+    float64x2_t cy0 = vld1q_f64(lcy8 + 0), cy1 = vld1q_f64(lcy8 + 2), cy2 = vld1q_f64(lcy8 + 4), cy3 = vld1q_f64(lcy8 + 6);
+    float64x2_t sx0 = x0, sx1 = x1, sx2 = x2, sx3 = x3;
+    float64x2_t sy0 = y0, sy1 = y1, sy2 = y2, sy3 = y3;
+    uint32x4_t left01 = vld1q_u32(lleft8), left23 = vld1q_u32(lleft8 + 4);
+    uint32x4_t brem01 = vld1q_u32(lbrem8), brem23 = vld1q_u32(lbrem8 + 4);
+    uint32x4_t act01  = vld1q_u32(act8),   act23  = vld1q_u32(act8 + 4);
+
+#define ESC_ROW_STEP_X(X, Y, CX) ( \
+    x_mode == 2 ? bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64((Y), vabsq_f64((X)))), v_m2)), (CX))) : \
+    x_mode == 1 ? bp_exact_f64x2(vaddq_f64(vabsq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64((Y), (X))), v_m2))), (CX))) : \
+    x_mode == 0 ? bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64((Y), (X))), v_m2)), (CX))) : \
+    x_mode == 3 ? bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(vabsq_f64((Y)), (X))), v_m2)), (CX))) : \
+                  bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(vabsq_f64((Y)), vabsq_f64((X)))), v_m2)), (CX))) )
+
+    while (lactive8 != 0u) {
+        if (next_px >= q_len && (lactive8 & (lactive8 - 1u)) == 0u) {
+            vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
+            vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
+            vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
+            int l = __builtin_ctz(lactive8);
+            double sx = lx8[l], sy = ly8[l], scx = lcx8[l], scy = lcy8[l];
+            double snx = lsx8[l], sny = lsy8[l];
+            uint32_t left = lleft8[l], bpow = lbpow8[l], brem = lbrem8[l];
+            double res_cnt = cnt_init + (double)rep_u32;
+            while (left > 0u) {
+                double xx = bp_exact_mul(sx, sx), yy = bp_exact_mul(sy, sy);
+                if (!(bp_exact_step(xx + yy) < rad_s)) {
+                    res_cnt = cnt_init + (double)(rep_u32 - left);
+                    break;
+                }
+                double ax = (x_mode == 2 || x_mode == 4) ? fabs(sx) : sx;
+                double ay = (x_mode == 3 || x_mode == 4) ? fabs(sy) : sy;
+                double t = bp_exact_mul(m2_s, bp_exact_mul(ay, ax));
+                if (x_mode == 1) t = fabs(t);
+                sx = bp_exact_step(t + scx);
+                sy = bp_exact_step(scy + bp_exact_sub(yy, xx));
+                left--;
+                brem--;
+                if (fabs(sx - snx) <= 1e-15 && fabs(sy - sny) <= 1e-15 && left <= rep_u32 - 16u) break;
+                if (brem == 0u) {
+                    snx = sx; sny = sy;
+                    bpow <<= 1; brem = bpow;
+                }
+            }
+            rcnt[pid8[l]] = res_cnt;
+            break;
+        }
+
+        if (lactive8 == 0xFFu &&
+            vminvq_u32(vminq_u32(left01, left23)) > 16u &&
+            vminvq_u32(vminq_u32(brem01, brem23)) > 16u) {
+            float64x2_t px0 = x0, px1 = x1, px2 = x2, px3 = x3;
+            float64x2_t py0 = y0, py1 = y1, py2 = y2, py3 = y3;
+            float64x2_t max_r2 = vdupq_n_f64(0.0);
+            if (x_mode == 2) {
+                for (int k = 0; k < 16; k++) {
+                    float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
+                    float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1)), yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
+                    float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(x2, x2)), yy2 = bp_exact_f64x2(vmulq_f64(y2, y2));
+                    float64x2_t xx3 = bp_exact_f64x2(vmulq_f64(x3, x3)), yy3 = bp_exact_f64x2(vmulq_f64(y3, y3));
+                    float64x2_t m01 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx0, yy0)), bp_exact_f64x2(vaddq_f64(xx1, yy1)));
+                    float64x2_t m23 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx2, yy2)), bp_exact_f64x2(vaddq_f64(xx3, yy3)));
+                    max_r2 = vmaxq_f64(max_r2, vmaxq_f64(m01, m23));
+                    x0 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y0, vabsq_f64(x0))), v_m2)), cx0));
+                    x1 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y1, vabsq_f64(x1))), v_m2)), cx1));
+                    x2 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y2, vabsq_f64(x2))), v_m2)), cx2));
+                    x3 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y3, vabsq_f64(x3))), v_m2)), cx3));
+                    y0 = bp_exact_f64x2(vaddq_f64(cy0, bp_exact_f64x2(vsubq_f64(yy0, xx0))));
+                    y1 = bp_exact_f64x2(vaddq_f64(cy1, bp_exact_f64x2(vsubq_f64(yy1, xx1))));
+                    y2 = bp_exact_f64x2(vaddq_f64(cy2, bp_exact_f64x2(vsubq_f64(yy2, xx2))));
+                    y3 = bp_exact_f64x2(vaddq_f64(cy3, bp_exact_f64x2(vsubq_f64(yy3, xx3))));
+                }
+            } else {
+                for (int k = 0; k < 16; k++) {
+                    float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
+                    float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1)), yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
+                    float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(x2, x2)), yy2 = bp_exact_f64x2(vmulq_f64(y2, y2));
+                    float64x2_t xx3 = bp_exact_f64x2(vmulq_f64(x3, x3)), yy3 = bp_exact_f64x2(vmulq_f64(y3, y3));
+                    float64x2_t m01 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx0, yy0)), bp_exact_f64x2(vaddq_f64(xx1, yy1)));
+                    float64x2_t m23 = vmaxq_f64(bp_exact_f64x2(vaddq_f64(xx2, yy2)), bp_exact_f64x2(vaddq_f64(xx3, yy3)));
+                    max_r2 = vmaxq_f64(max_r2, vmaxq_f64(m01, m23));
+                    x0 = ESC_ROW_STEP_X(x0, y0, cx0);
+                    x1 = ESC_ROW_STEP_X(x1, y1, cx1);
+                    x2 = ESC_ROW_STEP_X(x2, y2, cx2);
+                    x3 = ESC_ROW_STEP_X(x3, y3, cx3);
+                    y0 = bp_exact_f64x2(vaddq_f64(cy0, bp_exact_f64x2(vsubq_f64(yy0, xx0))));
+                    y1 = bp_exact_f64x2(vaddq_f64(cy1, bp_exact_f64x2(vsubq_f64(yy1, xx1))));
+                    y2 = bp_exact_f64x2(vaddq_f64(cy2, bp_exact_f64x2(vsubq_f64(yy2, xx2))));
+                    y3 = bp_exact_f64x2(vaddq_f64(cy3, bp_exact_f64x2(vsubq_f64(yy3, xx3))));
+                }
+            }
+            if (__builtin_expect(vminvq_u32(vreinterpretq_u32_u64(vcltq_f64(max_r2, v_rad))) != 0u, 1)) {
+                uint32x4_t v16 = vdupq_n_u32(16u);
+                left01 = vsubq_u32(left01, v16); left23 = vsubq_u32(left23, v16);
+                brem01 = vsubq_u32(brem01, v16); brem23 = vsubq_u32(brem23, v16);
+                uint64x2_t e0 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x0, sx0)), v_eps),
+                                          vcleq_f64(vabsq_f64(vsubq_f64(y0, sy0)), v_eps));
+                uint64x2_t e1 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x1, sx1)), v_eps),
+                                          vcleq_f64(vabsq_f64(vsubq_f64(y1, sy1)), v_eps));
+                uint64x2_t e2 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x2, sx2)), v_eps),
+                                          vcleq_f64(vabsq_f64(vsubq_f64(y2, sy2)), v_eps));
+                uint64x2_t e3 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x3, sx3)), v_eps),
+                                          vcleq_f64(vabsq_f64(vsubq_f64(y3, sy3)), v_eps));
+                if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(vorrq_u64(vorrq_u64(e0, e1), vorrq_u64(e2, e3)))) == 0u, 1)) {
+                    continue;
+                }
+                /* At least one lane hit Brent cycle on step 8: handle retirement/refill */
+                uint32x4_t eq01 = vuzp1q_u32(vreinterpretq_u32_u64(e0), vreinterpretq_u32_u64(e1));
+                uint32x4_t eq23 = vuzp1q_u32(vreinterpretq_u32_u64(e2), vreinterpretq_u32_u64(e3));
+                uint32_t eqm[8];
+                vst1q_u32(eqm, eq01); vst1q_u32(eqm + 4, eq23);
+                vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
+                vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
+                vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
+                vst1q_u32(lbrem8, brem01); vst1q_u32(lbrem8 + 4, brem23);
+                bool any_ret = false;
+                for (int l = 0; l < 8; l++) {
+                    if (eqm[l] && lleft8[l] <= rep_u32 - 16u) {
+                        rcnt[pid8[l]] = cnt_init + (double)rep_u32;
+                        any_ret = true;
+                        int nid = -1;
+                        while (next_px < q_len) {
+                            int cand = queue[next_px++];
+                            if (tile_bw > 0.0 && G->ri == ri) {
+                                double u = rcx[cand], v = rcy[cand];
+                                if (u > -2.5 && u < 2.5 && v > -2.5 && v < 2.5) {
+                                    int64_t bx = (int64_t)floor(u / tile_bw);
+                                    int64_t by = (int64_t)floor(v / tile_bw);
+                                    uint32_t tslot = (uint32_t)((uint64_t)bx + (uint64_t)by * 7u) & 63u;
+                                    esc_tile_entry *te = &G->tiles[tslot];
+                                    if (te->res == 1 && te->bx == bx && te->by == by &&
+                                        u >= te->u0 && u <= te->u1 && v >= te->v0 && v <= te->v1) {
+                                        rcnt[cand] = cnt_init + (double)rep_u32;
+                                        continue;
+                                    }
+                                }
+                            }
+                            nid = cand;
+                            break;
+                        }
+                        if (nid >= 0) {
+                            pid8[l] = nid;
+                            lx8[l] = lsx8[l] = x_init;
+                            ly8[l] = lsy8[l] = y_init;
+                            lcx8[l] = rcx[nid];
+                            lcy8[l] = rcy[nid];
+                            lleft8[l] = rep_u32;
+                            lbpow8[l] = 16u;
+                            lbrem8[l] = 16u;
+                            act8[l] = ~0u;
+                        } else {
+                            pid8[l] = -1;
+                            act8[l] = 0u;
+                            lactive8 &= ~(1u << l);
+                            lleft8[l] = 1u;
+                            lbrem8[l] = 16u;
+                        }
+                    }
+                }
+                if (any_ret) {
+                    x0 = vld1q_f64(lx8 + 0); x1 = vld1q_f64(lx8 + 2); x2 = vld1q_f64(lx8 + 4); x3 = vld1q_f64(lx8 + 6);
+                    y0 = vld1q_f64(ly8 + 0); y1 = vld1q_f64(ly8 + 2); y2 = vld1q_f64(ly8 + 4); y3 = vld1q_f64(ly8 + 6);
+                    sx0 = vld1q_f64(lsx8 + 0); sx1 = vld1q_f64(lsx8 + 2); sx2 = vld1q_f64(lsx8 + 4); sx3 = vld1q_f64(lsx8 + 6);
+                    sy0 = vld1q_f64(lsy8 + 0); sy1 = vld1q_f64(lsy8 + 2); sy2 = vld1q_f64(lsy8 + 4); sy3 = vld1q_f64(lsy8 + 6);
+                    cx0 = vld1q_f64(lcx8 + 0); cx1 = vld1q_f64(lcx8 + 2); cx2 = vld1q_f64(lcx8 + 4); cx3 = vld1q_f64(lcx8 + 6);
+                    cy0 = vld1q_f64(lcy8 + 0); cy1 = vld1q_f64(lcy8 + 2); cy2 = vld1q_f64(lcy8 + 4); cy3 = vld1q_f64(lcy8 + 6);
+                    left01 = vld1q_u32(lleft8); left23 = vld1q_u32(lleft8 + 4);
+                    brem01 = vld1q_u32(lbrem8); brem23 = vld1q_u32(lbrem8 + 4);
+                    act01  = vld1q_u32(act8);   act23  = vld1q_u32(act8 + 4);
+                }
+                continue;
+            }
+            /* At least one lane escaped within the 8-step block: rewind and run 1-by-1 */
+            x0 = px0; x1 = px1; x2 = px2; x3 = px3;
+            y0 = py0; y1 = py1; y2 = py2; y3 = py3;
+        }
+
+        float64x2_t xx0 = bp_exact_f64x2(vmulq_f64(x0, x0)), yy0 = bp_exact_f64x2(vmulq_f64(y0, y0));
+        float64x2_t xx1 = bp_exact_f64x2(vmulq_f64(x1, x1)), yy1 = bp_exact_f64x2(vmulq_f64(y1, y1));
+        float64x2_t xx2 = bp_exact_f64x2(vmulq_f64(x2, x2)), yy2 = bp_exact_f64x2(vmulq_f64(y2, y2));
+        float64x2_t xx3 = bp_exact_f64x2(vmulq_f64(x3, x3)), yy3 = bp_exact_f64x2(vmulq_f64(y3, y3));
+
+        uint64x2_t r0 = vcltq_f64(bp_exact_f64x2(vaddq_f64(xx0, yy0)), v_rad);
+        uint64x2_t r1 = vcltq_f64(bp_exact_f64x2(vaddq_f64(xx1, yy1)), v_rad);
+        uint64x2_t r2 = vcltq_f64(bp_exact_f64x2(vaddq_f64(xx2, yy2)), v_rad);
+        uint64x2_t r3 = vcltq_f64(bp_exact_f64x2(vaddq_f64(xx3, yy3)), v_rad);
+        uint32x4_t r01 = vuzp1q_u32(vreinterpretq_u32_u64(r0), vreinterpretq_u32_u64(r1));
+        uint32x4_t r23 = vuzp1q_u32(vreinterpretq_u32_u64(r2), vreinterpretq_u32_u64(r3));
+
+        if (x_mode == 2) {
+            x0 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y0, vabsq_f64(x0))), v_m2)), cx0));
+            x1 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y1, vabsq_f64(x1))), v_m2)), cx1));
+            x2 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y2, vabsq_f64(x2))), v_m2)), cx2));
+            x3 = bp_exact_f64x2(vaddq_f64(bp_exact_f64x2(vmulq_f64(bp_exact_f64x2(vmulq_f64(y3, vabsq_f64(x3))), v_m2)), cx3));
+        } else {
+            x0 = ESC_ROW_STEP_X(x0, y0, cx0);
+            x1 = ESC_ROW_STEP_X(x1, y1, cx1);
+            x2 = ESC_ROW_STEP_X(x2, y2, cx2);
+            x3 = ESC_ROW_STEP_X(x3, y3, cx3);
+        }
+        y0 = bp_exact_f64x2(vaddq_f64(cy0, bp_exact_f64x2(vsubq_f64(yy0, xx0))));
+        y1 = bp_exact_f64x2(vaddq_f64(cy1, bp_exact_f64x2(vsubq_f64(yy1, xx1))));
+        y2 = bp_exact_f64x2(vaddq_f64(cy2, bp_exact_f64x2(vsubq_f64(yy2, xx2))));
+        y3 = bp_exact_f64x2(vaddq_f64(cy3, bp_exact_f64x2(vsubq_f64(yy3, xx3))));
+
+        left01 = vaddq_u32(left01, act01); left23 = vaddq_u32(left23, act23);
+        brem01 = vaddq_u32(brem01, act01); brem23 = vaddq_u32(brem23, act23);
+
+        uint64x2_t e0 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x0, sx0)), v_eps),
+                                  vcleq_f64(vabsq_f64(vsubq_f64(y0, sy0)), v_eps));
+        uint64x2_t e1 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x1, sx1)), v_eps),
+                                  vcleq_f64(vabsq_f64(vsubq_f64(y1, sy1)), v_eps));
+        uint64x2_t e2 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x2, sx2)), v_eps),
+                                  vcleq_f64(vabsq_f64(vsubq_f64(y2, sy2)), v_eps));
+        uint64x2_t e3 = vandq_u64(vcleq_f64(vabsq_f64(vsubq_f64(x3, sx3)), v_eps),
+                                  vcleq_f64(vabsq_f64(vsubq_f64(y3, sy3)), v_eps));
+        uint32x4_t eq01 = vuzp1q_u32(vreinterpretq_u32_u64(e0), vreinterpretq_u32_u64(e1));
+        uint32x4_t eq23 = vuzp1q_u32(vreinterpretq_u32_u64(e2), vreinterpretq_u32_u64(e3));
+        uint32x4_t done01 = vceqzq_u32(left01), done23 = vceqzq_u32(left23);
+        uint32x4_t snap01 = vceqzq_u32(brem01), snap23 = vceqzq_u32(brem23);
+
+        uint32x4_t rare01 = vandq_u32(act01, vornq_u32(vorrq_u32(vorrq_u32(eq01, done01), snap01), r01));
+        uint32x4_t rare23 = vandq_u32(act23, vornq_u32(vorrq_u32(vorrq_u32(eq23, done23), snap23), r23));
+        if (__builtin_expect(vmaxvq_u32(vorrq_u32(rare01, rare23)) != 0u, 0)) {
+            uint32_t sm[8], eqm[8], dm[8], snm[8];
+            vst1q_u32(sm,  vbicq_u32(act01, r01));      vst1q_u32(sm + 4,  vbicq_u32(act23, r23));
+            vst1q_u32(eqm, vandq_u32(eq01, act01));     vst1q_u32(eqm + 4, vandq_u32(eq23, act23));
+            vst1q_u32(dm,  vandq_u32(done01, act01));   vst1q_u32(dm + 4,  vandq_u32(done23, act23));
+            vst1q_u32(snm, vandq_u32(snap01, act01));   vst1q_u32(snm + 4, vandq_u32(snap23, act23));
+            vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
+            vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
+            vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
+            vst1q_u32(lbrem8, brem01); vst1q_u32(lbrem8 + 4, brem23);
+
+            for (int l = 0; l < 8; l++) {
+                if (!act8[l]) continue;
+                bool finished = false;
+                if (sm[l]) {
+                    rcnt[pid8[l]] = cnt_init + (double)((rep_u32 - 1u) - lleft8[l]);
+                    finished = true;
+                } else if (dm[l] || (eqm[l] && lleft8[l] <= rep_u32 - 16u)) {
+                    rcnt[pid8[l]] = cnt_init + (double)rep_u32;
+                    finished = true;
+                } else if (snm[l]) {
+                    lsx8[l] = lx8[l];
+                    lsy8[l] = ly8[l];
+                    lbpow8[l] <<= 1;
+                    lbrem8[l] = lbpow8[l];
+                    if ((lbpow8[l] == 32u || lbpow8[l] == 64u || lbpow8[l] == 256u) && lleft8[l] >= 64u &&
+                        esc_newton_fixed_point(x_mode, false, m2_s, rad_s, lx8[l], ly8[l], lcx8[l], lcy8[l])) {
+                        rcnt[pid8[l]] = cnt_init + (double)rep_u32;
+                        finished = true;
+                    } else if (lbpow8[l] == 64u && lleft8[l] >= 128u && tile_bw > 0.0 &&
+                               lcx8[l] > -2.5 && lcx8[l] < 2.5 && lcy8[l] > -2.5 && lcy8[l] < 2.5) {
+                        double u = lcx8[l], v = lcy8[l];
+                        int64_t bx = (int64_t)floor(u / tile_bw);
+                        int64_t by = (int64_t)floor(v / tile_bw);
+                        uint32_t tslot = (uint32_t)((uint64_t)bx + (uint64_t)by * 7u) & 63u;
+                        esc_tile_entry *te = &G->tiles[tslot];
+                        bool proved = false;
+                        if (G->ri == ri && te->res != 0 && te->bx == bx && te->by == by &&
+                            u >= te->u0 && u <= te->u1 && v >= te->v0 && v <= te->v1) {
+                            proved = (te->res == 1);
+                        } else {
+                            double tu0 = (double)bx * tile_bw, tu1 = tu0 + tile_bw;
+                            double tv0 = (double)by * tile_bw, tv1 = tv0 + tile_bw;
+                            proved = esc_region_prove(ri, x_mode, false, m2_s, rad_s,
+                                                      x_init, y_init, tu0, tu1, tv0, tv1, 1500);
+                            te = &G->tiles[tslot];
+                            te->bx = bx; te->by = by;
+                            te->u0 = tu0; te->u1 = tu1;
+                            te->v0 = tv0; te->v1 = tv1;
+                            te->res = proved ? 1 : -1;
+                        }
+                        if (proved) {
+                            rcnt[pid8[l]] = cnt_init + (double)rep_u32;
+                            finished = true;
+                        }
+                    }
+                }
+                if (finished) {
+                    int nid = -1;
+                    while (next_px < q_len) {
+                        int cand = queue[next_px++];
+                        if (tile_bw > 0.0 && G->ri == ri) {
+                            double u = rcx[cand], v = rcy[cand];
+                            if (u > -2.5 && u < 2.5 && v > -2.5 && v < 2.5) {
+                                int64_t bx = (int64_t)floor(u / tile_bw);
+                                int64_t by = (int64_t)floor(v / tile_bw);
+                                uint32_t tslot = (uint32_t)((uint64_t)bx + (uint64_t)by * 7u) & 63u;
+                                esc_tile_entry *te = &G->tiles[tslot];
+                                if (te->res == 1 && te->bx == bx && te->by == by &&
+                                    u >= te->u0 && u <= te->u1 && v >= te->v0 && v <= te->v1) {
+                                    rcnt[cand] = cnt_init + (double)rep_u32;
+                                    continue;
+                                }
+                            }
+                        }
+                        nid = cand;
+                        break;
+                    }
+                    if (nid >= 0) {
+                        pid8[l] = nid;
+                        lx8[l] = lsx8[l] = x_init;
+                        ly8[l] = lsy8[l] = y_init;
+                        lcx8[l] = rcx[nid];
+                        lcy8[l] = rcy[nid];
+                        lleft8[l] = rep_u32;
+                        lbpow8[l] = 16u;
+                        lbrem8[l] = 16u;
+                        act8[l] = ~0u;
+                    } else {
+                        pid8[l] = -1;
+                        act8[l] = 0u;
+                        lactive8 &= ~(1u << l);
+                        lleft8[l] = 1u;
+                        lbrem8[l] = 16u;
+                    }
+                }
+            }
+            x0 = vld1q_f64(lx8 + 0); x1 = vld1q_f64(lx8 + 2); x2 = vld1q_f64(lx8 + 4); x3 = vld1q_f64(lx8 + 6);
+            y0 = vld1q_f64(ly8 + 0); y1 = vld1q_f64(ly8 + 2); y2 = vld1q_f64(ly8 + 4); y3 = vld1q_f64(ly8 + 6);
+            sx0 = vld1q_f64(lsx8 + 0); sx1 = vld1q_f64(lsx8 + 2); sx2 = vld1q_f64(lsx8 + 4); sx3 = vld1q_f64(lsx8 + 6);
+            sy0 = vld1q_f64(lsy8 + 0); sy1 = vld1q_f64(lsy8 + 2); sy2 = vld1q_f64(lsy8 + 4); sy3 = vld1q_f64(lsy8 + 6);
+            cx0 = vld1q_f64(lcx8 + 0); cx1 = vld1q_f64(lcx8 + 2); cx2 = vld1q_f64(lcx8 + 4); cx3 = vld1q_f64(lcx8 + 6);
+            cy0 = vld1q_f64(lcy8 + 0); cy1 = vld1q_f64(lcy8 + 2); cy2 = vld1q_f64(lcy8 + 4); cy3 = vld1q_f64(lcy8 + 6);
+            left01 = vld1q_u32(lleft8); left23 = vld1q_u32(lleft8 + 4);
+            brem01 = vld1q_u32(lbrem8); brem23 = vld1q_u32(lbrem8 + 4);
+            act01  = vld1q_u32(act8);   act23  = vld1q_u32(act8 + 4);
+        }
+    }
+#undef ESC_ROW_STEP_X
+    if (queue != q_stack) free(queue);
+}
+#endif
+
 /* Row-level fast path for single-loop BC_REPEAT_IF Type 4 shadings (e.g. oraculo):
  * code[0..2] = 3 constant pushes, code[3] = BC_REPEAT_IF (R=5, K=3, cnt at slot 2),
  * followed by a cnt-only epilogue. Bypasses bp_func_eval4/ps_prog_exec4, invokes
@@ -9950,6 +10390,135 @@ static bool sh1_try_repeat_if_row(const sh_type1_ctx *ctx, int py, int px_a, int
 
     struct { double cnt; float r, g, b; uint8_t valid; } epi_cache[256];
     memset(epi_cache, 0, sizeof(epi_cache));
+
+#if defined(__aarch64__)
+    int esc_qk = escape_shape_check_ex(ri, true);
+    if (esc_qk > 0 && (esc_qk >> 4) == 0 && ri->repeat_count >= 64 && ri->repeat_count <= 0x7FFFFFFFu) {
+        int x_mode = (esc_qk & 0xF) - 1;
+        enum { ESC_CHUNK = 1024 };
+        double rcx[ESC_CHUNK], rcy[ESC_CHUNK], rcnt[ESC_CHUNK];
+        uint8_t gok[ESC_CHUNK / 4];
+        uint8_t gm4[ESC_CHUNK];
+        for (int base = px_a; base + 4 <= px_b; base += ESC_CHUNK) {
+            int cnt = px_b - base;
+            if (cnt > ESC_CHUNK) cnt = ESC_CHUNK;
+            cnt &= ~3;
+            int ng = cnt >> 2;
+            int n_valid = 0;
+            for (int g = 0; g < ng; g++) {
+                int px = base + (g << 2);
+                uint8_t m4[4] = {255, 255, 255, 255};
+                if (cm) {
+                    if (!clip_y_ok || px + 3 >= cw) { gok[g] = 0; continue; }
+                    const uint8_t *mp = &cm[py * cw + px];
+                    m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
+                    if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) { gok[g] = 2; continue; }
+                    if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) { gok[g] = 0; continue; }
+                }
+                double u0, v0_coord;
+                bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0_coord);
+                double uu[4] = {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du};
+                double vv[4] = {v0_coord, v0_coord + dv, v0_coord + 2.0 * dv, v0_coord + 3.0 * dv};
+                bool all_ok = true;
+                for (int l = 0; l < 4; l++) {
+                    double u = uu[l], v = vv[l];
+                    if (ctx->has_bbox) {
+                        double sx, sy;
+                        bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
+                        if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
+                            all_ok = false; break;
+                        }
+                    }
+                    if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
+                        all_ok = false; break;
+                    }
+                }
+                gok[g] = all_ok ? 1 : 0;
+                if (!all_ok) continue;
+                for (int l = 0; l < 4; l++) {
+                    rcy[n_valid] = bp_clampd(uu[l], d0_lo, d0_hi);
+                    rcx[n_valid] = bp_clampd(vv[l], d1_lo, d1_hi);
+                    gm4[n_valid] = m4[l];
+                    n_valid++;
+                }
+            }
+            if (n_valid > 0) {
+                exec_escape_row_a64(ri, x_mode, n_valid, v2, v1, v0, rcx, rcy, rcnt);
+            }
+            int vi = 0;
+            for (int g = 0; g < ng; g++) {
+                int px = base + (g << 2);
+                if (gok[g] == 2) continue;
+                if (gok[g] == 0) {
+                    for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
+                    continue;
+                }
+                double c0 = rcnt[vi], c1 = rcnt[vi + 1], c2 = rcnt[vi + 2], c3 = rcnt[vi + 3];
+                if (c0 == c1 && c0 == c2 && c0 == c3) {
+                    uint32_t slot = (uint32_t)(int64_t)c0 & 255u;
+                    if (epi_cache[slot].valid && epi_cache[slot].cnt == c0) {
+                        float sr = epi_cache[slot].r, sg = epi_cache[slot].g, sb = epi_cache[slot].b;
+                        for (int l = 0; l < 4; l++) {
+                            sh_write_pixel(surf, row_off + px + l, sr, sg, sb, gm4[vi + l], fast_opaque, ctx->alpha, ctx->bm);
+                        }
+                        vi += 4;
+                        continue;
+                    }
+                } else {
+                    uint32_t s0 = (uint32_t)(int64_t)c0 & 255u;
+                    uint32_t s1 = (uint32_t)(int64_t)c1 & 255u;
+                    uint32_t s2 = (uint32_t)(int64_t)c2 & 255u;
+                    uint32_t s3 = (uint32_t)(int64_t)c3 & 255u;
+                    if (epi_cache[s0].valid && epi_cache[s0].cnt == c0 &&
+                        epi_cache[s1].valid && epi_cache[s1].cnt == c1 &&
+                        epi_cache[s2].valid && epi_cache[s2].cnt == c2 &&
+                        epi_cache[s3].valid && epi_cache[s3].cnt == c3) {
+                        sh_write_pixel(surf, row_off + px + 0, epi_cache[s0].r, epi_cache[s0].g, epi_cache[s0].b, gm4[vi + 0], fast_opaque, ctx->alpha, ctx->bm);
+                        sh_write_pixel(surf, row_off + px + 1, epi_cache[s1].r, epi_cache[s1].g, epi_cache[s1].b, gm4[vi + 1], fast_opaque, ctx->alpha, ctx->bm);
+                        sh_write_pixel(surf, row_off + px + 2, epi_cache[s2].r, epi_cache[s2].g, epi_cache[s2].b, gm4[vi + 2], fast_opaque, ctx->alpha, ctx->bm);
+                        sh_write_pixel(surf, row_off + px + 3, epi_cache[s3].r, epi_cache[s3].g, epi_cache[s3].b, gm4[vi + 3], fast_opaque, ctx->alpha, ctx->bm);
+                        vi += 4;
+                        continue;
+                    }
+                }
+                v4d stack4[BP_PS_STACK_MAX];
+                uint8_t is_bool4[BP_PS_STACK_MAX][4];
+                memset(is_bool4, 0, 5 * 4);
+                stack4[0] = (v4d){0, 0, 0, 0};
+                stack4[1] = (v4d){0, 0, 0, 0};
+                stack4[2] = (v4d){c0, c1, c2, c3};
+                stack4[3] = (v4d){0, 0, 0, 0};
+                stack4[4] = (v4d){0, 0, 0, 0};
+                int sp = 5;
+                double comp4[4][4] = {{0}};
+                int n_out = fn->n_out;
+                ps_prog_exec4_range(prog, 4, prog->code_len, stack4, is_bool4, &sp, comp4, n_out);
+                if (fn->range) {
+                    for (int j = 0; j < n_out; j++) {
+                        double r0 = fn->range[2 * j], r1 = fn->range[2 * j + 1];
+                        double lo = r0 <= r1 ? r0 : r1, hi = r0 <= r1 ? r1 : r0;
+                        for (int l = 0; l < 4; l++) comp4[j][l] = bp_clampd(comp4[j][l], lo, hi);
+                    }
+                }
+                for (int l = 0; l < 4; l++) {
+                    double lc[4] = {comp4[0][l], comp4[1][l], comp4[2][l], comp4[3][l]};
+                    float sr, sg, sb;
+                    sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+                    double cl = rcnt[vi + l];
+                    uint32_t slot = (uint32_t)(int64_t)cl & 255u;
+                    epi_cache[slot].cnt = cl;
+                    epi_cache[slot].r = sr;
+                    epi_cache[slot].g = sg;
+                    epi_cache[slot].b = sb;
+                    epi_cache[slot].valid = 1;
+                    sh_write_pixel(surf, row_off + px + l, sr, sg, sb, gm4[vi + l], fast_opaque, ctx->alpha, ctx->bm);
+                }
+                vi += 4;
+            }
+        }
+        return true;
+    }
+#endif
 
     for (int px = px_a; px + 4 <= px_b; px += 4) {
         uint8_t m4[4] = {255, 255, 255, 255};
