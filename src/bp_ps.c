@@ -9591,6 +9591,73 @@ static void psf_render_span(const sh_type1_ctx *ctx, psf_plan *pl, int py, int p
 /* Renders one horizontal span [px_a, px_b) of row py. Spans always start on a
  * multiple of 4 columns so that each 4-pixel evaluation group is exactly the
  * one the whole-row loop would form, keeping output bit-identical. */
+
+/* Detect whether the epilogue after after_pc discards all stack slots except
+ * stack[2] (cnt) via leading stack ops (e.g. pop pop 3 -2 roll pop pop).
+ * When true, epilogue RGB is a pure function of cnt, enabling a per-row LUT. */
+static bool sh1_epi_is_cnt_only(const bp_ps_prog *prog, int after_pc) {
+    int tag[16];
+    double num_st[16];
+    int tsp = 5;
+    for (int i = 0; i < 5; i++) { tag[i] = i; num_st[i] = 0.0; }
+    for (int pc = after_pc + 1; pc < prog->code_len && pc < after_pc + 16; pc++) {
+        const bc_insn *in = &prog->code[pc];
+        if (in->kind == BC_PUSH_NUM) {
+            if (tsp >= 16) break;
+            tag[tsp] = -1;
+            num_st[tsp] = in->u.num;
+            tsp++;
+        } else if (in->kind == BC_OP && in->u.op == PS_OP_POP) {
+            if (tsp < 1) break;
+            tsp--;
+        } else if (in->kind == BC_OP && in->u.op == PS_OP_EXCH) {
+            if (tsp < 2) break;
+            int tt = tag[tsp - 1]; tag[tsp - 1] = tag[tsp - 2]; tag[tsp - 2] = tt;
+            double tn = num_st[tsp - 1]; num_st[tsp - 1] = num_st[tsp - 2]; num_st[tsp - 2] = tn;
+        } else if (in->kind == BC_ROLL_K) {
+            int n = in->u.target >> 8;
+            int k = in->u.target & 0xFF;
+            if (n < 0 || n > tsp) break;
+            if (n > 1 && k != 0) {
+                int ttmp[16]; double ntmp[16];
+                for (int p = 0; p < n; p++) {
+                    int dst = p + k;
+                    if (dst >= n) dst -= n;
+                    ttmp[dst] = tag[tsp - n + p];
+                    ntmp[dst] = num_st[tsp - n + p];
+                }
+                for (int p = 0; p < n; p++) {
+                    tag[tsp - n + p] = ttmp[p];
+                    num_st[tsp - n + p] = ntmp[p];
+                }
+            }
+        } else if (in->kind == BC_OP && in->u.op == PS_OP_ROLL) {
+            if (tsp < 2 || tag[tsp - 1] != -1 || tag[tsp - 2] != -1) break;
+            int j = (int)num_st[tsp - 1];
+            int n = (int)num_st[tsp - 2];
+            tsp -= 2;
+            if (n < 0 || n > tsp) break;
+            if (n > 1) {
+                int jj = ((j % n) + n) % n;
+                int ttmp[16]; double ntmp[16];
+                for (int k = 0; k < n; k++) {
+                    int dst = (k + jj) % n;
+                    ttmp[dst] = tag[tsp - n + k];
+                    ntmp[dst] = num_st[tsp - n + k];
+                }
+                for (int k = 0; k < n; k++) {
+                    tag[tsp - n + k] = ttmp[k];
+                    num_st[tsp - n + k] = ntmp[k];
+                }
+            }
+        } else {
+            break;
+        }
+        if (tsp == 1 && tag[0] == 2) return true;
+    }
+    return false;
+}
+
 #if defined(__aarch64__)
 /* Row-level lane-refilling path for Type 4 programs containing a quadratic
  * BC_REPEAT_PAIR (e.g. firmamento). Evaluates prologue -> row-batched lane-refilled
@@ -9635,71 +9702,7 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
     double d1_lo = fn->domain[2] <= fn->domain[3] ? fn->domain[2] : fn->domain[3];
     double d1_hi = fn->domain[2] <= fn->domain[3] ? fn->domain[3] : fn->domain[2];
 
-    /* Detect whether the epilogue after pair_pc discards all stack slots except
-     * stack[2] (cnt) via leading stack ops (e.g. pop pop 3 -2 roll pop pop).
-     * When true, epilogue RGB is a pure function of cnt, enabling a per-row LUT. */
-    bool epi_cnt_only = false;
-    {
-        int tag[16];
-        double num_st[16];
-        int tsp = 5;
-        for (int i = 0; i < 5; i++) { tag[i] = i; num_st[i] = 0.0; }
-        for (int pc = pair_pc + 1; pc < prog->code_len && pc < pair_pc + 16; pc++) {
-            const bc_insn *in = &prog->code[pc];
-            if (in->kind == BC_PUSH_NUM) {
-                if (tsp >= 16) break;
-                tag[tsp] = -1;
-                num_st[tsp] = in->u.num;
-                tsp++;
-            } else if (in->kind == BC_OP && in->u.op == PS_OP_POP) {
-                if (tsp < 1) break;
-                tsp--;
-            } else if (in->kind == BC_OP && in->u.op == PS_OP_EXCH) {
-                if (tsp < 2) break;
-                int tt = tag[tsp - 1]; tag[tsp - 1] = tag[tsp - 2]; tag[tsp - 2] = tt;
-                double tn = num_st[tsp - 1]; num_st[tsp - 1] = num_st[tsp - 2]; num_st[tsp - 2] = tn;
-            } else if (in->kind == BC_ROLL_K) {
-                int n = in->u.target >> 8;
-                int k = in->u.target & 0xFF;
-                if (n < 0 || n > tsp) break;
-                if (n > 1 && k != 0) {
-                    int ttmp[16]; double ntmp[16];
-                    for (int p = 0; p < n; p++) {
-                        int dst = p + k;
-                        if (dst >= n) dst -= n;
-                        ttmp[dst] = tag[tsp - n + p];
-                        ntmp[dst] = num_st[tsp - n + p];
-                    }
-                    for (int p = 0; p < n; p++) {
-                        tag[tsp - n + p] = ttmp[p];
-                        num_st[tsp - n + p] = ntmp[p];
-                    }
-                }
-            } else if (in->kind == BC_OP && in->u.op == PS_OP_ROLL) {
-                if (tsp < 2 || tag[tsp - 1] != -1 || tag[tsp - 2] != -1) break;
-                int j = (int)num_st[tsp - 1];
-                int n = (int)num_st[tsp - 2];
-                tsp -= 2;
-                if (n < 0 || n > tsp) break;
-                if (n > 1) {
-                    int jj = ((j % n) + n) % n;
-                    int ttmp[16]; double ntmp[16];
-                    for (int k = 0; k < n; k++) {
-                        int dst = (k + jj) % n;
-                        ttmp[dst] = tag[tsp - n + k];
-                        ntmp[dst] = num_st[tsp - n + k];
-                    }
-                    for (int k = 0; k < n; k++) {
-                        tag[tsp - n + k] = ttmp[k];
-                        num_st[tsp - n + k] = ntmp[k];
-                    }
-                }
-            } else {
-                break;
-            }
-            if (tsp == 1 && tag[0] == 2) { epi_cnt_only = true; break; }
-        }
-    }
+    bool epi_cnt_only = sh1_epi_is_cnt_only(prog, pair_pc);
 
     struct { double cnt; float r, g, b; uint8_t valid; } epi_cache[64];
     if (epi_cnt_only) memset(epi_cache, 0, sizeof(epi_cache));
@@ -9897,6 +9900,199 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
 }
 #endif
 
+/* Row-level fast path for single-loop BC_REPEAT_IF Type 4 shadings (e.g. oraculo):
+ * code[0..2] = 3 constant pushes, code[3] = BC_REPEAT_IF (R=5, K=3, cnt at slot 2),
+ * followed by a cnt-only epilogue. Bypasses bp_func_eval4/ps_prog_exec4, invokes
+ * the ARM64 JIT directly when applicable, and caches epilogue RGB in a 256-entry LUT. */
+static bool sh1_try_repeat_if_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b,
+                                  bool clip_y_ok, bool fast_opaque, int n_comp, double y_center, int row_off,
+                                  double du, double dv) {
+    const bp_ps_func *fn = ctx->funcs[0];
+    if (!fn || fn->kind != BP_FUNC_TYPE4 || !fn->u.t4.prog || fn->n_in != 2 || fn->n_out > 4 || n_comp > 4)
+        return false;
+    const bp_ps_prog *prog = fn->u.t4.prog;
+    if (prog->code_len <= 4 ||
+        prog->code[0].kind != BC_PUSH_NUM ||
+        prog->code[1].kind != BC_PUSH_NUM ||
+        prog->code[2].kind != BC_PUSH_NUM ||
+        prog->code[3].kind != BC_REPEAT_IF)
+        return false;
+    const repeat_if_info *ri = &prog->repeats[prog->code[3].u.repeat_idx];
+    if (!(ri->R == 5 && ri->K == 3 && ri->n_cnt > 0 && ri->cnt_slots[0] == 2))
+        return false;
+    if (!sh1_epi_is_cnt_only(prog, 3))
+        return false;
+
+    bp_surface *surf = ctx->surf;
+    const uint8_t *cm = ctx->clip_mask;
+    int cw = ctx->clip_w;
+    double d0_lo = fn->domain[0] <= fn->domain[1] ? fn->domain[0] : fn->domain[1];
+    double d0_hi = fn->domain[0] <= fn->domain[1] ? fn->domain[1] : fn->domain[0];
+    double d1_lo = fn->domain[2] <= fn->domain[3] ? fn->domain[2] : fn->domain[3];
+    double d1_hi = fn->domain[2] <= fn->domain[3] ? fn->domain[3] : fn->domain[2];
+
+    double v0 = prog->code[0].u.num, v1 = prog->code[1].u.num, v2 = prog->code[2].u.num;
+    v4d esc_c0 = (v4d){v0, v0, v0, v0};
+    v4d esc_y0 = (v4d){v1, v1, v1, v1};
+    v4d esc_x0 = (v4d){v2, v2, v2, v2};
+
+#if BP_PS_HAVE_JIT_A64
+    bool direct_a64_jit = (!escape_shape(ri) && ri->jit_fn != NULL && ri->total_regs <= 64);
+    _Alignas(16) double reg2[64][2];
+    _Alignas(16) double out2[BP_PS_SLOT_MAX][2];
+    if (direct_a64_jit) {
+        for (int j = 0; j < ri->n_consts; j++) {
+            reg2[5 + j][0] = ri->consts[j];
+            reg2[5 + j][1] = ri->consts[j];
+        }
+    }
+#endif
+
+    struct { double cnt; float r, g, b; uint8_t valid; } epi_cache[256];
+    memset(epi_cache, 0, sizeof(epi_cache));
+
+    for (int px = px_a; px + 4 <= px_b; px += 4) {
+        uint8_t m4[4] = {255, 255, 255, 255};
+        if (cm) {
+            if (!clip_y_ok || px + 3 >= cw) {
+                for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
+                continue;
+            }
+            const uint8_t *mp = &cm[py * cw + px];
+            m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
+            if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) continue;
+            if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) {
+                for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
+                continue;
+            }
+        }
+
+        double u0, v0_coord;
+        bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0_coord);
+        double uu[4] = {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du};
+        double vv[4] = {v0_coord, v0_coord + dv, v0_coord + 2.0 * dv, v0_coord + 3.0 * dv};
+
+        bool all_ok = true;
+        for (int l = 0; l < 4; l++) {
+            double u = uu[l], v = vv[l];
+            if (ctx->has_bbox) {
+                double sx, sy;
+                bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
+                if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
+                    all_ok = false; break;
+                }
+            }
+            if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
+                all_ok = false; break;
+            }
+        }
+        if (!all_ok) {
+            for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
+            continue;
+        }
+
+        double cu[4] = {
+            bp_clampd(uu[0], d0_lo, d0_hi), bp_clampd(uu[1], d0_lo, d0_hi),
+            bp_clampd(uu[2], d0_lo, d0_hi), bp_clampd(uu[3], d0_lo, d0_hi)
+        };
+        double cv[4] = {
+            bp_clampd(vv[0], d1_lo, d1_hi), bp_clampd(vv[1], d1_lo, d1_hi),
+            bp_clampd(vv[2], d1_lo, d1_hi), bp_clampd(vv[3], d1_lo, d1_hi)
+        };
+
+        double cnt4[4];
+#if BP_PS_HAVE_JIT_A64
+        if (direct_a64_jit) {
+            for (int half = 0; half < 2; half++) {
+                int l0 = half * 2;
+                reg2[0][0] = v2; reg2[0][1] = v2;
+                reg2[1][0] = v1; reg2[1][1] = v1;
+                reg2[2][0] = v0; reg2[2][1] = v0;
+                reg2[3][0] = cv[l0]; reg2[3][1] = cv[l0 + 1];
+                reg2[4][0] = cu[l0]; reg2[4][1] = cu[l0 + 1];
+                ri->jit_fn(reg2, out2, ri);
+                cnt4[l0]     = out2[2][0];
+                cnt4[l0 + 1] = out2[2][1];
+            }
+        } else
+#endif
+        {
+            v4d st5[5];
+            uint8_t ib5[5][4];
+            memset(ib5, 0, sizeof(ib5));
+            st5[0] = (v4d){cu[0], cu[1], cu[2], cu[3]};
+            st5[1] = (v4d){cv[0], cv[1], cv[2], cv[3]};
+            st5[2] = esc_c0;
+            st5[3] = esc_y0;
+            st5[4] = esc_x0;
+            exec_repeat_if4(ri, st5, ib5, 5, true);
+            cnt4[0] = st5[2][0]; cnt4[1] = st5[2][1];
+            cnt4[2] = st5[2][2]; cnt4[3] = st5[2][3];
+        }
+
+        double c0 = cnt4[0], c1 = cnt4[1], c2 = cnt4[2], c3 = cnt4[3];
+        if (c0 == c1 && c0 == c2 && c0 == c3) {
+            uint32_t slot = (uint32_t)(int64_t)c0 & 255u;
+            if (epi_cache[slot].valid && epi_cache[slot].cnt == c0) {
+                float sr = epi_cache[slot].r, sg = epi_cache[slot].g, sb = epi_cache[slot].b;
+                for (int l = 0; l < 4; l++) {
+                    sh_write_pixel(surf, row_off + px + l, sr, sg, sb, m4[l], fast_opaque, ctx->alpha, ctx->bm);
+                }
+                continue;
+            }
+        } else {
+            uint32_t s0 = (uint32_t)(int64_t)c0 & 255u;
+            uint32_t s1 = (uint32_t)(int64_t)c1 & 255u;
+            uint32_t s2 = (uint32_t)(int64_t)c2 & 255u;
+            uint32_t s3 = (uint32_t)(int64_t)c3 & 255u;
+            if (epi_cache[s0].valid && epi_cache[s0].cnt == c0 &&
+                epi_cache[s1].valid && epi_cache[s1].cnt == c1 &&
+                epi_cache[s2].valid && epi_cache[s2].cnt == c2 &&
+                epi_cache[s3].valid && epi_cache[s3].cnt == c3) {
+                sh_write_pixel(surf, row_off + px + 0, epi_cache[s0].r, epi_cache[s0].g, epi_cache[s0].b, m4[0], fast_opaque, ctx->alpha, ctx->bm);
+                sh_write_pixel(surf, row_off + px + 1, epi_cache[s1].r, epi_cache[s1].g, epi_cache[s1].b, m4[1], fast_opaque, ctx->alpha, ctx->bm);
+                sh_write_pixel(surf, row_off + px + 2, epi_cache[s2].r, epi_cache[s2].g, epi_cache[s2].b, m4[2], fast_opaque, ctx->alpha, ctx->bm);
+                sh_write_pixel(surf, row_off + px + 3, epi_cache[s3].r, epi_cache[s3].g, epi_cache[s3].b, m4[3], fast_opaque, ctx->alpha, ctx->bm);
+                continue;
+            }
+        }
+
+        v4d stack4[BP_PS_STACK_MAX];
+        uint8_t is_bool4[BP_PS_STACK_MAX][4];
+        memset(is_bool4, 0, 5 * 4);
+        stack4[0] = (v4d){0, 0, 0, 0};
+        stack4[1] = (v4d){0, 0, 0, 0};
+        stack4[2] = (v4d){c0, c1, c2, c3};
+        stack4[3] = (v4d){0, 0, 0, 0};
+        stack4[4] = (v4d){0, 0, 0, 0};
+        int sp = 5;
+        double comp4[4][4] = {{0}};
+        int n_out = fn->n_out;
+        ps_prog_exec4_range(prog, 4, prog->code_len, stack4, is_bool4, &sp, comp4, n_out);
+        if (fn->range) {
+            for (int j = 0; j < n_out; j++) {
+                double r0 = fn->range[2 * j], r1 = fn->range[2 * j + 1];
+                double lo = r0 <= r1 ? r0 : r1, hi = r0 <= r1 ? r1 : r0;
+                for (int l = 0; l < 4; l++) comp4[j][l] = bp_clampd(comp4[j][l], lo, hi);
+            }
+        }
+        for (int l = 0; l < 4; l++) {
+            double lc[4] = {comp4[0][l], comp4[1][l], comp4[2][l], comp4[3][l]};
+            float sr, sg, sb;
+            sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+            double cl = cnt4[l];
+            uint32_t slot = (uint32_t)(int64_t)cl & 255u;
+            epi_cache[slot].cnt = cl;
+            epi_cache[slot].r = sr;
+            epi_cache[slot].g = sg;
+            epi_cache[slot].b = sb;
+            epi_cache[slot].valid = 1;
+            sh_write_pixel(surf, row_off + px + l, sr, sg, sb, m4[l], fast_opaque, ctx->alpha, ctx->bm);
+        }
+    }
+    return true;
+}
+
 static void render_sh1_row_span(const sh_type1_ctx *ctx, int py, int px_a, int px_b) {
     bp_surface *surf = ctx->surf;
     int w = surf->w;
@@ -9936,6 +10132,11 @@ static void render_sh1_row_span(const sh_type1_ctx *ctx, int py, int px_a, int p
             px = px + (((px_b - px) >> 2) << 2);
         }
 #endif
+        if (px + 4 <= px_b && ctx->n_funcs == 1 && ctx->funcs[0] &&
+            ctx->funcs[0]->kind == BP_FUNC_TYPE4 && ctx->funcs[0]->u.t4.prog &&
+            sh1_try_repeat_if_row(ctx, py, px, px_b, clip_y_ok, fast_opaque, n_comp, y_center, row_off, du, dv)) {
+            px = px + (((px_b - px) >> 2) << 2);
+        }
         for (; px + 4 <= px_b; px += 4) {
             uint8_t m4[4] = {255, 255, 255, 255};
             if (cm) {
