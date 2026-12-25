@@ -943,6 +943,7 @@ bool bp_clip_aa_shrink_batch(bp_clip_batch_item *items, int count,
                              int num_threads, bool *aa_ok);
 void bp_clip_aa_set_color(bp_clip_aa *aa, const float color[3]);
 bool bp_clip_aa_get_color(const bp_clip_aa *aa, float color[3]);
+void bp_clip_aa_init_rows(const bp_clip_aa *aa, bp_clip_row *rows, int *ay0, int *ay1);
 void bp_clip_aa_finish(bp_clip_aa *aa, bp_surface *surf);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h);

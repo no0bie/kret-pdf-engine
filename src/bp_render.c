@@ -10205,7 +10205,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 } while (0)
     if (ctx->aa && rgba8) {
         rows = malloc(3u * (size_t)sh_i * sizeof(*rows));
-        if (rows) for (int y = 0; y < sh_i; y++) rows[y] = (bp_clip_row){0,sw_i};
+        if (rows) bp_clip_aa_init_rows(ctx->aa, rows, &rows_ay0, &rows_ay1);
     }
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];

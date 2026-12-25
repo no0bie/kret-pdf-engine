@@ -6149,6 +6149,17 @@ bool bp_clip_aa_get_color(const bp_clip_aa *aa, float color[3]) {
     return true;
 }
 
+void bp_clip_aa_init_rows(const bp_clip_aa *aa, bp_clip_row *rows, int *ay0, int *ay1) {
+    if (!aa || !rows) return;
+    int a0 = aa->ay0 < 0 ? 0 : aa->ay0;
+    int a1 = aa->ay1 > aa->h ? aa->h : aa->ay1;
+    for (int y = 0; y < a0; y++) rows[y] = (bp_clip_row){0, 0};
+    for (int y = a0; y < a1; y++) rows[y] = (bp_clip_row){aa->lo[y], aa->hi[y]};
+    for (int y = a1; y < aa->h; y++) rows[y] = (bp_clip_row){0, 0};
+    if (ay0) *ay0 = a0;
+    if (ay1) *ay1 = a1;
+}
+
 static void bp_clip_aa_apply_color(bp_clip_aa *aa, bp_surface *surf, const float color[3]) {
     if (!aa || !surf || !surf->rgba8_direct) return;
     int w = aa->w, h = aa->h;
@@ -7650,12 +7661,13 @@ static void *bp_clip_band_worker(void *arg) {
                 float32x4_t vys = vaddq_f32(vdupq_n_f32((float)y), voffs);
                 const float32x4_t vrym = vdupq_n_f32((float)y + 0.5f);
                 const float32x4_t vryh = vdupq_n_f32(0.375f);
+                float xl_min = vminvq_f32(vxl), xr_max = vmaxvq_f32(vxr);
+                float32x4_t vrxm = vdupq_n_f32(0.5f * (xl_min + xr_max));
+                float32x4_t vrxh = vdupq_n_f32(0.5f * (xr_max - xl_min));
 
                 for (int k = jb->k0; k < jb->k1; k++) {
                     if (have_soa && rs[y] != 0) {
                         int i0 = k - jb->k0;
-                        float32x4_t vrxm = vdupq_n_f32(0.5f * (float)(oldlo + oldhi));
-                        float32x4_t vrxh = vdupq_n_f32(0.5f * (float)(oldhi - oldlo));
                         while (i0 + 4 <= kn) {
                             float32x4_t cx4 = vld1q_f32(soa_cx + i0);
                             float32x4_t cy4 = vld1q_f32(soa_cy + i0);
@@ -7728,6 +7740,9 @@ static void *bp_clip_band_worker(void *arg) {
                             cql = uql; cqr = uqr;
                             vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                             vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
+                            xl_min = vminvq_f32(vxl); xr_max = vmaxvq_f32(vxr);
+                            vrxm = vdupq_n_f32(0.5f * (xl_min + xr_max));
+                            vrxh = vdupq_n_f32(0.5f * (xr_max - xl_min));
                             const float cr = it->prev_color_f[0], cg = it->prev_color_f[1], cb = it->prev_color_f[2];
                             for (int s = 0; s < 4; s++) {
                                 int sh = s << 2;
@@ -7777,6 +7792,9 @@ static void *bp_clip_band_worker(void *arg) {
                         cql = uql; cqr = uqr;
                         vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                         vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
+                        xl_min = vminvq_f32(vxl); xr_max = vmaxvq_f32(vxr);
+                        vrxm = vdupq_n_f32(0.5f * (xl_min + xr_max));
+                        vrxh = vdupq_n_f32(0.5f * (xr_max - xl_min));
                     } else {
                         /* Cap row: refresh outer bounds after aa_process_row_lr */
                         cql = vdupq_n_s32(oldlo << 2);
@@ -7806,6 +7824,9 @@ static void *bp_clip_band_worker(void *arg) {
                         cqr = vdupq_n_s32((oldhi << 2) - 1);
                         vxl = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cql), vhalf), v025);
                         vxr = vmulq_f32(vaddq_f32(vcvtq_f32_s32(cqr), vhalf), v025);
+                        xl_min = vminvq_f32(vxl); xr_max = vmaxvq_f32(vxr);
+                        vrxm = vdupq_n_f32(0.5f * (xl_min + xr_max));
+                        vrxh = vdupq_n_f32(0.5f * (xr_max - xl_min));
                     }
                     if (rlo < rhi) {
                         int nrlo = rlo, nrhi = rhi;
