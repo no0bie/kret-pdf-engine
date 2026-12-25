@@ -1152,13 +1152,15 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                             int16x4_t d_hi = vmax_s16(bv, l);
                             int16x4_t lo = vmin_s16(bv, cv);
                             int16x4_t hi = vmax_s16(bv, cv);
-                            int16x4_t cand_lo = vadd_s16(lo, sv);
-                            int16x4_t cand_hi = vadd_s16(hi, sv);
+                            /* Pre-mask cand_lo/cand_hi off the av critical path and run a_s&255
+                             * in parallel with in_r & bc_s so final vbsl needs no trailing mask! */
+                            int16x4_t cand_lo = vand_s16(vadd_s16(lo, sv), mask255);
+                            int16x4_t cand_hi = vand_s16(vadd_s16(hi, sv), mask255);
                             uint16x4_t in_r = vand_u16(vcgt_s16(av, d_lo), vclt_s16(av, d_hi));
                             uint16x4_t pick_lo = vcle_s16(av, mid);
                             int16x4_t bc_s = vbsl_s16(pick_lo, cand_lo, cand_hi);
-                            int16x4_t a_s = vadd_s16(av, sv);
-                            av = vand_s16(vbsl_s16(in_r, bc_s, a_s), mask255);
+                            int16x4_t a_s = vand_s16(vadd_s16(av, sv), mask255);
+                            av = vbsl_s16(in_r, bc_s, a_s);
                             cv = bv;
                             vst1_lane_u32((uint32_t *)(dst + i),
                                           vreinterpret_u32_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(av, av)))), 0);
