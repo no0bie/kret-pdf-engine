@@ -4104,11 +4104,46 @@ typedef struct bp_sh5_pf_ctx {
     uint8_t *prev_row;
     bool has_prev;
     bool reverse_occ;
+    bool rev_direct;
+    pthread_rwlock_t rev_rwlock;
     uint8_t *full_buf;
     size_t full_len;
     size_t full_cap;
     bp_sh5_pf_slot slots[64];
 } bp_sh5_pf_ctx;
+
+static int bp_sh5_pf_on_chunk_rev(int tid, uint64_t global_off,
+                                  const uint8_t *data, size_t len, void *vctx) {
+    (void)tid;
+    if (len == 0) return 0;
+    bp_sh5_pf_ctx *pc = (bp_sh5_pf_ctx *)vctx;
+    uint64_t end64 = global_off + (uint64_t)len;
+    if (end64 > 256u * 1024u * 1024u) return -1;
+    size_t end = (size_t)end64;
+    pthread_rwlock_rdlock(&pc->rev_rwlock);
+    if (end <= pc->full_cap) {
+        memcpy(pc->full_buf + global_off, data, len);
+        pthread_rwlock_unlock(&pc->rev_rwlock);
+        return 0;
+    }
+    pthread_rwlock_unlock(&pc->rev_rwlock);
+    pthread_rwlock_wrlock(&pc->rev_rwlock);
+    if (end > pc->full_cap) {
+        size_t ncap = pc->full_cap ? (pc->full_cap + (pc->full_cap >> 1)) : (16u * 1024u * 1024u);
+        while (ncap < end) ncap += (ncap >> 1);
+        if (ncap > 256u * 1024u * 1024u) ncap = 256u * 1024u * 1024u;
+        uint8_t *nb = (uint8_t *)realloc(pc->full_buf, ncap);
+        if (!nb) {
+            pthread_rwlock_unlock(&pc->rev_rwlock);
+            return -1;
+        }
+        pc->full_buf = nb;
+        pc->full_cap = ncap;
+    }
+    memcpy(pc->full_buf + global_off, data, len);
+    pthread_rwlock_unlock(&pc->rev_rwlock);
+    return 0;
+}
 
 static int bp_sh5_pf_on_chunk(int tid, uint64_t global_off,
                               const uint8_t *data, size_t len, void *vctx) {
@@ -4472,14 +4507,28 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     pfo.src_len = resolved->u.stream.data_len;
                     pfo.num_threads = pf_nt;
                     pfo.work_steal = true;
-                    pfo.pass_chunk_idx = true;
-                    pfo.chunk_comp_bytes = 256u * 1024u;
-                    pfo.on_chunk = bp_sh5_pf_on_chunk;
-                    pfo.on_wave = bp_sh5_pf_on_wave;
+                    if (pc.reverse_occ) {
+                        pthread_rwlock_init(&pc.rev_rwlock, NULL);
+                        pc.rev_direct = true;
+                        pfo.pass_chunk_idx = false;
+                        pfo.chunk_comp_bytes = 256u * 1024u;
+                        pfo.on_chunk = bp_sh5_pf_on_chunk_rev;
+                        pfo.on_wave = NULL;
+                    } else {
+                        pfo.pass_chunk_idx = true;
+                        pfo.chunk_comp_bytes = 256u * 1024u;
+                        pfo.on_chunk = bp_sh5_pf_on_chunk;
+                        pfo.on_wave = bp_sh5_pf_on_wave;
+                    }
                     pfo.ctx = &pc;
 
                     uint64_t pf_tot = 0;
-                    if (bp_par_flate_run(&pfo, &pf_tot) == 0) {
+                    int pf_rc = bp_par_flate_run(&pfo, &pf_tot);
+                    if (pc.rev_direct) {
+                        pthread_rwlock_destroy(&pc.rev_rwlock);
+                        if (pf_rc == 0) pc.full_len = (size_t)pf_tot;
+                    }
+                    if (pf_rc == 0) {
                         if (pc.reverse_occ && pc.full_buf) {
                             size_t total_rows = pc.full_len / row_bytes;
                             if (total_rows >= 2) {
