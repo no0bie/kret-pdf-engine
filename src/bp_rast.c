@@ -9155,6 +9155,69 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
     const double r_in2 = r_in * r_in;
     const float r255 = r * 255.0f, g255 = g * 255.0f, b255 = b * 255.0f;
 
+    /* Fast incremental oblique thin-butt path (line_cap == 0, opaque RGBA8, no clip):
+     * steps x_lo/x_hi incrementally per row like hard_butt and avoids cap branching. */
+    if (fast_row && line_cap == 0 && inv_ux != 0.0 && inv_nx != 0.0) {
+        const double min_cx = (double)bx0 + 0.5;
+        const double max_cx = (double)(bx1 - 1) + 0.5;
+        const double yoff0 = ((double)by0 + 0.5) - p0.y;
+        double xt = (ux > 0.0 ? (-t_pad - yoff0 * uy) : (len + t_pad - yoff0 * uy)) * inv_ux + p0.x;
+        const double dxt = -uy * inv_ux;
+        const double xt_w = fabs((len + 2.0 * t_pad) * inv_ux);
+        double xn = (nx > 0.0 ? (-w_pad - yoff0 * ny) : (w_pad - yoff0 * ny)) * inv_nx + p0.x;
+        const double dxn = -ny * inv_nx;
+        const double xn_w = fabs(2.0 * w_pad * inv_nx);
+        const float f_ux = (float)ux, f_nx = (float)nx;
+        const float f_len = (float)len, f_hw = (float)half_w;
+        for (int py = by0; py < by1; py++) {
+            double x_lo = xt > xn ? xt : xn;
+            if (min_cx > x_lo) x_lo = min_cx;
+            double xt_hi = xt + xt_w;
+            double xn_hi = xn + xn_w;
+            double x_hi = xt_hi < xn_hi ? xt_hi : xn_hi;
+            if (max_cx < x_hi) x_hi = max_cx;
+            xt += dxt;
+            xn += dxn;
+            if (x_lo > x_hi) continue;
+            int rx0 = (int)(x_lo - 0.5);
+            if ((double)rx0 > x_lo - 0.5) rx0--;
+            int rx1 = (int)(x_hi + 0.5) + 1;
+            if (rx0 < bx0) rx0 = bx0;
+            if (rx1 > bx1) rx1 = bx1;
+            uint8_t *dst = surf->rgba8_direct + ((size_t)py * (size_t)surf->w + (size_t)rx0) * 4u;
+            double yoff = ((double)py + 0.5) - p0.y;
+            double xoff = ((double)rx0 + 0.5) - p0.x;
+            float t = (float)(xoff * ux + yoff * uy);
+            float perp = (float)(xoff * nx + yoff * ny);
+            for (int px = rx0; px < rx1; px++, t += f_ux, perp += f_nx, dst += 4) {
+                float ma = -t, mb2 = t - f_len;
+                float d_along = ma > mb2 ? ma : mb2;
+                float d_across = fabsf(perp) - f_hw;
+                float sd;
+                if (d_along > 0.0f && d_across > 0.0f) {
+                    float d2 = d_along * d_along + d_across * d_across;
+                    if (d2 >= 0.25f) continue;
+                    sd = sqrtf(d2);
+                } else {
+                    sd = d_along > d_across ? d_along : d_across;
+                }
+                float cov = 0.5f - sd;
+                if (cov <= 1e-6f) continue;
+                if (cov > 1.0f) cov = 1.0f;
+                if (dst[3] == 255u) {
+                    float sa = eff_a * cov;
+                    float inv_sa = 1.0f - sa;
+                    dst[0] = (uint8_t)(r255 * sa + (float)dst[0] * inv_sa + 0.5f);
+                    dst[1] = (uint8_t)(g255 * sa + (float)dst[1] * inv_sa + 0.5f);
+                    dst[2] = (uint8_t)(b255 * sa + (float)dst[2] * inv_sa + 0.5f);
+                } else {
+                    composite_straight_px_u8(dst, r, g, b, eff_a * cov, BP_BM_NORMAL);
+                }
+            }
+        }
+        return;
+    }
+
     for (int py = by0; py < by1; py++) {
         double yoff = ((double)py + 0.5) - p0.y;
         double x_lo = (double)bx0 + 0.5;
