@@ -4406,10 +4406,8 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
         float64x2_t sx0 = x0, sx1 = x1, sx2 = x2, sx3 = x3;
         float64x2_t sy0 = y0, sy1 = y1, sy2 = y2, sy3 = y3;
         uint32x4_t left01 = vld1q_u32(lleft8), left23 = vld1q_u32(lleft8 + 4);
-        uint32x4_t bpow01 = vld1q_u32(lbpow8), bpow23 = vld1q_u32(lbpow8 + 4);
         uint32x4_t brem01 = vld1q_u32(lbrem8), brem23 = vld1q_u32(lbrem8 + 4);
         uint32x4_t act01  = vld1q_u32(act8),   act23  = vld1q_u32(act8 + 4);
-        const uint32x4_t vu32_nwt_mask = vdupq_n_u32(32u | 128u | 512u);
 
         while (lactive8 != 0u) {
             if (q_head8 >= q_len && (lactive8 & (lactive8 - 1u)) == 0u) {
@@ -4492,14 +4490,13 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             uint32x4_t done23 = vandq_u32(vceqzq_u32(left23), act23);
             uint32x4_t snap01 = vandq_u32(vceqzq_u32(brem01), act01);
             uint32x4_t snap23 = vandq_u32(vceqzq_u32(brem23), act23);
-            uint32x4_t nwt01 = vandq_u32(snap01, vtstq_u32(bpow01, vu32_nwt_mask));
-            uint32x4_t nwt23 = vandq_u32(snap23, vtstq_u32(bpow23, vu32_nwt_mask));
 
             uint32x4_t rare = vorrq_u32(
                 vorrq_u32(vorrq_u32(c01, c23), vorrq_u32(stopped01, stopped23)),
-                vorrq_u32(vorrq_u32(eq01, eq23), vorrq_u32(vorrq_u32(done01, done23), vorrq_u32(nwt01, nwt23))));
+                vorrq_u32(vorrq_u32(eq01, eq23), vorrq_u32(done01, done23)));
 
             if (__builtin_expect(vmaxvq_u32(rare) != 0u, 0)) {
+            do_rare:;
                 uint32_t cm[8], sm[8], eqm[8], dm[8], snm[8];
                 vst1q_u32(cm, c01); vst1q_u32(cm + 4, c23);
                 vst1q_u32(sm, stopped01); vst1q_u32(sm + 4, stopped23);
@@ -4511,7 +4508,6 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                 vst1q_f64(lsx8 + 0, sx0); vst1q_f64(lsx8 + 2, sx1); vst1q_f64(lsx8 + 4, sx2); vst1q_f64(lsx8 + 6, sx3);
                 vst1q_f64(lsy8 + 0, sy0); vst1q_f64(lsy8 + 2, sy1); vst1q_f64(lsy8 + 4, sy2); vst1q_f64(lsy8 + 6, sy3);
                 vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
-                vst1q_u32(lbpow8, bpow01); vst1q_u32(lbpow8 + 4, bpow23);
                 vst1q_u32(lbrem8, brem01); vst1q_u32(lbrem8 + 4, brem23);
 
                 for (int l = 0; l < 8; l++) {
@@ -4606,18 +4602,24 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                 sx0 = vld1q_f64(lsx8 + 0); sx1 = vld1q_f64(lsx8 + 2); sx2 = vld1q_f64(lsx8 + 4); sx3 = vld1q_f64(lsx8 + 6);
                 sy0 = vld1q_f64(lsy8 + 0); sy1 = vld1q_f64(lsy8 + 2); sy2 = vld1q_f64(lsy8 + 4); sy3 = vld1q_f64(lsy8 + 6);
                 left01 = vld1q_u32(lleft8); left23 = vld1q_u32(lleft8 + 4);
-                bpow01 = vld1q_u32(lbpow8); bpow23 = vld1q_u32(lbpow8 + 4);
                 brem01 = vld1q_u32(lbrem8); brem23 = vld1q_u32(lbrem8 + 4);
                 act01  = vld1q_u32(act8);   act23  = vld1q_u32(act8 + 4);
             } else if (__builtin_expect(vmaxvq_u32(vorrq_u32(snap01, snap23)) != 0u, 0)) {
-                bpow01 = vbslq_u32(snap01, vshlq_n_u32(bpow01, 1), bpow01);
-                bpow23 = vbslq_u32(snap23, vshlq_n_u32(bpow23, 1), bpow23);
-                brem01 = vbslq_u32(snap01, bpow01, brem01);
-                brem23 = vbslq_u32(snap23, bpow23, brem23);
                 uint32_t snm[8], lm[8];
                 vst1q_u32(snm, snap01); vst1q_u32(snm + 4, snap23);
-                vst1q_u32(lm, left01);  vst1q_u32(lm + 4, left23);
-                for (int l = 0; l < 8; l++) if (snm[l]) ladv_off8[l] = ((uint32_t)total_left - lm[l]) - lskip8[l];
+                for (int l = 0; l < 8; l++) {
+                    if (snm[l] && (lbpow8[l] & (32u | 128u | 512u))) goto do_rare;
+                }
+                vst1q_u32(lm, left01); vst1q_u32(lm + 4, left23);
+                vst1q_u32(lbrem8, brem01); vst1q_u32(lbrem8 + 4, brem23);
+                for (int l = 0; l < 8; l++) {
+                    if (snm[l]) {
+                        lbpow8[l] <<= 1;
+                        lbrem8[l] = lbpow8[l];
+                        ladv_off8[l] = ((uint32_t)total_left - lm[l]) - lskip8[l];
+                    }
+                }
+                brem01 = vld1q_u32(lbrem8); brem23 = vld1q_u32(lbrem8 + 4);
                 uint64x2_t sn0 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(snap01))));
                 uint64x2_t sn1 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(snap01))));
                 uint64x2_t sn2 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(snap23))));
