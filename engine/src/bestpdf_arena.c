@@ -62,32 +62,34 @@ static inline void evento_error(const char *paso, int n, const char *msg) {
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
 
-static int write_ppm_rgb_from_rgba(const char *path, const uint8_t *rgba, int w, int h) {
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
-    fprintf(f, "P6\n%d %d\n255\n", w, h);
-    int chunk_rows = 64;
-    if (chunk_rows > h) chunk_rows = h;
-    size_t chunk_px = (size_t)w * (size_t)chunk_rows;
-    uint8_t *rgb = (uint8_t *)malloc(chunk_px * 3u);
-    if (!rgb) {
-        size_t npx = (size_t)w * (size_t)h;
-        for (size_t i = 0; i < npx; i++) {
-            fwrite(rgba + i * 4u, 1, 3, f);
+static int write_ppm_rgb_from_rgba(const char *path, const uint8_t *rgba, int w, int h,
+                                   uint8_t **rgb_buf, size_t *rgb_cap) {
+    char hdr[64];
+    int hlen = snprintf(hdr, sizeof(hdr), "P6\n%d %d\n255\n", w, h);
+    if (hlen <= 0 || hlen >= (int)sizeof(hdr)) return -1;
+
+    size_t npx = (size_t)w * (size_t)h;
+    size_t need = (size_t)hlen + npx * 3u;
+    if (need > *rgb_cap) {
+        uint8_t *nb = (uint8_t *)realloc(*rgb_buf, need);
+        if (nb) {
+            *rgb_buf = nb;
+            *rgb_cap = need;
         }
-        fclose(f);
-        return 0;
     }
-    for (int y = 0; y < h; y += chunk_rows) {
-        int rows = h - y;
-        if (rows > chunk_rows) rows = chunk_rows;
-        size_t npx = (size_t)w * (size_t)rows;
-        const uint8_t *s = rgba + (size_t)y * (size_t)w * 4u;
-        uint8_t *d = rgb;
+    if (*rgb_buf && *rgb_cap >= need) {
+        uint8_t *buf = *rgb_buf;
+        for (int k = 0; k < hlen; k++) buf[k] = (uint8_t)hdr[k];
+        const uint8_t *s = rgba;
+        uint8_t *d = buf + hlen;
         size_t i = 0;
 #if defined(__ARM_NEON) || defined(__aarch64__)
         for (; i + 16u <= npx; i += 16u, s += 64u, d += 48u) {
@@ -103,9 +105,32 @@ static int write_ppm_rgb_from_rgba(const char *path, const uint8_t *rgba, int w,
             s += 4;
             d += 3;
         }
-        fwrite(rgb, 1, npx * 3u, f);
+#ifndef _WIN32
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) return -1;
+        size_t off = 0;
+        while (off < need) {
+            ssize_t wr = write(fd, buf + off, need - off);
+            if (wr <= 0) { close(fd); return -1; }
+            off += (size_t)wr;
+        }
+        close(fd);
+        return 0;
+#else
+        FILE *f = fopen(path, "wb");
+        if (!f) return -1;
+        fwrite(buf, 1, need, f);
+        fclose(f);
+        return 0;
+#endif
     }
-    free(rgb);
+
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fwrite(hdr, 1, (size_t)hlen, f);
+    for (size_t i = 0; i < npx; i++) {
+        fwrite(rgba + i * 4u, 1, 3, f);
+    }
     fclose(f);
     return 0;
 }
@@ -137,6 +162,8 @@ int main(int argc, char **argv) {
 
     uint8_t *rgba = NULL;
     size_t rgba_cap = 0;
+    uint8_t *rgb = NULL;
+    size_t rgb_cap = 0;
 
     for (int i = 4; i < argc; i++) {
         int p = atoi(argv[i]);
@@ -192,9 +219,10 @@ int main(int argc, char **argv) {
 
         char ppm_path[1024];
         ruta_ppm(ppm_path, sizeof(ppm_path), prefijo, p);
-        write_ppm_rgb_from_rgba(ppm_path, rgba, wpx, hpx);
+        write_ppm_rgb_from_rgba(ppm_path, rgba, wpx, hpx, &rgb, &rgb_cap);
     }
 
+    free(rgb);
     free(rgba);
     bp_close(doc);
     return 0;
