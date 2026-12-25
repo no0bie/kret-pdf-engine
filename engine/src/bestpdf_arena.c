@@ -135,6 +135,9 @@ int main(int argc, char **argv) {
     int n_pages = bp_page_count(doc);
     evento_abrir(dt_open, n_pages);
 
+    uint8_t *rgba = NULL;
+    size_t rgba_cap = 0;
+
     for (int i = 4; i < argc; i++) {
         int p = atoi(argv[i]);
         if (p < 1 || p > n_pages) {
@@ -164,10 +167,15 @@ int main(int argc, char **argv) {
         int wpx = 0, hpx = 0;
         encajar(w, h, lado, &wpx, &hpx);
 
-        uint8_t *rgba = (uint8_t *)malloc((size_t)wpx * (size_t)hpx * 4u);
-        if (!rgba) {
-            evento_error("pagina", p, "out of memory");
-            continue;
+        size_t need_rgba = (size_t)wpx * (size_t)hpx * 4u;
+        if (need_rgba > rgba_cap) {
+            uint8_t *nr = (uint8_t *)realloc(rgba, need_rgba);
+            if (!nr) {
+                evento_error("pagina", p, "out of memory");
+                continue;
+            }
+            rgba = nr;
+            rgba_cap = need_rgba;
         }
 
         bp_render_opts opts = {0};
@@ -176,7 +184,6 @@ int main(int argc, char **argv) {
         double dt_page = ahora() - tp0;
 
         if (rc != 0) {
-            free(rgba);
             evento_error("pagina", p, "bp_render_page failed");
             continue;
         }
@@ -186,9 +193,9 @@ int main(int argc, char **argv) {
         char ppm_path[1024];
         ruta_ppm(ppm_path, sizeof(ppm_path), prefijo, p);
         write_ppm_rgb_from_rgba(ppm_path, rgba, wpx, hpx);
-        free(rgba);
     }
 
+    free(rgba);
     bp_close(doc);
     return 0;
 }
