@@ -6040,7 +6040,7 @@ out4:
     }
     for (int l = 0; l < 4; l++) {
         stack4[base][l] = st.ox[l]; stack4[base - 1][l] = st.oy[l]; stack4[base - 2][l] = st.oc[l];
-        is_bool4[base][l] = 0; is_bool4[base - 1][l] = 0; is_bool4[base - 2][l] = 0;
+        if (is_bool4) { is_bool4[base][l] = 0; is_bool4[base - 1][l] = 0; is_bool4[base - 2][l] = 0; }
     }
 }
 
@@ -9682,6 +9682,26 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
     struct { double cnt; float r, g, b; uint8_t valid; } epi_cache[64];
     if (epi_cnt_only) memset(epi_cache, 0, sizeof(epi_cache));
 
+    /* Direct fast-path when prologue code[0..pair_pc-1] is 3 constant pushes
+     * followed by a quadratic escape BC_REPEAT_IF (e.g. firmamento): bypasses
+     * 250k calls to ps_prog_exec4_range and its 8KB stack4/is_bool4 frame. */
+    const repeat_if_info *esc_pro_ri = NULL;
+    v4d esc_c0 = {0, 0, 0, 0}, esc_y0 = {0, 0, 0, 0}, esc_x0 = {0, 0, 0, 0};
+    if (pair_pc == 4 &&
+        prog->code[0].kind == BC_PUSH_NUM &&
+        prog->code[1].kind == BC_PUSH_NUM &&
+        prog->code[2].kind == BC_PUSH_NUM &&
+        prog->code[3].kind == BC_REPEAT_IF) {
+        const repeat_if_info *eri = &prog->repeats[prog->code[3].u.repeat_idx];
+        if (escape_shape(eri) > 0 && eri->R == 5 && eri->K == 3 && eri->cnt_slots[0] == 2) {
+            esc_pro_ri = eri;
+            double v0 = prog->code[0].u.num, v1 = prog->code[1].u.num, v2 = prog->code[2].u.num;
+            esc_c0 = (v4d){v0, v0, v0, v0};
+            esc_y0 = (v4d){v1, v1, v1, v1};
+            esc_x0 = (v4d){v2, v2, v2, v2};
+        }
+    }
+
     enum { PAIR_CHUNK = 256 };
     double rx[PAIR_CHUNK], ry[PAIR_CHUNK], rcnt[PAIR_CHUNK], rcx[PAIR_CHUNK], rcy[PAIR_CHUNK];
     uint8_t gok[PAIR_CHUNK / 4]; /* 0=scalar fallback, 1=valid, 2=fully clipped out */
@@ -9725,24 +9745,45 @@ static bool sh1_try_pair_row(const sh_type1_ctx *ctx, int py, int px_a, int px_b
             gok[g] = all_ok ? 1 : 0;
             if (!all_ok) continue;
 
-            v4d stack4[BP_PS_STACK_MAX];
-            uint8_t is_bool4[BP_PS_STACK_MAX][4];
-            stack4[0] = (v4d){bp_clampd(uu[0], d0_lo, d0_hi), bp_clampd(uu[1], d0_lo, d0_hi),
-                              bp_clampd(uu[2], d0_lo, d0_hi), bp_clampd(uu[3], d0_lo, d0_hi)};
-            stack4[1] = (v4d){bp_clampd(vv[0], d1_lo, d1_hi), bp_clampd(vv[1], d1_lo, d1_hi),
-                              bp_clampd(vv[2], d1_lo, d1_hi), bp_clampd(vv[3], d1_lo, d1_hi)};
-            memset(is_bool4, 0, 2 * 4);
-            int sp = 2;
-            ps_prog_exec4_range(prog, 0, pair_pc, stack4, is_bool4, &sp, NULL, 0);
-            if (sp != 5) return false;
-            for (int l = 0; l < 4; l++) {
-                rcy[n_valid]  = stack4[0][l];
-                rcx[n_valid]  = stack4[1][l];
-                rcnt[n_valid] = stack4[2][l];
-                ry[n_valid]   = stack4[3][l];
-                rx[n_valid]   = stack4[4][l];
-                gm4[n_valid]  = m4[l];
-                n_valid++;
+            if (esc_pro_ri) {
+                v4d st5[5];
+                st5[0] = (v4d){bp_clampd(uu[0], d0_lo, d0_hi), bp_clampd(uu[1], d0_lo, d0_hi),
+                               bp_clampd(uu[2], d0_lo, d0_hi), bp_clampd(uu[3], d0_lo, d0_hi)};
+                st5[1] = (v4d){bp_clampd(vv[0], d1_lo, d1_hi), bp_clampd(vv[1], d1_lo, d1_hi),
+                               bp_clampd(vv[2], d1_lo, d1_hi), bp_clampd(vv[3], d1_lo, d1_hi)};
+                st5[2] = esc_c0;
+                st5[3] = esc_y0;
+                st5[4] = esc_x0;
+                exec_escape4(esc_pro_ri, st5, NULL, 5, false);
+                for (int l = 0; l < 4; l++) {
+                    rcy[n_valid]  = st5[0][l];
+                    rcx[n_valid]  = st5[1][l];
+                    rcnt[n_valid] = st5[2][l];
+                    ry[n_valid]   = st5[3][l];
+                    rx[n_valid]   = st5[4][l];
+                    gm4[n_valid]  = m4[l];
+                    n_valid++;
+                }
+            } else {
+                v4d stack4[BP_PS_STACK_MAX];
+                uint8_t is_bool4[BP_PS_STACK_MAX][4];
+                stack4[0] = (v4d){bp_clampd(uu[0], d0_lo, d0_hi), bp_clampd(uu[1], d0_lo, d0_hi),
+                                  bp_clampd(uu[2], d0_lo, d0_hi), bp_clampd(uu[3], d0_lo, d0_hi)};
+                stack4[1] = (v4d){bp_clampd(vv[0], d1_lo, d1_hi), bp_clampd(vv[1], d1_lo, d1_hi),
+                                  bp_clampd(vv[2], d1_lo, d1_hi), bp_clampd(vv[3], d1_lo, d1_hi)};
+                memset(is_bool4, 0, 2 * 4);
+                int sp = 2;
+                ps_prog_exec4_range(prog, 0, pair_pc, stack4, is_bool4, &sp, NULL, 0);
+                if (sp != 5) return false;
+                for (int l = 0; l < 4; l++) {
+                    rcy[n_valid]  = stack4[0][l];
+                    rcx[n_valid]  = stack4[1][l];
+                    rcnt[n_valid] = stack4[2][l];
+                    ry[n_valid]   = stack4[3][l];
+                    rx[n_valid]   = stack4[4][l];
+                    gm4[n_valid]  = m4[l];
+                    n_valid++;
+                }
             }
         }
 
