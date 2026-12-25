@@ -229,6 +229,7 @@ typedef struct pf_huff_pair {
     uint32_t dtab[PF_DIST_MAX];
     int      lit_nz;
     int      dist_nz;
+    uint8_t  lit_min_len;
 } pf_huff_pair;
 
 static const uint8_t pf_rev8[256] = {
@@ -257,7 +258,7 @@ static inline uint32_t pf_bitrev(uint32_t c, int len) {
 
 static inline uint32_t pf_encode_litlen(int sym, int len) {
     if (sym < 256) {
-        return PF_ENTRY_LIT | ((uint32_t)sym << 8) | (uint32_t)len;
+        return PF_ENTRY_LIT | (1u << 24) | ((uint32_t)sym << 8) | (uint32_t)len;
     }
     if (sym == 256) {
         return PF_ENTRY_EOB | (uint32_t)len;
@@ -282,7 +283,8 @@ static inline uint32_t pf_encode_dist(int dsym, int len) {
 
 static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bits,
                                 const uint8_t *lens, int num_syms,
-                                int mode, bool is_dist, int *non_zero_out) {
+                                int mode, bool is_dist, int *non_zero_out,
+                                uint8_t *min_len_out) {
     uint16_t bl_count[16] = {0};
     for (int i = 0; i < num_syms; i++) {
         uint8_t l = lens[i];
@@ -291,13 +293,17 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
     }
     bl_count[0] = 0;
 
-    int left = 1, max_len = 0, non_zero = 0;
+    int left = 1, min_len = 16, max_len = 0, non_zero = 0;
     for (int l = 1; l <= 15; l++) {
-        if (bl_count[l] > 0) max_len = l;
+        if (bl_count[l] > 0) {
+            if (min_len == 16) min_len = l;
+            max_len = l;
+        }
         non_zero += bl_count[l];
         left = (left << 1) - bl_count[l];
         if (left < 0) return -1;
     }
+    if (min_len_out) *min_len_out = (uint8_t)min_len;
 
     if (mode == 1) {
         if (non_zero == 0) {
@@ -388,22 +394,32 @@ static pf_huff_pair pf_fixed_huff_lit2;
 static uint16_t     pf_kraft4[4096];
 static pthread_once_t pf_fixed_once = PTHREAD_ONCE_INIT;
 
-static void pf_pack_lit_pairs(uint32_t * restrict ltab) {
-    uint32_t orig[PF_LIT_SIZE];
-    memcpy(orig, ltab, sizeof(orig));
-    for (uint32_t i = 0; i < PF_LIT_SIZE; i++) {
-        uint32_t e1 = orig[i];
+static void pf_pack_lit_pairs(uint32_t * restrict ltab, uint8_t min_len) {
+    /* If even two shortest codes cannot fit in PF_LIT_BITS (e.g. min_len >= 6
+     * on high-entropy blocks), no 2-literal entry is possible and pf_encode_litlen
+     * already set (1u << 24) on every single-literal entry. */
+    if ((uint32_t)min_len * 2u > PF_LIT_BITS) return;
+    const uint32_t max_l1 = PF_LIT_BITS - (uint32_t)min_len;
+    /* Iterate backward in-place: for every i > 0 and l1 >= 1, (i >> l1) < i,
+     * so ltab[i >> l1] still holds its unmodified 1-symbol entry (no 8 KB copy). */
+    for (uint32_t i = PF_LIT_SIZE - 1u; i > 0u; i--) {
+        uint32_t e1 = ltab[i];
         if ((int32_t)e1 < 0) {
             uint32_t l1 = (uint8_t)e1;
-            uint32_t e2 = orig[i >> l1];
-            uint32_t l2 = (uint8_t)e2;
-            if ((int32_t)e2 < 0 && l1 + l2 <= PF_LIT_BITS) {
-                uint32_t s1 = (e1 >> 8) & 0xFFu;
-                uint32_t s2 = (e2 >> 8) & 0xFFu;
-                ltab[i] = PF_ENTRY_LIT | (2u << 24) | (s2 << 16) | (s1 << 8) | (l1 + l2);
-            } else {
-                ltab[i] = e1 | (1u << 24);
+            if (l1 <= max_l1) {
+                uint32_t e2 = ltab[i >> l1];
+                uint32_t l2 = (uint8_t)e2;
+                if ((int32_t)e2 < 0 && l1 + l2 <= PF_LIT_BITS) {
+                    ltab[i] = PF_ENTRY_LIT | (2u << 24) | ((e2 & 0xFF00u) << 8) | (e1 & 0xFF00u) | (l1 + l2);
+                }
             }
+        }
+    }
+    uint32_t e0 = ltab[0];
+    if ((int32_t)e0 < 0) {
+        uint32_t l0 = (uint8_t)e0;
+        if (l0 * 2u <= PF_LIT_BITS) {
+            ltab[0] = PF_ENTRY_LIT | (2u << 24) | ((e0 & 0xFF00u) << 8) | (e0 & 0xFF00u) | (l0 * 2u);
         }
     }
 }
@@ -424,11 +440,11 @@ static void pf_init_fixed_trees(void) {
     for (int i = 280; i <= 287; i++) lit_lens[i] = 8;
     for (int i = 0; i < 32; i++) dist_lens[i] = 5;
     pf_huff_build_common(pf_fixed_huff.ltab, PF_LIT_MAX, PF_LIT_BITS,
-                         lit_lens, 288, 2, false, &pf_fixed_huff.lit_nz);
+                         lit_lens, 288, 2, false, &pf_fixed_huff.lit_nz, &pf_fixed_huff.lit_min_len);
     pf_huff_build_common(pf_fixed_huff.dtab, PF_DIST_MAX, PF_DIST_BITS,
-                         dist_lens, 32, 1, true, &pf_fixed_huff.dist_nz);
+                         dist_lens, 32, 1, true, &pf_fixed_huff.dist_nz, NULL);
     pf_fixed_huff_lit2 = pf_fixed_huff;
-    pf_pack_lit_pairs(pf_fixed_huff_lit2.ltab);
+    pf_pack_lit_pairs(pf_fixed_huff_lit2.ltab, pf_fixed_huff_lit2.lit_min_len);
 }
 
 static bool pf_huff_lens_valid(const uint8_t *lens, int num_syms, int mode) {
@@ -574,9 +590,9 @@ slow_cl_loop:
         return 0;
     }
     if (pf_huff_build_common(hp->ltab, PF_LIT_MAX, PF_LIT_BITS,
-                             lens, hlit, 2, false, &hp->lit_nz) != 0) return -1;
+                             lens, hlit, 2, false, &hp->lit_nz, &hp->lit_min_len) != 0) return -1;
     if (pf_huff_build_common(hp->dtab, PF_DIST_MAX, PF_DIST_BITS,
-                             lens + hlit, hdist, 1, true, &hp->dist_nz) != 0) return -1;
+                             lens + hlit, hdist, 1, true, &hp->dist_nz, NULL) != 0) return -1;
     return 0;
 }
 
@@ -3105,7 +3121,7 @@ static bool pf_lane_open_block(pf_pool *pool, const size_t *local_stops, pf_u8_l
             L->active = false;
             return false;
         }
-        pf_pack_lit_pairs(L->c->huff.ltab);
+        pf_pack_lit_pairs(L->c->huff.ltab, L->c->huff.lit_min_len);
         hp = &L->c->huff;
     }
     if (pf_ensure_out_cap(L->c, L->out_pos + 65536u) != 0) {
@@ -4020,7 +4036,7 @@ static bool pf_ring_lane_open_block(pf_ring_ctx *R, pf_ring_lane *L) {
         if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &L->c->huff) != 0) {
             L->c->err = -1; L->active = false; atomic_store_explicit(&L->sl->state, RS_DECODED, memory_order_release); return false;
         }
-        pf_pack_lit_pairs(L->c->huff.ltab);
+        pf_pack_lit_pairs(L->c->huff.ltab, L->c->huff.lit_min_len);
         hp = &L->c->huff;
     }
     if (pf_ensure_out_cap(L->c, L->out_pos + 65536u) != 0) {
@@ -4290,8 +4306,17 @@ static void *pf_ring_worker_main(void *arg) {
             continue;
         }
 
-        if (L[0].active) { pf_ring_lane_finish_single(R, &L[0]); pf_ring_try_chain(R); continue; }
-        if (L[1].active) { pf_ring_lane_finish_single(R, &L[1]); pf_ring_try_chain(R); continue; }
+        if (L[0].active || L[1].active) {
+            /* Before falling back to 1-lane decode, try to free a ring slot via consume
+             * (or scan ahead if the ring has room) so we can pair into 2-lane decode. */
+            if (pf_ring_try_consume(R, t)) continue;
+            int rz = atomic_load_explicit(&R->retire_z, memory_order_acquire);
+            int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
+            if (nd < R->n_zones && nd < rz + R->ring_slots && pf_ring_try_scan(R, t, &tmp_huff)) continue;
+            pf_ring_try_chain(R);
+            if (L[0].active) { pf_ring_lane_finish_single(R, &L[0]); pf_ring_try_chain(R); continue; }
+            if (L[1].active) { pf_ring_lane_finish_single(R, &L[1]); pf_ring_try_chain(R); continue; }
+        }
 
         /* Nothing to do right now: try consume/scan once more, else yield briefly. */
         if (pf_ring_try_consume(R, t)) continue;
@@ -4986,7 +5011,7 @@ int bp_fast_zlib_inflate_into(const uint8_t *src, size_t src_len,
                 if (pf_parse_dynamic_trees(buf, buf_len, &pos, bit_limit, &dyn_huff) != 0) {
                     return -1;
                 }
-                pf_pack_lit_pairs(dyn_huff.ltab);
+                pf_pack_lit_pairs(dyn_huff.ltab, dyn_huff.lit_min_len);
                 hp = &dyn_huff;
             }
 
