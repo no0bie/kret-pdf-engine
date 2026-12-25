@@ -10030,36 +10030,6 @@ extern bp_metal_int_job *bp_metal_int_submit(bp_metal_int_ctx *mctx, uint32_t *a
 extern bool bp_metal_int_wait(bp_metal_int_job *job);
 extern void bp_metal_int_destroy(bp_metal_int_ctx *mctx);
 
-typedef struct {
-    const sh_type1_ctx *ctx;
-    bp_metal_int_ctx *mctx;
-    pthread_mutex_t mu;
-    int top_y;
-    int bot_y;
-    bool gpu_failed;
-} sh1_metal_sched;
-
-static void *sh1_dyn_cpu_worker(void *arg) {
-    sh1_metal_sched *sc = (sh1_metal_sched *)arg;
-    const sh_type1_ctx *ctx = sc->ctx;
-    int w = ctx->surf->w;
-    for (;;) {
-        int y0, y1;
-        pthread_mutex_lock(&sc->mu);
-        if (sc->top_y >= sc->bot_y) {
-            pthread_mutex_unlock(&sc->mu);
-            break;
-        }
-        y0 = sc->top_y;
-        y1 = y0 + 2;
-        if (y1 > sc->bot_y) y1 = sc->bot_y;
-        sc->top_y = y1;
-        pthread_mutex_unlock(&sc->mu);
-        for (int r = y0; r < y1; r++) render_sh1_row_span(ctx, r, 0, w);
-    }
-    return NULL;
-}
-
 static void sh1_metal_shade_rows(const sh_type1_ctx *ctx, const uint32_t *ab, int y0, int y1) {
     const bp_ps_func *fn = ctx->funcs[0];
     const bp_ps_prog *p = fn->u.t4.prog;
@@ -10103,54 +10073,48 @@ static void sh1_metal_shade_rows(const sh_type1_ctx *ctx, const uint32_t *ab, in
     }
 }
 
-static void *sh1_dyn_gpu_feeder(void *arg) {
-    sh1_metal_sched *sc = (sh1_metal_sched *)arg;
-    const sh_type1_ctx *ctx = sc->ctx;
+static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
+    (void)nt;
+    if (ctx->has_bbox || ctx->n_funcs != 1) return false;
     const bp_ps_func *fn = ctx->funcs[0];
+    if (!fn || fn->kind != BP_FUNC_TYPE4 || !fn->u.t4.prog || !fn->u.t4.prog->bias) return false;
     const bp_ps_prog *p = fn->u.t4.prog;
-    int w = ctx->surf->w;
-    bp_metal_int_ctx *mctx = sc->mctx;
-    if (!mctx) {
-        mctx = bp_metal_int_create(p->bias, p->coef, p->step_xor,
-                                   p->steps, p->phase2_start, p->divisor, p->divisor2);
-        if (!mctx) {
-            sc->gpu_failed = true;
-            return NULL;
-        }
-    }
-    int batch_rows = 256;
-    if (w > 1024) batch_rows = 262144 / w;
-    if (batch_rows < 32) batch_rows = 32;
-    if (batch_rows > 256) batch_rows = 256;
+    int nc = (int)ctx->cs_kind;
+    if (fn->n_in != 2 || fn->n_out != nc || nc > 4) return false;
+    int w = ctx->surf->w, h = ctx->surf->h;
+    if (ctx->clip_mask && (ctx->clip_w < w || ctx->clip_h < h)) return false;
+    int64_t npx64 = (int64_t)w * (int64_t)h;
+    if (npx64 < 65536 || npx64 > 16777216 || p->steps < 1000) return false;
+    if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;
+    if (p->steps_bmin < 0) return false;
+
+    /* Run integer recurrence shading purely on the Metal GPU using double-buffered
+     * large row batches. On Apple Silicon unified SoCs, racing all CPU cores against
+     * the GPU steals power/memory bandwidth (slowing wall time) and burns >15x CPU. */
+    bp_metal_int_ctx *mctx = bp_metal_int_create(p->bias, p->coef, p->step_xor,
+                                                 p->steps, p->phase2_start, p->divisor, p->divisor2);
+    if (!mctx) return false;
+
+    int batch_rows = (h + 1) / 2;
+    int max_rows_cap = (w > 0) ? (524288 / w) : 512;
+    if (max_rows_cap < 32) max_rows_cap = 32;
+    if (batch_rows > max_rows_cap) batch_rows = max_rows_cap;
+    if (batch_rows < 1) batch_rows = 1;
     int max_npx = batch_rows * w;
     uint32_t *ab[2];
     ab[0] = bp_metal_int_slot_ptr(mctx, 0, max_npx);
     ab[1] = bp_metal_int_slot_ptr(mctx, 1, max_npx);
     if (!ab[0] || !ab[1]) {
         bp_metal_int_destroy(mctx);
-        sc->gpu_failed = true;
-        return NULL;
+        return false;
     }
+
     bp_metal_int_job *inflight = NULL;
     int inf_slot = 0, inf_y0 = 0, inf_y1 = 0;
     int cur_slot = 0;
-    for (;;) {
-        int y0, y1;
-        pthread_mutex_lock(&sc->mu);
-        int rem = sc->bot_y - sc->top_y;
-        if (rem < 16) {
-            pthread_mutex_unlock(&sc->mu);
-            break;
-        }
-        int take = (rem * 3) / 5;
-        if (take < 16) take = rem;
-        if (take > batch_rows) take = batch_rows;
-        if (rem > 24 && take > rem - 8) take = rem - 8;
-        y1 = sc->bot_y;
-        y0 = y1 - take;
-        sc->bot_y = y0;
-        pthread_mutex_unlock(&sc->mu);
-
+    for (int y0 = 0; y0 < h; y0 += batch_rows) {
+        int y1 = y0 + batch_rows;
+        if (y1 > h) y1 = h;
         bool ok = true;
         for (int py = y0; py < y1 && ok; py++) {
             double u0, v0;
@@ -10170,7 +10134,6 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
             }
         }
         bp_metal_int_job *next_job = ok ? bp_metal_int_submit_slot(mctx, cur_slot, (y1 - y0) * w) : NULL;
-        /* While GPU executes next_job, wait and shade the previous inflight job! */
         if (inflight) {
             if (bp_metal_int_wait(inflight)) {
                 sh1_metal_shade_rows(ctx, ab[inf_slot], inf_y0, inf_y1);
@@ -10197,42 +10160,6 @@ static void *sh1_dyn_gpu_feeder(void *arg) {
         }
     }
     bp_metal_int_destroy(mctx);
-    return NULL;
-}
-
-static bool sh1_try_metal_int(const sh_type1_ctx *ctx, int nt) {
-    if (ctx->has_bbox || ctx->n_funcs != 1) return false;
-    const bp_ps_func *fn = ctx->funcs[0];
-    if (!fn || fn->kind != BP_FUNC_TYPE4 || !fn->u.t4.prog || !fn->u.t4.prog->bias) return false;
-    const bp_ps_prog *p = fn->u.t4.prog;
-    int nc = (int)ctx->cs_kind;
-    if (fn->n_in != 2 || fn->n_out != nc || nc > 4) return false;
-    int w = ctx->surf->w, h = ctx->surf->h;
-    if (ctx->clip_mask && (ctx->clip_w < w || ctx->clip_h < h)) return false;
-    int64_t npx64 = (int64_t)w * (int64_t)h;
-    if (npx64 < 65536 || npx64 > 16777216 || p->steps < 1000) return false;
-    if (p->divisor < 2 || p->divisor > 32768 || p->divisor2 < 2 || p->divisor2 > 32768) return false;
-    if (p->steps_bmin < 0) return false;
-
-    sh1_metal_sched sc;
-    sc.ctx = ctx;
-    sc.mctx = NULL;
-    pthread_mutex_init(&sc.mu, NULL);
-    sc.top_y = 0;
-    sc.bot_y = h;
-    sc.gpu_failed = false;
-
-    int cpu_nt = (nt > 1) ? (nt - 1) : 0;
-    if (cpu_nt > 63) cpu_nt = 63;
-    pthread_t cth[64];
-    int spawned = 0;
-    for (int t = 0; t < cpu_nt; t++) {
-        if (pthread_create(&cth[t], NULL, sh1_dyn_cpu_worker, &sc) == 0) spawned++;
-    }
-    sh1_dyn_gpu_feeder(&sc);
-    sh1_dyn_cpu_worker(&sc);
-    for (int t = 0; t < spawned; t++) pthread_join(cth[t], NULL);
-    pthread_mutex_destroy(&sc.mu);
     return true;
 }
 #endif
