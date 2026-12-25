@@ -896,12 +896,25 @@ static void bp_unfilter_png_row_disjoint(uint8_t ftype, const uint8_t * restrict
             }
             break;
         case 3: /* Average */
-            if (bpp == 3 && prev && row_bytes >= 3) {
+            if (bpp == 3 && prev && row_bytes >= 6) {
                 unsigned r = (uint8_t)(src[0] + (prev[0] >> 1));
                 unsigned g = (uint8_t)(src[1] + (prev[1] >> 1));
                 unsigned b = (uint8_t)(src[2] + (prev[2] >> 1));
                 dst[0] = (uint8_t)r; dst[1] = (uint8_t)g; dst[2] = (uint8_t)b;
                 size_t i = 3;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                {
+                    uint32_t a32 = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16);
+                    uint8x8_t av = vreinterpret_u8_u32(vdup_n_u32(a32));
+                    const uint32x2_t z32 = vdup_n_u32(0);
+                    for (; i + 4 <= row_bytes; i += 3) {
+                        uint8x8_t bv = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(prev + i), z32, 0));
+                        uint8x8_t sv = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(src + i), z32, 0));
+                        av = vadd_u8(sv, vhadd_u8(av, bv));
+                        vst1_lane_u32((uint32_t *)(dst + i), vreinterpret_u32_u8(av), 0);
+                    }
+                }
+#else
                 for (; i + 6 <= row_bytes; i += 6) {
                     r = (src[i]     + ((r + prev[i])     >> 1)) & 0xFFu;
                     g = (src[i + 1] + ((g + prev[i + 1]) >> 1)) & 0xFFu;
@@ -918,6 +931,7 @@ static void bp_unfilter_png_row_disjoint(uint8_t ftype, const uint8_t * restrict
                     b = (src[i + 2] + ((b + prev[i + 2]) >> 1)) & 0xFFu;
                     dst[i] = (uint8_t)r; dst[i + 1] = (uint8_t)g; dst[i + 2] = (uint8_t)b;
                 }
+#endif
                 for (; i < row_bytes; i++) {
                     dst[i] = (uint8_t)(src[i] + (((unsigned)dst[i - 3] + (unsigned)prev[i]) >> 1));
                 }
@@ -930,9 +944,64 @@ static void bp_unfilter_png_row_disjoint(uint8_t ftype, const uint8_t * restrict
                 int ar = (int)(uint8_t)(src[0] + prev[0]);
                 int ag = (int)(uint8_t)(src[1] + prev[1]);
                 int ab = (int)(uint8_t)(src[2] + prev[2]);
-                int cr = prev[0], cg = prev[1], cb = prev[2];
                 dst[0] = (uint8_t)ar; dst[1] = (uint8_t)ag; dst[2] = (uint8_t)ab;
                 size_t i = 3;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                {
+                    int16_t a_init[4] = { (int16_t)ar, (int16_t)ag, (int16_t)ab, 0 };
+                    int16x4_t av = vld1_s16(a_init);
+                    const int16x8_t mask255q = vdupq_n_s16(255);
+                    const int16x4_t mask255 = vdup_n_s16(255);
+                    static const uint8_t s_sh0[16] = {0,1,2,15, 3,4,5,15, 6,7,8,15, 9,10,11,15};
+                    static const uint8_t s_pack12[16] = {0,1,2, 4,5,6, 8,9,10, 12,13,14, 15,15,15,15};
+                    const uint8x16_t sh0 = vld1q_u8(s_sh0);
+                    const uint8x16_t pack12 = vld1q_u8(s_pack12);
+                    for (; i + 16 <= row_bytes; i += 12) {
+                        uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
+                        uint8x16_t pc = vqtbl1q_u8(vld1q_u8(prev + i - 3), sh0);
+                        uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
+                        int16x8_t bv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pb)));
+                        int16x8_t cv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pc)));
+                        int16x8_t sv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(ps)));
+                        int16x8_t e01 = vsubq_s16(cv01, bv01);
+                        int16x8_t l01 = vaddq_s16(cv01, vaddq_s16(e01, e01));
+                        int16x8_t ge01 = vreinterpretq_s16_u16(vcgeq_s16(bv01, cv01));
+                        int16x8_t mid01 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv01, cv01), e01), ge01), 1);
+                        int16x8_t dlo01 = vminq_s16(bv01, l01), dhi01 = vmaxq_s16(bv01, l01);
+                        int16x8_t clo01 = vandq_s16(vaddq_s16(vminq_s16(bv01, cv01), sv01), mask255q);
+                        int16x8_t chi01 = vandq_s16(vaddq_s16(vmaxq_s16(bv01, cv01), sv01), mask255q);
+
+                        int16x8_t bv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pb)));
+                        int16x8_t cv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pc)));
+                        int16x8_t sv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(ps)));
+                        int16x8_t e23 = vsubq_s16(cv23, bv23);
+                        int16x8_t l23 = vaddq_s16(cv23, vaddq_s16(e23, e23));
+                        int16x8_t ge23 = vreinterpretq_s16_u16(vcgeq_s16(bv23, cv23));
+                        int16x8_t mid23 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv23, cv23), e23), ge23), 1);
+                        int16x8_t dlo23 = vminq_s16(bv23, l23), dhi23 = vmaxq_s16(bv23, l23);
+                        int16x8_t clo23 = vandq_s16(vaddq_s16(vminq_s16(bv23, cv23), sv23), mask255q);
+                        int16x8_t chi23 = vandq_s16(vaddq_s16(vmaxq_s16(bv23, cv23), sv23), mask255q);
+
+                        #define BP_PSTEP4(SV, DLO, DHI, MID, CLO, CHI, OUT) do { \
+                            uint16x4_t in_r = vand_u16(vcgt_s16(av, (DLO)), vclt_s16(av, (DHI))); \
+                            int16x4_t bc_s = vbsl_s16(vcle_s16(av, (MID)), (CLO), (CHI)); \
+                            int16x4_t a_s = vand_s16(vadd_s16(av, (SV)), mask255); \
+                            av = vbsl_s16(in_r, bc_s, a_s); \
+                            (OUT) = av; \
+                        } while (0)
+                        int16x4_t a0, a1, a2, a3;
+                        BP_PSTEP4(vget_low_s16(sv01),  vget_low_s16(dlo01),  vget_low_s16(dhi01),  vget_low_s16(mid01),  vget_low_s16(clo01),  vget_low_s16(chi01),  a0);
+                        BP_PSTEP4(vget_high_s16(sv01), vget_high_s16(dlo01), vget_high_s16(dhi01), vget_high_s16(mid01), vget_high_s16(clo01), vget_high_s16(chi01), a1);
+                        BP_PSTEP4(vget_low_s16(sv23),  vget_low_s16(dlo23),  vget_low_s16(dhi23),  vget_low_s16(mid23),  vget_low_s16(clo23),  vget_low_s16(chi23),  a2);
+                        BP_PSTEP4(vget_high_s16(sv23), vget_high_s16(dlo23), vget_high_s16(dhi23), vget_high_s16(mid23), vget_high_s16(clo23), vget_high_s16(chi23), a3);
+                        #undef BP_PSTEP4
+                        uint8x16_t out_rgba = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a0, a1))),
+                                                          vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a2, a3))));
+                        vst1q_u8(dst + i, vqtbl1q_u8(out_rgba, pack12));
+                    }
+                }
+#else
+                int cr = prev[0], cg = prev[1], cb = prev[2];
                 for (; i + 3 <= row_bytes; i += 3) {
                     int br = prev[i],     bg = prev[i + 1], bb = prev[i + 2];
                     int sr = src[i],      sg = src[i + 1],  sb = src[i + 2];
@@ -968,6 +1037,7 @@ static void bp_unfilter_png_row_disjoint(uint8_t ftype, const uint8_t * restrict
                     dst[i + 1] = (uint8_t)ag;
                     dst[i + 2] = (uint8_t)ab;
                 }
+#endif
                 for (; i < row_bytes; i++) {
                     dst[i] = (uint8_t)(src[i] + bp_paeth(dst[i - 3], prev[i], prev[i - 3]));
                 }
@@ -1128,42 +1198,64 @@ static void bp_unfilter_png_row_disjoint_vacc(uint8_t ftype, const uint8_t * res
                 size_t i = 3;
 #if defined(__ARM_NEON) || defined(__aarch64__)
                 {
+                    (void)cr; (void)cg; (void)cb;
                     int16_t a_init[4] = { (int16_t)ar, (int16_t)ag, (int16_t)ab, 0 };
-                    int16_t c_init[4] = { (int16_t)cr, (int16_t)cg, (int16_t)cb, 0 };
                     int16x4_t av = vld1_s16(a_init);
-                    int16x4_t cv = vld1_s16(c_init);
+                    const int16x8_t mask255q = vdupq_n_s16(255);
                     const int16x4_t mask255 = vdup_n_s16(255);
-                    const uint32x2_t z32 = vdup_n_u32(0);
+                    static const uint8_t s_sh0[16] = {0,1,2,15, 3,4,5,15, 6,7,8,15, 9,10,11,15};
+                    static const uint8_t s_pack12[16] = {0,1,2, 4,5,6, 8,9,10, 12,13,14, 15,15,15,15};
+                    const uint8x16_t sh0 = vld1q_u8(s_sh0);
+                    const uint8x16_t pack12 = vld1q_u8(s_pack12);
                     acc[0] = (uint16_t)(acc[0] + dst[0]);
                     acc[1] = (uint16_t)(acc[1] + dst[1]);
                     acc[2] = (uint16_t)(acc[2] + dst[2]);
-                    while (i + 4 <= row_bytes) {
+                    while (i + 16 <= row_bytes) {
                         size_t strip_start = i;
                         size_t strip_lim = strip_start + 3072u;
-                        if (strip_lim > row_bytes - 3u) strip_lim = row_bytes - 3u;
-                        for (; i + 4 <= strip_lim + 3u; i += 3) {
-                            int16x4_t bv = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(prev + i), z32, 0)))));
-                            int16x4_t sv = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)(src + i), z32, 0)))));
-                            int16x4_t e = vsub_s16(cv, bv);
-                            int16x4_t l = vadd_s16(cv, vadd_s16(e, e));
-                            int16x4_t ge = vreinterpret_s16_u16(vcge_s16(bv, cv));
-                            int16x4_t mid = vshr_n_s16(vadd_s16(vadd_s16(vadd_s16(cv, cv), e), ge), 1);
-                            int16x4_t d_lo = vmin_s16(bv, l);
-                            int16x4_t d_hi = vmax_s16(bv, l);
-                            int16x4_t lo = vmin_s16(bv, cv);
-                            int16x4_t hi = vmax_s16(bv, cv);
-                            /* Pre-mask cand_lo/cand_hi off the av critical path and run a_s&255
-                             * in parallel with in_r & bc_s so final vbsl needs no trailing mask! */
-                            int16x4_t cand_lo = vand_s16(vadd_s16(lo, sv), mask255);
-                            int16x4_t cand_hi = vand_s16(vadd_s16(hi, sv), mask255);
-                            uint16x4_t in_r = vand_u16(vcgt_s16(av, d_lo), vclt_s16(av, d_hi));
-                            uint16x4_t pick_lo = vcle_s16(av, mid);
-                            int16x4_t bc_s = vbsl_s16(pick_lo, cand_lo, cand_hi);
-                            int16x4_t a_s = vand_s16(vadd_s16(av, sv), mask255);
-                            av = vbsl_s16(in_r, bc_s, a_s);
-                            cv = bv;
-                            vst1_lane_u32((uint32_t *)(dst + i),
-                                          vreinterpret_u32_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(av, av)))), 0);
+                        if (strip_lim > row_bytes - 16u) strip_lim = row_bytes - 16u;
+                        for (; i <= strip_lim; i += 12) {
+                            uint8x16_t pb = vqtbl1q_u8(vld1q_u8(prev + i), sh0);
+                            uint8x16_t pc = vqtbl1q_u8(vld1q_u8(prev + i - 3), sh0);
+                            uint8x16_t ps = vqtbl1q_u8(vld1q_u8(src + i), sh0);
+                            int16x8_t bv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pb)));
+                            int16x8_t cv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pc)));
+                            int16x8_t sv01 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(ps)));
+                            int16x8_t e01 = vsubq_s16(cv01, bv01);
+                            int16x8_t l01 = vaddq_s16(cv01, vaddq_s16(e01, e01));
+                            int16x8_t ge01 = vreinterpretq_s16_u16(vcgeq_s16(bv01, cv01));
+                            int16x8_t mid01 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv01, cv01), e01), ge01), 1);
+                            int16x8_t dlo01 = vminq_s16(bv01, l01), dhi01 = vmaxq_s16(bv01, l01);
+                            int16x8_t clo01 = vandq_s16(vaddq_s16(vminq_s16(bv01, cv01), sv01), mask255q);
+                            int16x8_t chi01 = vandq_s16(vaddq_s16(vmaxq_s16(bv01, cv01), sv01), mask255q);
+
+                            int16x8_t bv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pb)));
+                            int16x8_t cv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pc)));
+                            int16x8_t sv23 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(ps)));
+                            int16x8_t e23 = vsubq_s16(cv23, bv23);
+                            int16x8_t l23 = vaddq_s16(cv23, vaddq_s16(e23, e23));
+                            int16x8_t ge23 = vreinterpretq_s16_u16(vcgeq_s16(bv23, cv23));
+                            int16x8_t mid23 = vshrq_n_s16(vaddq_s16(vaddq_s16(vaddq_s16(cv23, cv23), e23), ge23), 1);
+                            int16x8_t dlo23 = vminq_s16(bv23, l23), dhi23 = vmaxq_s16(bv23, l23);
+                            int16x8_t clo23 = vandq_s16(vaddq_s16(vminq_s16(bv23, cv23), sv23), mask255q);
+                            int16x8_t chi23 = vandq_s16(vaddq_s16(vmaxq_s16(bv23, cv23), sv23), mask255q);
+
+                            #define BP_PSTEP4V(SV, DLO, DHI, MID, CLO, CHI, OUT) do { \
+                                uint16x4_t in_r = vand_u16(vcgt_s16(av, (DLO)), vclt_s16(av, (DHI))); \
+                                int16x4_t bc_s = vbsl_s16(vcle_s16(av, (MID)), (CLO), (CHI)); \
+                                int16x4_t a_s = vand_s16(vadd_s16(av, (SV)), mask255); \
+                                av = vbsl_s16(in_r, bc_s, a_s); \
+                                (OUT) = av; \
+                            } while (0)
+                            int16x4_t a0, a1, a2, a3;
+                            BP_PSTEP4V(vget_low_s16(sv01),  vget_low_s16(dlo01),  vget_low_s16(dhi01),  vget_low_s16(mid01),  vget_low_s16(clo01),  vget_low_s16(chi01),  a0);
+                            BP_PSTEP4V(vget_high_s16(sv01), vget_high_s16(dlo01), vget_high_s16(dhi01), vget_high_s16(mid01), vget_high_s16(clo01), vget_high_s16(chi01), a1);
+                            BP_PSTEP4V(vget_low_s16(sv23),  vget_low_s16(dlo23),  vget_low_s16(dhi23),  vget_low_s16(mid23),  vget_low_s16(clo23),  vget_low_s16(chi23),  a2);
+                            BP_PSTEP4V(vget_high_s16(sv23), vget_high_s16(dlo23), vget_high_s16(dhi23), vget_high_s16(mid23), vget_high_s16(clo23), vget_high_s16(chi23), a3);
+                            #undef BP_PSTEP4V
+                            uint8x16_t out_rgba = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a0, a1))),
+                                                              vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a2, a3))));
+                            vst1q_u8(dst + i, vqtbl1q_u8(out_rgba, pack12));
                         }
                         size_t j = strip_start;
                         for (; j + 16 <= i; j += 16) {
@@ -4415,7 +4507,8 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     size_t par_chunk = 512u * 1024u;
     if (src_len >= 64u * 1024u * 1024u &&
         (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= (size_t)2u * 1024u * 1024u * 1024u)) {
-        if (src_len >= 256u * 1024u * 1024u && doc->mem_budget_bytes == 0 && nthreads <= 8) {
+        if (src_len >= 256u * 1024u * 1024u && nthreads <= 8 &&
+            (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= (size_t)2u * 1024u * 1024u * 1024u)) {
             par_chunk = 4096u * 1024u;
         } else {
             par_chunk = (nthreads <= 8) ? (2048u * 1024u) : (1024u * 1024u);
