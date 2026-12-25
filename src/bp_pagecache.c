@@ -32,6 +32,8 @@
 #include <immintrin.h>
 #elif defined(__SSE2__)
 #include <emmintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 
 #define BP_PAGECACHE_MAX_ENTRIES 64u
@@ -279,6 +281,30 @@ static size_t pc_tile_grid(int wpx, int hpx, int *tw_out, int *th_out) {
 /* Is one tile row all c0?  Comparing 64-bit pixel pairs halves the work of
  * the solid-tile fast path, which is the common case for margins and panels. */
 static bool pc_row_uniform(const uint8_t *row, int cw, uint32_t c0, uint64_t c0pair) {
+#if defined(__aarch64__)
+    (void)c0pair;
+    int x = 0;
+    if (cw >= 4) {
+        uint32x4_t vc0 = vdupq_n_u32(c0);
+        uint32x4_t eq = vdupq_n_u32(0xFFFFFFFFu);
+        for (; x + 16 <= cw; x += 16) {
+            uint32x4_t a = vceqq_u32(vld1q_u32((const uint32_t *)(const void *)(row + (size_t)x * 4u)), vc0);
+            uint32x4_t b = vceqq_u32(vld1q_u32((const uint32_t *)(const void *)(row + (size_t)(x + 4) * 4u)), vc0);
+            uint32x4_t c = vceqq_u32(vld1q_u32((const uint32_t *)(const void *)(row + (size_t)(x + 8) * 4u)), vc0);
+            uint32x4_t d = vceqq_u32(vld1q_u32((const uint32_t *)(const void *)(row + (size_t)(x + 12) * 4u)), vc0);
+            eq = vandq_u32(eq, vandq_u32(vandq_u32(a, b), vandq_u32(c, d)));
+        }
+        for (; x + 4 <= cw; x += 4) {
+            uint32x4_t a = vceqq_u32(vld1q_u32((const uint32_t *)(const void *)(row + (size_t)x * 4u)), vc0);
+            eq = vandq_u32(eq, a);
+        }
+        if (vminvq_u32(eq) == 0u) return false;
+    }
+    for (; x < cw; x++) {
+        if (pc_ld32(row + (size_t)x * 4u) != c0) return false;
+    }
+    return true;
+#else
     int x = 0;
     for (; x + 1 < cw; x += 2) {
         uint64_t v;
@@ -291,6 +317,7 @@ static bool pc_row_uniform(const uint8_t *row, int cw, uint32_t c0, uint64_t c0p
         if (v != c0) return false;
     }
     return true;
+#endif
 }
 
 /* Cheap proof that a tile has more than 256 distinct colours, and therefore
@@ -329,7 +356,7 @@ static bool pc_tile_high_color(const uint8_t *p0, size_t row_bytes, int cw, int 
     return false;
 }
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__aarch64__)
 /* Plain scalar palette scan for partial-width tiles (cw < BP_PC_TILE).  Those
  * rows hold fewer vector groups and often end in a scalar tail, and on
  * rendered pages the seed and vector compares cost them 8-29% more than this
@@ -376,7 +403,7 @@ static BP_PC_NOINLINE bool pc_tile_palette_scalar(const uint8_t *p0, size_t row_
  * BP_PC_TILE-wide tiles; every partial-width tile takes the scalar scan. */
 static bool pc_tile_palette(const uint8_t *p0, size_t row_bytes, int cw, int ch,
                             uint32_t *colors, uint8_t *idx, unsigned *ncol_out) {
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__aarch64__)
     if (cw < BP_PC_TILE)
         return pc_tile_palette_scalar(p0, row_bytes, cw, ch, colors, idx, ncol_out);
 #endif
@@ -384,7 +411,7 @@ static bool pc_tile_palette(const uint8_t *p0, size_t row_bytes, int cw, int ch,
     uint16_t vals[BP_PC_HASH_SLOTS];
     memset(vals, 0xFF, sizeof(vals));
     unsigned ncol = 0;
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__aarch64__)
     /* Seed the first colour so the vector run test can use it before the
      * scalar scan reaches it.  Palette order is unchanged. */
     const uint32_t first_c = pc_ld32(p0);
@@ -441,6 +468,47 @@ static bool pc_tile_palette(const uint8_t *p0, size_t row_bytes, int cw, int ch,
             }
             prev_c = pc_ld32(row + (size_t)(x + 7) * 4u);
             prev_idx = irow[x + 7];
+        }
+#elif defined(__aarch64__)
+        const uint32x4_t vfirst = vdupq_n_u32(first_c);
+        uint32_t prev_c = first_c;
+        uint16_t prev_idx = 0;
+        for (; x + 4 <= cw; x += 4) {
+            uint32x4_t v = vld1q_u32((const uint32_t *)(const void *)(row + (size_t)x * 4u));
+            if (vminvq_u32(vceqq_u32(v, vfirst)) != 0u) {
+                uint32_t z = 0;
+                memcpy(irow + x, &z, 4u);
+                prev_c = first_c;
+                prev_idx = 0;
+                continue;
+            }
+            if (vminvq_u32(vceqq_u32(v, vdupq_n_u32(prev_c))) != 0u) {
+                uint32_t rep = 0x01010101u * (uint32_t)prev_idx;
+                memcpy(irow + x, &rep, 4u);
+                continue;
+            }
+            for (int k = 0; k < 4; k++) {
+                uint32_t c = pc_ld32(row + (size_t)(x + k) * 4u);
+                uint32_t slot = (c * 2654435761u) >> 23;
+                int found = -1;
+                while (vals[slot] != 0xFFFFu) {
+                    if (keys[slot] == c) {
+                        found = (int)vals[slot];
+                        break;
+                    }
+                    slot = (slot + 1u) & (BP_PC_HASH_SLOTS - 1u);
+                }
+                if (found < 0) {
+                    if (ncol >= BP_PC_MAX_COLORS) return false;
+                    found = (int)ncol;
+                    keys[slot] = c;
+                    vals[slot] = (uint16_t)ncol;
+                    colors[ncol++] = c;
+                }
+                irow[x + k] = (uint8_t)found;
+            }
+            prev_c = pc_ld32(row + (size_t)(x + 3) * 4u);
+            prev_idx = irow[x + 3];
         }
 #endif
         for (; x < cw; x++) {
@@ -511,6 +579,22 @@ static size_t pc_sample_payload(const uint8_t *p0, size_t row_bytes, int cw, int
 /* True when every pixel in the tile has alpha 255, so a raw tile can be
  * retained as RGB24 and decoded with alpha restored to 255. */
 static bool pc_tile_opaque(const uint8_t *p0, size_t row_bytes, int cw, int ch) {
+#if defined(__aarch64__) && defined(__BYTE_ORDER__) && \
+    defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint32x4_t amask = vdupq_n_u32(0xFF000000u);
+    uint32x4_t acc = amask;
+    for (int y = 0; y < ch; y++) {
+        const uint8_t *row = p0 + (size_t)y * row_bytes;
+        int x = 0;
+        for (; x + 4 <= cw; x += 4) {
+            acc = vandq_u32(acc, vld1q_u32((const uint32_t *)(const void *)(row + (size_t)x * 4u)));
+        }
+        for (; x < cw; x++) {
+            if (row[(size_t)x * 4u + 3u] != 255u) return false;
+        }
+    }
+    return vminvq_u32(acc) == 0xFF000000u;
+#else
     for (int y = 0; y < ch; y++) {
         const uint8_t *row = p0 + (size_t)y * row_bytes;
         for (int x = 0; x < cw; x++) {
@@ -518,6 +602,23 @@ static bool pc_tile_opaque(const uint8_t *p0, size_t row_bytes, int cw, int ch) 
         }
     }
     return true;
+#endif
+}
+
+static inline void pc_pack_raw_opaque_row(uint8_t *dst, const uint8_t *src, int cw) {
+    int x = 0;
+#if defined(__aarch64__)
+    for (; x + 16 <= cw; x += 16) {
+        uint8x16x4_t rgba = vld4q_u8(src + (size_t)x * 4u);
+        uint8x16x3_t rgb = {{ rgba.val[0], rgba.val[1], rgba.val[2] }};
+        vst3q_u8(dst + (size_t)x * 3u, rgb);
+    }
+#endif
+    for (; x < cw; x++) {
+        dst[(size_t)x * 3u] = src[(size_t)x * 4u];
+        dst[(size_t)x * 3u + 1u] = src[(size_t)x * 4u + 1u];
+        dst[(size_t)x * 3u + 2u] = src[(size_t)x * 4u + 2u];
+    }
 }
 
 /* Encode src (wpx * hpx RGBA8888) into one compact allocation holding the
@@ -617,12 +718,8 @@ static void *pc_enc_band_worker(void *arg) {
                 if (raw_opaque) {
                     buf[sp++] = (uint8_t)BP_PC_KIND_RAW_OPAQUE;
                     for (int y = 0; y < ch; y++) {
-                        const uint8_t *srow = p0 + (size_t)y * row_bytes;
-                        for (int x = 0; x < cw; x++) {
-                            buf[sp++] = srow[(size_t)x * 4u];
-                            buf[sp++] = srow[(size_t)x * 4u + 1u];
-                            buf[sp++] = srow[(size_t)x * 4u + 2u];
-                        }
+                        pc_pack_raw_opaque_row(buf + sp, p0 + (size_t)y * row_bytes, cw);
+                        sp += (size_t)cw * 3u;
                     }
                 } else {
                     buf[sp++] = (uint8_t)BP_PC_KIND_RAW;
@@ -683,10 +780,10 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
     }
 
     if (ntiles >= 128u && th >= 8) {
-        int nb = th >= 16 ? 4 : 2;
+        int nb = th >= 16 ? 8 : 2;
         bp_pc_tile *tmp_tiles = (bp_pc_tile *)malloc(dstart);
         if (tmp_tiles) {
-            pc_enc_band bands[4];
+            pc_enc_band bands[8];
             bool init_probe = sample_high > sample_pal;
             for (int i = 0; i < nb; i++) {
                 bands[i].src = src;
@@ -849,12 +946,8 @@ static uint8_t *pc_tiles_encode(const uint8_t *src, int wpx, int hpx,
                 if (raw_opaque) {
                     buf[sp++] = (uint8_t)BP_PC_KIND_RAW_OPAQUE;
                     for (int y = 0; y < ch; y++) {
-                        const uint8_t *srow = p0 + (size_t)y * row_bytes;
-                        for (int x = 0; x < cw; x++) {
-                            buf[sp++] = srow[(size_t)x * 4u];
-                            buf[sp++] = srow[(size_t)x * 4u + 1u];
-                            buf[sp++] = srow[(size_t)x * 4u + 2u];
-                        }
+                        pc_pack_raw_opaque_row(buf + sp, p0 + (size_t)y * row_bytes, cw);
+                        sp += (size_t)cw * 3u;
                     }
                 } else {
                     buf[sp++] = (uint8_t)BP_PC_KIND_RAW;
@@ -927,6 +1020,19 @@ static inline void pc_fill_full_tile(uint8_t *o0, size_t stride, uint32_t c) {
         _mm_storeu_si128((__m128i *)(void *)(row + 96), v);
         _mm_storeu_si128((__m128i *)(void *)(row + 112), v);
     }
+#elif defined(__aarch64__)
+    const uint32x4_t v = vdupq_n_u32(c);
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        vst1q_u32((uint32_t *)(void *)(row + 0), v);
+        vst1q_u32((uint32_t *)(void *)(row + 16), v);
+        vst1q_u32((uint32_t *)(void *)(row + 32), v);
+        vst1q_u32((uint32_t *)(void *)(row + 48), v);
+        vst1q_u32((uint32_t *)(void *)(row + 64), v);
+        vst1q_u32((uint32_t *)(void *)(row + 80), v);
+        vst1q_u32((uint32_t *)(void *)(row + 96), v);
+        vst1q_u32((uint32_t *)(void *)(row + 112), v);
+    }
 #else
     const uint64_t pair = ((uint64_t)c << 32) | (uint64_t)c;
     for (int y = 0; y < BP_PC_TILE; y++) {
@@ -961,6 +1067,19 @@ static inline void pc_copy_raw_full(uint8_t *o0, size_t stride, const uint8_t *s
             __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(s + k));
             _mm_storeu_si128((__m128i *)(void *)(d + k), v);
         }
+    }
+#elif defined(__aarch64__)
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        const uint8_t *s = src + (size_t)y * 128u;
+        uint8_t *d = o0 + (size_t)y * stride;
+        uint8x16_t a0 = vld1q_u8(s + 0), a1 = vld1q_u8(s + 16);
+        uint8x16_t a2 = vld1q_u8(s + 32), a3 = vld1q_u8(s + 48);
+        uint8x16_t a4 = vld1q_u8(s + 64), a5 = vld1q_u8(s + 80);
+        uint8x16_t a6 = vld1q_u8(s + 96), a7 = vld1q_u8(s + 112);
+        vst1q_u8(d + 0, a0); vst1q_u8(d + 16, a1);
+        vst1q_u8(d + 32, a2); vst1q_u8(d + 48, a3);
+        vst1q_u8(d + 64, a4); vst1q_u8(d + 80, a5);
+        vst1q_u8(d + 96, a6); vst1q_u8(d + 112, a7);
     }
 #else
     for (int y = 0; y < BP_PC_TILE; y++) {
@@ -1025,6 +1144,37 @@ static inline void pc_decode_pal16_full(const uint8_t *palp, int nc, const uint8
                             _mm256_permute2x128_si256(out0, out1, 0x31));
         _mm256_storeu_si256((__m256i *)(void *)(row + 96),
                             _mm256_permute2x128_si256(out2, out3, 0x31));
+    }
+#elif defined(__aarch64__) && defined(__BYTE_ORDER__) && \
+    defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint8_t plane[4][16];
+    memset(plane, 0, sizeof(plane));
+    for (int i = 0; i < nc; i++) {
+        uint32_t c = pc_ld32(palp + (size_t)i * 4u);
+        plane[0][i] = (uint8_t)c;
+        plane[1][i] = (uint8_t)(c >> 8);
+        plane[2][i] = (uint8_t)(c >> 16);
+        plane[3][i] = (uint8_t)(c >> 24);
+    }
+    const uint8x16_t p0 = vld1q_u8(plane[0]);
+    const uint8x16_t p1 = vld1q_u8(plane[1]);
+    const uint8x16_t p2 = vld1q_u8(plane[2]);
+    const uint8x16_t p3 = vld1q_u8(plane[3]);
+    const uint8x16_t mask = vdupq_n_u8(0x0Fu);
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        const uint8_t *irow = ip + (size_t)y * (BP_PC_TILE / 2);
+        uint8x16_t packed = vld1q_u8(irow);
+        uint8x16_t lo = vandq_u8(packed, mask);
+        uint8x16_t hi = vshrq_n_u8(packed, 4);
+        uint8x16_t idx0 = vzip1q_u8(lo, hi);
+        uint8x16_t idx1 = vzip2q_u8(lo, hi);
+        uint8x16x4_t out0 = {{ vqtbl1q_u8(p0, idx0), vqtbl1q_u8(p1, idx0),
+                               vqtbl1q_u8(p2, idx0), vqtbl1q_u8(p3, idx0) }};
+        vst4q_u8(row, out0);
+        uint8x16x4_t out1 = {{ vqtbl1q_u8(p0, idx1), vqtbl1q_u8(p1, idx1),
+                               vqtbl1q_u8(p2, idx1), vqtbl1q_u8(p3, idx1) }};
+        vst4q_u8(row + 64, out1);
     }
 #else
     (void)nc; /* every index is already bounded to 0..15 by the nibble */
@@ -1142,6 +1292,37 @@ static inline void pc_decode_pal256_full(const uint8_t *palp, int nc, const uint
         _mm256_storeu_si256((__m256i *)(void *)(row + 96),
                             _mm256_permute2x128_si256(out2, out3, 0x31));
     }
+#elif defined(__aarch64__) && defined(__BYTE_ORDER__) && \
+    defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint8_t plane[4][32];
+    for (int i = 0; i < 32; i++) {
+        uint32_t c = i < nc ? pc_ld32(palp + (size_t)i * 4u) : 0u;
+        plane[0][i] = (uint8_t)c;
+        plane[1][i] = (uint8_t)(c >> 8);
+        plane[2][i] = (uint8_t)(c >> 16);
+        plane[3][i] = (uint8_t)(c >> 24);
+    }
+    uint8x16x2_t tbl[4];
+    for (int c = 0; c < 4; c++) {
+        tbl[c].val[0] = vld1q_u8(plane[c]);
+        tbl[c].val[1] = vld1q_u8(plane[c] + 16);
+    }
+    for (int y = 0; y < BP_PC_TILE; y++) {
+        uint8_t *row = o0 + (size_t)y * stride;
+        const uint8_t *irow = ip + (size_t)y * BP_PC_TILE;
+        uint8x16_t idx0 = vld1q_u8(irow);
+        uint8x16_t idx1 = vld1q_u8(irow + 16);
+        if (vmaxvq_u8(vorrq_u8(idx0, idx1)) >= 32u) {
+            pc_decode_pal256_row(palp, irow, row);
+            continue;
+        }
+        uint8x16x4_t out0 = {{ vqtbl2q_u8(tbl[0], idx0), vqtbl2q_u8(tbl[1], idx0),
+                               vqtbl2q_u8(tbl[2], idx0), vqtbl2q_u8(tbl[3], idx0) }};
+        vst4q_u8(row, out0);
+        uint8x16x4_t out1 = {{ vqtbl2q_u8(tbl[0], idx1), vqtbl2q_u8(tbl[1], idx1),
+                               vqtbl2q_u8(tbl[2], idx1), vqtbl2q_u8(tbl[3], idx1) }};
+        vst4q_u8(row + 64, out1);
+    }
 #else
     (void)nc; /* palette entries past nc are never referenced by an index */
     for (int y = 0; y < BP_PC_TILE; y++) {
@@ -1184,6 +1365,20 @@ static inline void pc_expand_raw_opaque_row(uint8_t *dst, const uint8_t *src, in
         _mm_storeu_si128((__m128i *)(void *)(d + 16), o1);
         _mm_storeu_si128((__m128i *)(void *)(d + 32), o2);
         _mm_storeu_si128((__m128i *)(void *)(d + 48), o3);
+    }
+    for (; x < cw; x++) {
+        dst[(size_t)x * 4u] = src[(size_t)x * 3u];
+        dst[(size_t)x * 4u + 1u] = src[(size_t)x * 3u + 1u];
+        dst[(size_t)x * 4u + 2u] = src[(size_t)x * 3u + 2u];
+        dst[(size_t)x * 4u + 3u] = 255u;
+    }
+#elif defined(__aarch64__)
+    const uint8x16_t af = vdupq_n_u8(255u);
+    int x = 0;
+    for (; x + 16 <= cw; x += 16) {
+        uint8x16x3_t rgb = vld3q_u8(src + (size_t)x * 3u);
+        uint8x16x4_t rgba = {{ rgb.val[0], rgb.val[1], rgb.val[2], af }};
+        vst4q_u8(dst + (size_t)x * 4u, rgba);
     }
     for (; x < cw; x++) {
         dst[(size_t)x * 4u] = src[(size_t)x * 3u];
