@@ -4159,6 +4159,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             ly = yset;
             sum = bp_exact_mul(ly, ly) + bp_exact_mul(lx, lx);
         }
+        bool near_fp = false;
         if (sum < rad && total_left >= 2) {
             double cx_p[4], cy_p[4];
             double px_c = lx, py_c = ly;
@@ -4174,13 +4175,19 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                 double ny_fp = bp_exact_step(lcy + d_fp);
                 cx_p[p - 1] = nx_fp; cy_p[p - 1] = ny_fp;
                 if (nx_fp == lx && ny_fp == ly) { found_p = p; break; }
-                if (p == 1 && has_thr_safe && fabs(nx_fp - lx) < 1e-13 && fabs(ny_fp - ly) < 1e-13) {
-                    /* Already at fixed point to 1e-13 (e.g. from prologue Newton);
-                     * retire in O(1) if sine product is safely below thr without re-solving Newton. */
-                    if (!pair_sine_gt_z(nx_fp, ny_fp, sc, thr_safe, z_safe, a_safe)) {
-                        rx[i] = nx_fp; ry[i] = ny_fp; rcnt[i] += (double)total_left;
-                        found_p = -1;
-                        break;
+                if (p == 1) {
+                    double dx1 = fabs(nx_fp - lx), dy1 = fabs(ny_fp - ly);
+                    if (dx1 < 0.05 && dy1 < 0.05) {
+                        near_fp = true;
+                        if (has_thr_safe && dx1 < 1e-13 && dy1 < 1e-13) {
+                            /* Already at fixed point to 1e-13 (e.g. from prologue Newton);
+                             * retire in O(1) if sine product is safely below thr without re-solving Newton. */
+                            if (!pair_sine_gt_z(nx_fp, ny_fp, sc, thr_safe, z_safe, a_safe)) {
+                                rx[i] = nx_fp; ry[i] = ny_fp; rcnt[i] += (double)total_left;
+                                found_p = -1;
+                                break;
+                            }
+                        }
                     }
                 }
                 if (!(bp_exact_mul(ny_fp, ny_fp) + bp_exact_mul(nx_fp, nx_fp) < rad)) break;
@@ -4201,7 +4208,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                 }
             }
         }
-        if (total_left >= 64 && thr > 0.0 && fabs(sc) <= 1e7) {
+        if (near_fp && total_left >= 64 && thr > 0.0 && fabs(sc) <= 1e7) {
             double ax, ay, R, l_lip;
             if (esc_newton_fixed_point_out(x_mode, use_abs, m2, rad, lx, ly, lcx, lcy, &ax, &ay, &R, &l_lip)) {
                 double rx_a = fmod(ax * sc, 360.0), ry_a = fmod(ay * sc, 360.0);
@@ -4226,7 +4233,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
     int pid[4] = {-1, -1, -1, -1};
     double lx[4] = {0}, ly[4] = {0}, lcnt[4] = {0}, lcx[4] = {0}, lcy[4] = {0};
     double lsx[4] = {0}, lsy[4] = {0};
-    uint64_t lleft[4] = {0}, lbpow[4] = {1, 1, 1, 1}, lbrem[4] = {1, 1, 1, 1}, ladv[4] = {0};
+    uint64_t lleft[4] = {0}, lbpow[4] = {8, 8, 8, 8}, lbrem[4] = {8, 8, 8, 8}, ladv[4] = {0};
     uint64_t act_arr[4] = {0, 0, 0, 0};
     uint64_t lactive = 0;
 
@@ -4239,7 +4246,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
         lcx[l] = rcx[id];
         lcy[l] = rcy[id];
         lleft[l] = total_left;
-        lbpow[l] = 1; lbrem[l] = 1; ladv[l] = 0;
+        lbpow[l] = 8; lbrem[l] = 8; ladv[l] = 0;
         act_arr[l] = ~0ULL;
         lactive |= (1ULL << l);
     }
@@ -4252,6 +4259,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
     float64x2_t sx0 = vld1q_f64(lsx),   sx1 = vld1q_f64(lsx + 2);
     float64x2_t sy0 = vld1q_f64(lsy),   sy1 = vld1q_f64(lsy + 2);
     uint64x2_t left0 = vld1q_u64(lleft), left1 = vld1q_u64(lleft + 2);
+    uint64x2_t bpow0 = vld1q_u64(lbpow), bpow1 = vld1q_u64(lbpow + 2);
     uint64x2_t brem0 = vld1q_u64(lbrem), brem1 = vld1q_u64(lbrem + 2);
     uint64x2_t adv0 = vdupq_n_u64(0),    adv1 = vdupq_n_u64(0);
     uint64x2_t act0 = vld1q_u64(act_arr), act1 = vld1q_u64(act_arr + 2);
@@ -4365,7 +4373,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
 
         uint64x2_t rare = vorrq_u64(
             vorrq_u64(vorrq_u64(c0, c1), vorrq_u64(stopped0, stopped1)),
-            vorrq_u64(vorrq_u64(eq0, eq1), vorrq_u64(vorrq_u64(done0, done1), vorrq_u64(snap0, snap1))));
+            vorrq_u64(vorrq_u64(eq0, eq1), vorrq_u64(done0, done1)));
 
         if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(rare)) != 0, 0)) {
             uint64_t cm[4], sm[4], eqm[4], dm[4], snm[4];
@@ -4380,6 +4388,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             vst1q_f64(lsx, sx0); vst1q_f64(lsx + 2, sx1);
             vst1q_f64(lsy, sy0); vst1q_f64(lsy + 2, sy1);
             vst1q_u64(lleft, left0); vst1q_u64(lleft + 2, left1);
+            vst1q_u64(lbpow, bpow0); vst1q_u64(lbpow + 2, bpow1);
             vst1q_u64(lbrem, brem0); vst1q_u64(lbrem + 2, brem1);
             vst1q_u64(ladv, adv0); vst1q_u64(ladv + 2, adv1);
 
@@ -4450,13 +4459,13 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                         lcx[l] = rcx[nid];
                         lcy[l] = rcy[nid];
                         lleft[l] = total_left;
-                        lbpow[l] = 1; lbrem[l] = 1; ladv[l] = 0;
+                        lbpow[l] = 8; lbrem[l] = 8; ladv[l] = 0;
                         act_arr[l] = ~0ULL;
                     } else {
                         pid[l] = -1;
                         act_arr[l] = 0;
                         lactive &= ~(1ULL << l);
-                        lleft[l] = 0; lbrem[l] = 1;
+                        lleft[l] = 0; lbrem[l] = 8;
                     }
                 }
             }
@@ -4468,9 +4477,22 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             sx0 = vld1q_f64(lsx); sx1 = vld1q_f64(lsx + 2);
             sy0 = vld1q_f64(lsy); sy1 = vld1q_f64(lsy + 2);
             left0 = vld1q_u64(lleft); left1 = vld1q_u64(lleft + 2);
+            bpow0 = vld1q_u64(lbpow); bpow1 = vld1q_u64(lbpow + 2);
             brem0 = vld1q_u64(lbrem); brem1 = vld1q_u64(lbrem + 2);
             adv0 = vld1q_u64(ladv); adv1 = vld1q_u64(ladv + 2);
             act0 = vld1q_u64(act_arr); act1 = vld1q_u64(act_arr + 2);
+        } else {
+            /* Update Brent snapshot in-register when no rare event fired */
+            bpow0 = vbslq_u64(snap0, vshlq_n_u64(bpow0, 1), bpow0);
+            bpow1 = vbslq_u64(snap1, vshlq_n_u64(bpow1, 1), bpow1);
+            brem0 = vbslq_u64(snap0, bpow0, brem0);
+            brem1 = vbslq_u64(snap1, bpow1, brem1);
+            sx0 = vbslq_f64(snap0, x0, sx0);
+            sy0 = vbslq_f64(snap0, y0, sy0);
+            sx1 = vbslq_f64(snap1, x1, sx1);
+            sy1 = vbslq_f64(snap1, y1, sy1);
+            adv0 = vbicq_u64(adv0, snap0);
+            adv1 = vbicq_u64(adv1, snap1);
         }
     }
 
