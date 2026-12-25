@@ -4341,8 +4341,41 @@ static void *pf_ring_worker_main(void *arg) {
             int nd = atomic_load_explicit(&R->next_dec, memory_order_relaxed);
             if (nd < R->n_zones && nd < rz + R->ring_slots && pf_ring_try_scan(R, t, &tmp_huff)) continue;
             pf_ring_try_chain(R);
-            if (L[0].active) { pf_ring_lane_finish_single(R, &L[0]); pf_ring_try_chain(R); continue; }
-            if (L[1].active) { pf_ring_lane_finish_single(R, &L[1]); pf_ring_try_chain(R); continue; }
+            pf_ring_lane *AL = L[0].active ? &L[0] : &L[1];
+            if (nd < R->n_zones) {
+                /* Step just one block (~32 KB) in 1-lane mode when the block has
+                 * single-literal entries (pf_u8_fast_block) so we make forward
+                 * progress without dumping the entire 4 MiB zone out of 2-lane ILP. */
+                if (!AL->in_block) {
+                    if (!pf_ring_lane_open_block(R, AL)) { pf_ring_try_chain(R); continue; }
+                }
+                if ((uint32_t)AL->hp->lit_min_len * 2u > PF_LIT_BITS) {
+                    int rc1 = pf_u8_fast_block(AL->hp, &AL->in_p, AL->in_safe, &AL->out_p, AL->out_safe, &AL->bb, &AL->cnt);
+                    AL->out_pos = (size_t)(AL->out_p - AL->c->out_buf);
+                    if (rc1 == 1) {
+                        pf_ring_lane_close_block(R, AL);
+                        if (!AL->active) pf_ring_try_chain(R);
+                    } else if (rc1 < 0) {
+                        AL->c->err = -1; AL->active = false;
+                        atomic_store_explicit(&AL->sl->state, RS_DECODED, memory_order_release);
+                    } else if (AL->in_p > AL->in_safe) {
+                        pf_ring_lane_finish_single(R, AL);
+                        pf_ring_try_chain(R);
+                    } else if (AL->out_p >= AL->out_safe) {
+                        if (pf_ensure_out_cap(AL->c, AL->out_pos + 65536u) != 0) {
+                            AL->c->err = -1; AL->active = false;
+                            atomic_store_explicit(&AL->sl->state, RS_DECODED, memory_order_release);
+                        } else {
+                            AL->out_p = AL->c->out_buf + AL->out_pos;
+                            AL->out_safe = AL->c->out_buf + (AL->c->out_cap - 320u);
+                        }
+                    }
+                    continue;
+                }
+            }
+            pf_ring_lane_finish_single(R, AL);
+            pf_ring_try_chain(R);
+            continue;
         }
 
         /* Nothing to do right now: try consume/scan once more, else yield briefly. */
