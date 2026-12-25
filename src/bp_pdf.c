@@ -1128,25 +1128,51 @@ bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, cons
 }
 
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]) {
+    bp_arena tmp;
+    bool use_tmp = (arr && arr->type == BP_VAL_REF);
+    if (use_tmp) {
+        bp_arena_init(&tmp, 1024);
+        arena = &tmp;
+    }
     arr = bp_resolve(doc, arena, arr);
-    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 4) return false;
+    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 4) {
+        if (use_tmp) bp_arena_free(&tmp);
+        return false;
+    }
     for (int i = 0; i < 4; i++) {
         bp_val *el = bp_resolve(doc, arena, arr->u.arr.items[i]);
-        if (!el || (el->type != BP_VAL_INT && el->type != BP_VAL_REAL)) return false;
+        if (!el || (el->type != BP_VAL_INT && el->type != BP_VAL_REAL)) {
+            if (use_tmp) bp_arena_free(&tmp);
+            return false;
+        }
         out[i] = bp_val_num(el, 0.0);
     }
+    if (use_tmp) bp_arena_free(&tmp);
     return true;
 }
 
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out) {
+    bp_arena tmp;
+    bool use_tmp = (arr && arr->type == BP_VAL_REF);
+    if (use_tmp) {
+        bp_arena_init(&tmp, 1024);
+        arena = &tmp;
+    }
     arr = bp_resolve(doc, arena, arr);
-    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 6) return false;
+    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 6) {
+        if (use_tmp) bp_arena_free(&tmp);
+        return false;
+    }
     double v[6];
     for (int i = 0; i < 6; i++) {
         bp_val *el = bp_resolve(doc, arena, arr->u.arr.items[i]);
-        if (!el || (el->type != BP_VAL_INT && el->type != BP_VAL_REAL)) return false;
+        if (!el || (el->type != BP_VAL_INT && el->type != BP_VAL_REAL)) {
+            if (use_tmp) bp_arena_free(&tmp);
+            return false;
+        }
         v[i] = bp_val_num(el, 0.0);
     }
+    if (use_tmp) bp_arena_free(&tmp);
     out->a = v[0]; out->b = v[1];
     out->c = v[2]; out->d = v[3];
     out->e = v[4]; out->f = v[5];

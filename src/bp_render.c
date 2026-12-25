@@ -1059,7 +1059,7 @@ static bool bp_form_bbox_screen_bounds(bp_doc *doc, bp_arena *arena, const bp_va
                                        double *out_sx0, double *out_sy0,
                                        double *out_sx1, double *out_sy1) {
     double raw_bbox[4] = {0.0, 0.0, 1000.0, 1000.0};
-    bp_val *bbox_val = bp_dict_get_resolved(doc, arena, fdict, "BBox");
+    bp_val *bbox_val = bp_dict_get(fdict, "BBox");
     if (bbox_val) bp_read_rect(doc, arena, bbox_val, raw_bbox);
     double bx0 = raw_bbox[0] < raw_bbox[2] ? raw_bbox[0] : raw_bbox[2];
     double bx1 = raw_bbox[0] > raw_bbox[2] ? raw_bbox[0] : raw_bbox[2];
@@ -1068,7 +1068,7 @@ static bool bp_form_bbox_screen_bounds(bp_doc *doc, bp_arena *arena, const bp_va
     if (bx1 - bx0 <= 1e-9 || by1 - by0 <= 1e-9) return false;
 
     bp_mat form_matrix = bp_mat_identity();
-    bp_val *mat_val = bp_dict_get_resolved(doc, arena, fdict, "Matrix");
+    bp_val *mat_val = bp_dict_get(fdict, "Matrix");
     if (mat_val) bp_read_matrix(doc, arena, mat_val, &form_matrix);
     bp_mat form_ctm = bp_mat_mul(form_matrix, ctm);
 
@@ -1533,7 +1533,7 @@ static void bp_render_form_xobject_ex_gs(bp_doc *doc, bp_arena *arena, const bp_
     bp_val *fdict = form_stm->u.stream.dict;
 
     double raw_bbox[4] = {0.0, 0.0, 1000.0, 1000.0};
-    bp_val *bbox_val = bp_dict_get_resolved(doc, arena, fdict, "BBox");
+    bp_val *bbox_val = bp_dict_get(fdict, "BBox");
     if (bbox_val) bp_read_rect(doc, arena, bbox_val, raw_bbox);
     double bx0 = raw_bbox[0] < raw_bbox[2] ? raw_bbox[0] : raw_bbox[2];
     double bx1 = raw_bbox[0] > raw_bbox[2] ? raw_bbox[0] : raw_bbox[2];
@@ -1544,7 +1544,7 @@ static void bp_render_form_xobject_ex_gs(bp_doc *doc, bp_arena *arena, const bp_
     if (bw <= 1e-9 || bh <= 1e-9) return;
 
     bp_mat form_matrix = bp_mat_identity();
-    bp_val *mat_val = bp_dict_get_resolved(doc, arena, fdict, "Matrix");
+    bp_val *mat_val = bp_dict_get(fdict, "Matrix");
     if (mat_val) bp_read_matrix(doc, arena, mat_val, &form_matrix);
 
     bp_mat form_ctm = bp_mat_mul(form_matrix, ctm);
@@ -5954,6 +5954,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                                                      gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2]);
                     }
                 } else if (bp_val_is_name(sub, "Form")) {
+                    if (xobj->u.stream.data_len == 0 && !bp_dict_get(xobj->u.stream.dict, "Group")) break;
                     bool fg_iso = false, fg_ko = false;
                     if (ko && !bp_form_group_props(doc, arena, xobj->u.stream.dict, &fg_iso, &fg_ko)) {
                         /* Plain forms inside a knockout group expose their painting
@@ -12254,6 +12255,64 @@ static void bp_render_annotations(bp_doc *doc, bp_arena *arena, const bp_page_re
  * /S /Transparency).  Only such pages composite against a transparent
  * canvas with the render background flattened underneath at the end; ordinary
  * pages keep the background as their initial backdrop. */
+static bool bp_bm_val_is_non_normal(bp_doc *doc, bp_arena *arena, bp_val *v) {
+    v = bp_resolve(doc, arena, v);
+    if (!v) return false;
+    if (v->type == BP_VAL_NAME) {
+        return bp_parse_blend_mode(v) != BP_BM_NORMAL;
+    }
+    if (v->type == BP_VAL_ARRAY) {
+        int lim = v->u.arr.len < 32 ? v->u.arr.len : 32;
+        for (int i = 0; i < lim; i++) {
+            bp_val *item = bp_resolve(doc, arena, v->u.arr.items[i]);
+            if (!item || item->type != BP_VAL_NAME) continue;
+            bp_blend_mode cand = bp_parse_blend_mode(item);
+            if (cand != BP_BM_NORMAL) return true;
+            if (bp_val_is_name(item, "Normal") || bp_val_is_name(item, "Compatible")) return false;
+        }
+    }
+    return false;
+}
+
+static bool bp_resources_has_non_normal_bm(bp_doc *doc, const bp_val *resources, int depth) {
+    if (!resources || resources->type != BP_VAL_DICT || depth > 4) return false;
+    bp_arena tmp;
+    bp_arena_init(&tmp, 2048);
+    bool found = false;
+    bp_val *egs = bp_dict_get_resolved(doc, &tmp, resources, "ExtGState");
+    if (egs && egs->type == BP_VAL_DICT) {
+        int lim = egs->u.dict.len < 256 ? egs->u.dict.len : 256;
+        for (int i = 0; i < lim && !found; i++) {
+            bp_val *gsd = bp_resolve(doc, &tmp, egs->u.dict.kvs[i].val);
+            if (gsd && gsd->type == BP_VAL_DICT) {
+                bp_val *bm = bp_dict_get(gsd, "BM");
+                if (bm && bp_bm_val_is_non_normal(doc, &tmp, bm)) found = true;
+            }
+        }
+    }
+    if (!found && depth < 4) {
+        bp_val *xobjs = bp_dict_get_resolved(doc, &tmp, resources, "XObject");
+        if (xobjs && xobjs->type == BP_VAL_DICT) {
+            int lim = xobjs->u.dict.len < 64 ? xobjs->u.dict.len : 64;
+            for (int i = 0; i < lim && !found; i++) {
+                bp_val *xo = bp_resolve(doc, &tmp, xobjs->u.dict.kvs[i].val);
+                if (xo && xo->type == BP_VAL_STREAM && xo->u.stream.dict) {
+                    bp_val *sub = bp_dict_get_resolved(doc, &tmp, xo->u.stream.dict, "Subtype");
+                    if (bp_val_is_name(sub, "Form")) {
+                        bp_val *fres = bp_dict_get_resolved(doc, &tmp, xo->u.stream.dict, "Resources");
+                        if (fres && fres != resources &&
+                            bp_resources_has_non_normal_bm(doc, fres, depth + 1)) {
+                            found = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    bp_arena_free(&tmp);
+    return found;
+}
+
 static bool bp_page_has_transparency_group(bp_doc *doc, bp_arena *arena, const bp_val *page_dict) {
     bp_val *g = bp_dict_get_resolved(doc, arena, page_dict, "Group");
     if (!g) return false;
@@ -12346,7 +12405,8 @@ int bp_render_page_uncached(bp_doc *doc, int page_idx, int wpx, int hpx,
         }
     }
 
-    bool transparent_canvas = bp_page_has_transparency_group(doc, &arena, page.page_dict);
+    bool transparent_canvas = bp_page_has_transparency_group(doc, &arena, page.page_dict) ||
+                              bp_resources_has_non_normal_bm(doc, page.resources, 0);
     uint32_t canvas_bg = transparent_canvas ? 0u : bg32;
     bool canvas_opaque = !transparent_canvas && bg8[3] == 255u;
 
