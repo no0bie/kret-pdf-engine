@@ -345,12 +345,12 @@ static void emit_phase_kernel(char *buf, size_t cap, size_t *pos,
              "ushort mk=ushort(%s-1u);uint i=%s;\n", d_f, s_lo);
         if (has_quad && has_xor) {
             EMIT("#define SU2(C,X0,Y0,X1,Y1){"
-                 "t0=select(ushort4(C.y),Y0,C.z!=0)*Y0+C.x;t1=select(ushort4(C.y),Y1,C.z!=0)*Y1+C.x;"
-                 "X0=select(X0+t0,X0^t0,C.w!=0);X1=select(X1+t1,X1^t1,C.w!=0);}\n");
+                 "if(C.z!=0){t0=Y0*Y0+C.x;t1=Y1*Y1+C.x;}else{t0=C.y*Y0+C.x;t1=C.y*Y1+C.x;}"
+                 "if(C.w!=0){X0^=t0;X1^=t1;}else{X0+=t0;X1+=t1;}}\n");
         } else if (has_quad) {
             EMIT("#define SU2(C,X0,Y0,X1,Y1){"
-                 "t0=select(ushort4(C.y),Y0,C.z!=0)*Y0+C.x;t1=select(ushort4(C.y),Y1,C.z!=0)*Y1+C.x;"
-                 "X0=X0+t0;X1=X1+t1;}\n");
+                 "if(C.z!=0){t0=Y0*Y0+C.x;t1=Y1*Y1+C.x;}else{t0=C.y*Y0+C.x;t1=C.y*Y1+C.x;}"
+                 "X0+=t0;X1+=t1;}\n");
         } else if (has_xor) {
             EMIT("#define SU2(C,X0,Y0,X1,Y1){"
                  "t0=C.y*Y0+C.x;t1=C.y*Y1+C.x;"
@@ -415,7 +415,7 @@ static bool bp_metal_get_pipes(
     id<MTLFunction> fn1 = [lib newFunctionWithName:@"k1"];
     if (!fn1) return false;
 
-    NSString *archPath = [NSString stringWithFormat:@"%@/bp_metal_int_v7_%u.metallib", NSTemporaryDirectory(), key];
+    NSString *archPath = [NSString stringWithFormat:@"%@/bp_metal_int_v8_%u.metallib", NSTemporaryDirectory(), key];
     NSURL *archURL = [NSURL fileURLWithPath:archPath];
     id<MTLBinaryArchive> arch = nil;
     bool arch_existed = [[NSFileManager defaultManager] fileExistsAtPath:archPath];
