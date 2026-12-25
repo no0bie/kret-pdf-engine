@@ -4383,7 +4383,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
         int q_head8 = 0;
         int pid8[8];
         double lx8[8], ly8[8], lcnt8[8], lcx8[8], lcy8[8], lsx8[8], lsy8[8];
-        uint32_t lleft8[8], lbpow8[8], lbrem8[8], ladv_off8[8], lcadd8[8], act8[8];
+        uint32_t lleft8[8], lbpow8[8], lbrem8[8], ladv_off8[8], lskip8[8], act8[8];
         uint32_t lactive8 = 0;
         for (int l = 0; l < 8; l++) {
             int id = queue[q_head8++];
@@ -4394,7 +4394,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             lcx8[l] = rcx[id];
             lcy8[l] = rcy[id];
             lleft8[l] = (uint32_t)total_left;
-            lbpow8[l] = 8u; lbrem8[l] = 8u; ladv_off8[l] = 0u; lcadd8[l] = 0u;
+            lbpow8[l] = 8u; lbrem8[l] = 8u; ladv_off8[l] = 0u; lskip8[l] = 0u;
             act8[l] = ~0u;
             lactive8 |= (1u << l);
         }
@@ -4408,7 +4408,6 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
         uint32x4_t left01 = vld1q_u32(lleft8), left23 = vld1q_u32(lleft8 + 4);
         uint32x4_t bpow01 = vld1q_u32(lbpow8), bpow23 = vld1q_u32(lbpow8 + 4);
         uint32x4_t brem01 = vld1q_u32(lbrem8), brem23 = vld1q_u32(lbrem8 + 4);
-        uint32x4_t cadd01 = vdupq_n_u32(0u),   cadd23 = vdupq_n_u32(0u);
         uint32x4_t act01  = vld1q_u32(act8),   act23  = vld1q_u32(act8 + 4);
         const uint32x4_t vu32_nwt_mask = vdupq_n_u32(32u | 128u | 512u);
 
@@ -4417,10 +4416,10 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                 vst1q_f64(lx8 + 0, x0); vst1q_f64(lx8 + 2, x1); vst1q_f64(lx8 + 4, x2); vst1q_f64(lx8 + 6, x3);
                 vst1q_f64(ly8 + 0, y0); vst1q_f64(ly8 + 2, y1); vst1q_f64(ly8 + 4, y2); vst1q_f64(ly8 + 6, y3);
                 vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
-                vst1q_u32(lcadd8, cadd01); vst1q_u32(lcadd8 + 4, cadd23);
                 int l = __builtin_ctz(lactive8);
                 int id = pid8[l];
-                double lc = lcnt8[l] + (double)lcadd8[l];
+                uint32_t cadd = ((uint32_t)total_left - lleft8[l]) - lskip8[l];
+                double lc = lcnt8[l] + (double)cadd;
                 if (lleft8[l] > 0u) {
                     repeat_if_info tmp_a[2] = { a[0], a[1] };
                     tmp_a[0].repeat_count = (uint64_t)lleft8[l];
@@ -4476,8 +4475,6 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
             left23 = vaddq_u32(left23, act23);
             brem01 = vaddq_u32(brem01, act01);
             brem23 = vaddq_u32(brem23, act23);
-            cadd01 = vsubq_u32(cadd01, m01);
-            cadd23 = vsubq_u32(cadd23, m23);
 
             uint32x4_t stopped01 = vbicq_u32(act01, m01);
             uint32x4_t stopped23 = vbicq_u32(act23, m23);
@@ -4516,10 +4513,11 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                 vst1q_u32(lleft8, left01); vst1q_u32(lleft8 + 4, left23);
                 vst1q_u32(lbpow8, bpow01); vst1q_u32(lbpow8 + 4, bpow23);
                 vst1q_u32(lbrem8, brem01); vst1q_u32(lbrem8 + 4, brem23);
-                vst1q_u32(lcadd8, cadd01); vst1q_u32(lcadd8 + 4, cadd23);
 
                 for (int l = 0; l < 8; l++) {
                     if (!act8[l]) continue;
+                    if (sm[l]) lskip8[l]++;
+                    uint32_t cadd = ((uint32_t)total_left - lleft8[l]) - lskip8[l];
                     bool tr = false;
                     if (cm[l] && pair_sine_gt_z(lx8[l], ly8[l], sc, thr, z_hi, a_hi)) {
                         ly8[l] = yset;
@@ -4538,10 +4536,10 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                     if (!finished && !tr && eqm[l]) {
                         uint32_t bper = lbpow8[l] - lbrem8[l];
                         if (bper > 0u && lleft8[l] >= bper) {
-                            uint32_t ladv = lcadd8[l] - ladv_off8[l];
-                            double lc = lcnt8[l] + (double)lcadd8[l];
+                            uint32_t ladv = cadd - ladv_off8[l];
+                            double lc = lcnt8[l] + (double)cadd;
                             if (!ladv || (fabs(lc) < 0x1p52 && trunc(lc) == lc)) {
-                                lcnt8[l] = lc; lcadd8[l] = 0u; ladv_off8[l] = 0u;
+                                lcnt8[l] = lc; cadd = 0u; ladv_off8[l] = 0u;
                                 if (ladv) lcnt8[l] += (double)((uint64_t)(lleft8[l] / bper) * (uint64_t)ladv);
                                 uint32_t rem = lleft8[l] % bper;
                                 if (rem > 0u) {
@@ -4559,7 +4557,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                         lsx8[l] = lx8[l]; lsy8[l] = ly8[l];
                         lbpow8[l] <<= 1;
                         lbrem8[l] = lbpow8[l];
-                        ladv_off8[l] = lcadd8[l];
+                        ladv_off8[l] = cadd;
                         if ((lbpow8[l] == 64u || lbpow8[l] == 256u || lbpow8[l] == 1024u) && lleft8[l] >= 128u &&
                             thr > 0.0 && fabs(sc) <= 1e7) {
                             double ax, ay, R, l_lip;
@@ -4571,8 +4569,8 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                                 double dr = R * fabs(sc) * BP_PS_DEG_TO_RAD + 1e-9;
                                 if ((sa + dr) * (sb + dr) < thr - 1e-9) {
                                     lx8[l] = ax; ly8[l] = ay;
-                                    lcnt8[l] += (double)lcadd8[l] + (double)lleft8[l];
-                                    lcadd8[l] = 0u;
+                                    lcnt8[l] += (double)cadd + (double)lleft8[l];
+                                    cadd = 0u;
                                     finished = true;
                                 }
                             }
@@ -4580,7 +4578,7 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                     }
                     if (finished) {
                         int id = pid8[l];
-                        rx[id] = lx8[l]; ry[id] = ly8[l]; rcnt[id] = lcnt8[l] + (double)lcadd8[l];
+                        rx[id] = lx8[l]; ry[id] = ly8[l]; rcnt[id] = lcnt8[l] + (double)cadd;
                         if (q_head8 < q_len) {
                             int nid = queue[q_head8++];
                             pid8[l] = nid;
@@ -4590,14 +4588,14 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                             lcx8[l] = rcx[nid];
                             lcy8[l] = rcy[nid];
                             lleft8[l] = (uint32_t)total_left;
-                            lbpow8[l] = 8u; lbrem8[l] = 8u; ladv_off8[l] = 0u; lcadd8[l] = 0u;
+                            lbpow8[l] = 8u; lbrem8[l] = 8u; ladv_off8[l] = 0u; lskip8[l] = 0u;
                             act8[l] = ~0u;
                         } else {
                             pid8[l] = -1;
                             act8[l] = 0u;
                             lactive8 &= ~(1u << l);
                             lx8[l] = 1e10; ly8[l] = 1e10;
-                            lleft8[l] = 0u; lbrem8[l] = 8u; ladv_off8[l] = 0u; lcadd8[l] = 0u;
+                            lleft8[l] = 0u; lbrem8[l] = 8u; ladv_off8[l] = 0u; lskip8[l] = 0u;
                         }
                     }
                 }
@@ -4610,17 +4608,16 @@ static void exec_pair_quad_row(const repeat_if_info *a, int qkind, int n_px,
                 left01 = vld1q_u32(lleft8); left23 = vld1q_u32(lleft8 + 4);
                 bpow01 = vld1q_u32(lbpow8); bpow23 = vld1q_u32(lbpow8 + 4);
                 brem01 = vld1q_u32(lbrem8); brem23 = vld1q_u32(lbrem8 + 4);
-                cadd01 = vld1q_u32(lcadd8); cadd23 = vld1q_u32(lcadd8 + 4);
                 act01  = vld1q_u32(act8);   act23  = vld1q_u32(act8 + 4);
             } else if (__builtin_expect(vmaxvq_u32(vorrq_u32(snap01, snap23)) != 0u, 0)) {
                 bpow01 = vbslq_u32(snap01, vshlq_n_u32(bpow01, 1), bpow01);
                 bpow23 = vbslq_u32(snap23, vshlq_n_u32(bpow23, 1), bpow23);
                 brem01 = vbslq_u32(snap01, bpow01, brem01);
                 brem23 = vbslq_u32(snap23, bpow23, brem23);
-                uint32_t snm[8], cm[8];
+                uint32_t snm[8], lm[8];
                 vst1q_u32(snm, snap01); vst1q_u32(snm + 4, snap23);
-                vst1q_u32(cm, cadd01);  vst1q_u32(cm + 4, cadd23);
-                for (int l = 0; l < 8; l++) if (snm[l]) ladv_off8[l] = cm[l];
+                vst1q_u32(lm, left01);  vst1q_u32(lm + 4, left23);
+                for (int l = 0; l < 8; l++) if (snm[l]) ladv_off8[l] = ((uint32_t)total_left - lm[l]) - lskip8[l];
                 uint64x2_t sn0 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(snap01))));
                 uint64x2_t sn1 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_high_u32(snap01))));
                 uint64x2_t sn2 = vreinterpretq_u64_s64(vmovl_s32(vreinterpret_s32_u32(vget_low_u32(snap23))));
